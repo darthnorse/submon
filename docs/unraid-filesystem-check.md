@@ -34,7 +34,7 @@ Open the unRAID terminal. Replace `media` with the name of the share that holds 
    ```json
    {
      "filesystem": "fuse.shfs",
-     "move_method": "copy",
+     "move_method": "claim",
      "checks": {"create": "pass", "rename": "pass", "replace": "pass", "rollback": "pass", "kill_and_recover": "pass", "race": "pass"}
    }
    ```
@@ -44,6 +44,20 @@ Open the unRAID terminal. Replace `media` with the name of the share that holds 
    ```sh
    rmdir /mnt/user/media/submon-check
    ```
+
+## Also check moves between disks
+
+A share can keep an existing subtitle on an array disk while new files go to the cache drive. To try that, repeat steps
+1 to 3 with the same folder on one array disk as well. Replace `disk1` with a disk that already holds part of the share.
+
+```sh
+mkdir -p /mnt/user/media/submon-check /mnt/disk1/media/submon-check
+chown 99:100 /mnt/user/media/submon-check /mnt/disk1/media/submon-check
+docker run --rm --network none --user 99:100 -v /mnt/user/media/submon-check:/check -v /mnt/disk1/media/submon-check:/disk -v /tmp/fs_check.pyz:/fs_check.pyz:ro python:3.14-slim python /fs_check.pyz /check --disk-folder /disk
+rmdir /mnt/user/media/submon-check; rmdir /mnt/disk1/media/submon-check 2>/dev/null
+```
+
+The result has one more line, `between_disks`. "Not tested" means that new files went to that same disk; try another one.
 
 ## Read the result
 

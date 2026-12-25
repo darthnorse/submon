@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from crash_child import METHODS
+
 SPIKE = Path(__file__).parents[2] / "spike"
 CHECKS = {"create", "rename", "replace", "rollback", "kill_and_recover", "race"}
 
@@ -28,7 +30,7 @@ def test_empty_folder_passes_and_stays_empty(program: Path, tmp_path: Path) -> N
     report = json.loads(done.stdout)
     assert done.returncode == 0, report
     assert report["filesystem"]
-    assert report["move_method"] in ("renameat2", "link", "copy")
+    assert report["move_method"] in METHODS
     assert report["checks"] == dict.fromkeys(CHECKS, "pass")
     assert list(tmp_path.iterdir()) == []
 
@@ -52,7 +54,8 @@ def test_published_program_matches_the_code(program: Path) -> None:
 
 
 REFUSE = "\ndef _refuse(*_, **__):\n    raise OSError(1, 'refused')\n\n_rename_no_replace = _refuse\n"
-COPY = REFUSE + "os.link = _refuse\n"
+CLAIM = REFUSE + "os.link = _refuse\n"
+NO_CLAIM = CLAIM + "os.O_EXCL = 0\n"
 HANG = """
 import sys, time
 if "race" in sys.argv:
@@ -72,11 +75,14 @@ def broken(program: Path, folder: Path, **additions: str) -> Path:
 @pytest.mark.parametrize(
     ("check", "additions"),
     [
-        ("race", {"primitives": COPY + "os.O_EXCL = 0\n", "service": "\n_require_absent = lambda _: None\n"}),
+        (
+            "race",
+            {"primitives": NO_CLAIM, "service": "\n_require_absent = lambda _: None\n"},
+        ),
         ("kill_and_recover", {"primitives": REFUSE, "service": "\n_twins = lambda *_: False\n"}),
-        ("kill_and_recover", {"primitives": COPY, "service": "\nfinish_copy = lambda *_: None\n"}),
+        ("kill_and_recover", {"primitives": CLAIM, "service": "\nfinish_claim = lambda *_: False\n"}),
     ],
-    ids=["names-not-claimed", "interrupted-link-not-recognised", "interrupted-copy-not-finished"],
+    ids=["names-not-claimed", "interrupted-link-not-recognised", "interrupted-claim-not-finished"],
 )
 def test_broken_filesystem_or_recovery_is_reported(
     program: Path, tmp_path: Path, check: str, additions: dict[str, str]
@@ -88,11 +94,24 @@ def test_broken_filesystem_or_recovery_is_reported(
     assert list((tmp_path / "empty").iterdir()) == []
 
 
-def test_passes_where_files_can_only_be_copied(program: Path, tmp_path: Path) -> None:
+def test_passes_where_a_name_must_be_claimed(program: Path, tmp_path: Path) -> None:
     (tmp_path / "empty").mkdir()
-    report = json.loads(run(broken(program, tmp_path, primitives=COPY), tmp_path / "empty").stdout)
-    assert report["move_method"] == "copy"
+    report = json.loads(run(broken(program, tmp_path, primitives=CLAIM), tmp_path / "empty").stdout)
+    assert report["move_method"] == "claim"
     assert report["checks"] == dict.fromkeys(CHECKS, "pass")
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_move_between_disks_is_checked(program: Path, tmp_path: Path, merged: bool) -> None:
+    share, disk = tmp_path / "share", tmp_path / "disk"
+    share.mkdir()
+    disk.symlink_to(share) if merged else disk.mkdir()
+    command = [sys.executable, "-I", str(program), str(share), "--disk-folder", str(disk)]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    result = json.loads(done.stdout)["checks"]["between_disks"]
+    assert result.startswith("not tested" if merged else "FAIL")
+    assert done.returncode == (0 if merged else 1)
+    assert list(share.iterdir()) == list(disk.iterdir()) == []
 
 
 def test_no_process_is_left_running(program: Path, tmp_path: Path) -> None:

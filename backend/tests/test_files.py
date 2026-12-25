@@ -20,6 +20,7 @@ from submon.files.primitives import (
     RollbackConflict,
     TargetExists,
     UnsafeName,
+    UnsupportedFilesystem,
     fingerprint,
     move_no_replace,
     take_aside,
@@ -466,92 +467,154 @@ def test_replacement_in_another_group_gives_that_group_no_extra_access(
 
 
 @pytest.fixture
-def copying(monkeypatch: pytest.MonkeyPatch) -> None:
+def claiming(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(primitives, "_rename_no_replace", refuse(errno.EINVAL))
     monkeypatch.setattr(os, "link", refuse(errno.EPERM))
 
 
-def during_copy(monkeypatch: pytest.MonkeyPatch, target: Path, action: Callable[[], None]) -> None:
+def after_claim(monkeypatch: pytest.MonkeyPatch, action: Callable[[], object]) -> None:
     """Acts once, when the target has its name but not yet its content."""
-    real, left = os.write, [action]
+    claim, left = primitives._claim, [action]
 
-    def act_then_write(handle: int, content: Any) -> int:
-        if left and target.exists() and os.path.samestat(os.fstat(handle), target.stat()):
+    def claim_then_act(target: Path) -> None:
+        claim(target)
+        while left:
             left.pop()()
-        return real(handle, content)
 
-    monkeypatch.setattr(os, "write", act_then_write)
+    monkeypatch.setattr(primitives, "_claim", claim_then_act)
 
 
-@pytest.mark.usefixtures("copying")
-def test_copy_keeps_mode_and_time(root: Path) -> None:
+def target_of(kind: str, root: Path) -> Path:
+    return root / ("film.srt" if kind == "replace" else "new.srt")
+
+
+def content_somewhere(root: Path, content: bytes) -> bool:
+    return any(path.read_bytes() == content for path in root.iterdir())
+
+
+@pytest.mark.usefixtures("claiming")
+def test_claiming_keeps_the_file_itself(root: Path) -> None:
     source = write(root / "film.srt", OLD)
-    source.chmod(0o640)
-    os.utime(source, ns=(1_000_000_000, 2_000_000_000))
-    assert move_no_replace(source, root / "new.srt") == "copy"
-    assert files(root) == {"new.srt": OLD}
-    moved = (root / "new.srt").stat()
-    assert (moved.st_mode & 0o777, moved.st_mtime_ns) == (0o640, 2_000_000_000)
+    source.chmod(0o444)
+    before = source.stat()
+    with source.open("ab") as editor:
+        assert move_no_replace(source, root / "new.srt") == "claim"
+        editor.write(OTHER)
+    after = (root / "new.srt").stat()
+    assert (after.st_ino, after.st_mode) == (before.st_ino, before.st_mode)
+    assert files(root) == {"new.srt": OLD + OTHER}
 
 
-@pytest.mark.usefixtures("copying")
-@pytest.mark.parametrize("in_place", [False, True])
+@pytest.mark.usefixtures("claiming")
+@pytest.mark.parametrize("content", [b"x", OLD[:2], OTHER * 1000])
+@pytest.mark.parametrize("save", [write, save_over])
 @pytest.mark.parametrize("kind", KINDS)
-def test_file_saved_during_a_copy_survives(
-    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str, in_place: bool
+def test_file_saved_under_a_claimed_name_survives(
+    root: Path,
+    journal: Journal,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    save: Callable[[Path, bytes], object],
+    content: bytes,
 ) -> None:
     write(root / "film.srt", OLD)
-    target = root / ("film.srt" if kind == "replace" else "new.srt")
-    long = OTHER * 1000
-    during_copy(monkeypatch, target, lambda: (write if in_place else save_over)(target, long) and None)
+    target = target_of(kind, root)
+    after_claim(monkeypatch, lambda: save(target, content))
     with pytest.raises(TargetExists):
         change(FileService(root, journal), root, kind)
-    # Both programs write to one file when the other one does not replace it, so only its tail is its own.
-    assert target.read_bytes()[-5000:] == long[-5000:]
-    originals = [path for path in root.iterdir() if path != target and path.read_bytes() == OLD]
-    assert len(originals) == 1
+    assert target.read_bytes() == content
+    assert content_somewhere(root, OLD)
     assert journal.unfinished() == []
 
 
-@pytest.mark.usefixtures("copying")
 @pytest.mark.parametrize("kind", KINDS)
-def test_disk_full_during_a_copy_leaves_no_partial_file(
+def test_another_program_that_only_just_opened_the_file_is_left_alone(
+    root: Path, journal: Journal, method: str, kind: str
+) -> None:
+    write(root / "film.srt", OLD)
+    target, opened = target_of(kind, root), []
+
+    def open_target(state: State) -> None:
+        if state is State.PUBLISHED and not opened:
+            opened.append(target.open("wb"))
+
+    with pytest.raises(TargetExists):
+        change(FileService(root, journal, on_step=open_target), root, kind)
+    with opened[0] as editor:
+        editor.write(OTHER)
+    assert target.read_bytes() == OTHER
+    assert content_somewhere(root, OLD)
+
+
+@pytest.mark.usefixtures("claiming")
+@pytest.mark.parametrize("kind", KINDS)
+def test_full_disk_never_hides_a_subtitle(
     root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     write(root / "film.srt", OLD)
-    target = root / ("film.srt" if kind == "replace" else "new.srt")
-    during_copy(monkeypatch, target, refuse(errno.ENOSPC))
-    with pytest.raises(OSError, match="No space"):
-        change(FileService(root, journal), root, kind)
+    service = FileService(
+        root,
+        journal,
+        on_step=lambda state: (
+            monkeypatch.setattr(os, "write", refuse(errno.ENOSPC)) if state is State.PUBLISHED else None
+        ),
+    )
+    op = change(service, root, kind)
+    assert service.rollback(op.id).state is State.ROLLED_BACK
     assert files(root) == {"film.srt": OLD}
-    assert journal.unfinished() == []
 
 
-@pytest.mark.usefixtures("copying")
+@pytest.mark.usefixtures("claiming")
+def test_filesystem_without_permissions_is_refused(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = write(root / "film.srt", OLD)
+    monkeypatch.setattr(os, "fstat", lambda _: types.SimpleNamespace(st_mode=0o100777, st_size=0))
+    with pytest.raises(UnsupportedFilesystem):
+        move_no_replace(source, root / "new.srt")
+    assert files(root) == {"film.srt": OLD}
+
+
+def stop_after_claim(service: FileService, op_id: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as patch:
+        after_claim(patch, refuse_with(KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            service.rollback(op_id)
+
+
+@pytest.mark.usefixtures("claiming")
+@pytest.mark.parametrize("original", [b"", OLD])
 @pytest.mark.parametrize("kind", KINDS)
 def test_interrupted_return_of_a_changed_file_is_finished(
-    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str, original: bytes
 ) -> None:
-    write(root / "film.srt", OLD)
-    target, changed = root / ("film.srt" if kind == "replace" else "new.srt"), OTHER * 1000
-    op = change(FileService(root, journal), root, kind)
-    before_fallback(monkeypatch, lambda: save_over(target, changed))
-    real, written = os.write, []
+    write(root / "film.srt", original)
+    target, service = target_of(kind, root), FileService(root, journal)
+    op = change(service, root, kind)
+    before_fallback(monkeypatch, lambda: save_over(target, original + OTHER))
+    stop_after_claim(service, op.id, monkeypatch)
+    assert service.recover()[0].state is State.FAILED
+    assert target.read_bytes() == original + OTHER
 
-    def write_a_part_then_stop(handle: int, content: Any) -> int:
-        if written:
-            raise KeyboardInterrupt
-        written.append(1)
-        return real(handle, content[:1500])
 
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "write", write_a_part_then_stop)
-        with pytest.raises(KeyboardInterrupt):
-            FileService(root, journal).rollback(op.id)
-    assert target.read_bytes() == changed[:1500]
-    assert FileService(root, journal).recover()[0].state is State.FAILED
-    assert target.read_bytes() == changed
-    assert [path for path in root.glob(".submon-*") if path.read_bytes() == changed] == []
+@pytest.mark.usefixtures("claiming")
+def test_interrupted_return_leaves_no_empty_file(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    film, service = write(root / "film.srt", OLD), FileService(root, journal)
+    op = change(service, root, "rename")
+    before_fallback(monkeypatch, lambda: write(film, OTHER))
+    stop_after_claim(service, op.id, monkeypatch)
+    film.unlink()
+    assert service.recover()[0].state is State.ROLLED_BACK
+    assert files(root) == {"film.srt": OLD}
+
+
+def refuse_with(error: type[BaseException]) -> Callable[[], None]:
+    def fail() -> None:
+        raise error
+
+    return fail
 
 
 def test_taking_aside_never_overwrites(root: Path, method: str) -> None:
@@ -559,3 +622,44 @@ def test_taking_aside_never_overwrites(root: Path, method: str) -> None:
     with pytest.raises(TargetExists):
         take_aside(source, private)
     assert files(root) == {"film.srt": OLD, ".submon-1.bak": OTHER}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_changed_file_survives_a_rollback_killed_after_taking_it(
+    root: Path, journal: Journal, method: str, kind: str
+) -> None:
+    write(root / "film.srt", OLD)
+    target, steps = target_of(kind, root), []
+
+    def stop_after_taking(state: State) -> None:
+        if state is not State.ROLLING_BACK:
+            return
+        if steps:
+            raise KeyboardInterrupt
+        steps.append(1)
+
+    service = FileService(root, journal, on_step=stop_after_taking)
+    op = change(service, root, kind)
+    with pytest.raises(KeyboardInterrupt):
+        service.rollback(op.id)
+    # As if the other program had saved just before the file was taken.
+    write(Path(op.shelf), OLD + OTHER)
+    assert FileService(root, journal).recover()[0].state is State.FAILED
+    assert target.read_bytes() == OLD + OTHER
+
+
+@pytest.mark.usefixtures("claiming")
+def test_swap_that_left_the_empty_file_is_reported(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A share that merges disks could move the file on one disk and keep showing the claim on another."""
+    target, elsewhere = root / "new.srt", root.parent / "other-disk"
+    real = Path.rename
+
+    def rename_on_another_disk(source: Path, new: Path) -> Path:
+        return real(source, elsewhere if new == target else new)
+
+    monkeypatch.setattr(Path, "rename", rename_on_another_disk)
+    with pytest.raises(FileOpError, match="did not replace"):
+        FileService(root, journal).create(target, NEW)
+    assert elsewhere.read_bytes() == NEW

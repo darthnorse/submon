@@ -138,14 +138,37 @@ def filesystem(folder: Path) -> str:
     return best[1]
 
 
-def examine(folder: Path) -> dict[str, object]:
+def between_disks(folder: Path, disk_folder: Path) -> str:
+    """Moves a file that lies on one disk of a merged share, while new files go to another."""
+    on_disk = disk_folder / "library"
+    on_disk.mkdir(parents=True)
+    (on_disk / "film.srt").write_bytes(OLD)
+    library = folder / "library"
+    library.mkdir(parents=True, exist_ok=True)
+    if files(folder) != START:
+        raise AssertionError("the disk folder is not part of the share")
+    (library / "new.srt").touch()
+    same_disk = (on_disk / "new.srt").exists()
+    (library / "new.srt").unlink()
+    if same_disk:
+        return "not tested: new files go to the same disk"
+    done = change(service_for(folder), library, "rename")
+    if files(folder) != RESULT["rename"]:
+        raise AssertionError("the file was not renamed")
+    service_for(folder).rollback(done.id)
+    if files(folder) != START:
+        raise AssertionError("undoing the rename did not restore the file")
+    return "pass"
+
+
+def examine(folder: Path, disk_folder: Path | None) -> dict[str, object]:
     probe = folder / "probe"
     probe.write_bytes(OLD)
     try:
         method = move_no_replace(probe, folder / "probe.moved")
     except Exception as error:
         method = f"none: {error}"
-    checks: dict[str, Callable[[Path], None]] = {
+    checks: dict[str, Callable[[Path], str | None]] = {
         "create": lambda path: one_change(path, "create"),
         "rename": lambda path: one_change(path, "rename"),
         "replace": lambda path: one_change(path, "replace"),
@@ -153,11 +176,12 @@ def examine(folder: Path) -> dict[str, object]:
         "kill_and_recover": kill_and_recover,
         "race": race,
     }
+    if disk_folder:
+        checks["between_disks"] = lambda path: between_disks(path, disk_folder / path.name)
     results = {}
     for name, check in checks.items():
         try:
-            check(folder / name)
-            results[name] = "pass"
+            results[name] = check(folder / name) or "pass"
         except Exception as error:
             results[name] = f"FAIL: {type(error).__name__}: {error}"
     return {
@@ -173,21 +197,25 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--child", nargs=2, metavar=("ACTION", "NUMBER"), help=argparse.SUPPRESS)
+    parser.add_argument("--disk-folder", type=Path, help="the same folder on one disk of the share")
     options = parser.parse_args()
     if options.child:
         run_child(options.folder, options.child[0], int(options.child[1]))
         return 0
-    if not options.folder.is_dir() or any(options.folder.iterdir()):
+    given = [folder for folder in (options.folder, options.disk_folder) if folder]
+    if any(not folder.is_dir() or any(folder.iterdir()) for folder in given):
         print("Give an existing, empty folder. Nothing was changed.", file=sys.stderr)
         return 2
     work = Path(tempfile.mkdtemp(prefix="submon-check-", dir=options.folder.resolve()))
     try:
-        report = examine(work)
+        report = examine(work, options.disk_folder and options.disk_folder / work.name)
     finally:
         shutil.rmtree(work)
+        if options.disk_folder:
+            shutil.rmtree(options.disk_folder / work.name, ignore_errors=True)
     print(json.dumps(report, indent=2))
     checks = report["checks"]
-    return 0 if isinstance(checks, dict) and set(checks.values()) == {"pass"} else 1
+    return int(not isinstance(checks, dict) or any(result.startswith("FAIL") for result in checks.values()))
 
 
 if __name__ == "__main__":

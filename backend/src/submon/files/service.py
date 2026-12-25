@@ -17,8 +17,9 @@ from submon.files.primitives import (
     TargetExists,
     UnsafeName,
     Unsettled,
+    exists,
     fingerprint,
-    finish_copy,
+    finish_claim,
     move_no_replace,
     sync_folder,
     take_aside,
@@ -156,10 +157,8 @@ class FileService:
         if op.state is State.ROLLING_BACK:
             return self._finish_rollback(op)
         if op.state is State.PUBLISHED:
-            finish_copy(Path(op.shelf), Path(op.target))
             sync_folder(Path(op.target).parent)
-            if _twins(op.shelf, op.target):
-                self._remove(op, op.shelf)
+            if self._finish_move(op, op.shelf, op.target):
                 return self._save(op, State.COMMITTED)
             if not _exists(op.shelf):
                 if _exists(op.target):
@@ -175,13 +174,24 @@ class FileService:
         """Saved before undoing, so that a second crash does not read a missing private file as published."""
         return self._save(op, State.ORIGINAL_MOVED if op.backup else State.STAGED)
 
+    def _finish_move(self, op: Operation, private: str, target: str) -> bool:
+        """Completes a move that was interrupted while the file had both names, or an empty one."""
+        if finish_claim(Path(private), Path(target)):
+            self._on_step(op.state)
+            return True
+        if _twins(private, target):
+            self._remove(op, private)
+            return True
+        return False
+
     def _finish_rollback(self, op: Operation) -> Operation:
+        self._finish_move(op, op.shelf, op.target)
+        if _exists(op.shelf) and not _is(op.shelf, op.result):
+            return self._give_back(op)
         if op.backup and _is(op.home, op.before) and (not _exists(op.backup) or _twins(op.backup, op.home)):
             self._remove(op, op.backup)
             self._remove(op, op.staged)
             return self._save(op, State.ROLLED_BACK)
-        if _twins(op.shelf, op.target):
-            self._remove(op, op.shelf)
         if not _exists(op.shelf):
             if _is(op.target, op.result):
                 self._take_aside(op, op.target, op.shelf)
@@ -189,24 +199,20 @@ class FileService:
                 return self._save(op, State.FAILED)
             elif op.kind is Kind.RENAME or (op.backup and not _exists(op.backup)):
                 raise Unsettled("neither the old nor the new file was found")
-        if _exists(op.shelf) and not _is(op.shelf, op.result):
-            self._give_back(op)
-            return self._save(op, State.FAILED)
+            if _exists(op.shelf) and not _is(op.shelf, op.result):
+                return self._give_back(op)
         if op.backup and not (_is(op.backup, op.before) and self._restore(op)):
-            self._give_back(op)
-            if op.kind is Kind.REPLACE and _is(op.backup, op.before):
-                self._remove(op, op.staged)
-            return self._save(op, State.FAILED)
+            return self._give_back(op)
         self._remove(op, op.staged)
         return self._save(op, State.ROLLED_BACK)
 
-    def _give_back(self, op: Operation) -> None:
+    def _give_back(self, op: Operation) -> Operation:
         """The rollback cannot finish, so the file it took from the target goes back."""
-        finish_copy(Path(op.shelf), Path(op.target))
-        if _twins(op.shelf, op.target):
-            self._remove(op, op.shelf)
-        elif not _exists(op.target):
+        if not self._finish_move(op, op.shelf, op.target) and not _exists(op.target):
             self._move(op, op.shelf, op.target)
+        elif op.kind is Kind.REPLACE and _is(op.staged, op.after) and _is(op.backup, op.before):
+            self._remove(op, op.staged)
+        return self._save(op, State.FAILED)
 
     def _restore(self, op: Operation) -> bool:
         """False when another file now has the name; the original then stays available as the backup."""
@@ -214,9 +220,7 @@ class FileService:
             if not _exists(op.home):
                 raise Unsettled("neither the original nor its backup was found")
             return _is(op.home, op.before)
-        finish_copy(Path(op.backup), Path(op.home))
-        if _twins(op.backup, op.home):
-            self._remove(op, op.backup)
+        if self._finish_move(op, op.backup, op.home):
             return True
         try:
             self._move(op, op.backup, op.home)
@@ -269,14 +273,7 @@ def _require_reversible(op: Operation) -> None:
 
 
 def _exists(path: str | None) -> bool:
-    """Unlike lexists, it does not report a file as missing when the disk could not be read."""
-    if not path:
-        return False
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
-        return False
-    return True
+    return path is not None and exists(Path(path))
 
 
 def _twins(first: str | None, second: str | None) -> bool:

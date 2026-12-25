@@ -10,6 +10,7 @@ from pathlib import Path
 
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
+_CLAIM_MODE = 0o600
 _UNSUPPORTED = {errno.EINVAL, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP}
 
 
@@ -41,6 +42,10 @@ class RollbackConflict(FileOpError):
     pass
 
 
+class UnsupportedFilesystem(FileOpError):
+    pass
+
+
 @dataclass(frozen=True)
 class Fingerprint:
     size: int
@@ -66,20 +71,32 @@ def fingerprint(path: Path) -> Fingerprint:
 
 
 def move_no_replace(source: Path, target: Path) -> str:
-    """Returns the method used. Never falls back to a plain rename, which would overwrite the target.
+    """Returns the method used. Never falls back to a plain rename alone, which would overwrite the target.
 
-    The source must be a name only SubMon uses: a file saved there meanwhile would be deleted.
+    The source must be a name only SubMon uses: a file saved there meanwhile could be deleted.
     """
-    method = "renameat2"
     with _moving(source, target):
         try:
             _rename_no_replace(source, target)
+            return "renameat2"
         except OSError as error:
             if error.errno not in _UNSUPPORTED:
                 raise
-            method = _link_or_copy(source, target)
+        try:
+            os.link(source, target, follow_symlinks=False)
             source.unlink()
-    return method
+            return "link"
+        except OSError as error:
+            if error.errno not in _UNSUPPORTED:
+                raise
+        _claim(target)
+        if not is_claim(target):
+            raise FileExistsError
+        # A file that another program saves under this name at this very moment is lost.
+        source.rename(target)
+        if is_claim(target):
+            raise FileOpError("the moved file did not replace the empty file that claimed its name")
+        return "claim"
 
 
 def take_aside(source: Path, private: Path) -> None:
@@ -90,53 +107,47 @@ def take_aside(source: Path, private: Path) -> None:
         except OSError as error:
             if error.errno not in _UNSUPPORTED:
                 raise
-            if os.path.lexists(private):
+            if exists(private):
                 raise FileExistsError from None
             source.rename(private)
 
 
-def _link_or_copy(source: Path, target: Path) -> str:
-    try:
-        os.link(source, target, follow_symlinks=False)
-    except OSError as error:
-        if error.errno not in _UNSUPPORTED:
-            raise
-    else:
-        return "link"
-    if source.is_symlink():
-        target.symlink_to(source.readlink())
-        return "copy"
-    content = source.read_bytes()
-    write_new(target, content, source.stat(), keep_time=True)
-    # Another program may have saved its own file under the claimed name; then that one counts.
-    if target.is_symlink() or target.read_bytes() != content:
-        raise FileExistsError
-    return "copy"
+def finish_claim(source: Path, target: Path) -> bool:
+    """Completes a move that stopped after claiming the target name."""
+    if not (exists(source) and is_claim(target)) or os.path.samestat(os.lstat(source), os.lstat(target)):
+        return False
+    with _moving(source, target):
+        source.rename(target)
+    return True
 
 
-def finish_copy(source: Path, target: Path) -> None:
-    """Completes a target whose copy was interrupted. Any other file is left as it is."""
+def _claim(target: Path) -> None:
+    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, _CLAIM_MODE)
     try:
-        if not stat.S_ISREG(os.lstat(source).st_mode):
-            return
-        handle = os.open(target, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            return
-        raise
-    try:
-        content, like, found = source.read_bytes(), source.stat(), os.fstat(handle)
-        if not stat.S_ISREG(found.st_mode) or os.path.samestat(like, found) or found.st_size > len(content):
-            return
-        with os.fdopen(handle, "rb", closefd=False) as file:
-            begun = file.read()
-        if content.startswith(begun):
-            os.lseek(handle, len(begun), os.SEEK_SET)
-            _fill(handle, content[len(begun) :], like, keep_time=True)
+        recognizable = stat.S_IMODE(os.fstat(handle).st_mode) == _CLAIM_MODE
     finally:
         os.close(handle)
+    if not recognizable:
+        target.unlink()
+        raise UnsupportedFilesystem("this filesystem cannot move files without overwriting")
+
+
+def is_claim(path: Path) -> bool:
+    """Other programs also start with an empty file, but not one that only its owner may read."""
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return found.st_size == 0 and found.st_mode == stat.S_IFREG | _CLAIM_MODE
+
+
+def exists(path: Path) -> bool:
+    """Unlike lexists, it does not report a file as missing when the disk could not be read."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 @contextlib.contextmanager
@@ -158,31 +169,18 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def write_new(
-    path: Path, content: bytes, like: os.stat_result | None = None, *, keep_time: bool = False
-) -> None:
+def write_new(path: Path, content: bytes, like: os.stat_result | None = None) -> None:
     handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600 if like else 0o666)
     try:
-        _fill(handle, content, like, keep_time=keep_time)
-    except OSError:
-        with contextlib.suppress(OSError):
-            if os.path.samestat(os.lstat(path), os.fstat(handle)):
-                path.unlink()
-        raise
+        view = memoryview(content)
+        while view:
+            view = view[os.write(handle, view) :]
+        if like:
+            _copy_ownership(handle, like)
+        os.fsync(handle)
     finally:
         os.close(handle)
     sync_folder(path.parent)
-
-
-def _fill(handle: int, content: bytes, like: os.stat_result | None, *, keep_time: bool) -> None:
-    view = memoryview(content)
-    while view:
-        view = view[os.write(handle, view) :]
-    if like:
-        _copy_ownership(handle, like)
-        if keep_time:
-            os.utime(handle, ns=(like.st_atime_ns, like.st_mtime_ns))
-    os.fsync(handle)
 
 
 def _copy_ownership(handle: int, like: os.stat_result) -> None:

@@ -32,7 +32,7 @@ class Fuse:
             os.kill(os.getpid(), signal.SIGKILL)
 
 
-METHODS = ["renameat2", "link", "copy"]
+METHODS = ["renameat2", "link", "claim"]
 
 
 def allow_only(method: str) -> None:
@@ -43,13 +43,13 @@ def allow_only(method: str) -> None:
 
     if method != "renameat2":
         primitives._rename_no_replace = refuse  # type: ignore[assignment]
-    if method == "copy":
+    if method == "claim":
         os.link = refuse  # type: ignore[assignment]
 
 
 def burn_inside_moves(fuse: Fuse) -> None:
-    """Adds chances to die while a file has both names, and while it is partly written."""
-    link, write = os.link, os.write
+    """Adds chances to die while a file has both names, is partly written, or its new name is only claimed."""
+    link, write, rename = os.link, os.write, os.rename
 
     def link_then_burn(*args: object, **kwargs: object) -> None:
         link(*args, **kwargs)  # type: ignore[arg-type]
@@ -59,6 +59,11 @@ def burn_inside_moves(fuse: Fuse) -> None:
         fuse()
         return write(handle, content[:1500])
 
+    def burn_then_rename(*args: object) -> None:
+        fuse()
+        rename(*args)  # type: ignore[arg-type]
+
+    os.rename = burn_then_rename  # type: ignore[assignment]
     os.link = link_then_burn  # type: ignore[assignment]
     os.write = burn_then_write_a_part  # type: ignore[assignment]
 
