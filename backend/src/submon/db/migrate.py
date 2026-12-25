@@ -14,6 +14,7 @@ from sqlalchemy import URL, Engine, create_engine, event
 from sqlalchemy.pool import NullPool
 
 from submon.config import Config
+from submon.db.engine import make_private
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 _MARKER = "restore-needed"
@@ -36,6 +37,13 @@ def migrate(config: Config) -> None:
     _check_restored(config)
     existed = database.is_file() and database.stat().st_size > 0
     head = head_revision()
+    try:
+        make_private(database)
+    except OSError as error:
+        raise MigrationFailed(
+            f"{database} can be read by others, and that could not be changed: {error.strerror}. "
+            f"It holds the media server's token. Check its owner and permissions."
+        ) from error
     engine = _engine(database)
     saved: Path | None = None
     # Renamed rather than written when an upgrade fails, because a full disk may be why it failed.
@@ -177,6 +185,7 @@ def _same_content(first: Path, second: Path) -> bool:
 
 def _copy(source: Path, destination: Path) -> None:
     """A file copy would miss what is still in the write-ahead log."""
+    make_private(destination)
     with (
         contextlib.closing(sqlite3.connect(source)) as reading,
         contextlib.closing(sqlite3.connect(destination)) as writing,

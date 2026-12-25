@@ -17,6 +17,22 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name=op.f("pk_account")),
     )
     op.create_table(
+        "media_server",
+        sa.Column(
+            "kind",
+            sa.Enum("plex", "jellyfin", "emby", name="serverkind", native_enum=False, create_constraint=True),
+            nullable=False,
+        ),
+        sa.Column("address", sa.String(), nullable=False),
+        sa.Column("token", sa.String(), nullable=False),
+        sa.Column("name", sa.String(), nullable=False),
+        sa.Column("server_id", sa.String(), nullable=False),
+        sa.Column("last_read", sa.DateTime(), nullable=True),
+        sa.Column("problem", sa.String(), nullable=True),
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.PrimaryKeyConstraint("id", name=op.f("pk_media_server")),
+    )
+    op.create_table(
         "profile",
         sa.Column("name", sa.String(), nullable=False),
         sa.Column("version", sa.Integer(), nullable=False),
@@ -47,6 +63,8 @@ def upgrade() -> None:
             sa.Enum("movie", "series", name="mediakind", native_enum=False, create_constraint=True),
             nullable=False,
         ),
+        sa.Column("library_id", sa.String(), nullable=False),
+        sa.Column("server_folder", sa.String(), nullable=False),
         sa.Column("exclusions", sa.JSON(), nullable=False),
         sa.Column(
             "health",
@@ -147,17 +165,11 @@ def upgrade() -> None:
         sa.Column("last_seen_scan", sa.Integer(), nullable=True),
         sa.Column("missing_since", sa.DateTime(), nullable=True),
         sa.Column(
-            "identified_by",
+            "identity",
             sa.Enum(
-                "folder",
-                "file",
-                "guess",
-                "owner",
-                name="identifiedby",
-                native_enum=False,
-                create_constraint=True,
+                "pending", "known", "unknown", name="identity", native_enum=False, create_constraint=True
             ),
-            nullable=True,
+            nullable=False,
         ),
         sa.Column("profile_id", sa.Integer(), nullable=True),
         sa.Column(
@@ -204,20 +216,10 @@ def upgrade() -> None:
         sa.Column("imdb_id", sa.String(), nullable=True),
         sa.Column("tmdb_id", sa.String(), nullable=True),
         sa.Column("tvdb_id", sa.String(), nullable=True),
-        sa.Column(
-            "identified_by",
-            sa.Enum(
-                "folder",
-                "file",
-                "guess",
-                "owner",
-                name="identifiedby",
-                native_enum=False,
-                create_constraint=True,
-            ),
-            nullable=True,
-        ),
-        sa.Column("needs_review", sa.Boolean(), nullable=False),
+        sa.Column("summary", sa.String(), nullable=True),
+        sa.Column("poster_file", sa.String(), nullable=True),
+        sa.Column("background_file", sa.String(), nullable=True),
+        sa.Column("artwork_version", sa.String(), nullable=True),
         sa.Column("profile_id", sa.Integer(), nullable=True),
         sa.Column("opened_at", sa.DateTime(), nullable=True),
         sa.Column("id", sa.Integer(), nullable=False),

@@ -32,11 +32,16 @@ class Health(StrEnum):
     EMPTY = "empty"
 
 
-class IdentifiedBy(StrEnum):
-    FOLDER = "folder"
-    FILE = "file"
-    GUESS = "guess"
-    OWNER = "owner"
+class ServerKind(StrEnum):
+    PLEX = "plex"
+    JELLYFIN = "jellyfin"
+    EMBY = "emby"
+
+
+class Identity(StrEnum):
+    PENDING = "pending"
+    KNOWN = "known"
+    UNKNOWN = "unknown"
 
 
 class ProbeState(StrEnum):
@@ -176,12 +181,27 @@ def _ref(target: str, *, ondelete: str = "CASCADE", index: bool = False) -> Any:
     return mapped_column(ForeignKey(target, ondelete=ondelete), index=index)
 
 
+class MediaServer(Base):
+    __tablename__ = "media_server"
+
+    kind: Mapped[ServerKind] = mapped_column(_one_of(ServerKind))
+    address: Mapped[str]
+    token: Mapped[str]
+    name: Mapped[str]
+    server_id: Mapped[str]
+    last_read: Mapped[datetime | None]
+    problem: Mapped[str | None]
+
+
 class Root(_HasPath, Base):
     __tablename__ = "root"
     __table_args__ = (UniqueConstraint("raw_path"),)
 
     name: Mapped[str]
     media_type: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
+    library_id: Mapped[str]
+    server_folder: Mapped[str]
+    """This folder as the media server names it."""
     exclusions: Mapped[list[str]] = mapped_column(JSON, default=list)
     health: Mapped[Health] = mapped_column(_one_of(Health), default=Health.OK)
     health_detail: Mapped[str | None]
@@ -200,8 +220,10 @@ class MediaTitle(Base):
     imdb_id: Mapped[str | None]
     tmdb_id: Mapped[str | None]
     tvdb_id: Mapped[str | None]
-    identified_by: Mapped[IdentifiedBy | None] = mapped_column(_one_of(IdentifiedBy))
-    needs_review: Mapped[bool] = mapped_column(default=False)
+    summary: Mapped[str | None]
+    poster_file: Mapped[str | None]
+    background_file: Mapped[str | None]
+    artwork_version: Mapped[str | None]
     profile_id: Mapped[int | None] = _ref("profile.id", ondelete="RESTRICT", index=True)
     opened_at: Mapped[datetime | None]
 
@@ -240,7 +262,7 @@ class MediaFile(_HasPath, Base):
     probe_message: Mapped[str | None]
     last_seen_scan: Mapped[int | None] = mapped_column(index=True)
     missing_since: Mapped[datetime | None]
-    identified_by: Mapped[IdentifiedBy | None] = mapped_column(_one_of(IdentifiedBy))
+    identity: Mapped[Identity] = mapped_column(_one_of(Identity), default=Identity.PENDING)
     profile_id: Mapped[int | None] = _ref("profile.id", ondelete="SET NULL", index=True)
     """The profile in effect, derived from the pins and folder assignments."""
     profile_source: Mapped[ProfileSource | None] = mapped_column(_one_of(ProfileSource))

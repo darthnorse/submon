@@ -1,3 +1,5 @@
+import contextlib
+import os
 from pathlib import Path
 from typing import Any
 
@@ -7,8 +9,22 @@ from sqlalchemy.orm import Session, sessionmaker
 _PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=10000", "synchronous=NORMAL")
 
 
+def make_private(database: Path) -> None:
+    """Closes a database to everyone but its owner. The files SQLite adds beside it copy its permissions."""
+    # An existing one is not opened: closing it would drop the locks SQLite holds on it in this process.
+    with contextlib.suppress(FileExistsError):
+        os.close(os.open(database, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path = Path(f"{database}{suffix}")
+        with contextlib.suppress(FileNotFoundError):
+            if path.stat().st_mode & 0o077:
+                path.chmod(0o600)
+
+
 def open_database(path: Path) -> sessionmaker[Session]:
-    engine = create_engine(URL.create("sqlite", database=str(path)))
+    make_private(path)
+    # Without hide_parameters an error would show the values of its statement, such as the server's token.
+    engine = create_engine(URL.create("sqlite", database=str(path)), hide_parameters=True)
 
     @event.listens_for(engine, "connect")
     def configure(connection: Any, record: object) -> None:

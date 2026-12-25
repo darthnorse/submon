@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic.autogenerate import compare_metadata
@@ -44,7 +45,16 @@ def add[T: models.Base](db: Session, row: T) -> T:
 
 
 def add_root(db: Session, path: bytes = b"/media/movies") -> models.Root:
-    return add(db, models.Root(raw_path=path, name="Movies", media_type=models.MediaKind.MOVIE))
+    return add(
+        db,
+        models.Root(
+            raw_path=path,
+            name="Movies",
+            media_type=models.MediaKind.MOVIE,
+            library_id="1",
+            server_folder="/data/movies",
+        ),
+    )
 
 
 def add_file(db: Session, root: models.Root, path: bytes = b"A/A.mkv") -> models.MediaFile:
@@ -84,7 +94,8 @@ def test_migrate_creates_schema_matching_models(sessions: sessionmaker[Session])
     assert tables - {"alembic_version"} == {
         "root", "media_title", "title_key", "episode", "media_file", "media_file_title", "track",
         "subtitle_file", "language_result", "track_facts", "profile", "profile_rule",
-        "profile_assignment", "coverage", "coverage_day", "scan", "event", "setting", "account", "session",
+        "profile_assignment", "media_server", "coverage", "coverage_day", "scan", "event",
+        "setting", "account", "session",
     }  # fmt: skip
 
 
@@ -105,6 +116,7 @@ def test_pragmas(sessions: sessionmaker[Session]) -> None:
         "UPDATE root SET health = 'fine'",
         "UPDATE root SET media_type = 'music'",
         "UPDATE media_file SET probe_state = 'done'",
+        "UPDATE media_file SET identity = 'guessed'",
         "UPDATE coverage SET status = 'present'",
     ],
 )
@@ -246,6 +258,24 @@ def test_coverage_day_is_unique(sessions: sessionmaker[Session]) -> None:
         db.rollback()
 
 
+def add_server(db: Session, **values: Any) -> models.MediaServer:
+    server = {"kind": models.ServerKind.PLEX, "address": "http://nas", "token": "s3cret", "name": "Home"}
+    return add(db, models.MediaServer(**server | {"server_id": "1"} | values))
+
+
+def test_new_videos_wait_for_the_media_server(sessions: sessionmaker[Session]) -> None:
+    with sessions() as db:
+        assert add_file(db, add_root(db)).identity == models.Identity.PENDING
+
+
+def test_database_errors_do_not_show_the_token(sessions: sessionmaker[Session]) -> None:
+    with sessions() as db:
+        assert "s3cret" not in repr(add_server(db))
+        with pytest.raises(IntegrityError) as error:
+            add_server(db, name=None)
+    assert "s3cret" not in str(error.value)
+
+
 REVISION = """
 from alembic import op
 
@@ -284,6 +314,67 @@ def with_a_row(config: Config) -> None:
     with factory.begin() as db:
         add_root(db)
     factory.kw["bind"].dispose()
+
+
+def modes(folder: Path) -> dict[str, str]:
+    return {path.name: oct(path.stat().st_mode & 0o777) for path in folder.rglob("*") if path.is_file()}
+
+
+@pytest.fixture
+def open_umask() -> Iterator[None]:
+    old = os.umask(0)
+    yield
+    os.umask(old)
+
+
+@pytest.mark.usefixtures("open_umask")
+def test_only_the_owner_can_read_the_database(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    created = []
+    connect = sqlite3.connect
+
+    def watched(database: str | Path, *args: Any, **options: Any) -> sqlite3.Connection:
+        created.append(oct(Path(database).stat().st_mode & 0o777))
+        return connect(database, *args, **options)
+
+    with monkeypatch.context() as watching:
+        watching.setattr(migrations.sqlite3, "connect", watched)
+        migrate(config)
+        with_next_revision(watching, tmp_path, 'op.execute("CREATE TABLE later (id INTEGER)")')
+        migrate(config)
+        backup(config.database, config.backups)
+        factory = open_database(config.database)
+        with factory() as db:
+            add_root(db)
+            db.commit()
+            found = modes(config.folder)
+        factory.kw["bind"].dispose()
+    assert {"submon.db", "submon.db-wal", "submon.db-shm"} < set(found)
+    assert len(found) == 5
+    assert set(found.values()) == {"0o600"}
+    assert set(created) == {"0o600"}
+
+
+def test_database_that_others_could_read_is_closed_to_them(config: Config) -> None:
+    with_a_row(config)
+    log = Path(f"{config.database}-wal")
+    log.touch()
+    for path in (config.database, log):
+        path.chmod(0o644)
+    migrate(config)
+    assert set(modes(config.folder).values()) == {"0o600"}
+
+
+def test_database_that_cannot_be_closed_to_others(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    with_a_row(config)
+    config.database.chmod(0o644)
+
+    def refuse(path: Path, mode: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(Path, "chmod", refuse)
+    assert f"{config.database} can be read by others" in fail_to_start(config)
 
 
 def test_backup_before_migration(config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
