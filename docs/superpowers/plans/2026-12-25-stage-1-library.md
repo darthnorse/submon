@@ -14,7 +14,7 @@
 
 - Work on branch `stage-1`, which already contains the mockups. Do not push without asking: the repository is public.
 - No write, rename or delete inside a library folder. Nothing under `api/`, `library/` or `worker/` imports `submon.files`.
-- No outbound network request at run time, except to the media server the owner entered, and to TMDB once the owner enters a key. SubMon works fully without either. No connection to the owner's real library until Task 18 and the owner's explicit approval.
+- No outbound network request at run time, except to the media server the owner entered, and to TMDB once the owner turns it on. SubMon works fully without either. No connection to the owner's real library until Task 18 and the owner's explicit approval.
 - Unknown is stored as null with a reason, never as "no". Times are stored in UTC.
 - The database lives on local storage in WAL mode with foreign keys on. All schema changes go through Alembic.
 - External processes go through `submon.process.run_tool`: argument lists, always a timeout.
@@ -474,16 +474,17 @@ Rules the tests pin:
 
 **Files:** `artwork/{tmdb,refresh}.py`, `api/routes/artwork.py`, `tests/test_tmdb.py`
 
-**Interfaces produced:** `class Tmdb: __init__(token: str)`, `check() -> None`, `find(title: TitleRef) -> Item | None`, `image(ref: str, *, width: int) -> bytes`; `refresh` takes `tmdb: Tmdb | None` as well; routes `GET`, `PUT`, `DELETE /connections/tmdb` and `POST /connections/tmdb/test`.
+**Interfaces produced:** `Config.tmdb_key: str | None`, `class Tmdb: __init__(token: str)`, `check() -> None`, `find(title: TitleRef) -> Item | None`, `image(ref: str, *, width: int) -> bytes`; `refresh` takes `tmdb: Tmdb | None` as well; routes `GET`, `PUT`, `DELETE /connections/tmdb` and `POST /connections/tmdb/test`.
 
 Rules the tests pin:
-- Nothing is sent to TMDB without a key. Only a title's name, year and ids are sent: never a path, a file name or an unidentified title.
+- SubMon ships its own TMDB key, added to the image at build time from `SUBMON_TMDB_KEY` and never committed. The owner can use another one in Settings. A build without a key says that one is needed.
+- Nothing is sent to TMDB until the owner turns it on, in setup or in Settings. Only a title's name, year and ids are sent: never a path, a file name or an unidentified title.
 - TMDB fills only what the media server left empty, and is used alone when there is no media server.
 - A stored id is looked up directly. Otherwise exactly one result with the same folded name and year is accepted; anything else gives nothing and is not asked again for 30 days unless the title changes.
 - A `Retry-After` answer is obeyed. Stored data is refreshed before the age limit in TMDB's terms.
-- The owner supplies the key; none is shipped. The attribution TMDB requires is returned with the connection, for Settings to show.
+- The attribution TMDB requires is returned with the connection, for Settings to show.
 
-- [ ] **Step 1:** Check TMDB's current API documentation and terms: sign-in header, image addresses, rate limits, caching limit and attribution wording; note them in the report. Make no live request.
+- [ ] **Step 1:** Check TMDB's current API documentation and terms: sign-in header, image addresses, rate limits, caching limit, attribution wording and whether a key may ship inside a public application; note them in the report. Make no live request.
 - [ ] **Step 2: Write failing tests** with `responses`: every rule above; a rejected key; a remake with the same name and another year; a series without a year; a limit reached halfway, then continued; the key absent from logs, errors and answers.
 - [ ] **Step 3:** Run; expect failure. Implement. **Step 4:** Run; expect pass. Commit "Fill in missing artwork from TMDB".
 - [ ] **Step 5: Checkpoint 3.** `/multi-review --codex` over Tasks 9 to 13; fix and commit.
@@ -502,7 +503,7 @@ const api: ReturnType<typeof createClient<paths>>                          // op
 
 `styles.css` starts from `docs/mockups/clickable/style.css` with the same tokens. The font and its licence move into `frontend/`. `npm run types` writes the types from the exported OpenAPI schema; CI fails when they are out of date.
 
-Setup has three steps: password; folders, each showing what was found so the owner can confirm it; wanted languages. Settings has Libraries, Reading (videos and subtitles at once, schedule), Connections (one media server: Plex, Jellyfin or Emby, with address and token; a TMDB key; a test button for each; nothing else) and Appearance. The mockup's Providers and Confidence sections are left out until they work.
+Setup has three steps: password; folders, each showing what was found so the owner can confirm it; wanted languages, with a choice to get posters and descriptions from TMDB. Settings has Libraries, Reading (videos and subtitles at once, schedule), Connections (one media server: Plex, Jellyfin or Emby, with address and token; TMDB on or off, with an optional key of your own; a test button for each; nothing else) and Appearance. The mockup's Providers and Confidence sections are left out until they work.
 
 - [ ] **Step 1: Write failing tests** (Vitest): `useFilters` round trip and page reset; the theme follows the device until chosen, then is remembered; an API error shows its message and a retry button; every `Mark` status has a distinct text and shape.
 - [ ] **Step 2:** Implement; run; expect pass.
@@ -555,7 +556,7 @@ Follow the mockup's functions of the same names. Differences: attention items on
 
 **Files:** `Dockerfile`, `.dockerignore`, `compose.yaml`, `docs/install.md`, `spike/bench_library.py`, `spike/results/library.json`, `.github/workflows/ci.yml` (image job)
 
-Stages: Node LTS builds the web files; `python:3.14-slim` with Debian's `ffmpeg` and `uv sync --locked --no-dev`, so the auditok exclusion holds. Runs as 99:100 by default, works with any `--user`, exposes 8383, and has a health check. Media mounts are `:ro` in every example. Licence texts of all packages and FFmpeg's build details are in `/licenses`. The image is built and tested, not published.
+Stages: Node LTS builds the web files; `python:3.14-slim` with Debian's `ffmpeg` and `uv sync --locked --no-dev`, so the auditok exclusion holds. Runs as 99:100 by default, works with any `--user`, exposes 8383, and has a health check. Media mounts are `:ro` in every example. Licence texts of all packages and FFmpeg's build details are in `/licenses`. The TMDB key is a build argument that the owner's CI secret supplies; a build without it works. The image is built and tested, not published.
 
 - [ ] **Step 1: Write a failing image test** in CI: start with a read-only library, `--read-only` root filesystem, a `/config` volume and user 1234:1234; set up through the API; Die Hard is complete; restart keeps everything; `docker stop` ends within 20 s; `pip list` has no auditok; with `--network none` everything still works.
 - [ ] **Step 2:** Implement until it passes. Write `docs/install.md` for Compose and unRAID, with `media` as the share name.
