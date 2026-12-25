@@ -123,7 +123,7 @@ Tables, all with integer primary keys. Paths are stored as text with `surrogatee
 | `coverage` | `media_file_id`, `rule_id`, `language`, `kind`, `profile_id`, `required`, `status`, `reason`; index `language, kind, profile_id, status` |
 | `coverage_day` | `day`, `kind`, `profile_id`, `language`, counts per status; unique together |
 | `scan` | `state` (`queued`, `running`, `done`, `stopped`, `failed`, `needs_confirmation`), `last_folder`, `files_seen`, `added`, `changed`, `missing`, `unreadable` JSON, `links_skipped` |
-| `event` | `at`, `kind`, `title_id`, `episode_id`, `media_file_id`, `detail` JSON; index on `at` |
+| `event` | `at`, `kind`, `actor`, `reason`, `title_id`, `episode_id`, `media_file_id`, `detail` JSON; index on `at` |
 | `setting`, `account`, `session` | name + JSON value; password hash; token hash + expiry |
 
 - [ ] **Step 1: Write failing tests:**
@@ -164,6 +164,7 @@ Schema changes, made in migration 0001 because it is unreleased:
 - New `media_server`: `kind`, `address`, `token`, `name`, `server_id`, `last_read`, `problem`. The database file is readable by its owner only.
 - `root`: add `library_id`, `server_folder`. `media_title`: drop `identified_by` and `needs_review`; add `summary`, `poster_file`, `background_file`, `artwork_version`. `media_file`: drop `identified_by`; add `identity` (`pending`, `known`, `unknown`).
 - Remove the direct guessit dependency.
+- `event`: add `actor` and `reason` (in Task 4, migration 0001).
 
 Rules the tests pin:
 - Lists are read in pages. A list that ends early, or changes while being read, raises instead of looking complete.
@@ -241,7 +242,7 @@ Rules the tests pin:
 - A new video gets `identity` `pending`; the scan itself never decides what it is.
 - A changed size or time raises `version`, sets `probe_state` to `pending` and leaves old tracks out of coverage.
 - After a complete walk, unseen files get `missing_since`, except below unreadable folders. More than 20 files and more than 10% unseen gives `needs_confirmation` and marks nothing.
-- Events are recorded for videos and subtitles added, replaced, gone and back, but not during a root's first scan.
+- Events carry a reason and who started them. They are recorded for videos and subtitles added, replaced, gone and back, but not during a root's first scan.
 
 - [ ] **Step 1: Write failing tests:**
   - Roots: `test_refuses_missing_file_nested_and_duplicate_roots` (also through a link and a second path to the same folder); `test_confirmation_counts_sample_videos`; `test_suggest_folder` for the same path, another mount path, a Windows path, two equally good folders (none suggested) and no match.
@@ -407,7 +408,7 @@ A profile pinned to a title wins, then the longest matching folder, then the def
   - `test_missing_files_do_not_count`; `test_both_counts_once`; `test_preview_changes_nothing_and_matches_saving`.
   - `test_unavailable_root`: its files stay in the library but are left out of coverage.
   - `test_record_day_twice` keeps one row per combination.
-- [ ] **Step 2:** Run; expect failure. Implement; the worker calls `refresh` after each batch and `record_day` when idle and once a day, and deletes events older than 365 days. **Step 3:** Run; expect pass. Commit "Calculate coverage from profiles".
+- [ ] **Step 2:** Run; expect failure. Implement; the worker calls `refresh` after each batch and `record_day` when idle and once a day, and deletes events older than 365 days, except changes SubMon made to files, which arrive in stage 2 and are kept. **Step 3:** Run; expect pass. Commit "Calculate coverage from profiles".
 - [ ] **Step 4: Checkpoint 2.** `/multi-review --codex` over Tasks 6 to 9; fix and commit.
 
 ### Task 10: API foundation and sign-in
@@ -440,7 +441,7 @@ One owner password of at least 10 characters, `hashlib.scrypt`. Sessions last 30
 | `GET /titles/{id}/lanes` | Cue times from external text subtitles, at most 5 MB each |
 | `GET /atlas?kind&lang&profile&gaps&page` | Series: 12 per page with one status per episode. Movies: by decade |
 | `GET /overview?kind&profile`, `GET /coverage/history?kind&profile&days` | Counts per language, split by movies and series; attention list |
-| `GET /activity`, `GET /progress` | Events; live counts |
+| `GET /activity?kind&title&q&from&to&page`, `GET /progress` | Events, newest first, each with time, title and episode, what happened and why, and who started it (`schedule`, `owner`, `server`); live counts |
 | `GET /review?tab&page` | `language`, `disagree`, `unmatched`, `names`, `unknown_videos`. Suggested names carry `conflict` when the name is taken or suggested twice |
 | `GET`, `PATCH /settings` | Worker counts, schedule, paused |
 
@@ -537,7 +538,7 @@ Other differences from the mockup: no Find buttons; decision 5 for the lanes; a 
 
 **Files:** `src/pages/{Overview,Coverage,Profiles,Activity}.tsx`, `src/components/{LanguageBar,HistoryChart,Atlas,EpisodePopover,RuleEditor,Progress}.tsx`, `frontend/e2e/overview.spec.ts`
 
-Follow the mockup's functions of the same names. Differences: attention items only for things that exist in this stage (unavailable folder, unknown language, replaced videos of the last 7 days, videos the server does not know, a server that cannot be reached, unreadable videos, a scan waiting for confirmation); history says "Starts tomorrow" with fewer than two days; Activity has Scans and History; no Undo; profile preferences are the three stage 1 options. Load the dataviz skill before writing the chart.
+Follow the mockup's functions of the same names. Differences: attention items only for things that exist in this stage (unavailable folder, unknown language, replaced videos of the last 7 days, videos the server does not know, a server that cannot be reached, unreadable videos, a scan waiting for confirmation); history says "Starts tomorrow" with fewer than two days; Activity has Scans and History. History is grouped by day and can be filtered by kind of event, title and period, with the filters in the address; a row opens its details, such as the old and new file. Movie and show pages have a History section with the same rows for that title. No Undo until stage 2; profile preferences are the three stage 1 options. Load the dataviz skill before writing the chart.
 
 - [ ] **Step 1: Write failing Playwright tests:**
   - a profile with eight languages, among them Arabic, Brazilian Portuguese and Simplified Chinese: overview, chart, atlas, show page tags and profile editor stay readable, also at 390 px.
@@ -546,6 +547,7 @@ Follow the mockup's functions of the same names. Differences: attention items on
   - an unavailable root is named and its titles are still in the library.
   - atlas: arrow keys move between episodes, Enter opens the popover, Escape returns focus; status is readable without color; a series with 600 episodes responds within 200 ms.
   - profiles: a change shows "120 becomes 80" before saving; leaving with unsaved changes asks first; another tab's change gives a clear message and keeps the edit.
+  - history: a replaced video, a new subtitle, a removed subtitle and a changed profile each appear with their reason; filters survive reload; a title's page shows only its own; 100,000 events stay fast.
   - pause, continue and stop a scan.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass.
 - [ ] **Step 4:** Take screenshots of every page at 1440, 1024 and 390 px in light and dark; compare with `docs/mockups/selected/` and the clickable set; fix overflow, contrast and anything that looks like a template. Commit "Add overview, coverage, profiles and activity".
