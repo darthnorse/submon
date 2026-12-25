@@ -1,5 +1,4 @@
 import os
-import stat
 import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -40,6 +39,8 @@ class Folder:
     links: int
     error: str | None
     """Set when something in the folder could not be read, so what is not listed may still be there."""
+    vanished: bool = False
+    """The error is that the folder is no longer where its parent listed it."""
 
 
 class Rules:
@@ -92,21 +93,29 @@ def walk(root: Path, exclusions: Sequence[str], *, after: PurePosixPath | None =
         waiting += sorted(inside, reverse=True)
 
 
-def look(root: Path, folder: PurePosixPath, exclusions: Sequence[str]) -> Folder:
-    """Reads one folder as `walk` would, and gives it empty when `walk` would not reach it."""
-    rules = Rules(exclusions)
-    position = position_of(folder)
-    for end in range(1, len(position) + 1):
-        above = position[:end]
-        try:
-            reached = stat.S_ISDIR(os.lstat(b"/".join((os.fsencode(root), *above))).st_mode)
-        except FileNotFoundError, NotADirectoryError:
-            reached = False
-        except OSError as error:
-            return Folder(folder, (), 0, _reason(error))
-        if not reached or rules.skip(above, folder=True):
-            return Folder(folder, (), 0, None)
-    return _read(os.fsencode(root), position, rules)[0]
+class SecondLook:
+    """Reads single folders as `walk` would. The folders above them are read only once.
+
+    It goes by the names in each listing: where letter case is ignored, a path with an old name still opens.
+    """
+
+    def __init__(self, root: Path, exclusions: Sequence[str]) -> None:
+        self._root = os.fsencode(root)
+        self._rules = Rules(exclusions)
+        self._inside: dict[Position, tuple[str | None, frozenset[Position]]] = {}
+
+    def at(self, folder: PurePosixPath) -> Folder:
+        """Gives the folder empty when `walk` would not reach it."""
+        position = position_of(folder)
+        for end in range(len(position)):
+            above = position[:end]
+            if above not in self._inside:
+                read, inside = _read(self._root, above, self._rules)
+                self._inside[above] = read.error, frozenset(inside)
+            error, below = self._inside[above]
+            if position[: end + 1] not in below:
+                return Folder(folder, (), 0, error)
+        return _read(self._root, position, self._rules)[0]
 
 
 def position_of(folder: PurePosixPath) -> Position:
@@ -119,6 +128,7 @@ def _read(root: bytes, position: Position, rules: Rules) -> tuple[Folder, list[P
     extras: list[str] = []
     links = 0
     problem: str | None = None
+    vanished = False
     try:
         with os.scandir(b"/".join((root, *position))) as entries:
             for entry in entries:
@@ -144,12 +154,13 @@ def _read(root: bytes, position: Position, rules: Rules) -> tuple[Folder, list[P
                     problem = _reason(error)
     except OSError as error:
         problem = _reason(error)
+        vanished = isinstance(error, FileNotFoundError | NotADirectoryError)
     # "Film-trailer.en.srt" belongs to a skipped trailer, and would otherwise count for "Film".
     prefixes = tuple(f"{stem}." for stem in extras if stem.casefold().endswith(_EXTRA_ENDINGS))
     kept = (file for file in files if not (file.kind == "subtitle" and file.name.startswith(prefixes)))
     ordered = tuple(sorted(kept, key=lambda file: os.fsencode(file.name)))
     path = PurePosixPath(*(os.fsdecode(part) for part in position))
-    return Folder(path, ordered, links, problem), inside
+    return Folder(path, ordered, links, problem, vanished), inside
 
 
 def _kind(name: str) -> Literal["video", "subtitle"] | None:

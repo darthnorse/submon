@@ -1,7 +1,7 @@
 import logging
 import os
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import batched
@@ -10,6 +10,7 @@ from typing import Any
 
 from sqlalchemy import insert, select, update
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 
 from submon.db.models import (
     CheckState,
@@ -24,16 +25,15 @@ from submon.db.models import (
     SubtitleFile,
     shown,
 )
+from submon.library.folders import SAMPLE
 from submon.library.roots import check_health, known_files, look_for
 from submon.library.sidecars import attach, inside, join_pairs, links_of, mark_stale
-from submon.library.walk import Folder, Found, Rules, look, position_of, walk
+from submon.library.walk import Folder, Found, Rules, SecondLook, position_of, walk
 
 _log = logging.getLogger(__name__)
 
-# Losing more files than both of these at once is more likely a lost disk than an owner tidying up.
-_DROP_FILES = 20
-_DROP_SHARE = 0.1
 _BATCH = 500
+_WENT_AWAY = "Files went away while the folder was being read."
 
 type _Model = type[MediaFile | SubtitleFile]
 
@@ -43,6 +43,10 @@ class _File:
     model: _Model
     id: int
     raw_path: bytes
+
+
+class _Removed(Exception):
+    """The root, and this scan with it, was deleted while the scan ran."""
 
 
 @dataclass(frozen=True)
@@ -60,8 +64,12 @@ def run_scan(
 
     A scan that was stopped or killed continues after its last folder; any other starts from the beginning.
     `accept_changes` is the owner's word that the folder is the right one and that files are meant to be gone.
+    When the root is removed meanwhile, the scan ends there.
     """
-    _Run(sessions, scan_id).run(stop, accept_changes)
+    try:
+        _Run(sessions, scan_id).run(stop, accept_changes)
+    except _Removed:
+        _log.info("Scan %d ended because its folder was removed", scan_id)
 
 
 class _Run:
@@ -69,7 +77,7 @@ class _Run:
         self._sessions = sessions
         self._id = scan_id
         with sessions.begin() as db:
-            scan = db.get_one(Scan, scan_id)
+            scan = self._own_scan(db)
             root = db.get_one(Root, scan.root_id)
             self._root_id = root.id
             self._folder = root.raw_path
@@ -80,7 +88,7 @@ class _Run:
 
     def run(self, stop: Callable[[], bool], accept_changes: bool) -> None:
         with self._sessions() as db:
-            known_before = known_files(db, db.get_one(Root, self._root_id))
+            known_before = known_files(db, self._root(db))
         witnesses, _ = look_for(self._folder, known_before)
         before, problem = self._health()
         if before is not Health.OK and not (accept_changes and before is Health.UNRECOGNIZED):
@@ -93,39 +101,61 @@ class _Run:
 
         known, unseen = self._unseen()
         rules = Rules(self._exclusions)
-        gone: list[tuple[PurePosixPath, list[_File], str]] = []
+        again = SecondLook(Path(os.fsdecode(self._folder)), self._exclusions)
+        gone: dict[PurePosixPath, dict[_File, str]] = {}
         for path, files in unseen.items():
-            excluded = [file for file in files if rules.skip_file(tuple(file.raw_path.split(b"/")))]
-            absent = self._absent(path, [file for file in files if file not in excluded])
-            gone += [(path, excluded, "excluded"), (path, absent, "not_found")]
+            excluded = {file for file in files if rules.skip_file(tuple(file.raw_path.split(b"/")))}
+            absent = self._absent(again, path, [file for file in files if file not in excluded])
+            if excluded or absent:
+                gone[path] = dict.fromkeys(excluded, "excluded") | dict.fromkeys(absent, "not_found")
             if stop():
                 return self._end(ScanState.STOPPED)
 
         # Last, so that a disk that went away at any time until now is noticed before anything is marked.
-        if problem := self._lost(before, witnesses):
+        if problem := self._lost(before):
             return self._end(ScanState.FAILED, problem)
-        lost = sum(len(files) for _, files, reason in gone if reason == "not_found")
-        if not accept_changes and lost > _DROP_FILES and lost > known * _DROP_SHARE:
+        lost_meanwhile = set(look_for(self._folder, witnesses)[1])
+        # Whether the owner deleted one or a disk went away cannot be told apart. When every file was a
+        # witness, leaving the lost ones to the next scan is enough. Otherwise others may be lost too.
+        if lost_meanwhile and len(known_before) > SAMPLE and (gone or self._first):
+            return self._end(ScanState.FAILED, _WENT_AWAY)
+        lost = sum(reason == "not_found" for files in gone.values() for reason in files.values())
+        if not accept_changes and _is_sharp_drop(lost, known):
             return self._end(ScanState.NEEDS_CONFIRMATION, f"{lost} of {known} known files were not found.")
-        for path, files, reason in gone:
-            if files:
-                self._mark_missing(path, files, reason)
+        # A folder inside another goes first, while its subtitles are still linked to the videos above them.
+        for path in sorted(gone, key=position_of, reverse=True):
+            files_there = gone[path].items()
+            if marked := {f: reason for f, reason in files_there if f.raw_path not in lost_meanwhile}:
+                self._mark_missing(path, marked)
         self._end(ScanState.DONE)
+
+    def _own_scan(self, db: Session) -> Scan:
+        """Gives this scan's row for writing. The write lock this takes keeps its root from being removed."""
+        own = update(Scan).where(Scan.id == self._id).values(root_id=Scan.root_id).returning(Scan)
+        scan = db.scalars(own).one_or_none()
+        if scan is None:
+            raise _Removed
+        return scan
+
+    def _root(self, db: Session) -> Root:
+        root = db.get(Root, self._root_id)
+        if root is None:
+            raise _Removed
+        return root
 
     def _health(self) -> tuple[Health, str | None]:
         with self._sessions() as db:
-            root = db.get_one(Root, self._root_id)
+            root = self._root(db)
             health = check_health(db, root)
             problem = root.health_detail
-            db.commit()
+            try:
+                db.commit()
+            except StaleDataError:
+                raise _Removed from None
         return health, problem
 
-    def _lost(self, before: Health, witnesses: Sequence[bytes]) -> str | None:
-        """What is wrong when the root is no longer the folder this scan began with.
-
-        `witnesses` were there at the beginning. Losing even one makes the scan start over later: whether
-        the owner deleted it or one of several disks went away cannot be told apart.
-        """
+    def _lost(self, before: Health) -> str | None:
+        """What is wrong when the root is no longer the folder this scan began with."""
         after, problem = self._health()
         if after not in (Health.OK, before):
             return problem
@@ -136,9 +166,7 @@ class _Run:
                 for raw_path in db.scalars(select(model.raw_path).where(model.last_seen_scan == self._id))
             )
         present, absent = look_for(self._folder, seen)
-        if look_for(self._folder, witnesses)[1] or len(present) < len(absent) or (seen and not present):
-            return "Files went away while the folder was being read."
-        return None
+        return _WENT_AWAY if len(present) < len(absent) or (seen and not present) else None
 
     def _save(self, folder: Folder) -> None:
         if folder.error:
@@ -146,7 +174,7 @@ class _Run:
         base = _raw(folder.path)
         files = join_pairs(folder.files)
         with self._sessions.begin() as db:
-            scan = db.get_one(Scan, self._id)
+            scan = self._own_scan(db)
             news = [
                 item
                 for model, kind in ((MediaFile, "video"), (SubtitleFile, "subtitle"))
@@ -158,7 +186,9 @@ class _Run:
                 self._record(db, base, news)
             scan.added += sum(item.kind != "replaced" for item in news)
             scan.changed += sum(item.kind == "replaced" for item in news)
-            if folder.error and str(folder.path) not in scan.unreadable:
+            if folder.vanished:
+                scan.vanished = [*scan.vanished, str(folder.path)]
+            elif folder.error and str(folder.path) not in scan.unreadable:
                 scan.unreadable = [*scan.unreadable, str(folder.path)]
             # A folder above the last one comes again when it can no longer be read.
             if self._after is None or position_of(folder.path) > position_of(self._after):
@@ -249,8 +279,10 @@ class _Run:
         """
         by_folder: defaultdict[PurePosixPath, list[_File]] = defaultdict(list)
         with self._sessions() as db:
-            scan = db.get_one(Scan, self._id)
-            unreadable = {PurePosixPath(folder) for folder in scan.unreadable}
+            scan = db.get(Scan, self._id)
+            if scan is None:
+                raise _Removed
+            unread = {PurePosixPath(folder) for folder in (*scan.unreadable, *scan.vanished)}
             known = -scan.added
             for model in (MediaFile, SubtitleFile):
                 rows = db.execute(
@@ -262,24 +294,35 @@ class _Run:
                     known += 1
                     if last_seen != self._id:
                         path = PurePosixPath(os.fsdecode(raw_path))
-                        if unreadable.isdisjoint(path.parents):
+                        if unread.isdisjoint(path.parents):
                             by_folder[path.parent].append(_File(model, file, raw_path))
         return known, by_folder
 
-    def _absent(self, path: PurePosixPath, files: list[_File]) -> list[_File]:
+    def _absent(self, again: SecondLook, path: PurePosixPath, files: list[_File]) -> list[_File]:
         """The files that a second look does not find either: a disk may have been away for a moment."""
         if not files:
             return []
-        folder = look(Path(os.fsdecode(self._folder)), path, self._exclusions)
+        folder = again.at(path)
         if folder.error:
             return []
         there = {os.fsencode(file.name) for file in join_pairs(folder.files)}
         return [file for file in files if file.raw_path.rpartition(b"/")[2] not in there]
 
-    def _mark_missing(self, path: PurePosixPath, files: Sequence[_File], reason: str) -> None:
+    def _mark_missing(self, path: PurePosixPath, reasons: Mapping[_File, str]) -> None:
         base = _raw(path)
         now = datetime.now(UTC)
         with self._sessions.begin() as db:
+            scan = self._own_scan(db)
+            present = {
+                (model, file)
+                for model in (MediaFile, SubtitleFile)
+                for file in db.scalars(
+                    select(model.id).where(inside(model, self._root_id, base), model.missing_since.is_(None))
+                )
+            }
+            files = [file for file in reasons if (file.model, file.id) in present]
+            if not files:
+                return
             for model in (MediaFile, SubtitleFile):
                 if ids := [file.id for file in files if file.model is model]:
                     db.execute(update(model), [{"id": file, "missing_since": now} for file in ids])
@@ -288,13 +331,14 @@ class _Run:
             mark_stale(db, set(videos).union(*links.values()))
             if videos:
                 attach(db, self._root_id, base)
-            self._record(db, base, [_News("gone", reason, file.model, file.raw_path) for file in files])
-            db.get_one(Scan, self._id).missing += len(files)
+            news = [_News("gone", reasons[file], file.model, file.raw_path) for file in files]
+            self._record(db, base, news)
+            scan.missing += len(files)
 
     def _end(self, state: ScanState, problem: str | None = None) -> None:
         now = datetime.now(UTC)
         with self._sessions.begin() as db:
-            scan = db.get_one(Scan, self._id)
+            scan = self._own_scan(db)
             scan.state, scan.error, scan.finished = state, problem, now
             if state is ScanState.DONE:
                 root = db.get_one(Root, self._root_id)
@@ -306,6 +350,11 @@ class _Run:
             )
 
 
+def _is_sharp_drop(lost: int, known: int) -> bool:
+    """Whether so many files are gone that a lost disk is likelier than an owner tidying up."""
+    return lost > 200 or (lost > 20 and lost * 10 > known) or (lost > 3 and lost * 5 > known)
+
+
 def _begin(db: Session, scan: Scan) -> PurePosixPath | None:
     """Prepares the scan, and gives the folder to continue after."""
     resumable = (ScanState.RUNNING, ScanState.STOPPED)
@@ -314,6 +363,7 @@ def _begin(db: Session, scan: Scan) -> PurePosixPath | None:
     if resumed and scan.last_folder is not None:
         return PurePosixPath(scan.last_folder)
     scan.started, scan.last_folder, scan.unreadable = datetime.now(UTC), None, []
+    scan.vanished = []
     scan.files_seen = scan.added = scan.changed = scan.missing = scan.links_skipped = 0
     # Each file remembers only the last scan that saw it, so an older one cannot continue after this.
     db.execute(

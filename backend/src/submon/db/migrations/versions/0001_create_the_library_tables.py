@@ -54,6 +54,7 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_profile")),
         sa.UniqueConstraint("name", name=op.f("uq_profile_name")),
+        sqlite_autoincrement=True,
     )
     op.create_table(
         "root",
@@ -86,6 +87,7 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_root")),
         sa.UniqueConstraint("raw_path", name=op.f("uq_root_raw_path")),
+        sqlite_autoincrement=True,
     )
     op.create_table(
         "session",
@@ -195,6 +197,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_media_file")),
         sa.UniqueConstraint("root_id", "raw_path", name=op.f("uq_media_file_root_id_raw_path")),
+        sqlite_autoincrement=True,
     )
     with op.batch_alter_table("media_file", schema=None) as batch_op:
         batch_op.create_index(batch_op.f("ix_media_file_coverage_stale"), ["coverage_stale"], unique=False)
@@ -227,6 +230,7 @@ def upgrade() -> None:
             ["profile_id"], ["profile.id"], name=op.f("fk_media_title_profile_id"), ondelete="RESTRICT"
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_media_title")),
+        sqlite_autoincrement=True,
     )
     with op.batch_alter_table("media_title", schema=None) as batch_op:
         batch_op.create_index(
@@ -298,11 +302,13 @@ def upgrade() -> None:
         sa.Column("changed", sa.Integer(), nullable=False),
         sa.Column("missing", sa.Integer(), nullable=False),
         sa.Column("unreadable", sa.JSON(), nullable=False),
+        sa.Column("vanished", sa.JSON(), nullable=False),
         sa.Column("links_skipped", sa.Integer(), nullable=False),
         sa.Column("error", sa.String(), nullable=True),
         sa.Column("id", sa.Integer(), nullable=False),
         sa.ForeignKeyConstraint(["root_id"], ["root.id"], name=op.f("fk_scan_root_id"), ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_scan")),
+        sqlite_autoincrement=True,
     )
     with op.batch_alter_table("scan", schema=None) as batch_op:
         batch_op.create_index(batch_op.f("ix_scan_root_id_started"), ["root_id", "started"], unique=False)
@@ -412,6 +418,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_subtitle_file")),
         sa.UniqueConstraint("root_id", "raw_path", name=op.f("uq_subtitle_file_root_id_raw_path")),
+        sqlite_autoincrement=True,
     )
     with op.batch_alter_table("subtitle_file", schema=None) as batch_op:
         batch_op.create_index(batch_op.f("ix_subtitle_file_last_seen_scan"), ["last_seen_scan"], unique=False)

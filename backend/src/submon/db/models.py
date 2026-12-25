@@ -158,6 +158,10 @@ def _one_of(values: type[StrEnum]) -> Enum:
     )
 
 
+# Work and pages hold these ids for a while, and SQLite would give a deleted row's id to the next one.
+_NEVER_REUSED = {"sqlite_autoincrement": True}
+
+
 class Base(DeclarativeBase):
     # Alembic can only change a constraint in SQLite when it has a name.
     metadata = MetaData(
@@ -207,7 +211,7 @@ class MediaServer(Base):
 
 class Root(_HasPath, Base):
     __tablename__ = "root"
-    __table_args__ = (UniqueConstraint("raw_path"),)
+    __table_args__ = (UniqueConstraint("raw_path"), _NEVER_REUSED)
 
     name: Mapped[str]
     media_type: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
@@ -222,7 +226,7 @@ class Root(_HasPath, Base):
 
 class MediaTitle(Base):
     __tablename__ = "media_title"
-    __table_args__ = (Index(None, "kind", "name", "year"),)
+    __table_args__ = (Index(None, "kind", "name", "year"), _NEVER_REUSED)
 
     kind: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
     name: Mapped[str]
@@ -261,7 +265,7 @@ class Episode(Base):
 
 class MediaFile(_HasPath, Base):
     __tablename__ = "media_file"
-    __table_args__ = (UniqueConstraint("root_id", "raw_path"),)
+    __table_args__ = (UniqueConstraint("root_id", "raw_path"), _NEVER_REUSED)
 
     root_id: Mapped[int] = _ref("root.id")
     size: Mapped[int] = mapped_column(BigInteger)
@@ -329,7 +333,7 @@ class Track(Base):
 
 class SubtitleFile(_HasPath, Base):
     __tablename__ = "subtitle_file"
-    __table_args__ = (UniqueConstraint("root_id", "raw_path"),)
+    __table_args__ = (UniqueConstraint("root_id", "raw_path"), _NEVER_REUSED)
 
     root_id: Mapped[int] = _ref("root.id")
     size: Mapped[int] = mapped_column(BigInteger)
@@ -379,7 +383,7 @@ class TrackFacts(Base):
 
 class Profile(Base):
     __tablename__ = "profile"
-    __table_args__ = (UniqueConstraint("name"),)
+    __table_args__ = (UniqueConstraint("name"), _NEVER_REUSED)
 
     name: Mapped[str]
     version: Mapped[int] = mapped_column(default=1)
@@ -448,7 +452,7 @@ class CoverageDay(Base):
 
 class Scan(Base):
     __tablename__ = "scan"
-    __table_args__ = (Index(None, "root_id", "started"),)
+    __table_args__ = (Index(None, "root_id", "started"), _NEVER_REUSED)
 
     root_id: Mapped[int] = _ref("root.id")
     state: Mapped[ScanState] = mapped_column(_one_of(ScanState), default=ScanState.QUEUED)
@@ -461,6 +465,8 @@ class Scan(Base):
     changed: Mapped[int] = mapped_column(default=0)
     missing: Mapped[int] = mapped_column(default=0)
     unreadable: Mapped[list[str]] = mapped_column(JSON, default=list)
+    vanished: Mapped[list[str]] = mapped_column(JSON, default=list)
+    """Folders that went away before they could be read. Their files are left alone in this scan."""
     links_skipped: Mapped[int] = mapped_column(default=0)
     error: Mapped[str | None]
 

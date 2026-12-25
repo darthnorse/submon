@@ -4,6 +4,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import traceback
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -15,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from gen.files import snapshot
 from gen.library import die_hard, make_library
 from library_db import add_root, opened
+from submon.db.engine import open_database
 from submon.db.models import (
     Actor,
     CheckState,
@@ -32,6 +35,7 @@ from submon.db.models import (
     SubtitleVideo,
 )
 from submon.library import scan as scanning
+from submon.library.roots import check_new_root
 from submon.library.scan import run_scan
 from submon.library.walk import Folder, walk
 
@@ -681,9 +685,11 @@ def test_part_of_the_disks_lost_during_the_walk(
 
     with monkeypatch.context() as during:
         on_folder(during, lose)
-        assert scan(sessions, root_id, accept=accept).state is ScanState.FAILED
+        done = scan(sessions, root_id, accept=accept)
+        assert (done.state, done.missing) == (ScanState.DONE, 0)
     assert paths(sessions, missing=True) == []
-    assert scan(sessions, root_id).missing == 6
+    assert scan(sessions, root_id).state is ScanState.NEEDS_CONFIRMATION
+    assert scan(sessions, root_id, accept=True).missing == 6
 
 
 def test_disk_that_comes_back_during_the_scan(
@@ -811,14 +817,25 @@ def test_sharp_drop_waits_for_confirmation(films: Path, sessions: Sessions) -> N
     assert paths(sessions, missing=True) == [*gone[1:], "Film 099/Film 099.mkv"]
 
 
-@pytest.mark.parametrize(("known", "gone"), [(100, 20), (300, 30)])
-def test_smaller_drop_needs_no_confirmation(films: Path, sessions: Sessions, known: int, gone: int) -> None:
-    make_library(films, many(known))
+@pytest.mark.parametrize(
+    ("known", "gone", "asks"),
+    [
+        (15, 3, False), (15, 4, True), (15, 7, True), (4, 2, False), (20, 4, False), (21, 5, True),
+        (100, 20, False), (100, 21, True), (210, 21, False), (209, 21, True),
+        (2100, 200, False), (2100, 201, True),
+    ],
+)  # fmt: skip
+def test_how_many_files_may_go_without_asking(
+    films: Path, sessions: Sessions, known: int, gone: int, asks: bool
+) -> None:
+    make_library(films, {Path(name).name: content for name, content in many(known).items()})
     root_id = add_root(sessions, films)
     scan(sessions, root_id)
-    for name in list(many(known))[:gone]:
-        (films / name).unlink()
-    assert scan(sessions, root_id).missing == gone
+    for path in sorted(films.iterdir())[:gone]:
+        path.unlink()
+    done = scan(sessions, root_id)
+    assert done.state is (ScanState.NEEDS_CONFIRMATION if asks else ScanState.DONE)
+    assert len(paths(sessions, missing=True)) == done.missing == (0 if asks else gone)
 
 
 def test_newly_excluded_files_leave_with_that_reason(films: Path, sessions: Sessions) -> None:
@@ -831,6 +848,268 @@ def test_newly_excluded_files_leave_with_that_reason(films: Path, sessions: Sess
     assert (done.state, done.missing) == (ScanState.DONE, 40)
     assert paths(sessions) == sorted(many(5))
     assert {reason for _, reason, _, _ in events(sessions)} == {"excluded"}
+
+
+def lose_on(folder: str, *lost: Path) -> Callable[[Folder], None]:
+    def lose(read: Folder) -> None:
+        if str(read.path) == folder:
+            for path in lost:
+                path.unlink()
+
+    return lose
+
+
+def test_file_deleted_during_the_scan_of_a_small_library(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(10))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    (films / "Film 007/Film 007.mkv").unlink()
+    with monkeypatch.context() as during:
+        lost = [films / f"Film {n:03}/Film {n:03}.mkv" for n in (1, 8)]
+        on_folder(during, lose_on("Film 003", *lost))
+        assert scan(sessions, root_id).state is ScanState.DONE
+    assert paths(sessions, missing=True) == ["Film 007/Film 007.mkv"]
+    assert scan(sessions, root_id).missing == 2
+
+
+@pytest.mark.parametrize("to_mark", [False, True])
+def test_sampled_file_deleted_during_the_scan_of_a_larger_library(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch, to_mark: bool
+) -> None:
+    make_library(films, many(80))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    if to_mark:
+        (films / "Film 051/Film 051.mkv").unlink()
+    with monkeypatch.context() as during:
+        on_folder(during, lose_on("Film 003", films / "Film 000/Film 000.mkv"))
+        done = scan(sessions, root_id)
+    assert done.state is (ScanState.FAILED if to_mark else ScanState.DONE)
+    assert paths(sessions, missing=True) == []
+    assert scan(sessions, root_id).missing == 1 + to_mark
+
+
+def test_folder_that_vanishes_is_not_called_unreadable(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(60))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    scan_id = queue(sessions, root_id)
+    with monkeypatch.context() as during:
+        # Losing a sampled file would end the scan, and this one is not in the sample.
+        on_folder(during, lambda f: shutil.rmtree(films / "Film 002") if f.path.name == "" else None)
+        answers = iter([False] * 5)
+        stopped = finish(sessions, scan_id, stop=lambda: next(answers, True))
+        assert (stopped.state, stopped.vanished) == (ScanState.STOPPED, ["Film 002"])
+    done = finish(sessions, scan_id)
+    assert (done.state, done.unreadable) == (ScanState.DONE, [])
+    assert paths(sessions, missing=True) == []
+    assert scan(sessions, root_id).missing == 1
+
+
+def test_subtitles_that_go_with_their_video_name_it(films: Path, sessions: Sessions) -> None:
+    make_library(films, {**many(20), "A/A.mkv": b"x", "A/A.sv.srt": b"x", "A/Subs/en.srt": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    shutil.rmtree(films / "A")
+    assert scan(sessions, root_id).missing == 3
+    with sessions() as db:
+        assert set(db.scalars(select(Event.media_file_id))) == {video(sessions, "A/A.mkv").id}
+
+
+def ignore_case(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Finds files as SMB does: under any letter case, while listings give the real one."""
+    listed: list[Path] = []
+    scandir, lstat = os.scandir, os.lstat
+
+    def real(path: Any) -> bytes:
+        place = b"/"
+        for part in os.fsencode(path).split(b"/"):
+            names = os.listdir(place) if part and Path(os.fsdecode(place)).is_dir() else []  # noqa: PTH208
+            same = [name for name in names if name.lower() == part.lower()]
+            place = b"/".join((place.rstrip(b"/"), part if part in names or not same else same[0]))
+        return place
+
+    def watched(path: Any) -> Any:
+        listed.append(Path(os.fsdecode(path)))
+        return scandir(real(path) if isinstance(path, bytes) else os.fsdecode(real(path)))
+
+    monkeypatch.setattr(os, "scandir", watched)
+    monkeypatch.setattr(os, "lstat", lambda path: lstat(real(path)))
+    return listed
+
+
+def test_folder_renamed_only_in_letter_case(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, {**many(30), "Kids/A/A.mkv": b"x", "B/B.mkv": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    (films / "Kids").rename(films / "kids")
+    (films / "B/B.mkv").rename(films / "B/b.mkv")
+    ignore_case(monkeypatch)
+    assert os.lstat(films / "Kids/A/A.mkv")
+    done = scan(sessions, root_id)
+    assert (done.state, done.added, done.missing) == (ScanState.DONE, 2, 2)
+    assert paths(sessions, missing=True) == ["B/B.mkv", "Kids/A/A.mkv"]
+    assert scan(sessions, root_id).missing == 0
+
+
+def test_second_look_lists_a_parent_once(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(400))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    for name in list(many(400))[:30]:
+        shutil.rmtree((films / name).parent)
+    listed = ignore_case(monkeypatch)
+    assert scan(sessions, root_id).missing == 30
+    # Two health checks, the walk and the second look.
+    assert listed.count(films) == 4
+
+
+# Scans that lose their place
+
+
+def replace_root(sessions: Sessions, root_id: int, folder: Path) -> tuple[int, int]:
+    with sessions.begin() as db:
+        db.delete(db.get_one(Root, root_id))
+    new_root = add_root(sessions, folder)
+    return new_root, queue(sessions, new_root)
+
+
+def everything_about(sessions: Sessions) -> dict[str, list[tuple[Any, ...]]]:
+    with sessions() as db:
+        models = (Root, Scan, MediaFile, SubtitleFile, SubtitleVideo, Event)
+        return {m.__tablename__: [tuple(row) for row in db.execute(select(m.__table__))] for m in models}
+
+
+@pytest.mark.parametrize(
+    "moment", ["first folder", "last folder", "second look", "last check", "marking", "end"]
+)
+def test_root_removed_during_a_scan(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    make_library(films, many(20))
+    other = make_library(films.parent / "other", {**many(3), "Film 000/Film 000.sv.srt": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    for n in (4, 6):
+        (films / f"Film {n:03}/Film {n:03}.mkv").unlink()
+    scan_id = queue(sessions, root_id)
+    after: list[dict[str, Any]] = []
+    replaced: list[int] = []
+
+    def replace() -> None:
+        if not after:
+            replaced.extend(replace_root(sessions, root_id, other))
+            finish(sessions, replaced[1])
+            after.append(everything_about(sessions))
+
+    def before(name: str) -> None:
+        real = getattr(scanning._Run, name)
+
+        def replace_first(*args: Any, **kwargs: Any) -> Any:
+            if args[0]._id == scan_id:
+                replace()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(scanning._Run, name, replace_first)
+
+    folders = {"first folder": "", "last folder": "Film 019"}
+    steps = {"second look": "_absent", "last check": "_lost", "marking": "_mark_missing", "end": "_end"}
+    if moment in folders:
+        busy: list[bool] = []
+
+        def act(folder: Folder) -> None:
+            if not busy and folder.path.name == folders[moment]:
+                busy.append(True)
+                replace()
+
+        on_folder(monkeypatch, act)
+    else:
+        before(steps[moment])
+    run_scan(sessions, scan_id, stop=never)
+    assert after
+    assert everything_about(sessions) == after[0]
+    with sessions() as db:
+        assert db.get(Scan, scan_id) is None
+        assert db.get_one(Scan, replaced[1]).state is ScanState.DONE
+        assert replaced[0] != root_id
+
+
+def test_root_removed_before_its_scan_begins(films: Path, sessions: Sessions) -> None:
+    root_id = add_root(sessions, films)
+    scan_id = queue(sessions, root_id)
+    with sessions.begin() as db:
+        db.delete(db.get_one(Root, root_id))
+    run_scan(sessions, scan_id, stop=never)
+    assert everything_about(sessions)["scan"] == []
+
+
+def test_root_removed_during_a_health_check(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(3))
+    root_id = add_root(sessions, films)
+    scan_id = queue(sessions, root_id)
+    real = scanning.check_health
+
+    def check(db: Session, root: Root) -> Health:
+        with sessions.begin() as other:
+            other.delete(other.get_one(Root, root_id))
+        root.health = Health.EMPTY
+        return real(db, root)
+
+    films.rename(films.parent / "away")
+    monkeypatch.setattr(scanning, "check_health", check)
+    run_scan(sessions, scan_id, stop=never)
+    assert everything_about(sessions)["root"] == []
+
+
+@pytest.mark.parametrize("moment", ["", "Film 003", "Film 010", "marking"])
+def test_overlapping_scans_of_one_root(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    make_library(films, many(20))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    (films / "Film 004/Film 004.mkv").unlink()
+    (films / "Film 006/Film 006.mkv").write_bytes(b"longer")
+    make_library(films, {"Film 002/Film 002.sv.srt": b"x", "Film 030/Film 030.mkv": b"x"})
+    first, second = queue(sessions, root_id), queue(sessions, root_id)
+    started: list[Scan] = []
+
+    def overlap() -> None:
+        if not started:
+            started.append(Scan())
+            started[0] = finish(sessions, second)
+
+    if moment == "marking":
+        real = scanning._Run._mark_missing
+
+        def mark(*args: Any) -> None:
+            overlap()
+            real(*args)
+
+        monkeypatch.setattr(scanning._Run, "_mark_missing", mark)
+    else:
+        on_folder(monkeypatch, lambda folder: overlap() if folder.path.name == moment else None)
+    done = finish(sessions, first)
+    assert (started[0].state, done.state) == (ScanState.DONE, ScanState.DONE)
+    assert started[0].missing + done.missing == 1
+    assert started[0].added + done.added == 2
+    assert sorted(events(sessions)) == [
+        ("added", "new_file", "subtitle", "Film 002/Film 002.sv.srt"),
+        ("added", "new_file", "video", "Film 030/Film 030.mkv"),
+        ("gone", "not_found", "video", "Film 004/Film 004.mkv"),
+        ("replaced", "size_or_time_changed", "video", "Film 006/Film 006.mkv"),
+    ]
+    assert paths(sessions, missing=True) == ["Film 004/Film 004.mkv"]
 
 
 # Odd files
@@ -934,6 +1213,93 @@ def test_scan_writes_nothing(films: Path, sessions: Sessions) -> None:
         for folder in folders:
             folder.chmod(0o755)
     assert (everything(), sorted(films.iterdir()), films.stat().st_mtime_ns) == before
+
+
+def as_ordinary_user(act: Callable[[], None], *owned: Path) -> None:
+    """Runs `act` in a child that permissions do stop, giving it the folders in `owned`."""
+    failure = owned[0] / "failure"
+    is_root = os.geteuid() == 0
+    if is_root:
+        for path in [p for folder in owned for p in (folder, *folder.rglob("*"))]:
+            os.chown(path, 65534, 65534)
+    child = os.fork()
+    if not child:
+        status = 1
+        try:
+            if is_root:
+                os.setgroups([])
+                os.setgid(65534)
+                os.setuid(65534)
+            act()
+            status = 0
+        except BaseException:
+            failure.write_text(traceback.format_exc())
+        finally:
+            os._exit(status)
+    result = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    assert result == 0, failure.read_text() if failure.exists() else result
+
+
+@pytest.fixture
+def open_folder() -> Iterator[Path]:
+    """Unlike tmp_path, one that other users can reach."""
+    with tempfile.TemporaryDirectory() as name:
+        folder = Path(name)
+        folder.chmod(0o755)
+        yield folder
+        for path in (folder, *folder.rglob("*")):
+            if path.is_dir():
+                path.chmod(0o755)
+
+
+def test_real_permissions(open_folder: Path) -> None:
+    films, config = open_folder / "films", open_folder / "config"
+    shut = {"No list/A.mkv": b"x", "No list/In/B.mkv": b"x", "No look/C.mkv": b"x"}
+    make_library(films, {**many(6), **shut})
+    with opened(config) as sessions:
+        root_id = add_root(sessions, films)
+        scan(sessions, root_id)
+    before = {path: path.stat().st_mtime_ns for path in films.rglob("*")}
+    (films / "No list").chmod(0o000)
+    (films / "No look").chmod(0o444)
+    folders = [films, *films.glob("Film *")]
+    for folder in folders:
+        folder.chmod(0o555)
+
+    def act() -> None:
+        with pytest.raises(PermissionError):
+            (films / "new").touch()
+        with pytest.raises(PermissionError):
+            os.listdir(films / "No list")  # noqa: PTH208
+        assert not check_new_root(films, [], "/data", []).writable
+        sessions = open_database(config / "submon.db")
+        done = scan(sessions, root_id)
+        assert (done.state, sorted(done.unreadable)) == (ScanState.DONE, ["No list", "No look"])
+        assert done.files_seen == 6
+        assert paths(sessions, missing=True) == []
+
+    as_ordinary_user(act, config)
+    (films / "No list").chmod(0o755)
+    (films / "No look").chmod(0o755)
+    assert {path: path.stat().st_mtime_ns for path in films.rglob("*")} == before
+
+
+def test_real_root_without_permission(open_folder: Path) -> None:
+    films, config = make_library(open_folder / "films", many(6)), open_folder / "config"
+    with opened(config) as sessions:
+        root_id = add_root(sessions, films)
+        scan(sessions, root_id)
+    films.chmod(0o000)
+
+    def act() -> None:
+        assert check_new_root(films, [], "/data", []).problem == "unreadable"
+        sessions = open_database(config / "submon.db")
+        assert scan(sessions, root_id).state is ScanState.FAILED
+        with sessions() as db:
+            assert db.get_one(Root, root_id).health is Health.UNAVAILABLE
+        assert paths(sessions, missing=True) == []
+
+    as_ordinary_user(act, config)
 
 
 def test_database_is_free_while_folders_are_read(

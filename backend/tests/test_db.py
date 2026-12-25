@@ -90,13 +90,32 @@ def test_migrate_creates_schema_matching_models(sessions: sessionmaker[Session])
     with sessions() as db:
         context = MigrationContext.configure(db.connection(), opts={"compare_type": True})
         assert compare_metadata(context, models.Base.metadata) == []
-        tables = set(db.scalars(text("SELECT name FROM sqlite_master WHERE type = 'table'")))
+        tables = set(
+            db.scalars(
+                text("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+            )
+        )
     assert tables - {"alembic_version"} == {
         "root", "media_title", "title_key", "episode", "media_file", "media_file_title", "track",
         "subtitle_file", "subtitle_video", "language_result", "track_facts", "profile", "profile_rule",
         "profile_assignment", "media_server", "coverage", "coverage_day", "scan", "event",
         "setting", "account", "session",
     }  # fmt: skip
+
+
+def test_ids_that_are_held_while_working_are_never_used_again(sessions: sessionmaker[Session]) -> None:
+    query = "SELECT name FROM sqlite_master WHERE sql LIKE '%AUTOINCREMENT%'"
+    with sessions() as db:
+        found = set(db.scalars(text(query)))
+    declared = models.Base.metadata.tables.values()
+    assert found == {table.name for table in declared if table.dialect_options["sqlite"]["autoincrement"]}
+    assert found == {"root", "scan", "media_file", "subtitle_file", "media_title", "profile"}
+    with sessions.begin() as db:
+        first = add_root(db)
+        first_id = first.id
+        db.delete(first)
+    with sessions() as db:
+        assert add_root(db).id > first_id
 
 
 def test_pragmas(sessions: sessionmaker[Session]) -> None:
@@ -547,7 +566,9 @@ def test_upgrade_that_breaks_a_reference_is_undone(
 ) -> None:
     with_a_row(config)
     old = dump(config.database)
-    orphan = "INSERT INTO scan VALUES (99, 'done', 'owner', NULL, NULL, NULL, 0, 0, 0, 0, '[]', 0, NULL, 1)"
+    orphan = (
+        "INSERT INTO scan VALUES (99, 'done', 'owner', NULL, NULL, NULL, 0, 0, 0, 0, '[]', '[]', 0, NULL, 1)"
+    )
     with_next_revision(monkeypatch, tmp_path, f'op.execute("{orphan}")')
     assert "point at nothing" in fail_to_start(config)
     assert dump(config.database) == old
