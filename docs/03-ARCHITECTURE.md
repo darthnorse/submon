@@ -82,7 +82,16 @@ Normalize candidate IDs, source URL/provenance, language code, variant/flags, re
 
 Pipeline: evaluate missing/optional/upgradable obligations → local suitable embedded text extraction if allowed → search enabled eligible provider adapters (bounded fan-out) → normalize/filter/rank → manual candidate choice or auto-download above threshold if authorized → validate subtitle → safe publish → re-index affected directory → reevaluate → journal/notify. Record reasons for rejected candidates, no matches, transient errors and quota waits. A provider-not-found result and a provider failure are not the same.
 
-Initial providers: prove at least OpenSubtitles.com and one additional available provider from Subliminal; add more based on coverage, especially Swedish and Spanish. Verify user may bring credentials/API key. Match quality scoring is a heuristic; sync testing cannot be implied by an exact language match. Do not fetch user media from any external source.
+Initial providers: OpenSubtitles.com, SubVault (formerly Gestdown; Subliminal's `gestdown`, episodes only) and Subtis (Spanish, movies only) from Subliminal, plus an original SubDL adapter. Add more where measured coverage shows gaps, especially Swedish and Spanish. Do not enable Subliminal's BSPlayer or OpenSubtitles.org providers: they identify themselves as other applications. Verify user may bring credentials/API key. Match quality scoring is a heuristic; sync testing cannot be implied by an exact language match. Do not fetch user media from any external source.
+
+## Subtitle sync
+
+ffsubsync (MIT) is the intended engine, behind a thin adapter.
+- Reference order: embedded text track in the same video (any language), then audio analysis. Another external subtitle is a reference only if its own sync was verified.
+- Check before changing: already aligned subtitles are left alone. Support constant offset, framerate drift and mid-file cuts.
+- Below the confidence threshold keep the original and report sync as unconfirmed. Never present a match score as verified sync.
+- A corrected new download is published once, in corrected form. Correcting an existing file goes through the safe file service with a recoverable original.
+- Record reference used, correction applied and confidence. Audio analysis has its own low concurrency limit and never runs library-wide without an explicit request.
 
 ## Data model (conceptual)
 
@@ -91,7 +100,7 @@ Initial providers: prove at least OpenSubtitles.com and one additional available
 - audio_track, embedded_track, external_subtitle, subtitle_attachment, probe_cache, language_detection_result
 - profile, profile_version, requirement_group, requirement_choice, assignment_rule, profile_binding
 - requirement_evaluation (effective policy, status, evidence), coverage_rollup, coverage_snapshot
-- provider_config (secret reference), provider_state (quota/backoff/health), candidate, search_attempt
+- provider_config (secret reference), provider_state (quota/backoff/health), candidate, search_attempt, sync_result
 - job, job_lease, job_event, operation_plan, operation_journal, audit_event, notification_outbox
 - user_settings, saved_view, integration_config
 

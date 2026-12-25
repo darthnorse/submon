@@ -12,6 +12,6 @@ Read docs/00-START-HERE.md and all numbered specification documents in docs/ bef
 - Use synthetic fixtures and fake providers for tests; no scanning or modifying owner's real library without explicit configured access/authorization.
 
 ## Execution
-Start with stage 0, then read-only MVP-A. Work in small tested vertical slices. Use type-safe API contracts, migration tests, bounded concurrency, structured errors/logs. Keep decisions, tradeoffs and unresolved risks documented. Run tests/lint/build before marking milestone done. Report measured results and limitations; distinguish a mock UI or target from a verified implementation.
+Start with stage 0, then read-only MVP-A. Work in small tested vertical slices. Use type-safe API contracts, migration tests, bounded concurrency, structured errors/logs. Keep decisions, tradeoffs and unresolved risks documented. Run tests/lint/build before marking milestone done. Run `/multi-review --codex` at every logical checkpoint and at the end of every stage, and fix all but nitpicks before continuing; this is a hard requirement. Report measured results and limitations; distinguish a mock UI or target from a verified implementation.
 
 If the repo is already populated, inspect the existing structure, CI and instructions and integrate without unnecessary rewrites. If starting empty, propose clean backend/frontend/shared test structure plus Docker and docs. Do not stop after producing disconnected UI mockups or scaffolding; deliver working behavior at each gate.

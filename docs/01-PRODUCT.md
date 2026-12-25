@@ -49,6 +49,11 @@ A next-generation subtitle manager: the extensibility and control of existing to
 - Manual uploads are treated as external user-supplied files; validate type and name safely, never infer region without evidence.
 - Optional upgrade checks must prove improvement and keep a reversible backup; never replace higher-quality user-managed tracks merely to prefer a provider.
 
+### Provider value
+- Per provider and language: searches, match rate, times selected, times later replaced or rejected, errors, quota used, and how often its subtitles arrived already in sync.
+- Unique finds: requirements where no other provider returned an acceptable candidate. Only valid when all enabled providers were searched, so measure on a sample to conserve quota and show the sample size.
+- Record raw search outcomes from the first search; statistics are derived from them.
+
 ### Operations
 - Queue pause/resume/cancel individually or globally; prioritize new media and manually requested items; fairness to backlog.
 - Per-provider/account quotas and concurrency, retry/backoff, failure classification, circuit breaker. Never bypass provider terms or rate limits.
@@ -60,8 +65,10 @@ A next-generation subtitle manager: the extensibility and control of existing to
 
 **MVP-A (read-only):** Docker, root setup, inventory, cached FFprobe, external subtitle matching, local language detection, profiles, dashboard and media inspector, coverage atlas, dry-run repair recommendations.
 
-**MVP-B (safe subtitle management):** verified Subliminal providers, manual/queued search, candidate scoring, safe writes and rename/rollback, text extraction, activity, provider backoff, per-item and bulk operations, automatic search disabled by default.
+**MVP-B (find and download):** complete safe-write service, verified providers, manual queued search, candidate scoring, text extraction, subtitle sync, rollback, activity, provider backoff and provider statistics.
 
-**MVP-C (production polish):** flexible profile assignment, saved views, trend history, safe automation/upgrade, accessibility, responsive dark and light themes, operational backup/restore and optional media metadata integrations.
+**MVP-C (bulk and automatic):** bulk repair and bulk sync, automatic search disabled by default, optional media server and Sonarr/Radarr connections.
 
-**Later optional:** richer provider adapters; OCR for image subtitles; explicit synchronization engine and quality checks; translation and speech recognition as separate opt-in features; richer permissions/multi-user; additional NAS packaging. No hidden calls or sending subtitle/media contents to cloud services by default.
+**MVP-D (production polish):** flexible profile assignment, saved views, trend history, safe upgrades, accessibility, responsive dark and light themes, operational backup/restore.
+
+**Later optional:** richer provider adapters; OCR for image subtitles; translation and speech recognition as separate opt-in features; richer permissions/multi-user; additional NAS packaging. No hidden calls or sending subtitle/media contents to cloud services by default.

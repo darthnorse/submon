@@ -2,35 +2,46 @@
 
 ## Working practice
 
-Use incremental vertical slices, test-driven core logic, Git commits after verified milestones. This is a specification handoff, not functioning code. The owner wants to run this on a large NAS library; do not use real files for destructive tests. Use generated tiny, lawful synthetic videos with known streams and original sample subtitle text, temporary paths and stub providers. No music or real third-party media is needed. Make development fixtures deterministic. Choose actual dependency versions and inspect compatibility/licensing before distribution.
+Use incremental vertical slices, test-driven core logic, Git commits after verified milestones. This is a specification handoff, not functioning code. The owner wants to run this on a large NAS library; do not use real files for destructive tests. Use generated tiny, lawful synthetic videos with known streams and original sample subtitle text, temporary paths and stub providers. No music or real third-party media is needed. Make development fixtures deterministic. Run `/multi-review --codex` at every logical checkpoint and at the end of every stage; fix all but nitpicks before moving on. Choose actual dependency versions and inspect compatibility/licensing before distribution.
 
 ### 0: Technical spike (no external write)
 - Inspect Subliminal's current public API, supported provider capabilities and dependencies. Prove provider abstraction with fake adapter; optional manually authorized live metadata/auth probe for a configured provider. No mass searches/downloads.
 - Generate test containers with audio, embedded text subtitle tracks and multiple tags; probe and extract to temporary folder, evaluate FFmpeg distribution details.
 - Prove language detector can recognize EN/ES/SV, distinguish unknown/mixed/short samples, preserve region unknown and measure false positive behavior. Explicitly test other languages.
+- Prove subtitle sync on synthetic files with known timing errors, using both an embedded-subtitle reference and an audio reference; measure how reliably bad alignments are refused.
 - Prove no-clobber publish and rollback on supported Linux filesystem; document NAS/network caveats. Plan scan/queue schema, migrations, dev/test CI.
 - Gate: decision record (dependency versions/constraints + limits + license audit plan), test fixture generation, no real media modifications.
 
 ### 1: Inventory and profiles, read-only first
 - Bootstrap monorepo, Docker with appdata and read-only roots, health, initial setup/auth, migrations.
 - Scanner with generation/health/checkpoints, incremental stat/probe cache, external file discovery and baseline filename classification. Metadata from filesystem, manual correction. All I/O bounded.
-- Deterministic profile evaluator and coverage rollups, profile editor/preview and effective assignment source. Local content-language detector with per-file evidence. Read-only audit page incl. unknown languages, safe rename suggestions (dry-run only; applying them is stage 2).
+- Deterministic profile evaluator and coverage rollups, profile editor/preview and effective assignment source. Local content-language detector with per-file evidence. Read-only audit page incl. unknown languages, safe rename suggestions (dry-run only; applying them is stage 3).
 - UI real API: overview, movie/series list/inspector, coverage atlas, missing reasons, job events. Initial dark and light design, filters.
 - Gate: synthetic corpus yields correct statuses, no writes to media, absent root does not delete inventory, changed/replaced versions re-index, deleted subtitles disappear only after successful scan, incremental rescan mostly cache hits. User can use app as auditor on read-only mounted NAS.
 
-### 2: Controlled repairs
-- Bulk repair plan built on the stage 1 detector evidence, collision-safe apply, operation journal, rollback. Revalidation and explicit write root; export manifest.
-- Text extraction from existing media (safe no video changes), external upload/validation and post-operation reindex. Evaluate FFmpeg codecs/caveats; image subtitles not converted to text.
-- Gate: collisions, interrupted writes, missing roots, restart, file changed after preview, rollback conflict, malicious path/archive fixtures; content never lost or original video modified. Test on temp tree, then opt-in pilot on limited real subset only with owner approval.
+### 2: Find and download, with sync
+- Safe file operation service first, complete and shared by every later write: no-clobber publish, file identity revalidation, operation journal, startup recovery, rollback, explicit per-root write authorization. No separate download-only write path.
+- Minimal persistent job queue (restart-safe, dedupe, cancel, retry/backoff) used even by a single manual search.
+- Provider adapters: OpenSubtitles.com, SubVault and Subtis through Subliminal; SubDL through an original adapter against its documented API. Explicit credentials, capabilities, quotas and health. Provider errors and no matches distinct.
+- Manual search per title/requirement, candidate comparison and reasoned scoring. An unlabeled local file whose detected language may satisfy the requirement is shown before a search is offered.
+- Local text extraction from embedded tracks when requested, with no video changes; image subtitles are not converted to text.
+- Subtitle sync (see 03-ARCHITECTURE) on new downloads and on request for one existing subtitle.
+- Provider statistics recorded from the first search (see 01-PRODUCT).
+- Gate: a movie present on disk and unknown to any external manager can be found, searched, downloaded, sync-checked and rolled back. Collisions, interrupted writes, missing roots, restart, file changed after preview, rollback conflict and malicious path/archive fixtures lose no content and never modify a video. Fake-provider integration tests, then an owner-authorized small live test. Quotas respected and stale jobs rejected.
 
-### 3: Subtitle providers and queues
-- Subliminal adapter, one or more live verified provider integrations, explicit credentials, provider capabilities/status. Candidate selection and reasoned scoring, local extraction preference.
-- Persistent job queue, pause/retry/backoff, per-provider rate limits/quotas, priority, dedupe/supersede. Manual search then auto search opt-in; provider errors and no matches distinct.
-- Gate: fake provider integration tests and owner-authorized small live test; restarts don't duplicate writes, quotas respected, stale job rejected, search outputs validated and only written to approved root.
+### 3: Bulk repairs
+- Bulk repair plan built on the stage 1 detector evidence, applied through the stage 2 file service. Per-file evidence, subset selection, resumable apply, bulk rollback, export manifest.
+- Bulk sync check/fix of existing subtitles, bounded I/O, opt-in per scope. External upload/validation.
+- Gate: stage 2 safety fixtures repeated at batch scale, including interruption mid-batch and partial rollback. Temp tree first, then an opt-in pilot on a limited real subset only with owner approval.
 
-### 4: Production usability and extension
-- Saved views, bulk profile assignment with impact preview, advanced policies, historical coverage snapshots, notifications, optional integrations and metadata enrichment, backup/restore, logs/support bundle.
-- UI real responsive testing and accessibility, stable API and docs. Docker release with reproducible pinned deps, migrations and restore procedures. unRAID template and optional integration guides.
+### 4: Automation and connections
+- Automatic search, disabled by default: priority, fairness, per-provider limits, pause, supersede.
+- Optional Plex/Emby/Jellyfin enrichment and Sonarr/Radarr import hints. The core stays fully functional with none connected, and removing a title from a manager changes nothing in SubMon.
+- Gate: restarts do not duplicate writes, quotas respected, integration loss or path mismatch leaves the inventory correct.
+
+### 5: Production usability
+- Saved views, bulk profile assignment with impact preview, advanced policies, historical coverage snapshots, notifications, backup/restore, logs/support bundle.
+- Responsive testing and accessibility, stable API and docs. Docker release with reproducible pinned deps, migrations and restore procedures. unRAID template and integration guides.
 - Gate: full scale synthetic load, UI correctness and security review, verified restore and rollback. Pilot limited library, then read-only full scan, review findings, explicitly enable selected recovery and automation only when comfortable.
 
 ## Tests (minimum acceptance suites)
@@ -41,6 +52,7 @@ Use incremental vertical slices, test-driven core logic, Git commits after verif
 | Parsing | multilingual filename tags (en/eng/es/es-419/es-ES/sv/swe), forced/SDH/HI, malformed input, unknown tags, non-text image tracks, mixed text, empty/truncated file, encoding fallback, ambiguous sidecar association |
 | Profiles | ALL/ANY/optional, region fallback, generic ES, audio condition & unknown, source/format restrictions, forced vs full, inheritance conflict, stale changes, N/A denominator, both-source no double count, no eligible media |
 | Repair | dry-run no writes, no-target overwrite, hash mismatch, mutation while plan open, source path traversal, symlink escape, concurrent operations, crash recovery, rollback conflict, existing unknown backup preserved, never touches video |
+| Sync | constant offset, framerate drift, mid-file cut, already in sync, wrong episode, sparse dialogue, embedded reference in another language, no usable reference, low confidence refused, original recoverable |
 | Provider | stub search/rank/error classes, auth failure, timeout, known/unknown quota, retry-after, rate limits and deduplication, malicious archive/input, superseded media, candidate no language metadata, manual override audit |
 | Queue & storage | transaction constraints, lease reclaim, cancellation, restart, priority fairness, rollup reconciliation, backup consistent restore, migration tests |
 | API/UI | auth and mutation guards, filters/pagination, real progress, profile preview, drill-down correctness, empty/error/partial results, keyboard, accessible chart legends/cells, tablet/mobile inspector, actual API contract |
