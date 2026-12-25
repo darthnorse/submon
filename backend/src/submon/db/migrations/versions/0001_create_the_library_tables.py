@@ -230,7 +230,21 @@ def upgrade() -> None:
         sa.Column("artwork_version", sa.String(), nullable=True),
         sa.Column("profile_id", sa.Integer(), nullable=True),
         sa.Column("opened_at", sa.DateTime(), nullable=True),
+        sa.Column("merged_into", sa.Integer(), nullable=True),
+        sa.Column("pin_before_merge", sa.Integer(), nullable=True),
         sa.Column("id", sa.Integer(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["merged_into"],
+            ["media_title.id"],
+            name=op.f("fk_media_title_merged_into"),
+            ondelete="SET NULL",
+        ),
+        sa.ForeignKeyConstraint(
+            ["pin_before_merge"],
+            ["profile.id"],
+            name=op.f("fk_media_title_pin_before_merge"),
+            ondelete="SET NULL",
+        ),
         sa.ForeignKeyConstraint(
             ["profile_id"], ["profile.id"], name=op.f("fk_media_title_profile_id"), ondelete="RESTRICT"
         ),
@@ -242,6 +256,10 @@ def upgrade() -> None:
             batch_op.f("ix_media_title_kind_name_year"), ["kind", "name", "year"], unique=False
         )
         batch_op.create_index(batch_op.f("ix_media_title_profile_id"), ["profile_id"], unique=False)
+        batch_op.create_index(batch_op.f("ix_media_title_merged_into"), ["merged_into"], unique=False)
+        batch_op.create_index(
+            batch_op.f("ix_media_title_pin_before_merge"), ["pin_before_merge"], unique=False
+        )
 
     op.create_table(
         "profile_assignment",

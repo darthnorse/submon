@@ -92,11 +92,11 @@ class _Refresh:
         try:
             content = self._server.image(ref, width=width)
         except ServerError as error:
-            if error.code not in ("bad_answer", "busy"):
+            if error.code not in ("bad_answer", "busy", "unreachable"):
                 raise
-            # A server that cannot resize one picture answers as a busy one does.
+            # A server that cannot give one picture may answer as a busy one, or drop the connection.
             self._failures += error.code == "busy"
-            if self._failures == _FAILURES_IN_A_ROW:
+            if error.code == "unreachable" or self._failures == _FAILURES_IN_A_ROW:
                 self._server.check()
                 self._failures = 0
             _log.warning("A picture could not be fetched: %s", error)

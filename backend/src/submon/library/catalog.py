@@ -5,10 +5,11 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from itertools import batched
 from typing import Any
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import ColumnElement, Row, delete, func, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as upsert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -21,10 +22,13 @@ from submon.db.models import (
     MediaFileTitle,
     MediaKind,
     MediaTitle,
+    Profile,
     Root,
+    Setting,
     TitleKey,
 )
 from submon.library.folders import to_relative
+from submon.library.identity import Group, Known, Offer, Spot, id_keys, resolve
 from submon.library.walk import VIDEOS, Rules
 from submon.names.fold import fold
 from submon.servers.base import Entry, Library, MediaServer, ServerError, Title
@@ -33,9 +37,9 @@ _log = logging.getLogger(__name__)
 
 _FILES_AT_ONCE = 1000
 _EPISODES_AT_ONCE = 2000
-
-type _Spot = tuple[int, int]
-"""Season and episode number."""
+_WRITES = "catalog_writes"
+"""Counts what readings wrote, so that one of them notices another."""
+_CHANGES = select(func.total_changes())
 
 
 @dataclass(frozen=True)
@@ -51,10 +55,11 @@ class CatalogResult:
 def read_catalog(
     sessions: sessionmaker[Session], server: MediaServer, *, stop: Callable[[], bool]
 ) -> CatalogResult:
-    """Learns from the media server what the scanned videos are. Only one may run at a time.
+    """Learns from the media server what the scanned videos are.
 
     Raises ServerError when a library could not be read, after storing what the others say. What was known
-    about the videos of that library stays as it was.
+    about the videos of that library stays as it was. When another reading, perhaps of another process,
+    writes meanwhile, this one compares again with what that left.
     """
     prefix = server_prefix(server)
     with sessions() as db:
@@ -62,9 +67,7 @@ def read_catalog(
     answer = _read(server, wanted, stop)
     not_on_disk = 0
     if answer.lists and not stop():
-        change = _Update(sessions, prefix, answer)
-        change.write(stop)
-        not_on_disk = change.not_on_disk
+        not_on_disk = _store(sessions, prefix, answer, stop)
     if answer.problem:
         raise answer.problem
     with sessions() as db:
@@ -81,6 +84,13 @@ def read_catalog(
         *(result.known, result.unknown, result.not_on_disk),
     )
     return result
+
+
+def is_about(title_id: int) -> ColumnElement[bool]:
+    """Events of a title and of those merged into it."""
+    family = select(MediaTitle.id).where(MediaTitle.id == title_id).cte(recursive=True)
+    family = family.union(select(MediaTitle.id).where(MediaTitle.merged_into == family.c.id))
+    return Event.title_id.in_(select(family.c.id))
 
 
 def server_prefix(server: MediaServer) -> str:
@@ -101,7 +111,12 @@ class _Answer:
     lists: list[_List] = field(default_factory=list)
     problem: ServerError | None = None
     complete: bool = True
-    """Whether every library of a root was read, so that a title in none of the lists is gone."""
+    """Whether every library of a root was read."""
+
+    @property
+    def certain(self) -> bool:
+        """Whether a title in none of the lists is gone."""
+        return self.complete and not any(listed.unaccounted for listed in self.lists)
 
 
 def _read(server: MediaServer, wanted: set[str], stop: Callable[[], bool]) -> _Answer:
@@ -126,57 +141,6 @@ def _read(server: MediaServer, wanted: set[str], stop: Callable[[], bool]) -> _A
     return answer
 
 
-@dataclass(eq=False)
-class _Offer:
-    """A title as the server lists it."""
-
-    key: str
-    kind: MediaKind
-    title: Title
-    ids: Mapping[str, str]
-    files: set[int] = field(default_factory=set)
-    episodes: dict[_Spot, set[str]] = field(default_factory=dict)
-    """The names given to each. Only some of them may be on the disk."""
-    present: set[_Spot] = field(default_factory=set)
-    group: _Group | None = None
-
-    @property
-    def rank(self) -> tuple[int, str]:
-        return len(self.key), self.key
-
-
-@dataclass(eq=False)
-class _Known:
-    """A title as the database has it."""
-
-    id: int
-    kind: MediaKind
-    name: str
-    pinned: bool
-    source: str | None
-    ids: dict[str, str] = field(default_factory=dict)
-    refs: set[str] = field(default_factory=set)
-    files: set[int] = field(default_factory=set)
-
-
-@dataclass(eq=False)
-class _Group:
-    """Everything that is one title."""
-
-    ids: dict[str, str]
-    offers: list[_Offer] = field(default_factory=list)
-    known: list[_Known] = field(default_factory=list)
-    absorbed: bool = False
-    keys: set[str] = field(default_factory=set)
-    title_id: int | None = None
-    source: _Offer | None = None
-    """Gives the name, description and pictures. None when they must stay as they are for now."""
-
-    @property
-    def files(self) -> set[int]:
-        return set().union(*(offer.files for offer in self.offers))
-
-
 @dataclass(frozen=True)
 class _Place:
     """A root as it was when its files were compared."""
@@ -189,55 +153,102 @@ class _Place:
     """The server did not list all it has, so a file missing from the list may still be known to it."""
 
 
+class _Overtaken(Exception):
+    """Another reading changed something since this one compared."""
+
+
+def _store(sessions: sessionmaker[Session], prefix: str, answer: _Answer, stop: Callable[[], bool]) -> int:
+    """Gives how many of the server's files are not on the disk."""
+    try:
+        with sessions() as db:
+            change = _Update(db, prefix, answer)
+        for step in change.steps():
+            if stop():
+                break
+            with sessions.begin() as db:
+                step(db)
+    except _Overtaken:
+        # Two that keep overtaking each other would never end, so now nobody else may write.
+        with sessions.begin() as db:
+            _lock(db)
+            change = _Update(db, prefix, answer)
+            for step in change.steps():
+                if stop():
+                    break
+                step(db)
+    return change.not_on_disk
+
+
 class _Update:
-    def __init__(self, sessions: sessionmaker[Session], prefix: str, answer: _Answer) -> None:
-        self._sessions = sessions
-        self._prefix = prefix
+    def __init__(self, db: Session, prefix: str, answer: _Answer) -> None:
+        # Before everything else, so that whatever is written from now on is noticed.
+        self._writes = _count_writes(db)
         self._places: dict[int, _Place] = {}
-        self._wanted: dict[int, set[tuple[_Offer, _Spot | None]]] = {}
+        self._wanted: dict[int, set[tuple[Offer, Spot | None]]] = {}
         """By file, empty for those the server does not know."""
         self._doubtful: set[int] = set()
         """Files of which the server also names a title it did not list."""
-        self._episodes: dict[tuple[int, _Spot], int] = {}
+        self._episodes: dict[tuple[int, Spot], int] = {}
         self.not_on_disk = 0
 
-        offers: dict[str, _Offer] = {}
+        offers: dict[str, Offer] = {}
         for listed in answer.lists:
             for title in listed.titles:
                 ids = {name: id for name, id in title.ids.items() if id}
-                offer = _Offer(prefix + title.ref, MediaKind(listed.library.kind), title, ids)
+                offer = Offer(prefix + title.ref, MediaKind(listed.library.kind), title, ids)
                 offers.setdefault(title.ref, offer)
-        with sessions() as db:
-            for listed in answer.lists:
-                self._compare(db, listed, offers)
-            known = _known_titles(db)
+        for listed in answer.lists:
+            self._compare(db, listed, offers)
+        known = _known_titles(db)
         self._groups = [
             group
             for kind in MediaKind
-            for group in _resolve(
+            for group in resolve(
                 [offer for offer in offers.values() if offer.kind is kind],
                 [title for title in known if title.kind is kind],
+                certain=answer.certain,
+                prefix=prefix,
             )
         ]
-        for group in self._groups:
-            group.source = self._source(group, answer.complete)
 
-    def write(self, stop: Callable[[], bool]) -> None:
+    def steps(self) -> Iterator[Callable[[Session], None]]:
+        """Each is for a transaction of its own, so that a scan can write in between."""
         for groups in _by_size(self._groups):
-            if stop():
-                return
-            self._store_titles(groups)
+            yield partial(self._write, partial(self._store_titles, groups))
         for files in batched(sorted(self._wanted), _FILES_AT_ONCE, strict=False):
-            if stop():
-                return
-            self._store_files(files)
-        with self._sessions.begin() as db:
-            read = self._lock(db)
-            # Until a scan has seen the whole folder, most of it is still to be identified for the first time.
-            scanned = Root.last_complete_scan.is_not(None)
-            db.execute(update(Root).where(Root.id.in_(read), scanned).values(last_read=datetime.now(UTC)))
+            yield partial(self._write, partial(self._store_files, files))
+        yield self._finish
 
-    def _compare(self, db: Session, listed: _List, offers: Mapping[str, _Offer]) -> None:
+    def _write(self, store: Callable[[Session, list[int]], None], db: Session) -> None:
+        roots = self._same_roots(db)
+        if _count_writes(db) != self._writes:
+            raise _Overtaken
+        before = db.scalar(_CHANGES)
+        store(db, roots)
+        db.flush()
+        if db.scalar(_CHANGES) != before:
+            self._writes += 1
+            row = {"name": _WRITES, "value": self._writes}
+            new = upsert(Setting).values(row)
+            db.execute(new.on_conflict_do_update(index_elements=["name"], set_={"value": self._writes}))
+
+    def _finish(self, db: Session) -> None:
+        # Until a scan has seen the whole folder, most of it is still to be identified for the first time.
+        scanned = Root.last_complete_scan.is_not(None)
+        read = Root.id.in_(self._same_roots(db))
+        db.execute(update(Root).where(read, scanned).values(last_read=datetime.now(UTC)))
+
+    def _same_roots(self, db: Session) -> list[int]:
+        """The compared roots that are still the same. Takes the write lock."""
+        return [
+            id
+            for id, library_id, server_folder, raw_path in _lock(db)
+            if (place := self._places.get(id))
+            and (place.library_id, place.server_folder, place.raw_path)
+            == (library_id, server_folder, raw_path)
+        ]
+
+    def _compare(self, db: Session, listed: _List, offers: Mapping[str, Offer]) -> None:
         by_file: defaultdict[str, list[Entry]] = defaultdict(list)
         for entry in listed.entries:
             by_file[entry.file].append(entry)
@@ -282,54 +293,36 @@ class _Update:
             if (offer := offers.get(entry.title_ref)) and (spot := _spot(entry)):
                 offer.episodes.setdefault(spot, set()).update(filter(None, [entry.episode_name]))
 
-    def _source(self, group: _Group, complete: bool) -> _Offer | None:
-        first = min(group.offers, key=lambda offer: offer.rank)
-        current = group.known[0].source if group.known else None
-        for offer in group.offers:
-            if offer.key == current:
-                return offer
-        # Otherwise a library that cannot be read for a while would change the name back and forth.
-        waits = not complete and current is not None and current.startswith(self._prefix)
-        return None if waits else first
-
-    def _lock(self, db: Session) -> list[int]:
-        """Takes the write lock, and gives the compared roots that are still the same."""
-        columns = (Root.id, Root.library_id, Root.server_folder, Root.raw_path)
-        roots = db.execute(update(Root).values(name=Root.name).returning(*columns)).all()
-        return [
-            id
-            for id, library_id, server_folder, raw_path in roots
-            if (place := self._places.get(id))
-            and (place.library_id, place.server_folder, place.raw_path)
-            == (library_id, server_folder, raw_path)
-        ]
-
-    def _store_titles(self, groups: Sequence[_Group]) -> None:
-        with self._sessions.begin() as db:
-            self._lock(db)
-            ids = [group.known[0].id for group in groups if group.known]
-            titles = {
-                title.id: title for title in db.scalars(select(MediaTitle).where(MediaTitle.id.in_(ids)))
-            }
-            stored: list[tuple[_Group, MediaTitle]] = []
-            for group in groups:
-                title = titles.get(group.known[0].id) if group.known else None
-                before = None if title is None else _facts(title)
-                if title is None:
-                    title = MediaTitle(kind=group.offers[0].kind)
-                    db.add(title)
+    def _store_titles(self, groups: Sequence[Group], db: Session, roots: list[int]) -> None:
+        ids = [title.id for group in groups for title in group.homes]
+        titles: dict[int, MediaTitle] = {}
+        for some in batched(ids, _FILES_AT_ONCE, strict=False):
+            rows = db.scalars(select(MediaTitle).where(MediaTitle.id.in_(some)))
+            titles |= {title.id: title for title in rows}
+        stored: list[tuple[Group, MediaTitle]] = []
+        for group in groups:
+            if group.homes:
+                title = titles[group.homes[0].id]
+                before = _facts(title)
+                _part(db, title)
+                for other in group.merged:
+                    _merge(db, title, titles[other.id])
                 _describe(title, group)
-                stored.append((group, title))
-                if before and (event := _change(before, _facts(title))):
+                if event := _change(before, _facts(title)):
                     kind, reason, detail = event
                     db.add(_event(kind, reason, detail, title_id=title.id))
-            db.flush()
-            for group, title in stored:
-                group.title_id = title.id
-            _store_keys(db, groups)
-            self._store_episodes(db, groups)
+            else:
+                title = MediaTitle(kind=group.offers[0].kind)
+                _describe(title, group)
+                db.add(title)
+            stored.append((group, title))
+        db.flush()
+        for group, title in stored:
+            group.title_id = title.id
+        _store_keys(db, groups)
+        self._store_episodes(db, groups)
 
-    def _store_episodes(self, db: Session, groups: Sequence[_Group]) -> None:
+    def _store_episodes(self, db: Session, groups: Sequence[Group]) -> None:
         ids = [group.title_id for group in groups]
         rows = db.scalars(select(Episode).where(Episode.title_id.in_(ids)))
         stored = {(row.title_id, (row.season, row.number)): row for row in rows}
@@ -349,42 +342,40 @@ class _Update:
         db.flush()
         self._episodes |= {place: episode.id for place, episode in stored.items()}
 
-    def _store_files(self, ids: Sequence[int]) -> None:
-        with self._sessions.begin() as db:
-            roots = self._lock(db)
-            files = db.execute(
-                select(MediaFile.id, MediaFile.root_id, MediaFile.path, MediaFile.identity).where(
-                    MediaFile.id.in_(ids), MediaFile.root_id.in_(roots), MediaFile.missing_since.is_(None)
-                )
-            ).all()
-            links = _links(db, [file.id for file in files])
-            changes: list[dict[str, Any]] = []
-            added: list[dict[str, Any]] = []
-            removed: list[int] = []
-            news: list[tuple[int, str, set[_Link], set[_Link]]] = []
-            for id, root_id, path, identity in files:
-                place = self._places[root_id]
-                before, after = links.get(id, {}), self._links_wanted(id)
-                if not after or ((place.waits or id in self._doubtful) and after < before.keys()):
-                    after = set(before)
-                now = Identity.KNOWN if after else identity if place.waits else Identity.UNKNOWN
-                values: dict[str, Any] = {"identity": now} if now is not identity else {}
-                if after != before.keys():
-                    values["coverage_stale"] = True
-                    removed += [before[link] for link in before.keys() - after]
-                    new = after - before.keys()
-                    added += [{"media_file_id": id, "title_id": t, "episode_id": e} for t, e in _sorted(new)]
-                    if before or not place.first:
-                        news.append((id, path, set(before), after))
-                if values:
-                    changes.append({"id": id, **values})
-            for rows in batched(removed, _FILES_AT_ONCE, strict=False):
-                db.execute(delete(MediaFileTitle).where(MediaFileTitle.id.in_(rows)))
-            if added:
-                db.execute(insert(MediaFileTitle), added)
-            if changes:
-                db.execute(update(MediaFile), changes)
-            _record(db, news)
+    def _store_files(self, ids: Sequence[int], db: Session, roots: list[int]) -> None:
+        files = db.execute(
+            select(MediaFile.id, MediaFile.root_id, MediaFile.path, MediaFile.identity).where(
+                MediaFile.id.in_(ids), MediaFile.root_id.in_(roots), MediaFile.missing_since.is_(None)
+            )
+        ).all()
+        links = _links(db, [file.id for file in files])
+        changes: list[dict[str, Any]] = []
+        added: list[dict[str, Any]] = []
+        removed: list[int] = []
+        news: list[tuple[int, str, set[_Link], set[_Link]]] = []
+        for id, root_id, path, identity in files:
+            place = self._places[root_id]
+            before, after = links.get(id, {}), self._links_wanted(id)
+            if not after or ((place.waits or id in self._doubtful) and after < before.keys()):
+                after = set(before)
+            now = Identity.KNOWN if after else identity if place.waits else Identity.UNKNOWN
+            values: dict[str, Any] = {"identity": now} if now is not identity else {}
+            if after != before.keys():
+                values["coverage_stale"] = True
+                removed += [before[link] for link in before.keys() - after]
+                new = after - before.keys()
+                added += [{"media_file_id": id, "title_id": t, "episode_id": e} for t, e in _sorted(new)]
+                if before or not place.first:
+                    news.append((id, path, set(before), after))
+            if values:
+                changes.append({"id": id, **values})
+        for rows in batched(removed, _FILES_AT_ONCE, strict=False):
+            db.execute(delete(MediaFileTitle).where(MediaFileTitle.id.in_(rows)))
+        if added:
+            db.execute(insert(MediaFileTitle), added)
+        if changes:
+            db.execute(update(MediaFile), changes)
+        _record(db, news)
 
     def _links_wanted(self, file: int) -> set[_Link]:
         links: set[_Link] = set()
@@ -399,7 +390,7 @@ type _Link = tuple[int, int | None]
 """A title and perhaps an episode of it."""
 
 
-def _spot(entry: Entry) -> _Spot | None:
+def _spot(entry: Entry) -> Spot | None:
     return None if entry.season is None or entry.episode is None else (entry.season, entry.episode)
 
 
@@ -426,18 +417,41 @@ def _is_looked_for(raw_path: bytes, rules: Rules) -> bool:
     return extension in VIDEOS and not rules.skip_file(tuple(raw_path.split(b"/")))
 
 
-def _known_titles(db: Session) -> list[_Known]:
-    columns = (MediaTitle.id, MediaTitle.kind, MediaTitle.name, MediaTitle.profile_id, MediaTitle.source)
-    titles = {
-        id: _Known(id, kind, name, profile is not None, source)
-        for id, kind, name, profile, source in db.execute(select(*columns).order_by(MediaTitle.id))
-    }
-    for key, title in db.execute(select(TitleKey.key, TitleKey.title_id)):
-        name, _, value = key.partition(":")
-        if name == "server":
-            titles[title].refs.add(key)
-        else:
-            titles[title].ids[name] = value
+def _lock(db: Session) -> Sequence[Row[int, str, str, bytes]]:
+    """Takes the write lock, and gives the roots."""
+    columns = (Root.id, Root.library_id, Root.server_folder, Root.raw_path)
+    return db.execute(update(Root).values(name=Root.name).returning(*columns)).all()
+
+
+def _count_writes(db: Session) -> int:
+    return db.scalar(select(Setting.value).where(Setting.name == _WRITES)) or 0
+
+
+def _known_titles(db: Session) -> list[Known]:
+    titles: dict[int, Known] = {}
+    parents: dict[int, int] = {}
+    for row in db.execute(
+        select(
+            *(MediaTitle.id, MediaTitle.kind, MediaTitle.name, MediaTitle.profile_id, MediaTitle.source),
+            *(MediaTitle.merged_into, MediaTitle.imdb_id, MediaTitle.tmdb_id, MediaTitle.tvdb_id),
+        ).order_by(MediaTitle.id)
+    ):
+        ids = {"imdb": row.imdb_id, "tmdb": row.tmdb_id, "tvdb": row.tvdb_id}
+        titles[row.id] = Known(
+            id=row.id,
+            kind=row.kind,
+            name=row.name,
+            pinned=row.profile_id is not None,
+            source=row.source,
+            ids={name: id for name, id in ids.items() if id},
+        )
+        if row.merged_into:
+            parents[row.id] = row.merged_into
+    for child, parent in parents.items():
+        titles[child].parent = titles[parent]
+    for id, key, title in db.execute(select(TitleKey.id, TitleKey.key, TitleKey.title_id)):
+        if key.startswith("server:"):
+            titles[title].refs[key] = id
     present = select(MediaFileTitle.title_id, MediaFileTitle.media_file_id).join(
         MediaFile, MediaFile.id == MediaFileTitle.media_file_id
     )
@@ -446,119 +460,8 @@ def _known_titles(db: Session) -> list[_Known]:
     return list(titles.values())
 
 
-def _resolve(offers: list[_Offer], known: list[_Known]) -> list[_Group]:
-    """Decides which offers are one title, and which title of the database that is.
-
-    An id decides first, then the server's own reference, then the files. The name alone never does. Offers
-    that are neither known nor on the disk are left out.
-    """
-    groups = _join_by_id(offers, known)
-    by_ref = {ref: title for title in known for ref in title.refs}
-    free = {title for group in groups if not group.offers for title in group.known}
-    groups = [group for group in groups if group.offers]
-    for claim in (_claim_by_ref, _claim_by_files):
-        by_file = {file: title for title in reversed(known) if title in free for file in title.files}
-        for group in groups:
-            if not group.known and (title := claim(group, free, by_ref, by_file)):
-                free.remove(title)
-                group.known = [title]
-                if _share_id(title.ids, group.ids):
-                    group.ids = title.ids | group.ids
-                group.ids = group.ids or dict(title.ids)
-    groups = [group for group in groups if group.known or group.files]
-    for group in groups:
-        refs = {offer.key for offer in group.offers}
-        group.known.sort(key=lambda title: (not title.pinned, refs.isdisjoint(title.refs), title.id))
-        for offer in group.offers:
-            offer.group = group
-    groups.sort(key=lambda group: min(offer.rank for offer in group.offers))
-    _share_out_keys(groups)
-    return groups
-
-
-def _join_by_id(offers: list[_Offer], known: list[_Known]) -> list[_Group]:
-    """Joins what shares an id, unless another id of the same kind differs."""
-    holding: defaultdict[tuple[str, str], list[_Group]] = defaultdict(list)
-    groups: list[_Group] = []
-    known_as = {ref: title for title in known for ref in title.refs}
-    # The titles of the database come first, and the offers with most ids after them, so that the outcome
-    # does not depend on the order of the server's list.
-    singles = [_Group(dict(title.ids), known=[title]) for title in known]
-    singles += [
-        _Group(dict(offer.ids), offers=[offer])
-        for offer in sorted(offers, key=lambda offer: (-len(offer.ids), offer.rank))
-    ]
-    for single in singles:
-        near = {id(group): group for item in single.ids.items() for group in holding[item]}
-        before = known_as.get(single.offers[0].key) if single.offers else None
-        own = [group for group in near.values() if before in group.known]
-        for group in (*own, *(group for group in near.values() if group not in own)):
-            if not group.absorbed and _agree(single.ids, group.ids):
-                group.absorbed = True
-                single.ids |= group.ids
-                single.offers = group.offers + single.offers
-                single.known = group.known + single.known
-        groups.append(single)
-        for item in single.ids.items():
-            holding[item] = [group for group in holding[item] if not group.absorbed] + [single]
-    return [group for group in groups if not group.absorbed]
-
-
-def _claim_by_ref(
-    group: _Group, free: set[_Known], by_ref: Mapping[str, _Known], by_file: Mapping[int, _Known]
-) -> _Known | None:
-    """A server that lost its database counts from the beginning again, so a reference needs a second sign."""
-    for offer in group.offers:
-        title = by_ref.get(offer.key)
-        if title in free and (
-            _share_id(title.ids, group.ids)
-            or not title.files.isdisjoint(offer.files)
-            or (_agree(title.ids, group.ids) and fold(title.name) == fold(offer.title.name))
-        ):
-            return title
-    return None
-
-
-def _claim_by_files(
-    group: _Group, free: set[_Known], by_ref: Mapping[str, _Known], by_file: Mapping[int, _Known]
-) -> _Known | None:
-    """For titles without ids on a new server: the same title when it would otherwise lose all its files."""
-    files = group.files
-    titles = {by_file[file] for file in files if file in by_file}
-    if len(titles) == 1:
-        [title] = titles
-        if title.files <= files and not (title.ids and group.ids):
-            return title
-    return None
-
-
-def _share_id(some: Mapping[str, str], others: Mapping[str, str]) -> bool:
-    return not some.items().isdisjoint(others.items())
-
-
-def _agree(some: Mapping[str, str], others: Mapping[str, str]) -> bool:
-    return all(others.get(name, id) == id for name, id in some.items())
-
-
-def _share_out_keys(groups: list[_Group]) -> None:
-    """Two titles that differ in one id can still share another. Its key stays where it is."""
-    owners: dict[str, _Group] = {}
-    for group in groups:
-        for key in _id_keys(group.ids):
-            if key not in owners or (group.known and key in _id_keys(group.known[0].ids)):
-                owners[key] = group
-    for key, group in owners.items():
-        group.keys.add(key)
-    for group in groups:
-        group.keys |= {offer.key for offer in group.offers}
-
-
-def _id_keys(ids: Mapping[str, str]) -> set[str]:
-    return {f"{name}:{id}" for name, id in ids.items()}
-
-
-def _by_size(groups: Iterable[_Group]) -> Iterator[list[_Group]]:
-    batch: list[_Group] = []
+def _by_size(groups: Iterable[Group]) -> Iterator[list[Group]]:
+    batch: list[Group] = []
     size = 0
     for group in groups:
         batch.append(group)
@@ -575,7 +478,7 @@ def _facts(title: MediaTitle) -> dict[str, Any]:
     return {name: getattr(title, name) for name in names}
 
 
-def _describe(title: MediaTitle, group: _Group) -> None:
+def _describe(title: MediaTitle, group: Group) -> None:
     for name in ("imdb", "tmdb", "tvdb"):
         setattr(title, f"{name}_id", group.ids.get(name))
     if group.source is None:
@@ -606,34 +509,65 @@ def _event(kind: str, reason: str, detail: dict[str, Any], **about: int | None) 
     return Event(at=datetime.now(UTC), kind=kind, actor=Actor.SERVER, reason=reason, detail=detail, **about)
 
 
-def _store_keys(db: Session, groups: Sequence[_Group]) -> None:
-    by_title = {group.title_id: group for group in groups}
-    old: list[int] = []
-    right: set[str] = set()
-    for row in db.execute(
-        select(TitleKey.id, TitleKey.key, TitleKey.title_id).where(TitleKey.title_id.in_(by_title))
-    ):
-        group = by_title[row.title_id]
-        if row.key in group.keys:
-            right.add(row.key)
-        elif not row.key.startswith("server:") and row.key not in _id_keys(group.ids):
-            old.append(row.id)
+def _part(db: Session, title: MediaTitle) -> None:
+    """A title that was merged into another one is on its own again, with the pin it had."""
+    if title.merged_into is None:
+        return
+    detail = {"type": "title", "name": title.name, "from": db.get_one(MediaTitle, title.merged_into).name}
+    title.merged_into = None
+    title.profile_id = title.profile_id or title.pin_before_merge
+    title.pin_before_merge = None
+    db.add(_event("separated", "ids_changed", detail, title_id=title.id))
+
+
+def _merge(db: Session, title: MediaTitle, other: MediaTitle) -> None:
+    """The other one keeps its row, ids and references, because the server may have given a wrong id."""
+    pins = title.profile_id, other.profile_id
+    detail = {"type": "title", "kept": _pinned(db, title), "merged": _pinned(db, other)}
+    other.merged_into = title.id
+    if other.profile_id:
+        title.profile_id = title.profile_id or other.profile_id
+        other.pin_before_merge, other.profile_id = other.profile_id, None
+    differ = None not in pins and pins[0] != pins[1]
+    db.add(_event("merged", "pins_differed" if differ else "shared_id", detail, title_id=title.id))
+
+
+def _pinned(db: Session, title: MediaTitle) -> dict[str, Any]:
+    profile = db.get(Profile, title.profile_id) if title.profile_id else None
+    return {"name": title.name, "profile": profile and profile.name}
+
+
+def _store_keys(db: Session, groups: Sequence[Group]) -> None:
+    wanted = {
+        (group.offers[0].kind, key): home.id if home else group.title_id
+        for group in groups
+        for key, home in group.keys.items()
+    }
+    ids = {group.title_id: id_keys(group.ids) for group in groups}
+    columns = select(TitleKey.id, TitleKey.kind, TitleKey.key, TitleKey.title_id)
+    found = list(db.execute(columns.where(TitleKey.title_id.in_(ids))))
+    for keys in batched({key for _, key in wanted}, _FILES_AT_ONCE, strict=False):
+        found += db.execute(columns.where(TitleKey.key.in_(keys)))
+    old: set[int] = set()
+    for id, kind, key, title in found:
+        if (kind, key) in wanted:
+            if wanted[kind, key] == title:
+                del wanted[kind, key]
+            else:
+                old.add(id)
+        elif title in ids and not key.startswith("server:") and key not in ids[title]:
+            old.add(id)
     for rows in batched(old, _FILES_AT_ONCE, strict=False):
         db.execute(delete(TitleKey).where(TitleKey.id.in_(rows)))
-    new = [
-        {"kind": group.offers[0].kind, "key": key, "title_id": group.title_id}
-        for group in groups
-        for key in sorted(group.keys - right)
-    ]
-    if new:
-        statement = upsert(TitleKey)
-        moved = {"title_id": statement.excluded.title_id}
-        db.execute(statement.on_conflict_do_update(index_elements=["kind", "key"], set_=moved), new)
+    if wanted:
+        # A key that moves gets a new row, since the oldest reference of a title decides where it belongs.
+        new = [{"kind": kind, "key": key, "title_id": title} for (kind, key), title in wanted.items()]
+        db.execute(insert(TitleKey), new)
 
 
-def _episode_names(group: _Group) -> dict[_Spot, str | None]:
+def _episode_names(group: Group) -> dict[Spot, str | None]:
     """The title that gives the description also gives the names, and others only what it lacks."""
-    names: dict[_Spot, str | None] = {}
+    names: dict[Spot, str | None] = {}
     for offer in sorted(group.offers, key=lambda offer: (offer is not group.source, offer.rank)):
         for spot, given in offer.episodes.items():
             names[spot] = names.get(spot) or min(given, default=None)
@@ -654,7 +588,7 @@ def _sorted(links: Iterable[_Link]) -> list[_Link]:
 def _record(db: Session, news: Sequence[tuple[int, str, set[_Link], set[_Link]]]) -> None:
     links = {link for _, _, before, after in news for link in before | after}
     titles: dict[int, str] = {}
-    episodes: dict[int, _Spot] = {}
+    episodes: dict[int, Spot] = {}
     for ids in batched({title for title, _ in links}, _FILES_AT_ONCE, strict=False):
         names = db.execute(select(MediaTitle.id, MediaTitle.name).where(MediaTitle.id.in_(ids)))
         titles |= dict(names.all())

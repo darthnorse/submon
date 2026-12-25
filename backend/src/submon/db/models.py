@@ -250,6 +250,9 @@ class MediaTitle(Base):
     """The source and its version for which every picture was fetched."""
     profile_id: Mapped[int | None] = _ref("profile.id", ondelete="RESTRICT", index=True)
     opened_at: Mapped[datetime | None]
+    merged_into: Mapped[int | None] = _ref("media_title.id", ondelete="SET NULL", index=True)
+    """The title this one turned out to be. It keeps its ids and references in case the server was wrong."""
+    pin_before_merge: Mapped[int | None] = _ref("profile.id", ondelete="SET NULL", index=True)
 
 
 class TitleKey(Base):

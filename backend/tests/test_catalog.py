@@ -717,7 +717,7 @@ def test_id_corrected_for_one_of_two_files(tmp_path: Path, sessions: Sessions, f
     fake.libraries[0].titles = [replace(one, name="B", ids={"imdb": "tt2"}), two]
     read(sessions, fake)
     assert known(sessions) == {"a.mkv": movies("B"), "b.mkv": movies("A")}
-    assert [(row.id, row.imdb_id) for row in titles(sessions)] == [(1, "tt1"), (2, "tt2")]
+    assert [(row.id, row.imdb_id) for row in titles(sessions)] == [(1, "tt2"), (2, "tt1")]
 
 
 def test_titles_that_turn_out_to_be_one(tmp_path: Path, sessions: Sessions, fake: FakeMediaServer) -> None:
@@ -735,7 +735,9 @@ def test_titles_that_turn_out_to_be_one(tmp_path: Path, sessions: Sessions, fake
         assert set(db.scalars(select(MediaFileTitle.title_id))) == {2}
         assert db.get_one(MediaTitle, 2).profile_id == profile
     assert stale(sessions) == ["a.mkv"]
-    assert set(keys(sessions).values()) == {2}
+    assert {key: id for key, id in keys(sessions).items() if not key.startswith("server:")} == {
+        "imdb:tt1": 2, "tmdb:5": 2
+    }  # fmt: skip
 
 
 def test_second_server_replaces_the_first(tmp_path: Path, sessions: Sessions) -> None:
@@ -1000,7 +1002,13 @@ def test_one_bad_image_does_not_stop_the_rest(tmp_path: Path, sessions: Sessions
 
 @pytest.mark.parametrize(
     ("code", "still_answers", "tried"),
-    [("unreachable", True, 1), ("refused", True, 1), ("busy", False, 5), ("busy", True, 8)],
+    [
+        ("unreachable", False, 1),
+        ("unreachable", True, 8),
+        ("refused", True, 1),
+        ("busy", False, 5),
+        ("busy", True, 8),
+    ],
 )
 def test_artwork_gives_up_when_the_server_does(
     tmp_path: Path, sessions: Sessions, pictures: Path, code: Any, still_answers: bool, tried: int
