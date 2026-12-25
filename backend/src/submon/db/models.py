@@ -1,0 +1,453 @@
+import os
+from datetime import UTC, date, datetime
+from enum import StrEnum
+from typing import Any, ClassVar
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    Dialect,
+    Enum,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    MetaData,
+    TypeDecorator,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
+
+
+class MediaKind(StrEnum):
+    MOVIE = "movie"
+    SERIES = "series"
+
+
+class Health(StrEnum):
+    OK = "ok"
+    UNAVAILABLE = "unavailable"
+    UNRECOGNIZED = "unrecognized"
+    EMPTY = "empty"
+
+
+class IdentifiedBy(StrEnum):
+    FOLDER = "folder"
+    FILE = "file"
+    GUESS = "guess"
+    OWNER = "owner"
+
+
+class ProbeState(StrEnum):
+    PENDING = "pending"
+    OK = "ok"
+    PARTIAL = "partial"
+    FAILED = "failed"
+
+
+class ProfileSource(StrEnum):
+    TITLE = "title"
+    FOLDER = "folder"
+    DEFAULT = "default"
+
+
+class TrackKind(StrEnum):
+    AUDIO = "audio"
+    SUBTITLE = "subtitle"
+
+
+class Form(StrEnum):
+    FULL = "full"
+    SDH = "sdh"
+    FORCED = "forced"
+
+
+class Match(StrEnum):
+    EXACT = "exact"
+    POSSIBLE = "possible"
+    NONE = "none"
+
+
+class CheckState(StrEnum):
+    PENDING = "pending"
+    DONE = "done"
+    NOT_TEXT = "not_text"
+
+
+class LanguageFrom(StrEnum):
+    NAME = "name"
+    TEXT = "text"
+    BOTH = "both"
+
+
+class HearingImpaired(StrEnum):
+    ACCEPT = "accept"
+    REQUIRE = "require"
+    REJECT = "reject"
+
+
+class CoverageStatus(StrEnum):
+    EMBEDDED = "embedded"
+    EXTERNAL = "external"
+    BOTH = "both"
+    MISSING = "missing"
+    UNKNOWN = "unknown"
+    NOT_NEEDED = "not_needed"
+
+
+class ScanState(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    STOPPED = "stopped"
+    FAILED = "failed"
+    NEEDS_CONFIRMATION = "needs_confirmation"
+
+
+class UTCDateTime(TypeDecorator[datetime]):
+    """SQLite keeps no time zone, so every time is stored as UTC and given it back when read."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        if value is None:
+            return None
+        if value.utcoffset() is None:
+            raise ValueError("a time needs a time zone")
+        return value.astimezone(UTC).replace(tzinfo=None)
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None else value.replace(tzinfo=UTC)
+
+
+class FileName(TypeDecorator[str]):
+    """A name from the file system, kept as its bytes because it need not be valid UTF-8."""
+
+    impl = LargeBinary
+    cache_ok = True
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> bytes | None:
+        return None if value is None else os.fsencode(value)
+
+    def process_result_value(self, value: bytes | None, dialect: Dialect) -> str | None:
+        return None if value is None else os.fsdecode(value)
+
+
+def _one_of(values: type[StrEnum]) -> Enum:
+    return Enum(
+        values,
+        name=values.__name__.lower(),
+        native_enum=False,
+        create_constraint=True,
+        values_callable=lambda members: [member.value for member in members],
+    )
+
+
+class Base(DeclarativeBase):
+    # Alembic can only change a constraint in SQLite when it has a name.
+    metadata = MetaData(
+        naming_convention={
+            "pk": "pk_%(table_name)s",
+            "fk": "fk_%(table_name)s_%(column_0_name)s",
+            "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+            "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+            "ck": "ck_%(table_name)s_%(constraint_name)s",
+        }
+    )
+    type_annotation_map: ClassVar = {datetime: UTCDateTime}
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+class _HasPath:
+    raw_path: Mapped[bytes]
+    path: Mapped[str]
+    """For display only: two different files can show the same."""
+
+    @validates("raw_path")
+    def _show(self, key: str, raw_path: bytes) -> bytes:
+        self.path = raw_path.decode(errors="replace")
+        return raw_path
+
+
+def _ref(target: str, *, ondelete: str = "CASCADE", index: bool = False) -> Any:
+    return mapped_column(ForeignKey(target, ondelete=ondelete), index=index)
+
+
+class Root(_HasPath, Base):
+    __tablename__ = "root"
+    __table_args__ = (UniqueConstraint("raw_path"),)
+
+    name: Mapped[str]
+    media_type: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
+    exclusions: Mapped[list[str]] = mapped_column(JSON, default=list)
+    health: Mapped[Health] = mapped_column(_one_of(Health), default=Health.OK)
+    health_detail: Mapped[str | None]
+    last_complete_scan: Mapped[datetime | None]
+
+
+class MediaTitle(Base):
+    __tablename__ = "media_title"
+    __table_args__ = (Index(None, "kind", "name", "year"),)
+
+    kind: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
+    name: Mapped[str]
+    year: Mapped[int | None]
+    search_name: Mapped[str]
+    sort_name: Mapped[str]
+    imdb_id: Mapped[str | None]
+    tmdb_id: Mapped[str | None]
+    tvdb_id: Mapped[str | None]
+    identified_by: Mapped[IdentifiedBy | None] = mapped_column(_one_of(IdentifiedBy))
+    needs_review: Mapped[bool] = mapped_column(default=False)
+    profile_id: Mapped[int | None] = _ref("profile.id", ondelete="RESTRICT", index=True)
+    opened_at: Mapped[datetime | None]
+
+
+class TitleKey(Base):
+    __tablename__ = "title_key"
+    __table_args__ = (UniqueConstraint("kind", "key"),)
+
+    kind: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
+    key: Mapped[str] = mapped_column(FileName)
+    title_id: Mapped[int] = _ref("media_title.id", index=True)
+
+
+class Episode(Base):
+    __tablename__ = "episode"
+    __table_args__ = (UniqueConstraint("title_id", "season", "number"),)
+
+    title_id: Mapped[int] = _ref("media_title.id")
+    season: Mapped[int]
+    number: Mapped[int]
+    name: Mapped[str | None]
+
+
+class MediaFile(_HasPath, Base):
+    __tablename__ = "media_file"
+    __table_args__ = (UniqueConstraint("root_id", "raw_path"),)
+
+    root_id: Mapped[int] = _ref("root.id")
+    size: Mapped[int] = mapped_column(BigInteger)
+    mtime_ns: Mapped[int] = mapped_column(BigInteger)
+    version: Mapped[int] = mapped_column(default=1)
+    version_changed_at: Mapped[datetime | None]
+    duration: Mapped[float | None]
+    tracks_version: Mapped[int | None]
+    probe_state: Mapped[ProbeState] = mapped_column(_one_of(ProbeState), default=ProbeState.PENDING)
+    probe_message: Mapped[str | None]
+    last_seen_scan: Mapped[int | None] = mapped_column(index=True)
+    missing_since: Mapped[datetime | None]
+    identified_by: Mapped[IdentifiedBy | None] = mapped_column(_one_of(IdentifiedBy))
+    profile_id: Mapped[int | None] = _ref("profile.id", ondelete="SET NULL", index=True)
+    """The profile in effect, derived from the pins and folder assignments."""
+    profile_source: Mapped[ProfileSource | None] = mapped_column(_one_of(ProfileSource))
+    facts_id: Mapped[int | None] = _ref("track_facts.id", ondelete="SET NULL", index=True)
+    coverage_stale: Mapped[bool] = mapped_column(default=True, index=True)
+
+
+class MediaFileTitle(Base):
+    __tablename__ = "media_file_title"
+    # NULLs never collide in a unique index, so a file without a known episode needs its own.
+    __table_args__ = (
+        Index(
+            "uq_media_file_title_episode",
+            "media_file_id",
+            "title_id",
+            "episode_id",
+            unique=True,
+            sqlite_where=text("episode_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_media_file_title_no_episode",
+            "media_file_id",
+            "title_id",
+            unique=True,
+            sqlite_where=text("episode_id IS NULL"),
+        ),
+        Index(None, "media_file_id"),
+    )
+
+    media_file_id: Mapped[int] = _ref("media_file.id")
+    title_id: Mapped[int] = _ref("media_title.id", index=True)
+    episode_id: Mapped[int | None] = _ref("episode.id", index=True)
+
+
+class Track(Base):
+    __tablename__ = "track"
+    __table_args__ = (UniqueConstraint("media_file_id", "stream_index"),)
+
+    media_file_id: Mapped[int] = _ref("media_file.id")
+    stream_index: Mapped[int]
+    kind: Mapped[TrackKind] = mapped_column(_one_of(TrackKind))
+    codec: Mapped[str]
+    tag: Mapped[str | None]
+    title: Mapped[str | None]
+    language: Mapped[str | None]
+    form: Mapped[Form | None] = mapped_column(_one_of(Form))
+    is_default: Mapped[bool] = mapped_column(default=False)
+    forced: Mapped[bool] = mapped_column(default=False)
+    hearing_impaired: Mapped[bool] = mapped_column(default=False)
+    is_text: Mapped[bool | None]
+
+
+class SubtitleFile(_HasPath, Base):
+    __tablename__ = "subtitle_file"
+    __table_args__ = (UniqueConstraint("root_id", "raw_path"),)
+
+    root_id: Mapped[int] = _ref("root.id")
+    size: Mapped[int] = mapped_column(BigInteger)
+    mtime_ns: Mapped[int] = mapped_column(BigInteger)
+    version: Mapped[int] = mapped_column(default=1)
+    name_language: Mapped[str | None]
+    form: Mapped[Form] = mapped_column(_one_of(Form), default=Form.FULL)
+    match: Mapped[Match] = mapped_column(_one_of(Match))
+    media_file_id: Mapped[int | None] = _ref("media_file.id", ondelete="SET NULL", index=True)
+    last_seen_scan: Mapped[int | None] = mapped_column(index=True)
+    missing_since: Mapped[datetime | None]
+    check_state: Mapped[CheckState] = mapped_column(_one_of(CheckState), default=CheckState.PENDING)
+    language: Mapped[str | None]
+    language_from: Mapped[LanguageFrom | None] = mapped_column(_one_of(LanguageFrom))
+    needs_review: Mapped[bool] = mapped_column(default=False)
+    review_reason: Mapped[str | None]
+
+
+class LanguageResult(Base):
+    __tablename__ = "language_result"
+    __table_args__ = (UniqueConstraint("subtitle_file_id", "version", "detector_version"),)
+
+    subtitle_file_id: Mapped[int] = _ref("subtitle_file.id")
+    version: Mapped[int]
+    detector_version: Mapped[int]
+    language: Mapped[str | None]
+    reason: Mapped[str]
+    confidence: Mapped[float | None]
+
+
+class TrackFacts(Base):
+    __tablename__ = "track_facts"
+    __table_args__ = (UniqueConstraint("key"),)
+
+    key: Mapped[str]
+    facts: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class Profile(Base):
+    __tablename__ = "profile"
+    __table_args__ = (UniqueConstraint("name"),)
+
+    name: Mapped[str]
+    version: Mapped[int] = mapped_column(default=1)
+    is_default: Mapped[bool] = mapped_column(default=False)
+    count_text: Mapped[bool] = mapped_column(default=True)
+    count_picture: Mapped[bool] = mapped_column(default=True)
+    hearing_impaired: Mapped[HearingImpaired] = mapped_column(
+        _one_of(HearingImpaired), default=HearingImpaired.ACCEPT
+    )
+
+
+class ProfileRule(Base):
+    __tablename__ = "profile_rule"
+    __table_args__ = (UniqueConstraint("profile_id", "language"),)
+
+    profile_id: Mapped[int] = _ref("profile.id")
+    position: Mapped[int]
+    language: Mapped[str]
+    choices: Mapped[list[str]] = mapped_column(JSON)
+    required: Mapped[bool] = mapped_column(default=True)
+    unless_audio: Mapped[bool] = mapped_column(default=False)
+
+
+class ProfileAssignment(Base):
+    __tablename__ = "profile_assignment"
+    __table_args__ = (UniqueConstraint("root_id", "folder"),)
+
+    root_id: Mapped[int] = _ref("root.id")
+    folder: Mapped[str] = mapped_column(FileName)
+    profile_id: Mapped[int] = _ref("profile.id", ondelete="RESTRICT", index=True)
+
+
+class Coverage(Base):
+    __tablename__ = "coverage"
+    __table_args__ = (
+        UniqueConstraint("media_file_id", "rule_id"),
+        Index(None, "language", "kind", "profile_id", "status"),
+    )
+
+    media_file_id: Mapped[int] = _ref("media_file.id")
+    rule_id: Mapped[int] = _ref("profile_rule.id", index=True)
+    language: Mapped[str]
+    kind: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
+    profile_id: Mapped[int] = _ref("profile.id", index=True)
+    required: Mapped[bool]
+    status: Mapped[CoverageStatus] = mapped_column(_one_of(CoverageStatus))
+    reason: Mapped[str]
+
+
+class CoverageDay(Base):
+    __tablename__ = "coverage_day"
+    __table_args__ = (UniqueConstraint("day", "kind", "profile_id", "language"),)
+
+    day: Mapped[date]
+    kind: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
+    profile_id: Mapped[int] = _ref("profile.id", index=True)
+    language: Mapped[str]
+    embedded: Mapped[int] = mapped_column(default=0)
+    external: Mapped[int] = mapped_column(default=0)
+    both: Mapped[int] = mapped_column(default=0)
+    missing: Mapped[int] = mapped_column(default=0)
+    unknown: Mapped[int] = mapped_column(default=0)
+    not_needed: Mapped[int] = mapped_column(default=0)
+
+
+class Scan(Base):
+    __tablename__ = "scan"
+    __table_args__ = (Index(None, "root_id", "started"),)
+
+    root_id: Mapped[int] = _ref("root.id")
+    state: Mapped[ScanState] = mapped_column(_one_of(ScanState), default=ScanState.QUEUED)
+    started: Mapped[datetime | None]
+    finished: Mapped[datetime | None]
+    last_folder: Mapped[str | None] = mapped_column(FileName)
+    files_seen: Mapped[int] = mapped_column(default=0)
+    added: Mapped[int] = mapped_column(default=0)
+    changed: Mapped[int] = mapped_column(default=0)
+    missing: Mapped[int] = mapped_column(default=0)
+    unreadable: Mapped[list[str]] = mapped_column(JSON, default=list)
+    links_skipped: Mapped[int] = mapped_column(default=0)
+    error: Mapped[str | None]
+
+
+class Event(Base):
+    __tablename__ = "event"
+
+    at: Mapped[datetime] = mapped_column(index=True)
+    kind: Mapped[str]
+    title_id: Mapped[int | None] = _ref("media_title.id", ondelete="SET NULL", index=True)
+    episode_id: Mapped[int | None] = _ref("episode.id", ondelete="SET NULL", index=True)
+    media_file_id: Mapped[int | None] = _ref("media_file.id", ondelete="SET NULL", index=True)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class Setting(Base):
+    __tablename__ = "setting"
+    __table_args__ = (UniqueConstraint("name"),)
+
+    name: Mapped[str]
+    value: Mapped[Any] = mapped_column(JSON)
+
+
+class Account(Base):
+    __tablename__ = "account"
+
+    password_hash: Mapped[str]
+
+
+class LoginSession(Base):
+    __tablename__ = "session"
+    __table_args__ = (UniqueConstraint("token_hash"),)
+
+    token_hash: Mapped[str]
+    expires: Mapped[datetime]
