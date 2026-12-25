@@ -294,6 +294,8 @@ class _Update:
                 offer.episodes.setdefault(spot, set()).update(filter(None, [entry.episode_name]))
 
     def _store_titles(self, groups: Sequence[Group], db: Session, roots: list[int]) -> None:
+        # First, so that the history names the film as it was.
+        self._release_files(db, {title.id for group in groups for title in group.corrected})
         ids = [title.id for group in groups for title in group.homes]
         titles: dict[int, MediaTitle] = {}
         for some in batched(ids, _FILES_AT_ONCE, strict=False):
@@ -327,6 +329,30 @@ class _Update:
         _store_keys(db, groups)
         self._store_episodes(db, groups)
 
+    def _release_files(self, db: Session, titles: set[int]) -> None:
+        """Files the server does not list lose these titles, also those that are missing now."""
+        files: set[int] = set()
+        for some in batched(titles, _FILES_AT_ONCE, strict=False):
+            files |= set(
+                db.scalars(select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id.in_(some)))
+            )
+        unlisted = sorted(id for id in files if not self._wanted.get(id) and id not in self._doubtful)
+        for ids in batched(unlisted, _FILES_AT_ONCE, strict=False):
+            links = _links(db, ids)
+            news: list[_News] = []
+            for id, path in db.execute(select(MediaFile.id, MediaFile.path).where(MediaFile.id.in_(ids))):
+                before = set(links[id])
+                news.append((id, path, before, {link for link in before if link[0] not in titles}))
+            for id, _, before, after in news:
+                rows = [links[id][link] for link in before - after]
+                db.execute(delete(MediaFileTitle).where(MediaFileTitle.id.in_(rows)))
+            changes = [
+                {"id": id, "identity": Identity.KNOWN if after else Identity.UNKNOWN, "coverage_stale": True}
+                for id, _, _, after in news
+            ]
+            db.execute(update(MediaFile), changes)
+            _record(db, news, corrected=True)
+
     def _store_episodes(self, db: Session, groups: Sequence[Group]) -> None:
         ids = [group.title_id for group in groups]
         rows = db.scalars(select(Episode).where(Episode.title_id.in_(ids)))
@@ -357,7 +383,7 @@ class _Update:
         changes: list[dict[str, Any]] = []
         added: list[dict[str, Any]] = []
         removed: list[int] = []
-        news: list[tuple[int, str, set[_Link], set[_Link]]] = []
+        news: list[_News] = []
         for id, root_id, path, identity in files:
             place = self._places[root_id]
             before, after = links.get(id, {}), self._links_wanted(id)
@@ -393,6 +419,8 @@ class _Update:
 
 type _Link = tuple[int, int | None]
 """A title and perhaps an episode of it."""
+type _News = tuple[int, str, set[_Link], set[_Link]]
+"""A file, its path, and its links before and after."""
 
 
 def _spot(entry: Entry) -> Spot | None:
@@ -591,7 +619,7 @@ def _sorted(links: Iterable[_Link]) -> list[_Link]:
     return sorted(links, key=lambda link: (link[0], link[1] or 0))
 
 
-def _record(db: Session, news: Sequence[tuple[int, str, set[_Link], set[_Link]]]) -> None:
+def _record(db: Session, news: Sequence[_News], *, corrected: bool = False) -> None:
     links = {link for _, _, before, after in news for link in before | after}
     titles: dict[int, str] = {}
     episodes: dict[int, Spot] = {}
@@ -610,12 +638,15 @@ def _record(db: Session, news: Sequence[tuple[int, str, set[_Link], set[_Link]]]
         return found
 
     for file, path, before, after in news:
-        title, episode = _sorted(after)[0]
+        title, episode = _sorted(before - after if corrected else after)[0]
         detail: dict[str, Any] = {"type": "video", "path": path, "to": shown(after)}
-        if not before:
+        if before:
+            detail["from"] = shown(before)
+        if corrected:
+            kind, reason = "moved" if after else "unidentified", "title_corrected"
+        elif not before:
             kind, reason = "identified", "found_on_server"
         else:
-            detail["from"] = shown(before)
             same = {title for title, _ in before} == {title for title, _ in after}
             kind, reason = "moved", "episode_changed" if same else "title_changed"
         db.add(_event(kind, reason, detail, title_id=title, episode_id=episode, media_file_id=file))

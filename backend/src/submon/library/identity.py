@@ -70,6 +70,8 @@ class Group:
     absorbed: bool = False
     keys: dict[str, Known | None] = field(default_factory=dict)
     """Where each key belongs. None is the title this group gets."""
+    corrected: list[Known] = field(default_factory=list)
+    """Titles that were another film until now. A file the server does not list must not follow them here."""
     title_id: int | None = None
     source: Offer | None = None
     """Gives the name, description and pictures. None when they must stay as they are for now."""
@@ -119,6 +121,8 @@ def resolve(offers: Sequence[Offer], known: Sequence[Known], *, certain: bool, p
             stored = group.homes[0].ids.items()
             group.ids = {name: id for name, id in stored if (name, id) not in given} | group.ids
         group.source = _source(group, listed, certain, prefix)
+    if certain:
+        claims.find_corrected()
     for key, group in owners.items():
         group.keys[key] = None
     return groups
@@ -221,6 +225,14 @@ class _Claims:
                     if not title.ids.items() <= group.ids.items():
                         break
                     self._give(title, group)
+
+    def find_corrected(self) -> None:
+        for title in self._known:
+            held = next((other for other in (title, *title.above()) if other in self._holder), None)
+            if held and held.ids:
+                group = self._holder[held]
+                if not _share_id(held.ids, group.ids) and not _share_id(title.ids, group.ids):
+                    group.corrected.append(title)
 
     def _give(self, title: Known, group: Group) -> None:
         self._holder[title] = group

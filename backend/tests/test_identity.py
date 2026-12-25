@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from library_db import add_root, opened
@@ -16,6 +16,7 @@ from submon.db.engine import open_database
 from submon.db.models import (
     Actor,
     Event,
+    Identity,
     MediaFile,
     MediaFileTitle,
     MediaTitle,
@@ -385,6 +386,77 @@ def test_pin_stays_when_a_merged_film_comes_back(
     assert titles(sessions) == before
 
 
+def file_state(sessions: Sessions, name: str) -> tuple[Identity, bool]:
+    with sessions() as db:
+        file = db.scalars(select(MediaFile).where(MediaFile.path == f"{name}.mkv")).one()
+        return file.identity, file.coverage_stale
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_unlisted_file_does_not_follow_a_corrected_title(
+    sessions: Sessions, tmp_path: Path, gone: bool
+) -> None:
+    server = library(sessions, tmp_path, "a", "b")
+    b: Film = "b", {"imdb": "tt2"}
+    read(sessions, server, ("a", {"imdb": "tt2"}), b)
+    old = titles(sessions)["b"]
+    with sessions.begin() as db:
+        db.execute(update(MediaFile).values(coverage_stale=False))
+    away(sessions, "b", gone=gone)
+    read(sessions, server, ("a", {"imdb": "tt1"}))
+    assert titles(sessions) == {"a": old}
+    assert file_state(sessions, "b") == (Identity.UNKNOWN, True)
+    with sessions() as db:
+        event = db.scalars(select(Event).where(Event.reason == "title_corrected")).one()
+        assert (event.kind, event.title_id) == ("unidentified", old)
+        assert event.detail["to"] == []
+    away(sessions, "b", gone=False)
+    read(sessions, server, ("a", {"imdb": "tt1"}), b)
+    assert named(sessions) == {"a": "a", "b": "b"}
+    assert file_state(sessions, "b")[0] is Identity.KNOWN
+
+
+def test_unlisted_file_of_a_merged_title_does_not_follow_a_correction(
+    sessions: Sessions, tmp_path: Path
+) -> None:
+    """The server was never wrong about b, and its pin waits for it."""
+    server = library(sessions, tmp_path, "a", "b")
+    a: Film = "a", {"imdb": "tt1"}
+    b: Film = "b", {"imdb": "tt2"}
+    read(sessions, server, a, b)
+    before = titles(sessions)
+    pin(sessions, before["a"], "a")
+    pin(sessions, before["b"], "b")
+    read(sessions, server, ("a", {"imdb": "tt2"}), b)
+    read(sessions, server, a)
+    assert titles(sessions) == {"a": before["a"]}
+    read(sessions, server, a, b)
+    assert (titles(sessions), pins(sessions)) == (before, {"a": "a", "b": "b"})
+
+
+@pytest.mark.parametrize(
+    ("ids", "later", "missed"),
+    [
+        ({}, {"imdb": "tt1"}, 0),
+        ({"imdb": "tt1"}, {"imdb": "tt1", "tmdb": "1"}, 0),
+        (WRONG, RIGHT, 0),
+        ({"imdb": "tt2"}, {"imdb": "tt1"}, 1),
+    ],
+    ids=["no ids before", "one more id", "one id stays", "not certain"],
+)
+def test_unlisted_file_keeps_its_title(
+    sessions: Sessions, tmp_path: Path, ids: dict[str, str], later: dict[str, str], missed: int
+) -> None:
+    server = library(sessions, tmp_path, "a", "second")
+    server.found = [(title("a", "a", ids), "a.mkv"), (title("a", "a", ids), "second.mkv")]
+    read(sessions, server)
+    before = titles(sessions)
+    assert before["a"] == before["second"]
+    server.missed = missed
+    read(sessions, server, ("a", later))
+    assert titles(sessions) == before
+
+
 @pytest.mark.parametrize("later", ["same read", "b first", "a first"])
 @pytest.mark.parametrize(
     ("wrong", "right", "other"),
@@ -513,6 +585,8 @@ class Item:
     listed: bool = True
     on_disk: bool = True
     added_again: bool = False
+    last_right: bool = False
+    """Whether the server was right when it last listed the file while that was on the disk."""
 
     @property
     def right(self) -> bool:
@@ -547,6 +621,9 @@ class World:
         self.server = Server()
         self.pinned: dict[str, str] = {}
         self.items: list[Item] = []
+        self.mixed = False
+        """Whether a film ever had ids of its own and of another one together. When only the other's go,
+        unlisted files stay, and one of them may be of the other film."""
         for n in range(self.chance.randint(2, 4)):
             ids = {"imdb": f"tt{n}", "tmdb": str(n), "tvdb": str(n)}
             true = {kind: ids[kind] for kind in self.chance.sample(sorted(ids), self.chance.randint(1, 3))}
@@ -597,6 +674,9 @@ class World:
             case "take for":
                 item.given, item.given_name = dict(other.true), other.film
 
+    def items_of_others(self, item: Item) -> list[Item]:
+        return [other for other in self.items if other.film != item.film]
+
     def is_right(self, item: Item) -> bool:
         """Also about the other versions, and without another film that carries its ids."""
         for other in self.items:
@@ -612,6 +692,11 @@ class World:
             if item.added_again and item.listed and item.right:
                 item.ref, item.added_again = f"{item.ref}+", False
         listed = [item for item in self.items if item.listed]
+        for item in listed:
+            others = {id for other in self.items_of_others(item) for id in other.true.items()}
+            self.mixed |= bool(item.given.items() & others and item.given.items() & item.true.items())
+            if item.on_disk:
+                item.last_right = item.right
         self.shuffler.shuffle(listed)
         self.server.found = [
             (title(item.ref, item.given_name, item.given), f"{item.name}.mkv") for item in listed
@@ -627,6 +712,9 @@ class World:
             assert names[item.name] == item.film
             for other in right:
                 assert (found[item.name] == found[other.name]) == (item.film == other.film)
+            for other in self.items_of_others(item):
+                if not self.mixed and not other.listed and other.last_right:
+                    assert found.get(other.name) != found[item.name]
 
     def maybe_pin(self) -> None:
         """Not while a film is in two titles, where the owner could pin both, and only one pin can win."""
