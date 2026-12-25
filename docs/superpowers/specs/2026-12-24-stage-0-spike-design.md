@@ -1,6 +1,6 @@
 # Stage 0: technical spike
 
-Status: awaiting owner approval.
+Status: approved by the owner, 2026-12-24.
 
 ## Intent
 
