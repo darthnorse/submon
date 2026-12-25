@@ -25,6 +25,10 @@ def make_cues(language: str, *, count: int, seed: int, start: float = 5.0) -> li
     return cues
 
 
+def with_texts(texts: list[str]) -> list[Cue]:
+    return [Cue(n * 3 + 1, n * 3 + 3, text) for n, text in enumerate(texts)]
+
+
 def translate_cues(cues: list[Cue], language: str, *, seed: int) -> list[Cue]:
     rng = random.Random(seed)
     source = next(lines for lines in LINES.values() if cues[0].text in lines)

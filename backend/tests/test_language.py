@@ -1,18 +1,15 @@
 import random
+import time
 from itertools import chain
 
 import pytest
 
-from gen.subtitles import Cue, make_cues, to_ass, to_srt
-from submon.language import Reason, decode, detect_language, dialogue_text
+from gen.subtitles import Cue, make_cues, to_ass, to_srt, with_texts
+from submon.language import MAX_BYTES, Reason, Thresholds, decode, detect_language, dialogue_text
 
 
 def srt(language: str, count: int, seed: int = 1) -> bytes:
     return to_srt(make_cues(language, count=count, seed=seed)).encode()
-
-
-def with_texts(texts: list[str]) -> list[Cue]:
-    return [Cue(n * 3 + 1, n * 3 + 3, text) for n, text in enumerate(texts)]
 
 
 @pytest.mark.parametrize("language", ["en", "es", "sv"])
@@ -83,7 +80,19 @@ def test_markup_does_not_count_as_dialogue() -> None:
     assert dialogue_text(styled) == ["Up here now"]
 
 
-@pytest.mark.parametrize("content", [b"", b"   \n", random.Random(1).randbytes(4000), b"\x00" * 500])
+MALFORMED = [
+    b'{"info": {}, "styles": {}, "events": [1]}',
+    b'{"info":0}',
+    b'{"info":' + b"[" * 500_000,
+    b'<tt xmlns="http://www.w3.org/ns/ttml"><bo',
+    random.Random(1).randbytes(4000),
+    b"\x00" * 500,
+]
+
+
+@pytest.mark.parametrize(
+    "content", [b"", b"   \n", random.Random(1).randbytes(4000), b"\x00" * 500, *MALFORMED]
+)
 def test_unreadable(content: bytes) -> None:
     result = detect_language(content)
     assert (result.language, result.reason) == (None, Reason.UNREADABLE)
@@ -103,3 +112,88 @@ def test_never_returns_a_region() -> None:
 def test_drawings_are_not_dialogue() -> None:
     drawing = to_ass([Cue(1, 2, r"{\p1}m 0 0 l 100 0 100 100 0 100{\p0}"), Cue(3, 4, "Hello")]).encode()
     assert dialogue_text(drawing) == ["Hello"]
+
+
+def lines(language: str, count: int, seed: int) -> list[str]:
+    return [cue.text for cue in make_cues(language, count=count, seed=seed)]
+
+
+@pytest.mark.parametrize(("first", "second"), [("en", "es"), ("en", "sv"), ("sv", "es")])
+@pytest.mark.parametrize("layout", ["two_and_one", "one_and_two", "two_and_two", "alternating_pairs"])
+def test_two_languages_are_mixed_in_every_layout(first: str, second: str, layout: str) -> None:
+    a, b = lines(first, 200, seed=1), lines(second, 200, seed=2)
+    pairs = range(0, 200, 2)
+    texts = {
+        "two_and_one": [f"{a[n]}\n{a[n + 1]}\n{b[n]}" for n in pairs],
+        "one_and_two": [f"{a[n]}\n{b[n]}\n{b[n + 1]}" for n in pairs],
+        "two_and_two": [f"{a[n]}\n{a[n + 1]}\n{b[n]}\n{b[n + 1]}" for n in pairs],
+        "alternating_pairs": [t for n in pairs for t in (f"{a[n]}\n{a[n + 1]}", f"{b[n]}\n{b[n + 1]}")],
+    }[layout]
+    result = detect_language(to_srt(with_texts(texts)).encode())
+    assert (result.language, result.reason) == (None, Reason.MIXED)
+
+
+def test_one_foreign_phrase_does_not_make_a_file_mixed() -> None:
+    texts = [" ".join(lines("en", 60, seed=1)), "Jag vet inte var nycklarna är, tyvärr."]
+    assert detect_language(to_srt(with_texts(texts)).encode()).language == "en"
+
+
+def test_short_second_language_ending_is_noticed() -> None:
+    english = " ".join(lines("en", 60, seed=1))[:310].rsplit(" ", 1)[0]
+    spanish = " ".join(lines("es", 60, seed=1))[:145].rsplit(" ", 1)[0]
+    texts = [english[:100], english[100:200], english[200:], spanish[:70], spanish[70:]]
+    assert detect_language(to_srt(with_texts(texts)).encode()).language is None
+
+
+RUSSIAN = [
+    "Где ты оставил ключи?",
+    "Я положил их на кухонный стол.",
+    "Мы должны уехать до начала бури.",
+    "Он хочет вернуться домой.",
+    "Поезд прибывает через двадцать минут.",
+]
+
+
+@pytest.mark.parametrize("damage", ["middle", "end"])
+def test_one_damaged_byte_does_not_change_the_language(damage: str) -> None:
+    content = to_srt(with_texts(RUSSIAN * 40)).encode()
+    middle = content.index("Поезд".encode(), len(content) // 2)
+    broken = content + b"\xff" if damage == "end" else content[:middle] + b"\x92" + content[middle:]
+    assert detect_language(broken).language == "ru"
+
+
+@pytest.mark.parametrize("unit", ["a-", "[", "(", "<", "{", "♪", "# ", "A "])
+def test_hostile_text_is_cleaned_quickly(unit: str) -> None:
+    content = to_srt([Cue(1, 2, unit * (200_000 // len(unit)))]).encode()
+    started = time.perf_counter()
+    dialogue_text(content)
+    assert time.perf_counter() - started < 1
+
+
+def test_oversized_input_is_not_parsed() -> None:
+    assert detect_language(b"a" * (MAX_BYTES + 1)).reason is Reason.UNREADABLE
+
+
+def test_no_dialogue_with_a_zero_minimum() -> None:
+    content = to_srt(with_texts(["[MUSIC]"] * 5)).encode()
+    assert detect_language(content, Thresholds(min_chars=0)).reason is Reason.TOO_SHORT
+
+
+def test_number_signs_lyrics_and_speakers() -> None:
+    texts = [
+        "We're #1 in the world",
+        "♪ la la\nla la ♪",
+        "# la la la",
+        "ИВАН: Да",
+        "ØYVIND: Nei",
+        "Note: this",
+    ]
+    expected = ["We're #1 in the world", "Да", "Nei", "Note: this"]
+    assert dialogue_text(to_srt(with_texts(texts)).encode()) == expected
+
+
+def test_frame_based_subtitles_are_read() -> None:
+    assert dialogue_text(b"{25}{50}Where are you?|Over here.\n{60}{90}Wait.\n") == [
+        "Where are you?\nOver here.",
+        "Wait.",
+    ]

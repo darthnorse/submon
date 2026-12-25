@@ -142,7 +142,7 @@ def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: f
 ```python
 class Reason(StrEnum): DETECTED; TOO_SHORT; LOW_CONFIDENCE; MIXED; UNREADABLE
 @dataclass(frozen=True)
-class Thresholds: min_chars: int = 200; min_confidence: float = 0.8; min_margin: float = 0.3; mixed_share: float = 0.2
+class Thresholds: min_chars: int = 200; min_confidence: float = 0.8; mixed_share: float = 0.1
 @dataclass(frozen=True)
 class LanguageResult: language: str | None; reason: Reason; confidence: float | None; runner_up: str | None; chars: int
 def decode(content: bytes) -> str | None
