@@ -78,4 +78,6 @@ class ProviderAdapter(Protocol):
 
 
 def base_language(tag: str) -> str:
-    return tag.split("-")[0].lower()
+    base = tag.split("-")[0].lower()
+    # Providers list Norwegian as one language, without saying Bokmål or Nynorsk.
+    return "no" if base in ("nb", "nn") else base

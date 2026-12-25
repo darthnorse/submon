@@ -1,18 +1,23 @@
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from pathlib import PurePath
-from typing import Any
-from urllib.parse import quote
+from pathlib import PureWindowsPath
+from typing import Any, Self, cast
+from urllib.parse import quote, urljoin, urlsplit
 
 import requests
+import urllib3
 from babelfish import Language, language_converters
-from babelfish.exceptions import LanguageError
 from subliminal.exceptions import ProviderError
 from subliminal.providers.gestdown import GestdownProvider
-from subliminal.providers.opensubtitlescom import OpenSubtitlesComProvider, OpenSubtitlesComVipProvider
+from subliminal.providers.opensubtitlescom import (
+    OpenSubtitlesComProvider,
+    OpenSubtitlesComSubtitle,
+    OpenSubtitlesComVipProvider,
+)
 from subliminal.providers.subtis import SubtisProvider
 from subliminal.utils import safely_guessit, sanitize
 from subliminal.video import Episode, Movie, Video
@@ -26,11 +31,13 @@ from submon.providers.base import (
     ProviderFailure,
     Quota,
     VideoQuery,
+    base_language,
 )
 
 USER_AGENT = "SubMon v0.1"
 MAX_RESPONSE_BYTES = 20_000_000
 MAX_RESULT_PAGES = 2
+MAX_REDIRECTS = 5
 QUOTA_TIMEOUT = 20
 
 _KINDS = {
@@ -39,8 +46,10 @@ _KINDS = {
     406: FailureKind.RATE_LIMIT,
     407: FailureKind.RATE_LIMIT,
     408: FailureKind.TRANSIENT,
+    423: FailureKind.TRANSIENT,
     429: FailureKind.RATE_LIMIT,
 }
+_ALLOWANCE_USED = (406, 407)
 _GUESSED = {
     "source": "source",
     "release_group": "release_group",
@@ -65,47 +74,78 @@ _OPENSUBTITLES_CODES = {
 class _Session(requests.Session):
     """Raises failures itself, because some Subliminal providers turn them into empty results."""
 
-    def __init__(self, provider: str) -> None:
+    def __init__(
+        self, provider: str, *, for_files: bool = False, not_found: tuple[int, ...] = (404,)
+    ) -> None:
         super().__init__()
         self.headers["User-Agent"] = USER_AGENT
         self.provider = provider
+        self.for_files = for_files
+        self.not_found = not_found
         self.deadline = 0.0
         self.status: int | None = None
 
     def request(self, method: str | bytes, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
-        left = self.deadline - time.monotonic()
-        if left <= 0:
-            raise self.failure(FailureKind.TRANSIENT, "timed out")
-        kwargs.update(stream=True, timeout=left)
-        try:
-            with super().request(method, url, *args, **kwargs) as response:
-                response._content = self._read(response)
-        except requests.RequestException:
-            raise self.failure(FailureKind.TRANSIENT, "could not be reached") from None
-        self.status = response.status_code
-        if self.status >= 400 and self.status != 404:
-            default = FailureKind.TRANSIENT if self.status >= 500 else FailureKind.PERMANENT
-            kind = _KINDS.get(self.status, default)
-            raise self.failure(kind, f"answered {self.status}", _retry_after(response))
-        return response
+        """Follows redirects itself: requests would skip the address, size and time checks on the way."""
+        address = str(url)
+        for _ in range(MAX_REDIRECTS):
+            response = self._send(str(method), address, *args, **kwargs)
+            if not response.is_redirect:
+                return self._checked(response)
+            kwargs.pop("params", None)
+            address = self._next_address(str(method), response)
+        raise self.failure(FailureKind.PERMANENT, "redirected too many times")
 
-    def rebuild_auth(self, prepared_request: requests.PreparedRequest, response: requests.Response) -> None:
-        super().rebuild_auth(prepared_request, response)  # type: ignore[no-untyped-call]
-        old, new = response.request.url, prepared_request.url
-        if self.should_strip_auth(old, new):  # type: ignore[no-untyped-call]
-            prepared_request.headers.pop("Api-Key", None)
+    def get_redirect_target(self, resp: requests.Response) -> None:
+        """Stops requests from reading a redirect's whole body, which it does even when not following it."""
 
     def failure(self, kind: FailureKind, what: str, retry_after: float | None = None) -> ProviderFailure:
         return ProviderFailure(kind, f"{self.provider} {what}", retry_after=retry_after)
 
+    def _send(self, method: str, url: str, *args: Any, **kwargs: Any) -> requests.Response:
+        kwargs.update(stream=True, timeout=self._left(), allow_redirects=False)
+        try:
+            with super().request(method, url, *args, **kwargs) as response:
+                response._content = self._read(response)
+        except requests.RequestException, urllib3.exceptions.HTTPError:
+            raise self.failure(FailureKind.TRANSIENT, "could not be reached") from None
+        return response
+
+    def _next_address(self, method: str, response: requests.Response) -> str:
+        """Only a file may come from another host: API requests carry the app key and the login."""
+        old = response.url
+        new = urljoin(old, response.headers["Location"])
+        same_place = urlsplit(old)[:2] == urlsplit(new)[:2]
+        allowed = new.startswith("https://") if self.for_files else same_place and method == "GET"
+        if not allowed:
+            raise self.failure(FailureKind.PERMANENT, "redirected to an unsafe address")
+        return new
+
+    def _checked(self, response: requests.Response) -> requests.Response:
+        self.status = response.status_code
+        if self.status >= 400 and self.status not in self.not_found:
+            default = FailureKind.TRANSIENT if self.status >= 500 else FailureKind.PERMANENT
+            kind = _KINDS.get(self.status, default)
+            # Files are requested without a login, so a refusal means the link expired.
+            if self.for_files and kind is FailureKind.AUTH:
+                kind = FailureKind.TRANSIENT
+            raise self.failure(kind, f"answered {self.status}", _retry_after(response))
+        return response
+
+    def _left(self) -> float:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise self.failure(FailureKind.TRANSIENT, "timed out")
+        return left
+
     def _read(self, response: requests.Response) -> bytes:
+        """Reads what has arrived, because waiting for a full block lets a slow server ignore the deadline."""
         content = bytearray()
-        for chunk in response.iter_content(65536):
+        while chunk := response.raw.read1(65536, decode_content=True):
             content += chunk
             if len(content) > MAX_RESPONSE_BYTES:
                 raise self.failure(FailureKind.PERMANENT, "sent too much data")
-            if time.monotonic() > self.deadline:
-                raise self.failure(FailureKind.TRANSIENT, "timed out")
+            self._left()
         return bytes(content)
 
 
@@ -116,20 +156,52 @@ class _SubVaultProvider(GestdownProvider):
     def get_title_and_show_id(self, video: Episode) -> tuple[str, str | None]:
         """Subliminal ignores a known show id and puts the title into the address unescaped."""
         known = video.external_ids.get("series_tvdb_id")
-        path = f"external/tvdb/{quote(known, '')}" if known else f"search/{quote(video.series, '')}"
+        show = self._first_show(f"external/tvdb/{quote(known, '')}") if known else None
+        show = show or self._first_show(f"search/{quote(video.series, '')}", video.series)
+        return video.series, str(show["id"]) if show else None
+
+    def _first_show(self, path: str, title: str | None = None) -> dict[str, Any] | None:
         response = self.session.get(f"{self.server_url}/shows/{path}")
-        if response.status_code == 404:
-            return video.series, None
-        for show in response.json()["shows"]:
-            if known or sanitize(show["name"]) == sanitize(video.series):
-                return show["name"], str(show["id"])
-        return video.series, None
+        shows = [] if response.status_code == 404 else response.json()["shows"]
+        return next((show for show in shows if not title or sanitize(show["name"]) == sanitize(title)), None)
+
+
+class _OpenSubtitlesSubtitle(OpenSubtitlesComSubtitle):
+    """Keeps what the provider said: Subliminal drops "forced" from a file that is also hearing impaired."""
+
+    stated_flags: tuple[bool, bool]
+    stated_release: str | None
+
+    @classmethod
+    def from_response(cls, response: dict[str, Any], **kwargs: Any) -> Self:
+        subtitle = cast(Self, super().from_response(response, **kwargs))
+        said = response["attributes"]
+        subtitle.stated_flags = bool(said["hearing_impaired"]), bool(said["foreign_parts_only"])
+        subtitle.stated_release = said.get("release") or subtitle.file_name or None
+        return subtitle
+
+
+class _OpenSubtitlesProvider(OpenSubtitlesComProvider):
+    session: _Session
+    subtitle_class = _OpenSubtitlesSubtitle
+
+    def api_get(self, path: str, params: Any = None, *, raises: bool = True) -> dict[str, Any]:
+        """One search asks several questions, so "not found" for one must not discard the others."""
+        try:
+            return super().api_get(path, params, raises=raises)
+        except ProviderError:
+            if path == "subtitles" and self.session.status == 404:
+                return {"data": []}
+            raise
+
+
+class _OpenSubtitlesVipProvider(_OpenSubtitlesProvider):
+    server_url = OpenSubtitlesComVipProvider.server_url
 
 
 class _SubliminalAdapter:
     reports_region = False
-    reports_hearing_impaired = False
-    reports_forced = False
+    not_found: tuple[int, ...] = (404,)
     needs_credentials = False
 
     def __init__(self, name: str, provider: Any) -> None:
@@ -145,8 +217,9 @@ class _SubliminalAdapter:
             needs_credentials=self.needs_credentials,
         )
         self._provider = provider
-        self._api = _Session(name)
-        self._files = _Session(name)
+        self._lock = threading.Lock()
+        self._api = _Session(name, not_found=self.not_found)
+        self._files = _Session(name, for_files=True)
         provider.initialize()
         self._api.headers.update({**provider.session.headers, "User-Agent": USER_AGENT})
         provider.session = self._api
@@ -157,32 +230,13 @@ class _SubliminalAdapter:
             return []
         target = _video(video)
         with self._call(timeout):
-            try:
-                found = self._find(target, wanted)
-            except ProviderError:
-                if self._api.status == 404:
-                    return []
-                raise
-            return [
-                Candidate(
-                    provider=self.id,
-                    id=self._id(subtitle),
-                    language=_tag(subtitle.language),
-                    release=getattr(subtitle, "release", None) or getattr(subtitle, "release_group", None),
-                    hearing_impaired=subtitle.hearing_impaired if self.reports_hearing_impaired else None,
-                    forced=subtitle.foreign_only if self.reports_forced else None,
-                    matches=frozenset(subtitle.get_matches(target)),
-                    handle=subtitle,
-                )
-                for subtitle in found
-            ]
+            return [self._candidate(subtitle, target) for subtitle in self._find(target, wanted)]
 
     def fetch(self, candidate: Candidate, *, timeout: float) -> bytes:
         with self._call(timeout):
             link = self._link(candidate.handle)
             if not link.startswith("https://"):
                 raise self._api.failure(FailureKind.PERMANENT, "gave an unsafe download address")
-            # The file may be on another host, which must not receive the app key or the login.
             response = self._files.get(link)
         if response.status_code == 404 or not response.content:
             raise self._api.failure(FailureKind.PERMANENT, "sent no subtitle")
@@ -193,8 +247,28 @@ class _SubliminalAdapter:
     def quota(self) -> Quota | None:
         return None
 
+    def _candidate(self, subtitle: Any, video: Video) -> Candidate:
+        hearing_impaired, forced = self._flags(subtitle)
+        return Candidate(
+            provider=self.id,
+            id=self._id(subtitle),
+            language=_tag(subtitle.language),
+            release=self._release(subtitle),
+            hearing_impaired=hearing_impaired,
+            forced=forced,
+            matches=frozenset(subtitle.get_matches(video)),
+            handle=subtitle,
+        )
+
     def _link(self, subtitle: Any) -> str:
         raise NotImplementedError
+
+    def _flags(self, subtitle: Any) -> tuple[bool | None, bool | None]:
+        """Hearing impaired and forced; Subliminal answers "no" even where the provider said nothing."""
+        return None, None
+
+    def _release(self, subtitle: Any) -> str | None:
+        return None
 
     def _find(self, video: Video, languages: set[Any]) -> list[Any]:
         return list(self._provider.list_subtitles(video, languages))
@@ -204,20 +278,19 @@ class _SubliminalAdapter:
 
     def _languages(self, tag: str) -> set[Any]:
         """A tag without a region accepts every region; one with a region also accepts unlabelled results."""
-        try:
-            exact = _LATIN_AMERICAN if tag == "es-419" else Language.fromietf(tag)
-        except ValueError, LanguageError:
-            return set()
-        # Providers list Norwegian as one language, without saying Bokmål or Nynorsk.
-        base = {"nob": "nor", "nno": "nor"}.get(exact.alpha3, exact.alpha3)
-        if exact.country:
-            return {exact, Language(base)}.intersection(self._provider.languages)
-        return {language for language in self._provider.languages if language.alpha3 == base}
+        base, region = base_language(tag), tag.partition("-")[2]
+        if base == "es" and region not in ("", "ES"):
+            tag = "es-419"
+        related = {language for language in self._provider.languages if base_language(_tag(language)) == base}
+        named = {language for language in related if _tag(language) in (tag, base)}
+        return named if region and named else related
 
     @contextmanager
     def _call(self, timeout: float) -> Iterator[None]:
-        self._api.deadline = self._files.deadline = time.monotonic() + timeout
-        self._api.status = None
+        deadline = time.monotonic() + timeout
+        if not self._lock.acquire(timeout=timeout):
+            raise self._api.failure(FailureKind.TRANSIENT, "is busy with another request")
+        self._api.deadline = self._files.deadline = deadline
         try:
             yield
         except ProviderFailure:
@@ -225,10 +298,16 @@ class _SubliminalAdapter:
         except Exception as error:
             what = f"gave an answer SubMon does not understand ({type(error).__name__})"
             raise self._api.failure(FailureKind.PERMANENT, what) from None
+        finally:
+            self._lock.release()
 
 
 class _SubVault(_SubliminalAdapter):
-    reports_hearing_impaired = True
+    def _flags(self, subtitle: Any) -> tuple[bool | None, bool | None]:
+        return subtitle.hearing_impaired, None
+
+    def _release(self, subtitle: Any) -> str | None:
+        return subtitle.release_group or None
 
     def _id(self, subtitle: Any) -> str:
         """Subliminal cuts the id at its first capital letter, so two subtitles can share one."""
@@ -239,6 +318,8 @@ class _SubVault(_SubliminalAdapter):
 
 
 class _Subtis(_SubliminalAdapter):
+    not_found = (400, 404)
+
     def _link(self, subtitle: Any) -> str:
         return str(subtitle.download_link)
 
@@ -246,8 +327,6 @@ class _Subtis(_SubliminalAdapter):
 class _OpenSubtitles(_SubliminalAdapter):
     """Logs in itself: Subliminal shares one token between accounts and drops the last allowed download."""
 
-    reports_hearing_impaired = True
-    reports_forced = True
     reports_region = True
     needs_credentials = True
     _login_expires = 0.0
@@ -256,7 +335,7 @@ class _OpenSubtitles(_SubliminalAdapter):
     def quota(self) -> Quota | None:
         """The account page counts other apps too, so prefer what the last download said is left."""
         last = self._last_download
-        if last and last.resets_at and last.resets_at > datetime.now(UTC):
+        if last and last.resets_at and last.resets_at > _now():
             return last
         with self._call(QUOTA_TIMEOUT), self._logged_in():
             data = self._provider.api_get("infos/user")["data"]
@@ -270,10 +349,26 @@ class _OpenSubtitles(_SubliminalAdapter):
     def _link(self, subtitle: Any) -> str:
         with self._logged_in():
             body = {"file_id": subtitle.file_id, "sub_format": "srt"}
-            answer = self._provider.api_post("download", body)
-        if reset := answer.get("reset_time_utc"):
-            self._last_download = Quota(answer["remaining"], None, _moment(reset))
+            try:
+                answer = self._provider.api_post("download", body)
+            except ProviderFailure as failure:
+                if self._api.status in _ALLOWANCE_USED:
+                    self._remember(0, _now() + timedelta(seconds=failure.retry_after or 0))
+                raise
+        reset = answer.get("reset_time_utc")
+        self._remember(answer.get("remaining"), _moment(reset) if reset else None)
         return str(answer["link"])
+
+    def _remember(self, remaining: int | None, resets_at: datetime | None) -> None:
+        self._last_download = Quota(remaining, None, resets_at)
+
+    def _flags(self, subtitle: Any) -> tuple[bool | None, bool | None]:
+        flags: tuple[bool, bool] = subtitle.stated_flags
+        return flags
+
+    def _release(self, subtitle: Any) -> str | None:
+        release: str | None = subtitle.stated_release
+        return release
 
     @contextmanager
     def _logged_in(self) -> Iterator[None]:
@@ -302,7 +397,7 @@ def subtis() -> ProviderAdapter:
 
 
 def opensubtitles_com(*, api_key: str, username: str, password: str, vip: bool = False) -> ProviderAdapter:
-    kind = OpenSubtitlesComVipProvider if vip else OpenSubtitlesComProvider
+    kind = _OpenSubtitlesVipProvider if vip else _OpenSubtitlesProvider
     provider: Any = kind(username, password, apikey=api_key, max_result_pages=MAX_RESULT_PAGES)
     # "zh-US" is Subliminal's name for files that mix Chinese and English.
     provider.languages = (kind.languages - {Language("zho", "US")}) | set(_OPENSUBTITLES_CODES.values())
@@ -319,7 +414,8 @@ def _tag(language: Any) -> str:
 
 
 def _video(query: VideoQuery) -> Video:
-    name = PurePath(query.file_name).name
+    # Reads both kinds of separator, so no folder name is ever sent.
+    name = PureWindowsPath(query.file_name).name
     guess = safely_guessit(name, {"type": query.kind.value})
     details: dict[str, Any] = {ours: guess.get(theirs) for ours, theirs in _GUESSED.items()}
     details |= {"size": query.size, "year": query.year}
@@ -351,5 +447,9 @@ def _moment(text: str) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 def _seconds_until(moment: datetime) -> float:
-    return max(0.0, (moment - datetime.now(UTC)).total_seconds())
+    return max(0.0, (moment - _now()).total_seconds())

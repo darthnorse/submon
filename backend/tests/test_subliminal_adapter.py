@@ -1,8 +1,13 @@
+import contextlib
 import json
 import logging
 import re
+import socket
+import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -198,7 +203,8 @@ def test_regional_request_searches_generic_spanish_once(
         ({"es-ES"}, "es,sp"),
         ({"es"}, "ea,es,sp"),
         ({"es-MX"}, "ea,es"),
-        ({"es-AR"}, "es"),
+        ({"es-AR"}, "ea,es"),
+        ({"zh-HK"}, "zh-cn,zh-tw"),
         ({"pt"}, "pt-br,pt-pt"),
         ({"zh"}, "zh-cn,zh-tw"),
         ({"nb"}, "no"),
@@ -255,9 +261,10 @@ def test_title_cannot_change_the_address(mock: responses.RequestsMock) -> None:
     assert re.fullmatch(f"{SUBVAULT}/shows/search/[^/?#]+", mock.calls[0].request.url)
 
 
-def test_only_the_file_name_is_sent(mock: responses.RequestsMock) -> None:
+@pytest.mark.parametrize("path", ["/media/private/The.Matrix.mkv", r"D:\private\The.Matrix.mkv"])
+def test_only_the_file_name_is_sent(mock: responses.RequestsMock, path: str) -> None:
     mock.get(re.compile(".*"), status=404)
-    video = VideoQuery(MediaKind.MOVIE, "The Matrix", "/media/private/The.Matrix.mkv")
+    video = VideoQuery(MediaKind.MOVIE, "The Matrix", path)
     subtis().search(video, SPANISH, timeout=5)
     assert all("private" not in call.request.url for call in mock.calls)
 
@@ -362,24 +369,25 @@ def test_oversized_answer_is_refused(
     assert failure(lambda: case.make().search(case.video, SPANISH, timeout=5)).kind is FailureKind.PERMANENT
 
 
+@pytest.mark.parametrize(
+    ("answer", "kind"),
+    [
+        ({"body": b""}, FailureKind.PERMANENT),
+        ({"status": 404}, FailureKind.PERMANENT),
+        ({"status": 403}, FailureKind.TRANSIENT),
+        ({"body": "<html>busy</html>", "content_type": "text/html"}, FailureKind.TRANSIENT),
+    ],
+)
 @every_provider
-def test_empty_download_is_a_failure(case: Case, mock: responses.RequestsMock) -> None:
+def test_bad_download_is_a_failure(
+    case: Case, mock: responses.RequestsMock, answer: dict[str, Any], kind: FailureKind
+) -> None:
     case.stub(mock)
     adapter = case.make()
     found = adapter.search(case.video, SPANISH, timeout=5)
     adapter.fetch(found[0], timeout=5)
-    mock.replace("GET", mock.calls[-1].request.url, body=b"")
-    assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is FailureKind.PERMANENT
-
-
-@every_provider
-def test_missing_download_is_a_failure(case: Case, mock: responses.RequestsMock) -> None:
-    case.stub(mock)
-    adapter = case.make()
-    found = adapter.search(case.video, SPANISH, timeout=5)
-    adapter.fetch(found[0], timeout=5)
-    mock.replace("GET", mock.calls[-1].request.url, status=404)
-    assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is FailureKind.PERMANENT
+    mock.replace("GET", mock.calls[-1].request.url, **answer)
+    assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is kind
 
 
 def test_flags_a_provider_does_not_report_stay_unknown(mock: responses.RequestsMock) -> None:
@@ -393,16 +401,6 @@ def test_flags_a_provider_does_not_report_stay_unknown(mock: responses.RequestsM
     assert flags == [(True, None), (None, None), (False, True)]
 
 
-@every_provider
-def test_web_page_is_not_a_subtitle(case: Case, mock: responses.RequestsMock) -> None:
-    case.stub(mock)
-    adapter = case.make()
-    found = adapter.search(case.video, SPANISH, timeout=5)
-    adapter.fetch(found[0], timeout=5)
-    mock.replace("GET", mock.calls[-1].request.url, body="<html>busy</html>", content_type="text/html")
-    assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is FailureKind.TRANSIENT
-
-
 def test_download_needs_https(mock: responses.RequestsMock) -> None:
     body = {"subtitle": {"subtitle_link": "http://192.168.1.1/admin"}, "title": {"title_name": "The Matrix"}}
     mock.get(re.compile(f"{SUBTIS}/subtitle/find/file/name/.*"), json=body)
@@ -412,14 +410,46 @@ def test_download_needs_https(mock: responses.RequestsMock) -> None:
     assert len(mock.calls) == 1
 
 
-def test_app_key_is_not_sent_to_another_host(mock: responses.RequestsMock) -> None:
-    elsewhere = "https://elsewhere.example/subtitles"
-    mock.get(f"{OPENSUBTITLES}/subtitles", status=302, headers={"Location": elsewhere})
-    mock.get(elsewhere, json={"data": [], "total_pages": 0})
-    assert opensubtitles().search(FILM, SPANISH, timeout=5) == []
-    first, redirected = (call.request.headers for call in mock.calls if call.request.method == "GET")
-    assert first["Api-Key"] == KEY
-    assert "7f3a" not in str(redirected)
+@pytest.mark.parametrize("path", ["login", "subtitles"])
+@pytest.mark.parametrize("target", ["https://elsewhere.example/a", "http://api.opensubtitles.com/a"])
+def test_api_redirect_elsewhere_is_refused(mock: responses.RequestsMock, path: str, target: str) -> None:
+    stub_opensubtitles(mock)
+    method = "POST" if path == "login" else "GET"
+    mock.replace(method, f"{OPENSUBTITLES}/{path}", status=307, headers={"Location": target})
+    mock.add(responses.Response(method, target, json={"token": "x", "data": []}))
+    assert failure(lambda: opensubtitles().search(FILM, SPANISH, timeout=5)).kind is FailureKind.PERMANENT
+    assert target not in [call.request.url for call in mock.calls]
+
+
+def test_download_may_move_to_another_https_host(mock: responses.RequestsMock) -> None:
+    stub_subtis(mock)
+    moved = "https://storage.example/a.srt"
+    mock.replace("GET", "https://files.subt.is/matrix.srt", status=302, headers={"Location": moved})
+    mock.get(moved, body=SRT)
+    adapter = subtis()
+    assert adapter.fetch(adapter.search(FILM, SPANISH, timeout=5)[0], timeout=5) == SRT
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"headers": {"Location": "http://192.168.1.1/admin"}},
+        {"headers": {"Location": "https://files.subt.is/matrix.srt"}},
+        {"headers": {"Location": "https://storage.example/a.srt"}, "body": b"x" * 2000},
+    ],
+    ids=["plain-http", "loop", "huge-body"],
+)
+def test_unsafe_download_redirect_is_refused(
+    mock: responses.RequestsMock, monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(subliminal_adapter, "MAX_RESPONSE_BYTES", 1000)
+    stub_subtis(mock)
+    mock.get("http://192.168.1.1/admin", body=SRT)
+    mock.get("https://storage.example/a.srt", body=SRT)
+    mock.replace("GET", "https://files.subt.is/matrix.srt", status=302, **answer)
+    adapter = subtis()
+    found = adapter.search(FILM, SPANISH, timeout=5)
+    assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is FailureKind.PERMANENT
 
 
 def test_downloaded_bytes_are_unchanged(mock: responses.RequestsMock) -> None:
@@ -434,9 +464,98 @@ def test_known_show_id_finds_a_show_with_another_title(mock: responses.RequestsM
     stub_subvault(mock)
     mock.get(f"{SUBVAULT}/shows/external/tvdb/81189", json={"shows": [{"id": 7, "name": "Breaking Bad"}]})
     video = VideoQuery(MediaKind.EPISODE, "Purasuta", "a.mkv", season=1, episode=1, tvdb_id="81189")
-    assert subvault().search(video, SPANISH, timeout=5)
+    assert "series" in subvault().search(video, SPANISH, timeout=5)[0].matches
+
+
+@pytest.mark.parametrize("answer", [{"status": 404}, {"json": {"shows": []}}])
+def test_unknown_show_id_falls_back_to_the_title(mock: responses.RequestsMock, answer: Any) -> None:
+    stub_subvault(mock)
+    mock.get(f"{SUBVAULT}/shows/external/tvdb/81189", **answer)
+    assert subvault().search(replace(EPISODE, tvdb_id="81189"), SPANISH, timeout=5)
 
 
 def test_episode_needs_its_numbers(mock: responses.RequestsMock) -> None:
     with pytest.raises(ValueError, match="season and episode"):
         subvault().search(VideoQuery(MediaKind.EPISODE, "Show", "a.mkv"), SPANISH, timeout=5)
+
+
+def test_forced_and_hearing_impaired_together(mock: responses.RequestsMock) -> None:
+    item = os_item(1, "es", hearing_impaired=True, foreign_parts_only=True, release=None)
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": [item], "total_pages": 1})
+    found = opensubtitles().search(FILM, SPANISH, timeout=5)[0]
+    assert (found.hearing_impaired, found.forced, found.release) == (True, True, "matrix.srt")
+
+
+def test_later_not_found_keeps_earlier_results(mock: responses.RequestsMock) -> None:
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": [os_item(1, "es")], "total_pages": 1})
+    mock.get(f"{OPENSUBTITLES}/subtitles", status=404)
+    assert opensubtitles().search(replace(FILM, imdb_id="tt0133093"), SPANISH, timeout=5)
+
+
+def test_missing_login_page_is_a_failure(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    mock.replace("POST", f"{OPENSUBTITLES}/login", status=404)
+    assert failure(lambda: opensubtitles().search(FILM, SPANISH, timeout=5)).kind is FailureKind.PERMANENT
+
+
+def test_subtis_tries_the_name_after_a_rejected_size(mock: responses.RequestsMock) -> None:
+    stub_subtis(mock)
+    mock.get(f"{SUBTIS}/subtitle/find/file/bytes/5", status=400)
+    assert subtis().search(replace(FILM, size=5), SPANISH, timeout=5)
+
+
+def test_refused_download_empties_the_quota(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    reset = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    adapter = opensubtitles()
+    found = adapter.search(FILM, SPANISH, timeout=5)
+    mock.replace("POST", f"{OPENSUBTITLES}/download", status=406, json={"reset_time_utc": reset})
+    failure(lambda: adapter.fetch(found[0], timeout=5))
+    quota = adapter.quota()
+    assert quota is not None
+    assert quota.remaining == 0
+    assert quota.resets_at is not None
+
+
+def test_norwegian_meets_the_contract(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    mock.replace("GET", f"{OPENSUBTITLES}/subtitles", json={"data": [os_item(1, "no")], "total_pages": 1})
+    contract_checks(opensubtitles(), FILM, frozenset({"nb"}))
+
+
+def test_slow_answer_stops_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    def drip(server: socket.socket) -> None:
+        connection, _ = server.accept()
+        with connection, contextlib.suppress(OSError):
+            connection.recv(65536)
+            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+            for _ in range(20):
+                connection.sendall(b" ")
+                time.sleep(0.25)
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        monkeypatch.setattr(
+            subliminal_adapter.SubtisProvider, "server_url", f"http://127.0.0.1:{server.getsockname()[1]}"
+        )
+        threading.Thread(target=drip, args=(server,), daemon=True).start()
+        started = time.monotonic()
+        assert failure(lambda: subtis().search(FILM, SPANISH, timeout=1)).kind is FailureKind.TRANSIENT
+        assert time.monotonic() - started < 2.5
+
+
+def test_calls_do_not_overlap(mock: responses.RequestsMock) -> None:
+    running, overlaps = threading.Lock(), []
+
+    def answer(request: requests.PreparedRequest) -> tuple[int, dict[str, str], str]:
+        if not running.acquire(blocking=False):
+            overlaps.append(request.url)
+            return 404, {}, ""
+        time.sleep(0.05)
+        running.release()
+        return 404, {}, ""
+
+    mock.add_callback("GET", re.compile(".*"), callback=answer)
+    adapter = subtis()
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _: adapter.search(FILM, SPANISH, timeout=5), range(4)))
+    assert overlaps == []

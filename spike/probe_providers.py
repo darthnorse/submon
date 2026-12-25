@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from submon.providers.base import MediaKind, ProviderAdapter, ProviderFailure, VideoQuery
+from submon.providers.base import FailureKind, MediaKind, ProviderAdapter, ProviderFailure, VideoQuery
 from submon.providers.subliminal_adapter import USER_AGENT, opensubtitles_com, subtis, subvault
 
 HERE = Path(__file__).parent
@@ -110,6 +110,8 @@ def show(adapter: ProviderAdapter, video: VideoQuery, languages: list[str], *, f
             found = adapter.search(video, frozenset({language}), timeout=30)
         except ProviderFailure as failure:
             print(f"{language}: {failure.kind}: {failure}")
+            if failure.kind is FailureKind.RATE_LIMIT:
+                return
             continue
         print(f"{language}: {len(found)} results")
         for candidate in found[:5]:
@@ -123,13 +125,16 @@ def describe(content: bytes) -> None:
     print(f"downloaded {len(content)} bytes, starts {content[:60]!r}")
 
 
-def probe_opensubtitles(env: dict[str, str]) -> None:
+def probe_opensubtitles(env: dict[str, str], *, spanish_regions: bool) -> None:
     adapter = opensubtitles_com(
         api_key=env["OPENSUBTITLES_API_KEY"],
         username=env["OPENSUBTITLES_USERNAME"],
         password=env["OPENSUBTITLES_PASSWORD"],
         vip=True,
     )
+    if spanish_regions:
+        show(adapter, FILM, ["es-419"], fetch=False)
+        return
     headers = {"Api-Key": env["OPENSUBTITLES_API_KEY"], "User-Agent": USER_AGENT}
     answer = requests.get(
         "https://api.opensubtitles.com/api/v1/infos/languages", headers=headers, timeout=30
@@ -139,19 +144,6 @@ def probe_opensubtitles(env: dict[str, str]) -> None:
     print("before:", adapter.quota())
     show(adapter, FILM, ["es", "sv"], fetch=True)
     print("after:", adapter.quota())
-
-
-def probe_spanish_regions(env: dict[str, str]) -> None:
-    answer = requests.get(
-        "https://vip-api.opensubtitles.com/api/v1/subtitles",
-        params={"languages": "ea,sp", "query": "the matrix", "year": 1999},
-        headers={"Api-Key": env["OPENSUBTITLES_API_KEY"], "User-Agent": USER_AGENT},
-        timeout=30,
-    ).json()
-    print(answer["total_count"], "in total")
-    for item in answer["data"][:12]:
-        details = item["attributes"]
-        print(details["language"], details["feature_details"]["title"], "|", details["release"])
 
 
 def probe_subdl(env: dict[str, str]) -> None:
@@ -207,10 +199,8 @@ def main() -> None:
                 show(subtis(), FILM, ["es"], fetch=True)
             elif provider == "subdl":
                 probe_subdl(env)
-            elif options.spanish_regions:
-                probe_spanish_regions(env)
             else:
-                probe_opensubtitles(env)
+                probe_opensubtitles(env, spanish_regions=options.spanish_regions)
         except (ProviderFailure, requests.RequestException) as error:
             print("failed:", error)
 
