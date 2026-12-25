@@ -1,3 +1,4 @@
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -40,16 +41,15 @@ MAX_RESULT_PAGES = 2
 MAX_REDIRECTS = 5
 QUOTA_TIMEOUT = 20
 
+_ALLOWANCE_USED = (406, 407)
 _KINDS = {
     401: FailureKind.AUTH,
     403: FailureKind.AUTH,
-    406: FailureKind.RATE_LIMIT,
-    407: FailureKind.RATE_LIMIT,
     408: FailureKind.TRANSIENT,
     423: FailureKind.TRANSIENT,
     429: FailureKind.RATE_LIMIT,
+    **dict.fromkeys(_ALLOWANCE_USED, FailureKind.RATE_LIMIT),
 }
-_ALLOWANCE_USED = (406, 407)
 _GUESSED = {
     "source": "source",
     "release_group": "release_group",
@@ -75,20 +75,20 @@ class _Session(requests.Session):
     """Raises failures itself, because some Subliminal providers turn them into empty results."""
 
     def __init__(
-        self, provider: str, *, for_files: bool = False, not_found: tuple[int, ...] = (404,)
+        self, provider: str, *, for_files: bool = False, also_not_found: tuple[int, ...] = ()
     ) -> None:
         super().__init__()
         self.headers["User-Agent"] = USER_AGENT
         self.provider = provider
         self.for_files = for_files
-        self.not_found = not_found
+        self.not_found = (404, *also_not_found)
         self.deadline = 0.0
         self.status: int | None = None
 
     def request(self, method: str | bytes, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
         """Follows redirects itself: requests would skip the address, size and time checks on the way."""
         address = str(url)
-        for _ in range(MAX_REDIRECTS):
+        for _ in range(MAX_REDIRECTS + 1):
             response = self._send(str(method), address, *args, **kwargs)
             if not response.is_redirect:
                 return self._checked(response)
@@ -103,6 +103,7 @@ class _Session(requests.Session):
         return ProviderFailure(kind, f"{self.provider} {what}", retry_after=retry_after)
 
     def _send(self, method: str, url: str, *args: Any, **kwargs: Any) -> requests.Response:
+        self.status = None
         kwargs.update(stream=True, timeout=self._left(), allow_redirects=False)
         try:
             with super().request(method, url, *args, **kwargs) as response:
@@ -201,7 +202,7 @@ class _OpenSubtitlesVipProvider(_OpenSubtitlesProvider):
 
 class _SubliminalAdapter:
     reports_region = False
-    not_found: tuple[int, ...] = (404,)
+    also_not_found: tuple[int, ...] = ()
     needs_credentials = False
 
     def __init__(self, name: str, provider: Any) -> None:
@@ -218,7 +219,7 @@ class _SubliminalAdapter:
         )
         self._provider = provider
         self._lock = threading.Lock()
-        self._api = _Session(name, not_found=self.not_found)
+        self._api = _Session(name, also_not_found=self.also_not_found)
         self._files = _Session(name, for_files=True)
         provider.initialize()
         self._api.headers.update({**provider.session.headers, "User-Agent": USER_AGENT})
@@ -278,11 +279,12 @@ class _SubliminalAdapter:
 
     def _languages(self, tag: str) -> set[Any]:
         """A tag without a region accepts every region; one with a region also accepts unlabelled results."""
-        base, region = base_language(tag), tag.partition("-")[2]
+        base, last = base_language(tag), tag.rpartition("-")[2].upper()
+        region = last if "-" in tag and re.fullmatch(r"[A-Z]{2}|\d{3}", last) else ""
         if base == "es" and region not in ("", "ES"):
-            tag = "es-419"
+            region = "419"
         related = {language for language in self._provider.languages if base_language(_tag(language)) == base}
-        named = {language for language in related if _tag(language) in (tag, base)}
+        named = {language for language in related if _tag(language) in (f"{base}-{region}", base)}
         return named if region and named else related
 
     @contextmanager
@@ -318,7 +320,7 @@ class _SubVault(_SubliminalAdapter):
 
 
 class _Subtis(_SubliminalAdapter):
-    not_found = (400, 404)
+    also_not_found = (400,)
 
     def _link(self, subtitle: Any) -> str:
         return str(subtitle.download_link)

@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+import urllib3
 
 from submon.providers.base import FailureKind, MediaKind, ProviderAdapter, ProviderFailure, VideoQuery
 from submon.providers.subliminal_adapter import USER_AGENT, opensubtitles_com, subtis, subvault
@@ -60,6 +61,7 @@ class Recorder:
             text = json.dumps({key: account[key] for key in sorted(ACCOUNT_FIELDS & account.keys())})
         else:
             text = self.clean(body[:200_000].decode("utf-8", "replace"))
+        _rewind(response, body)
         saved = CACHE / f"{self.provider}-{time.time_ns()}.txt"
         saved.write_text(f"{request.method} {address}\n{response.status_code}\n{text}")
         return response
@@ -96,6 +98,14 @@ class Recorder:
         COUNTS.write_text(json.dumps(counts, indent=2))
 
 
+def _rewind(response: requests.Response, body: bytes) -> None:
+    """Lets the adapter read the answer again from the start."""
+    headers = {name: value for name, value in response.headers.items() if name.lower() != "content-encoding"}
+    response.raw = urllib3.HTTPResponse(
+        io.BytesIO(body), headers=headers, status=response.status_code, preload_content=False
+    )
+
+
 def credentials() -> dict[str, str]:
     if not ENV.exists():
         return {}
@@ -111,7 +121,7 @@ def show(adapter: ProviderAdapter, video: VideoQuery, languages: list[str], *, f
         except ProviderFailure as failure:
             print(f"{language}: {failure.kind}: {failure}")
             if failure.kind is FailureKind.RATE_LIMIT:
-                return
+                raise
             continue
         print(f"{language}: {len(found)} results")
         for candidate in found[:5]:

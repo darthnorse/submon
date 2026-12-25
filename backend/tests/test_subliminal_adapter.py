@@ -205,6 +205,10 @@ def test_regional_request_searches_generic_spanish_once(
         ({"es-MX"}, "ea,es"),
         ({"es-AR"}, "ea,es"),
         ({"zh-HK"}, "zh-cn,zh-tw"),
+        ({"zh-Hant"}, "zh-cn,zh-tw"),
+        ({"es-es"}, "es,sp"),
+        ({"PT-br"}, "pt-br"),
+        ({"es-invalid"}, "ea,es,sp"),
         ({"pt"}, "pt-br,pt-pt"),
         ({"zh"}, "zh-cn,zh-tw"),
         ({"nb"}, "no"),
@@ -559,3 +563,33 @@ def test_calls_do_not_overlap(mock: responses.RequestsMock) -> None:
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(lambda _: adapter.search(FILM, SPANISH, timeout=5), range(4)))
     assert overlaps == []
+
+
+def test_lost_connection_does_not_change_a_known_empty_quota(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    reset = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    adapter = opensubtitles()
+    found = adapter.search(FILM, SPANISH, timeout=5)
+    mock.replace("POST", f"{OPENSUBTITLES}/download", status=406, json={"reset_time_utc": reset})
+    failure(lambda: adapter.fetch(found[0], timeout=5))
+    known = adapter.quota()
+    mock.replace("POST", f"{OPENSUBTITLES}/download", body=requests.ConnectionError("lost"))
+    failure(lambda: adapter.fetch(found[0], timeout=5))
+    assert adapter.quota() == known
+
+
+@pytest.mark.parametrize(("redirects", "works"), [(5, True), (6, False)])
+def test_redirect_limit(mock: responses.RequestsMock, redirects: int, works: bool) -> None:
+    stub_subtis(mock)
+    first = "https://files.subt.is/matrix.srt"
+    mock.replace("GET", first, status=302, headers={"Location": "https://files.subt.is/1"})
+    for number in range(1, redirects):
+        address = f"https://files.subt.is/{number}"
+        mock.get(address, status=302, headers={"Location": f"https://files.subt.is/{number + 1}"})
+    mock.get(f"https://files.subt.is/{redirects}", body=SRT)
+    adapter = subtis()
+    found = adapter.search(FILM, SPANISH, timeout=5)
+    if works:
+        assert adapter.fetch(found[0], timeout=5) == SRT
+    else:
+        assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is FailureKind.PERMANENT
