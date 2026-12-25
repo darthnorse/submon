@@ -44,6 +44,7 @@ These answer the outline's open questions. The first six change what the outline
 | 11 | **A version is a file.** Coverage counts videos. An episode or movie with several files takes its worst status: missing, unknown, present, not needed | Matches 02-PROFILES: all versions must satisfy the profile |
 | 12 | **A rule covers one language** with ordered variants. Cross-language alternatives and file-format limits are not offered | The approved mockup works this way |
 | 13 | **Progress by polling** every 2 s while work runs | Simpler than SSE; allowed by 03-ARCHITECTURE |
+| 14 | **A show page is a list of seasons and episodes**, not squares: number, name, audio and subtitles per episode. The squares stay on the Coverage page | Owner's choice, 2026-12-25, with Bazarr's show page as the reference |
 
 ## Review Focus
 
@@ -140,6 +141,7 @@ CI upgrades an empty database here. A filled database from the previous release 
 class VideoName:
     kind: Literal["movie", "series"]; name: str; year: int | None
     season: int | None; episodes: tuple[int, ...]; edition: str | None
+    episode_name: str | None             # from the file name, without quality and release words
     ids: Mapping[str, str]               # "imdb", "tmdb", "tvdb"
     source: Literal["folder", "file", "guess"]; certain: bool; key: str
 def parse_video(relative: PurePosixPath, kind: Literal["movie", "series"]) -> VideoName
@@ -161,8 +163,10 @@ def identify(db: Session, file: MediaFile, root: Root) -> None   # links title a
 | `Trilogy (1990)/Second Film (1992).mkv` | Second Film, 1992 |
 | `Se7en.1995.1080p.BluRay.x264-GRP.mkv` | Se7en, 1995, source `guess` |
 | `random.mkv` | uncertain |
-| `9-1-1/Season 01/9-1-1 - S01E01 - Pilot.mkv` | 9-1-1, season 1, episode 1 |
-| `24/Season 01/24 - S01E01 - 12.00 AM.mkv` | 24, season 1, episode 1 |
+| `9-1-1/Season 01/9-1-1 - S01E01 - Pilot.mkv` | 9-1-1, season 1, episode 1, named "Pilot" |
+| `8 Simple Rules/Season 2/8 Simple Rules - S02E23 - Finale Part Un (1) WEBDL-1080p.mkv` | episode 23, named "Finale Part Un (1)" |
+| `Show/Season 1/Show.S01E02.1080p.WEB.x264-GRP.mkv` | episode 2, no name |
+| `24/Season 01/24 - S01E01 - 12.00 AM.mkv` | 24, season 1, episode 1, named "12.00 AM" |
 | `The 100 (2014)/Season 01/01 - Pilot.mkv` | season 1, episode 1 |
 | `Kids/Bluey (2018)/Specials/Bluey (2018) - S00E03.mkv` | Bluey, 2018, season 0, episode 3 |
 | `Friends (1994)/Season 10/Friends (1994) - S10E17-E18.mkv` | episodes 17 and 18 |
@@ -394,7 +398,7 @@ One owner password of at least 10 characters, `hashlib.scrypt`. Sessions last 30
 | `POST /roots/{id}/accept` | Confirms an unrecognized root or a sharp drop |
 | `GET`, `POST /scans`, `POST /scans/{id}/stop` | A second scan of a busy root returns the running one |
 | `GET /titles?kind&show&lang&profile&q&sort&page` | `show`: `all`, `missing`, `unknown`, `embedded`, `external`. 25 per page |
-| `GET /titles/{id}` | Files, tracks, subtitles, evidence, reasons, seasons; sets `opened_at` |
+| `GET /titles/{id}` | Files, tracks, subtitles, evidence, reasons; for a series, seasons with each episode's number, name, audio languages, status per wanted language and other subtitle languages found; sets `opened_at` |
 | `PATCH /titles/{id}` | Name, year, pinned profile. Same name and year as another title joins them |
 | `PUT /files/{id}/episodes`, `POST /files/{id}/retry` | Manual correction; read again |
 | `GET /titles/{id}/lanes` | Cue times from external text subtitles, at most 5 MB each |
@@ -451,12 +455,20 @@ Setup has three steps: password; folders, each showing what was found so the own
 
 **Files:** `src/pages/{Library,Title,Review}.tsx`, `src/components/{TitleTable,Inspector,Lanes,Seasons,CorrectTitle}.tsx`, `frontend/e2e/library.spec.ts`
 
-Follow the mockup's `library`, `titlePage`, `movieDetails` and `seriesDetails`. Differences: no Find buttons; decision 5 for the lanes; a file section per version when there are several; "Correct title" opens a dialog; a video that could not be read fully says so with "Read again".
+Follow the mockup's `library`, `titlePage` and `movieDetails`. The show page follows decision 14 instead of `seriesDetails`:
+
+- Header: name, year, folder, number of videos, missing per language, audio, and the profile with its languages.
+- One table with a heading row per season that opens and closes, newest season first, specials last. The heading row shows what the season lacks, or "Complete", also when closed. The newest season starts open; "Open all" and "Close all" are above the table. What is open survives reload.
+- One row per episode, in order: number, name (blank when the file name has none), audio, and the subtitle languages. A wanted language uses `Mark`, so missing and unknown stand out; other languages found are plain text. A row opens to its files and tracks.
+- On a phone, languages move under the name. Actions are left out until stage 2 has some.
+
+Other differences from the mockup: no Find buttons; decision 5 for the lanes; a file section per version when there are several; "Correct title" opens a dialog; a video that could not be read fully says so with "Read again".
 
 - [ ] **Step 1: Write failing Playwright tests:**
   - `Die Hard`: found by search, its three tracks listed, "Danish" shown as missing.
   - filters, selection and page survive reload and the back button; arrow keys move the selected row; Enter opens it.
   - at 390 px wide a row opens the title page and nothing scrolls sideways.
+  - a show with three seasons and specials: order, open and closed seasons after reload, a missing language visible on a closed season, an episode without a name, and a file holding two episodes shown on both rows.
   - correct a wrong title, rescan, still correct.
   - each review tab lists its generated example; a suggested name shows before and after, and no button applies it.
   - a title containing `<img onerror>` is shown as text.
