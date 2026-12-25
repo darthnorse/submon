@@ -1,19 +1,19 @@
 # 0001: Technical spike
 
-Date: 2026-12-24, updated 2026-12-25 after the first check on unRAID. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
+Date: 2026-12-24, updated 2026-12-25 after the checks on unRAID. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
 
 ## Outcome
 
 SubMon can be built as planned. One criterion was missed at first: an unRAID user share refused both ways SubMon moved
-files. A third way is built and tested, but has not run on unRAID yet. Several answers rest on generated data, and some
-things were not tested at all.
+files. A third way was added and passes every check there. Several answers rest on generated data, and some things were
+not tested at all.
 
 ### Not proven yet
 
 1. **Sync on real films.** All sync tests used generated dialogue, and the audio was computer speech without music or
    effects. Real audio is harder.
-2. **File changes on unRAID.** The first run of the [unRAID check](../unraid-filesystem-check.md) failed safely: nothing
-   was changed. It must pass with the new claim method before SubMon writes to that library.
+2. **Moves between two disks of an unRAID share.** The [unRAID check](../unraid-filesystem-check.md) passes, but its
+   optional step for this case has not been run.
 3. **SubDL downloads.** The daily limit was used up, so no SubDL file was opened.
 4. **SubVault downloads and Swedish.** The request budget ran out first.
 5. **Regional Spanish from OpenSubtitles.com.** The codes exist, but no result under them was seen.
@@ -30,7 +30,7 @@ things were not tested at all.
 | 2 | Recognize subtitle language safely? | Yes, and it says "unknown" when unsure | Met |
 | 3 | Sync, and refuse when it should? | Yes, on generated data | Met |
 | 4 | Use the owner's providers? | Search works on all four; downloads work on two and are unproven on two | Recorded per provider |
-| 5 | Write without ever overwriting? | Yes on ZFS and tmpfs; not yet shown on unRAID | Missed on unRAID, fix untested there |
+| 5 | Write without ever overwriting? | Yes on ZFS, tmpfs and an unRAID share | Met, after a third way to move files was added |
 
 ### 1. Tracks and text
 

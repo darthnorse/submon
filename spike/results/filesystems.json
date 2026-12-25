@@ -41,9 +41,9 @@
     "kernel": "7.0.14-28-pve",
     "python": "3.14.11"
   },
-  "unraid": {
+  "unraid_first_run": {
     "date": "2026-12-25",
-    "note": "before the copy method existed",
+    "note": "before the claim method existed",
     "filesystem": "fuse.shfs",
     "move_method": "none: this filesystem cannot move files without overwriting",
     "checks": {
@@ -59,6 +59,20 @@
       "hard_link": "EPERM",
       "symlink": "ok",
       "exclusive_create_race": "200 winners for 200 names"
+    },
+    "python": "3.14.11"
+  },
+  "unraid": {
+    "date": "2026-12-25",
+    "filesystem": "fuse.shfs",
+    "move_method": "claim",
+    "checks": {
+      "create": "pass",
+      "rename": "pass",
+      "replace": "pass",
+      "rollback": "pass",
+      "kill_and_recover": "pass",
+      "race": "pass"
     },
     "python": "3.14.11"
   }
