@@ -1,5 +1,7 @@
+import itertools
 import json
 
+import babelfish
 import pytest
 from lingua import Language
 
@@ -313,7 +315,6 @@ def test_end_of_an_unmatched_name(name: str, language: str | None, form: str) ->
         ".sv_en",
         ".es-pt",
         ".pt-es",
-        ".en-se",
         ".se.en",
         ".es.ar",
         ".fr.ca",
@@ -351,6 +352,31 @@ def test_end_of_an_unmatched_name(name: str, language: str | None, form: str) ->
         ".720p.HDTV.x264-DIMENSION.HI",
         ".WEB.HI",
         ".x264-en",
+        ".be.hi",
+        " - Ron and Tammy",
+        " - Neither Here Nor There",
+        " - Dan in Real Life",
+        " - Por Siempre",
+        " - Fra Diavolo",
+        " - Ces Gens-la",
+        " - Heb Je Even",
+        " - En Man Som Heter Ove",
+        " - Let It",
+        " - Oh My No",
+        " - Vitamin Sea Is Ha",
+        " - Sin City",
+        " - Est Ouest",
+        " - Ben Hur",
+        " - Big Fan",
+        ".GER.1080p.BluRay",
+        ".ITA.1080p.BluRay.x264-GRP",
+        ".SWE.1080p.WEB",
+        ".PL.1080p.WEB-DL.x264-GRP",
+        ".NL.720p.HDTV",
+        ".POR.2160p.UHD",
+        ".fin.REPACK",
+        ".1080p.HDR.DV",
+        ".HDCAM.TS",
     ],
 )
 def test_words_and_country_codes_are_not_languages(tail: str) -> None:
@@ -386,10 +412,27 @@ def test_words_and_country_codes_are_not_languages(tail: str) -> None:
         (".pt-PT", "pt-PT", "full"),
         (".de-DE", "de", "full"),
         (".ca-ES", "ca", "full"),
+        (".en-SE", "en", "full"),
         (".nl-BE", "nl", "full"),
         (".ea", "es-419", "full"),
         (".zht", "zh-Hant", "full"),
         (".sme", "se", "full"),
+        (".es.addic7ed.com", "es", "full"),
+        (".WEB.de", "de", "full"),
+        (" - Some Title [it]", "it", "full"),
+        (".fin.0", "fi", "full"),
+        (".pol.1", "pl", "full"),
+        (".da.0", "da", "full"),
+        (".de.2", "de", "full"),
+        (".hin.1", "hi", "full"),
+        (".en.forced.1", "en", "forced"),
+        (".no.1", "nb", "full"),
+        (".pt.0", "pt", "full"),
+        (".por.1", "pt", "full"),
+        (".pt-BR.1", "pt-BR", "full"),
+        (".[hi].en", "en", "sdh"),
+        (".[fo].en", "en", "forced"),
+        (".WEB.[HI].en", "en", "sdh"),
     ],
 )
 def test_language_among_other_words(tail: str, language: str, form: str) -> None:
@@ -404,8 +447,58 @@ def test_lone_country_code_is_unknown(code: str) -> None:
     assert suggest_name("Film.mkv", code, "full", ".srt") != f"Film.{code}.srt"
 
 
+LOCALES = {"es-AR", "es-SV", "es-LA", "fr-CA", "fr-BE", "nl-BE", "en-CA", "ca-ES"}
+
+
+def test_hyphenated_codes_are_one_language_only_as_a_locale() -> None:
+    codes = sorted(language.iso_code_639_1.name.lower() for language in Language.all())
+    wrong = []
+    for first in codes:
+        # "hi" after a language says hearing impaired.
+        for second in (code for code in codes if code != "hi"):
+            pair = f"{first}-{second.upper()}"
+            expected = first if first == second else normalize(pair) if pair in LOCALES else None
+            found = read(f".{first}-{second}").language
+            # "es-ES" and its like name a variant.
+            if first == second and found in VARIANTS.get(first, {}):
+                found = first
+            if found != expected:
+                wrong.append((first, second, found))
+    assert wrong == []
+
+
+MATRIX = """
+    en es es-ES es-419 pt pt-PT pt-BR fr fr-FR fr-CA zh zh-Hans zh-Hant de it nl sv da nb nn fi is pl cs sk
+    hu ro bg el he ar fa tr ru uk hr sr sl et lv lt ja ko hi id ms th vi ta te bn ur ca eu gl sw af sq mk
+""".split()  # noqa: SIM905
+MARKERS = {"": "full", "forced": "forced", "sdh": "sdh", "hi": "sdh", "cc": "sdh", "default": "full"}
+
+
+def written(tag: str) -> set[str]:
+    base, _, variant = tag.partition("-")
+    suffix = f"-{variant}" if variant else ""
+    language = babelfish.Language.fromalpha2(base)
+    name = display_name(tag).removesuffix(", region unknown")
+    return {tag, f"{language.alpha3}{suffix}", f"{language.alpha3b}{suffix}", name}
+
+
+@pytest.mark.parametrize("tag", MATRIX)
+def test_every_way_of_writing_a_language(tag: str) -> None:
+    wrong = []
+    cases = itertools.product(written(tag), MARKERS.items(), (str.lower, str.upper), ("", "0", "1"))
+    for language, (marker, form), case, number in cases:
+        # "pt.1" numbers a part.
+        if language == "pt" and not marker and number == "1":
+            continue
+        tail = case(".".join(part for part in ("", language, marker, number) if part or not language))
+        result = read(f".{tail.lstrip('.')}")
+        if (result.language, result.form) != (tag, form):
+            wrong.append((tail, result.language, result.form))
+    assert wrong == []
+
+
 def test_undecodable_names_do_not_raise() -> None:
-    result = parse_subtitle("Film\udcff.en.\udcfe.srt", ["Film\udcff.mkv"])
+    result = parse_subtitle("Film\udcff.\udcfe.en.srt", ["Film\udcff.mkv"])
     assert (result.match, result.language, result.unread) == ("exact", "en", ("\udcfe",))
     json.dumps([result.videos, result.unread])
     assert form_of("\udcff", forced=False, hearing_impaired=False) == "full"
@@ -416,6 +509,7 @@ def test_suggest_name() -> None:
     assert suggest_name("Die Hard (1988)", "es", "forced", ".srt") == "Die Hard (1988).es.forced.srt"
     assert suggest_name("Die Hard (1988).mkv", "en", "full", ".ass") == "Die Hard (1988).en.ass"
     assert suggest_name("Mr. Smith", "en", "sdh", ".srt") == "Mr. Smith.en.sdh.srt"
+    assert suggest_name("Film.mkv", "my", "full", ".srt") == "Film.bur.srt"
 
 
 @pytest.mark.parametrize("form", FORMS)

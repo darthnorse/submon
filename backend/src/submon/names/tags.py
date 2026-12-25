@@ -7,8 +7,8 @@ from functools import cache
 from typing import Literal
 
 from babel import Locale, localedata
-from babel.languages import get_official_languages
 from babelfish import COUNTRIES, LANGUAGE_MATRIX
+from lingua import Language as Detected
 
 type Form = Literal["full", "sdh", "forced"]
 
@@ -103,11 +103,12 @@ _NOT_A_LANGUAGE = frozenset({"und", "mul", "mis", "zxx"})
 # Estonia, Slovenia, Belgium, Switzerland, Ireland, Saudi Arabia, Latin America, Colombia, Costa Rica,
 # Venezuela, South Africa, Bosnia, Armenia and Malaysia. "ca" is left out: it is how Catalan is written.
 COUNTRY_CODES = frozenset("se br kr tw ee si be ch ie sa la co cr ve za ba am my".split())  # noqa: SIM905
-# The codes that are not also words or release tags, so they count beside words SubMon does not know.
-CLEAR_CODES = frozenset(
-    "en es fr sv nl pl ru zh eng spa fre fra ger deu swe dan nor dut nld ita por rus jpn kor zho ces cze "  # noqa: SIM905
-    "ell heb ron srp hrv slv ukr vie bul slk isl lav".split()
-)
+# Codes that are also words, release tags or the ends of site names. After an unknown word they say nothing.
+RELEASE_CODES = frozenset({"am", "dv", "hi", "lt", "no", "st", "to", "ts"})
+# Codes that number a part when a count follows: "pt.1", "Vol.2".
+_PART_CODES = frozenset({"pt", "vol"})
+# The written pairs of two languages' codes that are a language and its country.
+_LOCALES = frozenset({"es-AR", "es-SV", "es-LA", "fr-CA", "fr-BE", "nl-BE", "en-CA", "ca-ES"})
 # Country codes that release names also put after a language, separated by a dot.
 _DOTTED_COUNTRIES = frozenset({"br", "tw"})
 # Where the code table's English name is not what people call the language.
@@ -137,7 +138,10 @@ _OTHER_NAMES = {
 
 _TAG = re.compile(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8})*")
 _SCRIPTS = frozenset({"hans", "hant", "latn", "cyrl", "arab"})
-_SEPARATORS = re.compile(r"[\s.\[\](){}+,&|]+")
+_SEPARATORS = re.compile(r"([\s.\[\](){}+,&|]+)")
+# Subliminal marks what kind of subtitle it saved: hearing impaired or foreign parts only.
+_CATEGORIES = {"[hi]": ".sdh.", "[fo]": ".forced."}
+_CATEGORY = re.compile(r"\[(?:hi|fo)\]", re.IGNORECASE)
 _PHRASE_WORDS = 3
 
 
@@ -160,6 +164,7 @@ def _codes() -> tuple[dict[str, str], frozenset[str]]:
 
 
 _ANY_CODE, _KNOWN = _codes()
+_DETECTED = frozenset(language.iso_code_639_1.name.lower() for language in Detected.all())
 _ENGLISH = {
     base: _ENGLISH_NAMES.get(base) or language.name.partition(" (")[0]
     for language in LANGUAGE_MATRIX
@@ -231,6 +236,8 @@ class Word:
     code: str | None = None
     # A code with its region or script.
     paired: bool = False
+    # Written after a space or "_", as words of a sentence are.
+    spaced: bool = False
 
     @property
     def is_code(self) -> bool:
@@ -251,7 +258,24 @@ _MARKERS = {
     Kind.FORCED: ("forced", "forcés", "forzados", "forzado"),
     Kind.SIGNS: ("signs", "songs"),
     Kind.FULL: ("full", "complete", "dialogue", "dialog"),
-    Kind.NOISE: ("sub", "subs", "subtitle", "subtitles", "dub", "dubbed", "default", "srt"),
+    Kind.NOISE: (
+        "sub",
+        "subs",
+        "subtitle",
+        "subtitles",
+        "dub",
+        "dubbed",
+        "default",
+        "srt",
+        # Credits as Addic7ed and others write them.
+        "orig",
+        "updated",
+        "c",
+        "addic7ed",
+        "addic7ed com",
+        "opensubtitles",
+        "opensubtitles org",
+    ),
 }
 
 
@@ -299,14 +323,21 @@ def read_words(text: str, *, file_name: bool = False) -> list[Word]:
     """Splits a title, or the end of a file name, into what each word says."""
     parts: list[str] = []
     joiners: list[str] = []
-    for chunk in _SEPARATORS.split(unicodedata.normalize("NFC", text)):
+    spaced: list[bool] = []
+    text = _CATEGORY.sub(lambda found: _CATEGORIES[found[0].lower()], unicodedata.normalize("NFC", text))
+    separator = ""
+    for index, chunk in enumerate(_SEPARATORS.split(text)):
+        if index % 2:
+            separator = chunk
+            continue
         joiner = ""
         for piece in re.split("([-_])", chunk):
             if piece in ("-", "_"):
                 joiner = piece
             elif piece:
+                spaced.append(joiner == "_" or (not joiner and separator.isspace()))
+                joiners.append(joiner if parts else "")
                 parts.append(piece)
-                joiners.append(joiner if parts[:-1] else "")
                 joiner = ""
     folded = [fold(part) for part in parts]
     # In a file name "no" is Norwegian, and only a hyphen ties "non" to what it cancels.
@@ -320,18 +351,22 @@ def read_words(text: str, *, file_name: bool = False) -> list[Word]:
         hanging = joiners[start] == "-" and words and words[-1].kind is Kind.UNKNOWN
         if hanging and (word.kind is not Kind.LANGUAGE or word.is_code):
             word, end = Word(Kind.UNKNOWN, ()), start + 1
+        if word.code in _PART_CODES and end < len(parts) and _is_count(parts[end]) and int(parts[end]):
+            word = Word(Kind.UNKNOWN, ())
         negates = folded[start] in negations and start + 1 < len(parts)
         if negates and (not file_name or joiners[start + 1] == "-"):
             after, after_end = _read_at(parts, folded, joiners, start + 1)
             if after.kind in (Kind.SDH, Kind.FORCED, Kind.SIGNS):
                 word, end = Word(Kind.NOISE, ()), after_end
-        words.append(replace(word, text=tuple(parts[start:end])))
+        words.append(replace(word, text=tuple(parts[start:end]), spaced=spaced[start]))
         start = end
     return words
 
 
 def _read_at(parts: Sequence[str], folded: list[str], joiners: list[str], start: int) -> tuple[Word, int]:
     code = parts[start].lower()
+    if _is_count(code):
+        return Word(Kind.NOISE, ()), start + 1
     if base := _ANY_CODE.get(code):
         base = base.partition("-")[0]
         end = start + 1
@@ -376,14 +411,14 @@ def _is_subtag(base: str, part: str, joiner: str) -> bool:
         return False
     if not joiner:
         return variant and (part not in _ANY_CODE or part in _DOTTED_COUNTRIES)
-    # "en-fr" names two languages; "es-AR" names a country where Spanish is spoken.
-    return part not in _ANY_CODE or variant or base in _spoken_in(part.upper())
+    # "en-fr" names two languages; "es-AR" is a language and its country.
+    if base not in _DETECTED or _ANY_CODE.get(part) not in _DETECTED:
+        return True
+    return part == base or f"{base}-{part.upper()}" in _LOCALES
 
 
-@cache
-def _spoken_in(country: str) -> frozenset[str]:
-    official = get_official_languages(country, regional=True, de_facto=True)
-    return frozenset(_ANY_CODE.get(code.partition("_")[0], code) for code in official)
+def _is_count(part: str) -> bool:
+    return len(part) <= 2 and part.isdecimal()
 
 
 def form_from(words: Sequence[Word], *, hi: bool) -> Form:
