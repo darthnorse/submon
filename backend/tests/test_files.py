@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from crash_child import change
 from submon.files import primitives
 from submon.files.journal import Journal, State
 from submon.files.primitives import (
@@ -161,13 +162,9 @@ def test_change_just_before_the_move_is_put_back(
         if state is State.ORIGINAL_MOVED and source.exists():
             write(source, OTHER)
 
-    service, expected = FileService(root, journal, on_step=edit), fingerprint(source)
-    calls = {
-        "rename": lambda: service.rename(source, root / "film.en.srt", expected),
-        "replace": lambda: service.replace(source, NEW, expected),
-    }
+    service = FileService(root, journal, on_step=edit)
     with pytest.raises(FingerprintMismatch):
-        calls[kind]()
+        change(service, root, kind)
     assert files(root) == {"film.srt": OTHER}
     assert journal.unfinished() == []
 
@@ -307,14 +304,10 @@ def test_file_saved_during_a_link_move_survives(
     root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     source = write(root / "film.srt", OLD)
-    service, expected = FileService(root, journal), fingerprint(source)
+    service = FileService(root, journal)
     after_link(monkeypatch, lambda: save_over(source, OTHER))
-    calls = {
-        "rename": lambda: service.rename(source, root / "film.en.srt", expected),
-        "replace": lambda: service.replace(source, NEW, expected),
-    }
     with pytest.raises(FingerprintMismatch):
-        calls[kind]()
+        change(service, root, kind)
     assert files(root) == {"film.srt": OTHER}
 
 
@@ -323,31 +316,20 @@ def test_file_saved_during_a_link_move_survives(
 def test_file_saved_during_rollback_survives(
     root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str, by_link: bool
 ) -> None:
-    source = write(root / "film.srt", OLD)
-    target = source if kind == "replace" else root / "new.srt"
-    steps: list[Callable[[], None]] = []
-
-    def act(state: State) -> None:
-        if state is State.ROLLING_BACK and steps:
-            steps.pop()()
-
-    service = FileService(root, journal, on_step=act)
-    if kind == "create":
-        op = service.create(target, NEW)
-    elif kind == "rename":
-        op = service.rename(source, target, fingerprint(source))
-    else:
-        op = service.replace(target, NEW, fingerprint(source))
+    write(root / "film.srt", OLD)
+    target = root / ("film.srt" if kind == "replace" else "new.srt")
+    service = FileService(root, journal)
+    op = change(service, root, kind)
     if by_link:
         after_link(monkeypatch, lambda: save_over(target, OTHER))
     else:
-        exists = primitives._rename_no_replace
+        move = primitives._rename_no_replace
 
         def save_then_move(*args: Any) -> None:
             if not (root / "done").exists():
                 (root / "done").touch()
                 save_over(target, OTHER)
-            exists(*args)
+            move(*args)
 
         monkeypatch.setattr(primitives, "_rename_no_replace", save_then_move)
     with pytest.raises(RollbackConflict):
@@ -358,32 +340,35 @@ def test_file_saved_during_rollback_survives(
 
 
 @pytest.mark.parametrize("kind", ["create", "rename", "replace"])
-def test_disk_error_after_the_last_move_still_reports_the_change(
-    root: Path, journal: Journal, method: str, monkeypatch: pytest.MonkeyPatch, kind: str
+@pytest.mark.parametrize("lasting", [False, True])
+def test_disk_error_after_the_last_move(
+    root: Path, journal: Journal, method: str, monkeypatch: pytest.MonkeyPatch, kind: str, lasting: bool
 ) -> None:
-    source, sync = write(root / "film.srt", OLD), primitives.sync_folder
-    target = source if kind == "replace" else root / "new.srt"
-    expected = fingerprint(source)
-    publishing: list[bool] = []
+    write(root / "film.srt", OLD)
+    sync, failing = primitives.sync_folder, []
 
-    def fail_once(folder: Path) -> None:
-        if publishing and folder == root:
-            publishing.clear()
+    def fail(folder: Path) -> None:
+        if failing and folder == root:
+            if not lasting:
+                failing.clear()
             raise OSError(errno.EIO, "broken")
         sync(folder)
 
-    monkeypatch.setattr(primitives, "sync_folder", fail_once)
+    monkeypatch.setattr(primitives, "sync_folder", fail)
+    monkeypatch.setattr("submon.files.service.sync_folder", fail)
     service = FileService(
-        root, journal, on_step=lambda state: publishing.append(True) if state is State.PUBLISHED else None
+        root, journal, on_step=lambda state: failing.append(1) if state is State.PUBLISHED else None
     )
-    if kind == "create":
-        op = service.create(target, NEW)
-    elif kind == "rename":
-        op = service.rename(source, target, expected)
+    if lasting:
+        with pytest.raises(OSError, match="broken"):
+            change(service, root, kind)
+        failing.clear()
+        monkeypatch.undo()
+        op = FileService(root, journal).recover()[0]
     else:
-        op = service.replace(target, NEW, expected)
+        op = change(service, root, kind)
     assert op.state is State.COMMITTED
-    assert service.rollback(op.id).state is State.ROLLED_BACK
+    assert FileService(root, journal).rollback(op.id).state is State.ROLLED_BACK
     assert files(root) == {"film.srt": OLD}
 
 
@@ -469,4 +454,14 @@ def test_folder_named_like_a_subtitle(root: Path) -> None:
     for _ in range(5):
         with pytest.raises(UnsafeName):
             fingerprint(root / "film.srt")
+    assert len(list(Path("/proc/self/fd").iterdir())) == before
+
+
+def test_unreadable_file_leaves_nothing_open(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = write(root / "film.srt", OLD)
+    before = len(list(Path("/proc/self/fd").iterdir()))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", refuse(errno.EIO))
+        with pytest.raises(OSError, match="error"):
+            fingerprint(path)
     assert len(list(Path("/proc/self/fd").iterdir())) == before

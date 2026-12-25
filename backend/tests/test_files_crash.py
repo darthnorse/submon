@@ -305,7 +305,8 @@ def test_recovery_does_not_follow_a_folder_that_became_a_link(tmp_path: Path) ->
     assert sorted(path.name for path in outside.iterdir()) == before
 
 
-def test_lost_backup_keeps_the_new_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("changed", [False, True])
+def test_lost_or_changed_backup_keeps_the_new_file(tmp_path: Path, changed: bool) -> None:
     folder = fresh(tmp_path / "x")
     library, steps = folder / "library", []
 
@@ -318,6 +319,9 @@ def test_lost_backup_keeps_the_new_file(tmp_path: Path) -> None:
     op = change(service, library, "replace")
     with pytest.raises(KeyboardInterrupt):
         service.rollback(op.id)
-    Path(str(op.backup)).unlink()
+    backup = Path(str(op.backup))
+    backup.unlink()
+    if changed:
+        backup.write_bytes(OTHER)
     assert recover(folder) == [State.FAILED]
-    assert files(folder) == {"film.srt": NEW}
+    assert files(folder) == {"film.srt": NEW} | ({backup.name: OTHER} if changed else {})

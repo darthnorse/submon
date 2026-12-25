@@ -4,6 +4,7 @@ import errno
 import hashlib
 import os
 import stat
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,12 +59,14 @@ def fingerprint(path: Path) -> Fingerprint:
         if error.errno == errno.ELOOP:
             raise UnsafeName(f"{path.name} is a link") from None
         raise
-    if not stat.S_ISREG(os.fstat(handle).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise UnsafeName(f"{path.name} is not a regular file")
+        with os.fdopen(handle, "rb", closefd=False) as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+            return Fingerprint(file.tell(), digest)
+    finally:
         os.close(handle)
-        raise UnsafeName(f"{path.name} is not a regular file")
-    with os.fdopen(handle, "rb") as file:
-        digest = hashlib.file_digest(file, "sha256").hexdigest()
-        return Fingerprint(file.tell(), digest)
 
 
 def move_no_replace(source: Path, target: Path) -> str:
@@ -71,16 +74,37 @@ def move_no_replace(source: Path, target: Path) -> str:
 
     The source must be a name only SubMon uses: the link method would delete a file saved there meanwhile.
     """
-    try:
+    method = "renameat2"
+    with _moving(source, target):
         try:
             _rename_no_replace(source, target)
-            method = "renameat2"
         except OSError as error:
             if error.errno not in _UNSUPPORTED:
                 raise
             os.link(source, target, follow_symlinks=False)
             source.unlink()
             method = "link"
+    return method
+
+
+def take_aside(source: Path, private: Path) -> None:
+    """Moves whatever has the source name at that moment to a name only SubMon uses."""
+    with _moving(source, private):
+        try:
+            _rename_no_replace(source, private)
+        except OSError as error:
+            if error.errno not in _UNSUPPORTED:
+                raise
+            # Without hard links the file could be taken aside but never put back.
+            os.link(source, private, follow_symlinks=False)
+            private.unlink()
+            source.rename(private)
+
+
+@contextlib.contextmanager
+def _moving(source: Path, target: Path) -> Iterator[None]:
+    try:
+        yield
     except FileExistsError:
         raise TargetExists(f"{target.name} already exists") from None
     except OSError as error:
@@ -90,36 +114,6 @@ def move_no_replace(source: Path, target: Path) -> str:
     sync_folder(target.parent)
     if source.parent != target.parent:
         sync_folder(source.parent)
-    return method
-
-
-def take_aside(source: Path, private: Path) -> None:
-    """Moves whatever has the source name at that moment to a name only SubMon uses."""
-    try:
-        _rename_no_replace(source, private)
-    except FileExistsError:
-        raise TargetExists(f"{private.name} already exists") from None
-    except OSError as error:
-        if error.errno not in _UNSUPPORTED:
-            raise
-        _require_links(source, private)
-        source.rename(private)
-    sync_folder(private.parent)
-    if source.parent != private.parent:
-        sync_folder(source.parent)
-
-
-def _require_links(source: Path, private: Path) -> None:
-    """Without hard links the file could be taken aside but never put back."""
-    try:
-        os.link(source, private, follow_symlinks=False)
-    except FileExistsError:
-        raise TargetExists(f"{private.name} already exists") from None
-    except OSError as error:
-        if error.errno in _UNSUPPORTED:
-            raise UnsupportedFilesystem("this filesystem cannot move files without overwriting") from None
-        raise
-    private.unlink()
 
 
 def sync_folder(folder: Path) -> None:

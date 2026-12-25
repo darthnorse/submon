@@ -155,6 +155,7 @@ class FileService:
         if op.state is State.ROLLING_BACK:
             return self._finish_rollback(op)
         if op.state is State.PUBLISHED:
+            sync_folder(Path(op.target).parent)
             if _twins(op.shelf, op.target):
                 self._remove(op, op.shelf)
                 return self._save(op, State.COMMITTED)
@@ -189,9 +190,9 @@ class FileService:
         if _exists(op.shelf) and not _is(op.shelf, op.result):
             self._give_back(op)
             return self._save(op, State.FAILED)
-        if op.backup and not (_exists(op.backup) and self._restore(op)):
+        if op.backup and not (_is(op.backup, op.before) and self._restore(op)):
             self._give_back(op)
-            if op.kind is Kind.REPLACE and _exists(op.backup):
+            if op.kind is Kind.REPLACE and _is(op.backup, op.before):
                 self._remove(op, op.staged)
             return self._save(op, State.FAILED)
         self._remove(op, op.staged)
