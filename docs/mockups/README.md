@@ -22,6 +22,9 @@ The owner likes 01, 02 and 04, wants one cohesive navigation and visual system a
 - No explanatory sentence under a heading or control that is already clear, as in 04.
 - Every figure is computed. In 02, The Last Crossing shows 100% beside a missing episode.
 
+The [clickable mockups](clickable/index.html) are the proposal for this, waiting for the owner's approval. They use made-up
+data; open them with `python3 -m http.server` in that folder.
+
 Agree a cohesive clickable mockup set, including subtitle search results, with the owner before building stage 1 screens.
 
 ## Archived iterations (reference only)

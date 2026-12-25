@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SubMon mockup</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="brand" href="#overview" aria-label="SubMon overview">
+    <svg viewBox="0 0 28 22" width="28" height="22" aria-hidden="true"><rect x="1" y="1" width="26" height="20" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 12h9M18 12h4M6 16.500h5M14 16.500h8" stroke="var(--gap)" stroke-width="2.200"/></svg>
+    SubMon
+  </a>
+  <nav id="nav" aria-label="Main"></nav>
+  <form id="find" role="search"><input id="query" type="search" placeholder="Find a title" aria-label="Find a title" autocomplete="off" list="titles"><datalist id="titles"></datalist></form>
+  <a class="settings" href="#settings">Settings</a>
+</header>
+<main id="main" tabindex="-1"></main>
+<div id="toast" role="status"></div>
+<footer class="mock"><span id="stage"></span><button type="button" id="theme">Light theme</button></footer>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
