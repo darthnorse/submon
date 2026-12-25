@@ -20,8 +20,17 @@ CUES = {ReferenceKind.SUBTITLE: 400, ReferenceKind.AUDIO: 200}
 RESIDUAL_LIMIT = {ReferenceKind.SUBTITLE: 0.2, ReferenceKind.AUDIO: 0.5}
 CUT_LIMIT = 0.5
 LATE_CUTS = (10, 15, 25)
+CUTS = ("cut", "late_cut")
 RIGHT = ("offset", "drift", "cut", "late_cut", "none", "short")
 WRONG = ("wrong_episode", "wrong_short", "wrong_barely_overlapping", "wrong_short_reference")
+
+
+def cases(kind: ReferenceKind) -> tuple[str, ...]:
+    return tuple(e for e in RIGHT + WRONG if kind is ReferenceKind.SUBTITLE or e != "wrong_short_reference")
+
+
+def cut_cue(error: str, count: int, seed: int) -> int:
+    return count // (2 + seed % 3) if error == "cut" else count - LATE_CUTS[seed % 3]
 
 
 def damaged(error: str, truth: list[Cue], seed: int) -> list[Cue]:
@@ -31,9 +40,9 @@ def damaged(error: str, truth: list[Cue], seed: int) -> list[Cue]:
         case "drift":
             return scale(truth, (25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24)[seed % 4])
         case "cut":
-            return cut(truth, truth[len(truth) // (2 + seed % 3)].start, (8, -8, 30, -1.5)[seed % 4])
+            return cut(truth, truth[cut_cue(error, len(truth), seed)].start, (8, -8, 30, -1.5)[seed % 4])
         case "late_cut":
-            return cut(truth, truth[-LATE_CUTS[seed % 3]].start, (8, -1.5)[seed % 2])
+            return cut(truth, truth[cut_cue(error, len(truth), seed)].start, (8, -1.5)[seed % 2])
         case "none":
             return truth
         case "short":
@@ -56,14 +65,15 @@ def run_seed(kind: ReferenceKind, seed: int) -> list[dict]:
             truth = speak(truth, "en", folder / "speech.wav")
             audio = [AudioSpec("eng", source=folder / "speech.wav")]
             full = make_media(folder / "film.mkv", duration=truth[-1].end + 5, audio=audio, subtitles=[])
-            opening = full
         else:
             translated = translate_cues(truth, "sv", seed=seed)
             full, opening = folder / "reference.srt", folder / "opening.srt"
             full.write_text(to_srt(translated))
             opening.write_text(to_srt(translated[: (25, 40)[seed % 2]]))
-        for error in RIGHT + WRONG:
-            path = opening if error in ("wrong_short", "wrong_short_reference") else full
+        for error in cases(kind):
+            path = full
+            if error in ("wrong_short", "wrong_short_reference") and kind is ReferenceKind.SUBTITLE:
+                path = opening
             subtitle = folder / "subtitle.srt"
             subtitle.write_text(to_srt(damaged(error, truth, seed)))
             anything = SyncThresholds(min_confidence=-1, tolerance=DEFAULTS[kind].tolerance)
@@ -80,8 +90,8 @@ def run_seed(kind: ReferenceKind, seed: int) -> list[dict]:
             if error in RIGHT:
                 expected = truth[:40] if error == "short" else truth
                 off = start_errors(result.content or subtitle.read_bytes(), expected)
-                cuts = {"cut": len(truth) // (2 + seed % 3), "late_cut": len(truth) - LATE_CUTS[seed % 3]}
-                parts = [off[: cuts[error]], off[cuts[error] :]] if error in cuts else [off]
+                at = cut_cue(error, len(truth), seed)
+                parts = [off[:at], off[at:]] if error in CUTS else [off]
                 row["residual"] = max(median(part) for part in parts)
                 row["far_off"] = sum(distance > CUT_LIMIT for distance in off)
             rows.append(row)
@@ -103,7 +113,7 @@ def summary(kind: ReferenceKind, error: str, rows: list[dict], minimum: float) -
         return cell | {"false_fixes": len(accepted), "verdict": "SUGGEST-ONLY" if accepted else "PASS"}
     if not accepted:
         return cell | {"verdict": "SUGGEST-ONLY"}
-    limit = CUT_LIMIT if error in ("cut", "late_cut") else RESIDUAL_LIMIT[kind]
+    limit = CUT_LIMIT if error in CUTS else RESIDUAL_LIMIT[kind]
     cell["residual_median"] = round(median(row["residual"] for row in accepted), 3)
     cell["residual_worst_file"] = round(max(row["residual"] for row in accepted), 3)
     cell["most_cues_over_half_a_second"] = max(row["far_off"] for row in accepted)
@@ -142,7 +152,7 @@ def main() -> None:
             report[kind] = {
                 "min_confidence": minimum,
                 "matches_defaults": minimum == DEFAULTS[kind].min_confidence,
-                "cells": {error: summary(kind, error, cells[error], minimum) for error in RIGHT + WRONG},
+                "cells": {error: summary(kind, error, cells[error], minimum) for error in cases(kind)},
             }
             for error, cell in report[kind]["cells"].items():
                 print(" ", error, cell)

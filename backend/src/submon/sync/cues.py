@@ -29,7 +29,8 @@ _ASS_TIME = r"(\d+:\d{1,2}:\d{1,2}[.:]\d{1,3})"
 _DIALOGUE = re.compile(
     rf"^(Dialogue:[^,\n]*,[ \t]*){_ASS_TIME}([ \t]*,[ \t]*){_ASS_TIME}(?=[ \t]*,)", re.MULTILINE
 )
-_WORD_TIME = re.compile(rf"<{_TIME}>")
+_WORD_TIME = re.compile(r"<((?:\d{1,4}:)?\d{2}:\d{2}\.\d{3})>")
+_BLANK_LINE = re.compile(r"\r?\n[ \t]*\r?\n")
 _FORMATS = {
     "srt": _Format(_ARROW, lambda seconds: _clock(seconds, ",")),
     "vtt": _Format(_ARROW, lambda seconds: _clock(seconds, ".")),
@@ -70,7 +71,10 @@ class TimedText:
             pieces.append(f"{cue[1]}{layout.write(new[0])}{cue[3]}{layout.write(new[1])}")
             body = self.text[cue.end() : cues[n + 1].start() if n + 1 < len(cues) else None]
             if self.kind == "vtt":
-                body = _move_words(body, _seconds(cue[2]), _seconds(cue[4]), new, layout.write)
+                blank = _BLANK_LINE.search(body)
+                own = blank.start() if blank else len(body)
+                words = _move_words(body[:own], _seconds(cue[2]), _seconds(cue[4]), new, layout.write)
+                body = words + body[own:]
             pieces.append(body)
         return "".join(pieces)
 

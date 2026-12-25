@@ -113,7 +113,6 @@ def test_unreadable_subtitle_is_refused(tmp_path: Path) -> None:
         f"{'9' * 400}:00:00,000 --> 00:00:02,000",
         f"{'9' * 5000}:00:00,000 --> 00:00:02,000",
         "99:00:00,000 --> 00:00:02,000",
-        "00:00:05,000 --> 00:00:05,000",
     ],
 )
 def test_impossible_timestamps_are_refused(tmp_path: Path, stamp: str) -> None:
@@ -231,3 +230,24 @@ def test_spaces_around_ass_timestamps_are_kept(tmp_path: Path) -> None:
     result = check(tmp_path, "film.en.ass", original.encode())
     assert result.content is not None
     assert without_times(result.content.decode()) == without_times(original)
+
+
+def test_twenty_matching_cues_are_enough(tmp_path: Path) -> None:
+    cues = [replace(cue, start=cue.start + 0.006, end=cue.end - 0.006) for cue in TRUTH[:20]]
+    assert sync(tmp_path, cues, cues).verdict is Verdict.ALREADY_SYNCED
+
+
+def test_empty_cues_are_not_evidence(tmp_path: Path) -> None:
+    cues = [*TRUTH[:12], *(replace(cue, end=cue.start) for cue in TRUTH[12:40])]
+    result = sync(tmp_path, cues)
+    assert result.verdict is Verdict.REFUSED
+    assert "too few cues" in result.reason
+
+
+def test_only_the_cue_itself_is_retimed_in_vtt(tmp_path: Path) -> None:
+    keep = f"<{'9' * 5000}:00:00.000>\n\nNOTE see <00:01:00.000>\n\n<00:02:00.000>\n"
+    body = to_srt(shift(TRUTH, 10)).replace(",", ".")
+    original = "WEBVTT\n\n" + body.replace(f"{TRUTH[0].text}\n\n2\n", f"{TRUTH[0].text}{keep}", 1)
+    result = check(tmp_path, "film.en.vtt", original.encode())
+    assert result.content is not None
+    assert keep in result.content.decode()

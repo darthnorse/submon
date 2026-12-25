@@ -9,9 +9,9 @@ type Mask = NDArray[np.bool_]
 
 
 def speech_mask(cues: list[Span]) -> Mask:
-    mask = np.zeros(max(0, round(max(end for _, end in cues) * RATE)), dtype=np.bool_)
+    mask = np.zeros(round(max(end for _, end in cues) * RATE), dtype=np.bool_)
     for start, end in cues:
-        mask[max(0, round(start * RATE)) : max(0, round(end * RATE))] = True
+        mask[round(start * RATE) : round(end * RATE)] = True
     return mask
 
 

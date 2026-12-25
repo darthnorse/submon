@@ -86,8 +86,11 @@ def check_sync(
     if split:
         best = pieces
     window = shared_window(speech_mask(best), speech)
-    covered = sum(window[0] <= start and end <= window[1] for start, end in best)
-    if covered < max(limits.min_cues, limits.min_coverage * len(best)):
+    usable = _with_length(best)
+    # The window is rounded to whole frames, so allow one frame at each edge.
+    first, last = window[0] - 1 / RATE, window[1] + 1 / RATE
+    covered = sum(first <= start and end <= last for start, end in usable)
+    if covered < max(limits.min_cues, limits.min_coverage * len(usable)):
         return refuse("the reference covers too little of the subtitle")
     confidence = agreement(speech_mask(best), speech, window)
     if confidence < limits.min_confidence:
@@ -128,11 +131,15 @@ def _usable_spans(timed: TimedText, name: str, limits: SyncThresholds) -> list[S
         spans = timed.spans()
     except ValueError, OverflowError:
         raise impossible from None
-    if len(spans) < limits.min_cues:
-        raise SyncError(f"the {name} has too few cues")
-    if max(map(max, spans)) > MAX_SECONDS or not any(end > start for start, end in spans):
+    if spans and max(map(max, spans)) > MAX_SECONDS:
         raise impossible
+    if len(_with_length(spans)) < limits.min_cues:
+        raise SyncError(f"the {name} has too few cues")
     return spans
+
+
+def _with_length(spans: list[Span]) -> list[Span]:
+    return [(start, end) for start, end in spans if end > start]
 
 
 def _listen(video: Path, deadline: float) -> Mask:
