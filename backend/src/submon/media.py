@@ -1,6 +1,5 @@
 import json
 import os
-import resource
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -12,30 +11,6 @@ MAX_OUTPUT_BYTES = 20_000_000
 # FFmpeg picks a demuxer by content, so a playlist named .mkv could open files outside the library.
 _CONTAINERS = "matroska,webm,mov,mp4,avi,mpegts,mpeg,asf,flv,ogg"
 
-_TEXT_CODECS = frozenset(
-    [
-        "subrip",
-        "ass",
-        "ssa",
-        "webvtt",
-        "mov_text",
-        "text",
-        "microdvd",
-        "sami",
-        "realtext",
-        "subviewer",
-        "subviewer1",
-        "mpl2",
-        "jacosub",
-        "stl",
-        "pjs",
-        "vplayer",
-        "ttml",
-        "hdmv_text_subtitle",
-    ]
-)
-_IMAGE_CODECS = frozenset(["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"])
-
 _EXTRACT_AS = {
     "subrip": (".srt", "copy"),
     "ass": (".ass", "copy"),
@@ -43,6 +18,8 @@ _EXTRACT_AS = {
     "webvtt": (".vtt", "copy"),
     "mov_text": (".srt", "subrip"),
 }
+_TEXT_CODECS = frozenset(_EXTRACT_AS) | {"text", "ttml", "hdmv_text_subtitle"}
+_IMAGE_CODECS = frozenset({"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"})
 
 
 @dataclass(frozen=True)
@@ -82,7 +59,7 @@ class MediaError(Exception):
     pass
 
 
-class NotTextTrack(MediaError):
+class NotExtractable(MediaError):
     pass
 
 
@@ -99,7 +76,7 @@ def probe(path: Path, *, timeout: float = 30) -> MediaInfo:
 
 def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: float = 300) -> Path:
     if track.codec not in _EXTRACT_AS:
-        raise NotTextTrack(f"{track.codec} cannot be extracted as text")
+        raise NotExtractable(f"{track.codec} cannot be extracted as text")
     suffix, codec = _EXTRACT_AS[track.codec]
     target = dest_dir / f"track-{track.index}{suffix}"
     # FFmpeg's default rebases on the earliest stream, often audio priming, which moves every cue.
@@ -115,6 +92,8 @@ def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: f
             os.link(partial, target)
         except FileExistsError:
             raise MediaError(f"{target.name} already exists") from None
+        except OSError as error:
+            raise MediaError(f"cannot publish {target.name}: {error.strerror}") from None
     return target
 
 
@@ -134,7 +113,7 @@ def _probe_json(path: Path, *, timeout: float) -> dict[str, Any]:
 
 
 def _video_start(data: dict[str, Any]) -> float:
-    videos = [s for s in data["streams"] if s.get("codec_type") == "video"]
+    videos = [s for s in data["streams"] if s.get("codec_type") == "video" and not _flag(s, "attached_pic")]
     return float(videos[0].get("start_time", 0)) if videos else 0.0
 
 
@@ -150,9 +129,9 @@ def _run(
     warnings_are_errors: bool = True,
 ) -> None:
     with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=errors)
+        limited = ["prlimit", f"--fsize={MAX_OUTPUT_BYTES}", *command]
+        process = subprocess.Popen(limited, stdin=subprocess.DEVNULL, stdout=stdout, stderr=errors)
         try:
-            resource.prlimit(process.pid, resource.RLIMIT_FSIZE, (MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES))
             status = process.wait(timeout)
         except subprocess.TimeoutExpired:
             raise MediaError(f"{command[0]} timed out after {timeout} s") from None
@@ -162,10 +141,11 @@ def _run(
         size = errors.seek(0, os.SEEK_END)
         # FFmpeg exits 0 after losing data to a truncated or damaged file; only stderr shows it.
         if status or (warnings_are_errors and size):
-            errors.seek(max(0, size - 2000))
+            errors.seek(max(0, size - 64_000))
             detail = errors.read().decode(errors="replace").strip()
-            for url in (part for part in command if part.startswith("file:")):
-                detail = detail.replace(url, "<file>").replace(url.removeprefix("file:"), "<file>")
+            for part in command:
+                if part.startswith("file:"):
+                    detail = detail.replace(part.removeprefix("file:"), "<file>")
             raise MediaError(f"{command[0]} failed: {detail[-500:]}")
 
 

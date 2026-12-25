@@ -113,7 +113,7 @@ class SubtitleTrack: index: int; codec: str; language: str | None; default: bool
 @dataclass(frozen=True)
 class MediaInfo: duration: float | None; audio: tuple[AudioTrack, ...]; subtitles: tuple[SubtitleTrack, ...]
 class MediaError(Exception): ...
-class NotTextTrack(MediaError): ...
+class NotExtractable(MediaError): ...
 def probe(path: Path, *, timeout: float = 30) -> MediaInfo
 def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: float = 300) -> Path
 ```
@@ -121,7 +121,7 @@ def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: f
 
 - [ ] **Step 1: Write failing tests:**
   - `test_probe_reports_tracks_and_flags`: MKV with English default audio, Swedish audio, Spanish SRT, forced English SRT, HI English SRT, untagged ASS; every field equals what was generated.
-  - `test_image_track_is_not_text`: PGS gives `is_text is False` and an unknown codec gives `None`; `extract_text` raises `NotTextTrack` and leaves `dest_dir` empty.
+  - `test_image_track_is_not_text`: PGS gives `is_text is False` and an unknown codec gives `None`; `extract_text` raises `NotExtractable` and leaves `dest_dir` empty.
   - `test_extracts_the_requested_track`: with three SRT tracks, extracting the second returns the second's cue text and times within 0.002 s.
   - `test_ass_keeps_its_format`: result suffix is `.ass` and style names survive.
   - `test_mp4_text_extracts_as_srt`: `mov_text` gives `.srt` with matching text.

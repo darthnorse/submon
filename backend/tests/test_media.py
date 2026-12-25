@@ -10,7 +10,7 @@ from gen.subtitles import Cue, make_cues, make_pgs, to_ass, to_srt
 from submon.media import (
     AudioTrack,
     MediaError,
-    NotTextTrack,
+    NotExtractable,
     SubtitleTrack,
     extract_text,
     probe,
@@ -70,7 +70,7 @@ def test_image_track_is_not_text(tmp_path: Path) -> None:
     assert track.is_text is False
     dest = tmp_path / "out"
     dest.mkdir()
-    with pytest.raises(NotTextTrack):
+    with pytest.raises(NotExtractable):
         extract_text(path, track, dest)
     assert list(dest.iterdir()) == []
 

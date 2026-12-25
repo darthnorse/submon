@@ -141,7 +141,7 @@ def test_errors_do_not_reveal_paths(tmp_path: Path, dest: Path) -> None:
 
 @pytest.mark.parametrize(
     ("codec", "expected"),
-    [("subrip", True), ("sami", True), ("hdmv_pgs_subtitle", False), ("dvd_subtitle", False), ("new", None)],
+    [("subrip", True), ("ttml", True), ("hdmv_pgs_subtitle", False), ("dvd_subtitle", False), ("new", None)],
 )
 def test_text_image_and_unknown_formats_are_separate(codec: str, expected: bool | None) -> None:
     assert SubtitleTrack(0, codec, None, False, False, False, None).is_text is expected
@@ -152,3 +152,32 @@ def test_webvtt_keeps_its_format(tmp_path: Path, dest: Path) -> None:
     result = extract_text(path, probe(path).subtitles[0], dest)
     assert result.suffix == ".vtt"
     assert "private text" in result.read_text()
+
+
+def test_unsupported_hard_links_are_a_media_error(
+    tmp_path: Path, dest: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = make_video(tmp_path / "a.mkv")
+
+    def refuse(source: Path, target: Path) -> None:
+        raise PermissionError(1, "Operation not permitted", str(source), None, str(target))
+
+    monkeypatch.setattr(media.os, "link", refuse)
+    with pytest.raises(MediaError) as caught:
+        extract_text(path, probe(path).subtitles[0], dest)
+    assert str(tmp_path) not in str(caught.value)
+    assert list(dest.iterdir()) == []
+
+
+def test_cover_art_does_not_set_the_timeline() -> None:
+    cover = {"codec_type": "video", "start_time": "0.000", "disposition": {"attached_pic": 1}}
+    video = {"codec_type": "video", "start_time": "10.000", "disposition": {"attached_pic": 0}}
+    assert media._video_start({"streams": [cover, video]}) == 10
+
+
+def test_long_error_output_does_not_reveal_part_of_a_path(tmp_path: Path) -> None:
+    path = tmp_path / ("p" * 200)
+    script = 'for i in $(seq 40); do printf "%s\\n" "$0" >&2; done; exit 1'
+    with pytest.raises(MediaError) as caught:
+        media._run(["sh", "-c", script, media._url(path)], timeout=10)
+    assert "ppp" not in str(caught.value)
