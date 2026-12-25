@@ -101,7 +101,7 @@ def upgrade() -> None:
             sa.Enum("movie", "series", name="mediakind", native_enum=False, create_constraint=True),
             nullable=False,
         ),
-        sa.Column("profile_id", sa.Integer(), nullable=False),
+        sa.Column("profile_id", sa.Integer(), nullable=True),
         sa.Column("language", sa.String(), nullable=False),
         sa.Column("embedded", sa.Integer(), nullable=False),
         sa.Column("external", sa.Integer(), nullable=False),
@@ -111,7 +111,7 @@ def upgrade() -> None:
         sa.Column("not_needed", sa.Integer(), nullable=False),
         sa.Column("id", sa.Integer(), nullable=False),
         sa.ForeignKeyConstraint(
-            ["profile_id"], ["profile.id"], name=op.f("fk_coverage_day_profile_id"), ondelete="CASCADE"
+            ["profile_id"], ["profile.id"], name=op.f("fk_coverage_day_profile_id"), ondelete="SET NULL"
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_coverage_day")),
         sa.UniqueConstraint(

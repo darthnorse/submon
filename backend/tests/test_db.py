@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon import cli
-from submon.config import Config, load_config
+from submon.config import Config, ConfigError, load_config
 from submon.db import migrate as migrations
 from submon.db import models
 from submon.db.engine import open_database
@@ -223,6 +223,19 @@ def test_assigned_profile_cannot_be_deleted(sessions: sessionmaker[Session]) -> 
             db.flush()
 
 
+def test_history_outlives_its_profile(sessions: sessionmaker[Session]) -> None:
+    with sessions.begin() as db:
+        profile_id = add_rule(db).profile_id
+        day = date(2026, 12, 24)
+        kind = models.MediaKind.MOVIE
+        add(db, models.CoverageDay(day=day, kind=kind, profile_id=profile_id, language="en", missing=3))
+    with sessions.begin() as db:
+        db.delete(db.get_one(models.Profile, profile_id))
+    with sessions() as db:
+        row = db.scalars(select(models.CoverageDay)).one()
+        assert (row.profile_id, row.missing) == (None, 3)
+
+
 def test_coverage_day_is_unique(sessions: sessionmaker[Session]) -> None:
     with sessions.begin() as db:
         day = {"day": date(2026, 12, 25), "kind": models.MediaKind.MOVIE, "language": "en"}
@@ -289,12 +302,173 @@ def test_backup_before_migration(config: Config, monkeypatch: pytest.MonkeyPatch
     assert backups(config) == [saved]
 
 
-def test_sixth_backup_removes_the_oldest(config: Config) -> None:
+def test_sixth_manual_backup_removes_the_oldest(config: Config) -> None:
     with_a_row(config)
     made = [backup(config.database, config.backups) for _ in range(5)]
     assert backups(config) == sorted(made)
     sixth = backup(config.database, config.backups)
     assert backups(config) == sorted([*made[1:], sixth])
+
+
+def test_successful_upgrade_prunes_only_upgrade_backups(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with_a_row(config)
+    manual = [backup(config.database, config.backups) for _ in range(5)]
+    old = [config.backups / f"submon-upgrade-2020010{n}T000000000000Z-a-to-b.db" for n in range(1, 7)]
+    for path in old:
+        shutil.copy(manual[0], path)
+    with_next_revision(monkeypatch, tmp_path, 'op.execute("CREATE TABLE later (id INTEGER)")')
+    migrate(config)
+    [new] = set(backups(config)) - {*manual, *old}
+    assert backups(config) == sorted([*manual, *old[2:], new])
+
+
+BROKEN = ('raise RuntimeError("broken step")',)
+# The commit leaves damage that a rollback cannot undo, so only the backup can.
+DAMAGING = ('op.execute("DELETE FROM root")', 'op.execute("COMMIT")', *BROKEN)
+
+
+def fail_to_start(config: Config) -> str:
+    with pytest.raises(MigrationFailed) as failure:
+        migrate(config)
+    return str(failure.value)
+
+
+def break_restoring(monkeypatch: pytest.MonkeyPatch, config: Config) -> None:
+    copy = migrations._copy
+
+    def full_disk(source: Path, destination: Path) -> None:
+        if destination == config.database:
+            raise sqlite3.OperationalError("database or disk is full")
+        copy(source, destination)
+
+    monkeypatch.setattr(migrations, "_copy", full_disk)
+
+
+def rename_root(config: Config, name: str) -> None:
+    with closing(sqlite3.connect(config.database)) as connection, connection:
+        connection.execute("UPDATE root SET name = ?", (name,))
+
+
+def test_repeated_failures_pile_up_nothing(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with_a_row(config)
+    manual = backup(config.database, config.backups)
+    old = dump(config.database)
+    with_next_revision(monkeypatch, tmp_path, *DAMAGING)
+    messages = {fail_to_start(config) for _ in range(6)}
+    assert len(messages) == 1
+    [saved] = set(backups(config)) - {manual}
+    assert str(saved) in messages.pop()
+    assert manual.exists()
+    assert dump(config.database) == dump(saved) == old
+
+
+def test_database_used_between_failures_is_backed_up_again(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with_a_row(config)
+    with_next_revision(monkeypatch, tmp_path, *BROKEN)
+    fail_to_start(config)
+    [first] = backups(config)
+    before = dump(first)
+
+    rename_root(config, "Films")
+    changed = dump(config.database)
+    fail_to_start(config)
+    fail_to_start(config)
+    [_, second] = backups(config)
+    assert (dump(first), dump(second), dump(config.database)) == (before, changed, changed)
+
+
+def test_failed_restore_stops_every_start_until_the_backup_is_back(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with_a_row(config)
+    old = dump(config.database)
+    with monkeypatch.context() as broken:
+        with_next_revision(broken, tmp_path, *DAMAGING)
+        break_restoring(broken, config)
+        message = fail_to_start(config)
+    [saved] = backups(config)
+    assert "Restoring it failed too: database or disk is full" in message
+    assert str(saved) in message
+    damaged = dump(config.database)
+    assert damaged != old
+
+    # The disk has room again and the upgrade would now run, but it must not run on the damaged data.
+    for _ in range(6):
+        assert str(saved) in fail_to_start(config)
+    assert backups(config) == [saved]
+    assert dump(config.database) == damaged
+    assert dump(saved) == old
+
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(f"{config.database}{suffix}").unlink(missing_ok=True)
+    shutil.copy(saved, config.database)
+    migrate(config)
+    assert dump(config.database) == old
+    assert not (config.folder / "restore-needed").exists()
+    migrate(config)
+
+
+def test_failed_restore_of_an_undamaged_database_does_not_block(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with_a_row(config)
+    with monkeypatch.context() as broken:
+        with_next_revision(broken, tmp_path, *BROKEN)
+        break_restoring(broken, config)
+        fail_to_start(config)
+    migrate(config)
+    assert not (config.folder / "restore-needed").exists()
+
+
+def test_failed_restore_whose_backup_is_gone(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with_a_row(config)
+    with monkeypatch.context() as broken:
+        with_next_revision(broken, tmp_path, *DAMAGING)
+        break_restoring(broken, config)
+        fail_to_start(config)
+    [saved] = backups(config)
+    saved.unlink()
+    marker = config.folder / "restore-needed"
+    assert str(marker) in fail_to_start(config)
+    marker.unlink()
+    migrate(config)
+
+
+def test_upgrade_that_breaks_a_reference_is_undone(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with_a_row(config)
+    old = dump(config.database)
+    orphan = "INSERT INTO scan VALUES (99, 'done', NULL, NULL, NULL, 0, 0, 0, 0, '[]', 0, NULL, 1)"
+    with_next_revision(monkeypatch, tmp_path, f'op.execute("{orphan}")')
+    assert "point at nothing" in fail_to_start(config)
+    assert dump(config.database) == old
+
+
+def test_config_folder_that_cannot_be_made(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("")
+    config = Config(folder=tmp_path / "file" / "config", port=8383, web=None)
+    assert f"Cannot write to the config folder {config.folder}" in fail_to_start(config)
+
+
+def test_config_folder_that_cannot_be_written(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    with_a_row(config)
+
+    # Permissions do not stop root, so the refusal is simulated.
+    def refuse(**options: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(migrations.tempfile, "TemporaryFile", refuse)
+    message = fail_to_start(config)
+    assert f"Cannot write to the config folder {config.folder}: Permission denied" in message
 
 
 def test_backup_holds_what_is_only_in_the_write_ahead_log(config: Config) -> None:
@@ -319,19 +493,11 @@ def test_backup_of_a_missing_database_creates_nothing(config: Config) -> None:
 def test_failed_migration_restores(config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     with_a_row(config)
     old = dump(config.database)
-    # The commit leaves damage that a rollback cannot undo, so only the backup can.
-    with_next_revision(
-        monkeypatch,
-        tmp_path,
-        'op.execute("DELETE FROM root")',
-        'op.execute("COMMIT")',
-        'raise RuntimeError("broken step")',
-    )
-    with pytest.raises(MigrationFailed) as failure:
-        migrate(config)
+    with_next_revision(monkeypatch, tmp_path, *DAMAGING)
+    message = fail_to_start(config)
     [saved] = backups(config)
-    assert str(saved) in str(failure.value)
-    assert "broken step" in str(failure.value)
+    assert str(saved) in message
+    assert "broken step" in message
     assert dump(config.database) == old
 
 
@@ -374,6 +540,16 @@ def test_config_from_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     config = load_config()
     assert config == Config(folder=tmp_path, port=9000, web=tmp_path / "web")
     assert (config.database, config.backups) == (tmp_path / "submon.db", tmp_path / "backups")
+
+
+@pytest.mark.parametrize("port", ["web", "0", "65536", "8383.5"])
+def test_port_that_is_not_a_port(config: Config, monkeypatch: pytest.MonkeyPatch, port: str) -> None:
+    monkeypatch.setenv("SUBMON_CONFIG", str(config.folder))
+    monkeypatch.setenv("SUBMON_PORT", port)
+    with pytest.raises(ConfigError, match=f"SUBMON_PORT must be a number from 1 to 65535, not '{port}'"):
+        load_config()
+    with_a_row(config)
+    assert cli.main(["backup"]) == 0
 
 
 def test_backup_command(

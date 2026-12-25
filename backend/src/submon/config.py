@@ -2,6 +2,12 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+DEFAULT_PORT = 8383
+
+
+class ConfigError(SystemExit):
+    """Ends the program with its message and no traceback."""
+
 
 @dataclass(frozen=True)
 class Config:
@@ -18,10 +24,18 @@ class Config:
         return self.folder / "backups"
 
 
-def load_config() -> Config:
+def load_config(*, read_port: bool = True) -> Config:
+    """Commands that serve nothing pass read_port=False, so a bad port cannot stop them."""
     web = os.environ.get("SUBMON_WEB")
     return Config(
         folder=Path(os.environ.get("SUBMON_CONFIG") or "/config"),
-        port=int(os.environ.get("SUBMON_PORT") or 8383),
+        port=_port() if read_port else DEFAULT_PORT,
         web=Path(web) if web else None,
     )
+
+
+def _port() -> int:
+    value = os.environ.get("SUBMON_PORT") or str(DEFAULT_PORT)
+    if not (value.isascii() and value.isdigit() and 0 < int(value) < 65536):
+        raise ConfigError(f"submon: SUBMON_PORT must be a number from 1 to 65535, not '{value}'")
+    return int(value)
