@@ -77,10 +77,14 @@ def _read_end(stem: str) -> tuple[str | None, Form, tuple[str, ...]]:
 def _doubtful(words: Sequence[Word]) -> set[int]:
     """The unknown words, and the codes after one that are more likely words like it."""
     doubtful: set[int] = set()
+    # Numbers say nothing either way, as in "DDP5.1.HI".
+    previous = None
     for index, word in enumerate(words):
-        part_of_it = word.code and index - 1 in doubtful and (word.spaced or word.code in RELEASE_CODES)
+        part_of_it = word.code and previous in doubtful and (word.spaced or word.code in RELEASE_CODES)
         if word.kind is Kind.UNKNOWN or part_of_it:
             doubtful.add(index)
+        if not "".join(word.text).isdecimal():
+            previous = index
     return doubtful
 
 
@@ -113,7 +117,9 @@ def _read(words: Sequence[Word], start: int = 0) -> tuple[str | None, Form, tupl
                 (languages if index in accepted else unread).append(index)
             case Kind.HI:
                 # "hi" after a language means hearing impaired; otherwise it is Hindi.
-                if any(words[i].kind is not Kind.COUNTRY for i in languages):
+                # Among release words, "HI.en" marks the language that follows.
+                marks_next = index in doubtful and not word.spaced and index + 1 in accepted
+                if marks_next or any(words[i].kind is not Kind.COUNTRY for i in languages):
                     hearing_impaired = True
                 else:
                     (languages if index in accepted else unread).append(index)

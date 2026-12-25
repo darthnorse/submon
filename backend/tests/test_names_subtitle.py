@@ -353,6 +353,16 @@ def test_end_of_an_unmatched_name(name: str, language: str | None, form: str) ->
         ".WEB.HI",
         ".x264-en",
         ".be.hi",
+        ".1080p.WEB-DL.DDP5.1.HI",
+        ".1080p.AAC2.0.HI",
+        ".pt.1.hi",
+        ".WEB.DD5.1.NO",
+        ".TrueHD.7.1.LT",
+        ".1080p.DDP5.1.DV",
+        ".DTS-HD.MA.5.1.TS",
+        " - Episode 3 No",
+        " - Part 2 Is",
+        ".en.DDP5.1.HI",
         " - Ron and Tammy",
         " - Neither Here Nor There",
         " - Dan in Real Life",
@@ -413,6 +423,21 @@ def test_words_and_country_codes_are_not_languages(tail: str) -> None:
         (".de-DE", "de", "full"),
         (".ca-ES", "ca", "full"),
         (".en-SE", "en", "full"),
+        (".AAC2.0.HI.en", "en", "sdh"),
+        (".nn-NO", "nn", "full"),
+        (".nno-NO", "nn", "full"),
+        (".nn_NO", "nn", "full"),
+        (".no-NO", "nb", "full"),
+        (".nb-NO", "nb", "full"),
+        (".WEB.nn-NO", "nn", "full"),
+        (".WEB.no-NO", "nb", "full"),
+        (".en.foreign", "en", "forced"),
+        (".en.utf8", "en", "full"),
+        (".en.utf-8", "en", "full"),
+        (".en.synced", "en", "full"),
+        (".en.non-hi", "en", "full"),
+        (".Panjabi", "pa", "full"),
+        (".Punjabi", "pa", "full"),
         (".nl-BE", "nl", "full"),
         (".ea", "es-419", "full"),
         (".zht", "zh-Hant", "full"),
@@ -447,7 +472,9 @@ def test_lone_country_code_is_unknown(code: str) -> None:
     assert suggest_name("Film.mkv", code, "full", ".srt") != f"Film.{code}.srt"
 
 
-LOCALES = {"es-AR", "es-SV", "es-LA", "fr-CA", "fr-BE", "nl-BE", "en-CA", "ca-ES"}
+LOCALES = set(
+    "es-AR es-SV es-LA fr-CA fr-BE nl-BE en-CA ca-ES eu-ES sv-FI el-CY tr-CY sq-MK es-PA en-BE de-BE".split()  # noqa: SIM905
+)
 
 
 def test_hyphenated_codes_are_one_language_only_as_a_locale() -> None:
@@ -495,6 +522,11 @@ def test_every_way_of_writing_a_language(tag: str) -> None:
         if (result.language, result.form) != (tag, form):
             wrong.append((tail, result.language, result.form))
     assert wrong == []
+
+
+def test_non_hi_alone_has_no_language() -> None:
+    result = read(".non-hi")
+    assert (result.language, result.form, result.unread) == (None, "full", ())
 
 
 def test_undecodable_names_do_not_raise() -> None:

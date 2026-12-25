@@ -108,7 +108,10 @@ RELEASE_CODES = frozenset({"am", "dv", "hi", "lt", "no", "st", "to", "ts"})
 # Codes that number a part when a count follows: "pt.1", "Vol.2".
 _PART_CODES = frozenset({"pt", "vol"})
 # The written pairs of two languages' codes that are a language and its country.
-_LOCALES = frozenset({"es-AR", "es-SV", "es-LA", "fr-CA", "fr-BE", "nl-BE", "en-CA", "ca-ES"})
+_LOCALES = frozenset(
+    {"es-AR", "es-SV", "es-LA", "fr-CA", "fr-BE", "nl-BE", "en-CA", "ca-ES"}
+    | {"eu-ES", "sv-FI", "el-CY", "tr-CY", "sq-MK", "es-PA", "en-BE", "de-BE"}
+)
 # Country codes that release names also put after a language, separated by a dot.
 _DOTTED_COUNTRIES = frozenset({"br", "tw"})
 # Where the code table's English name is not what people call the language.
@@ -133,6 +136,7 @@ _OTHER_NAMES = {
     "vlaams": "nl",
     "mandarin": "zh",
     "tagalog": "tl",
+    "panjabi": "pa",
     "filipino": "tl",
 }
 
@@ -255,7 +259,7 @@ _MARKERS = {
         "sordos",
         "malentendants",
     ),
-    Kind.FORCED: ("forced", "forcés", "forzados", "forzado"),
+    Kind.FORCED: ("forced", "foreign", "forcés", "forzados", "forzado"),
     Kind.SIGNS: ("signs", "songs"),
     Kind.FULL: ("full", "complete", "dialogue", "dialog"),
     Kind.NOISE: (
@@ -270,6 +274,9 @@ _MARKERS = {
         # Credits as Addic7ed and others write them.
         "orig",
         "updated",
+        "synced",
+        "utf8",
+        "utf 8",
         "c",
         "addic7ed",
         "addic7ed com",
@@ -356,7 +363,7 @@ def read_words(text: str, *, file_name: bool = False) -> list[Word]:
         negates = folded[start] in negations and start + 1 < len(parts)
         if negates and (not file_name or joiners[start + 1] == "-"):
             after, after_end = _read_at(parts, folded, joiners, start + 1)
-            if after.kind in (Kind.SDH, Kind.FORCED, Kind.SIGNS):
+            if after.kind in (Kind.SDH, Kind.FORCED, Kind.SIGNS, Kind.HI):
                 word, end = Word(Kind.NOISE, ()), after_end
         words.append(replace(word, text=tuple(parts[start:end]), spaced=spaced[start]))
         start = end
@@ -414,7 +421,13 @@ def _is_subtag(base: str, part: str, joiner: str) -> bool:
     # "en-fr" names two languages; "es-AR" is a language and its country.
     if base not in _DETECTED or _ANY_CODE.get(part) not in _DETECTED:
         return True
-    return part == base or f"{base}-{part.upper()}" in _LOCALES
+    same = _norwegian(_ANY_CODE[part]) == _norwegian(base)
+    return same or f"{base}-{part.upper()}" in _LOCALES
+
+
+def _norwegian(language: str) -> str:
+    """Norway's country code is also the code for either written Norwegian."""
+    return "nb" if language == "nn" else language
 
 
 def _is_count(part: str) -> bool:
