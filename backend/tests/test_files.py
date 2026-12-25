@@ -1,6 +1,8 @@
 import errno
+import fcntl
 import os
-from collections.abc import Iterator
+import uuid
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -154,10 +156,9 @@ def test_change_just_before_the_move_is_put_back(
     root: Path, journal: Journal, method: str, kind: str
 ) -> None:
     source = write(root / "film.srt", OLD)
-    moving = State.PUBLISHED if kind == "rename" else State.ORIGINAL_MOVED
 
     def edit(state: State) -> None:
-        if state is moving and source.exists():
+        if state is State.ORIGINAL_MOVED and source.exists():
             write(source, OTHER)
 
     service, expected = FileService(root, journal, on_step=edit), fingerprint(source)
@@ -283,3 +284,189 @@ def test_unsupported_filesystem(
 def test_journal_ids_cannot_be_paths(journal: Journal) -> None:
     with pytest.raises(FileOpError):
         journal.get("../../etc/passwd")
+
+
+def after_link(monkeypatch: pytest.MonkeyPatch, action: Callable[[], None]) -> None:
+    link, left = os.link, [action]
+
+    def link_then_act(*args: Any, **kwargs: Any) -> None:
+        link(*args, **kwargs)
+        while left:
+            left.pop()()
+
+    monkeypatch.setattr(primitives, "_rename_no_replace", refuse(errno.EINVAL))
+    monkeypatch.setattr(os, "link", link_then_act)
+
+
+def save_over(path: Path, content: bytes) -> None:
+    write(path.with_name("theirs"), content).replace(path)
+
+
+@pytest.mark.parametrize("kind", ["rename", "replace"])
+def test_file_saved_during_a_link_move_survives(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    source = write(root / "film.srt", OLD)
+    service, expected = FileService(root, journal), fingerprint(source)
+    after_link(monkeypatch, lambda: save_over(source, OTHER))
+    calls = {
+        "rename": lambda: service.rename(source, root / "film.en.srt", expected),
+        "replace": lambda: service.replace(source, NEW, expected),
+    }
+    with pytest.raises(FingerprintMismatch):
+        calls[kind]()
+    assert files(root) == {"film.srt": OTHER}
+
+
+@pytest.mark.parametrize("kind", ["create", "rename", "replace"])
+@pytest.mark.parametrize("by_link", [False, True])
+def test_file_saved_during_rollback_survives(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str, by_link: bool
+) -> None:
+    source = write(root / "film.srt", OLD)
+    target = source if kind == "replace" else root / "new.srt"
+    steps: list[Callable[[], None]] = []
+
+    def act(state: State) -> None:
+        if state is State.ROLLING_BACK and steps:
+            steps.pop()()
+
+    service = FileService(root, journal, on_step=act)
+    if kind == "create":
+        op = service.create(target, NEW)
+    elif kind == "rename":
+        op = service.rename(source, target, fingerprint(source))
+    else:
+        op = service.replace(target, NEW, fingerprint(source))
+    if by_link:
+        after_link(monkeypatch, lambda: save_over(target, OTHER))
+    else:
+        exists = primitives._rename_no_replace
+
+        def save_then_move(*args: Any) -> None:
+            if not (root / "done").exists():
+                (root / "done").touch()
+                save_over(target, OTHER)
+            exists(*args)
+
+        monkeypatch.setattr(primitives, "_rename_no_replace", save_then_move)
+    with pytest.raises(RollbackConflict):
+        service.rollback(op.id)
+    assert target.read_bytes() == OTHER
+    assert journal.get(op.id).state is State.FAILED
+    assert list(root.glob(".submon-*.tmp")) == []
+
+
+@pytest.mark.parametrize("kind", ["create", "rename", "replace"])
+def test_disk_error_after_the_last_move_still_reports_the_change(
+    root: Path, journal: Journal, method: str, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    source, sync = write(root / "film.srt", OLD), primitives.sync_folder
+    target = source if kind == "replace" else root / "new.srt"
+    expected = fingerprint(source)
+    publishing: list[bool] = []
+
+    def fail_once(folder: Path) -> None:
+        if publishing and folder == root:
+            publishing.clear()
+            raise OSError(errno.EIO, "broken")
+        sync(folder)
+
+    monkeypatch.setattr(primitives, "sync_folder", fail_once)
+    service = FileService(
+        root, journal, on_step=lambda state: publishing.append(True) if state is State.PUBLISHED else None
+    )
+    if kind == "create":
+        op = service.create(target, NEW)
+    elif kind == "rename":
+        op = service.rename(source, target, expected)
+    else:
+        op = service.replace(target, NEW, expected)
+    assert op.state is State.COMMITTED
+    assert service.rollback(op.id).state is State.ROLLED_BACK
+    assert files(root) == {"film.srt": OLD}
+
+
+def test_source_swapped_for_a_link_is_put_back(root: Path, journal: Journal, method: str) -> None:
+    source, video = write(root / "film.srt", OLD), write(root / "film.mkv", OTHER)
+
+    def swap(state: State) -> None:
+        if state in (State.ORIGINAL_MOVED, State.PUBLISHED) and source.is_file() and not source.is_symlink():
+            source.unlink()
+            source.symlink_to(video)
+
+    with pytest.raises(FileOpError):
+        FileService(root, journal, on_step=swap).rename(source, root / "new.srt", fingerprint(source))
+    assert source.is_symlink()
+    assert sorted(path.name for path in root.iterdir()) == ["film.mkv", "film.srt"]
+
+
+def test_rollback_refuses_a_folder_that_became_a_link(service: FileService, root: Path) -> None:
+    folder, outside = root / "film", root.parent / "outside"
+    folder.mkdir()
+    outside.mkdir()
+    created = service.create(folder / "a.srt", NEW)
+    source = write(folder / "b.srt", OLD)
+    renamed = service.rename(source, root / "b.srt", fingerprint(source))
+    folder.rename(root / "moved")
+    folder.symlink_to(outside)
+    write(outside / "a.srt", NEW)
+    for op in (created, renamed):
+        with pytest.raises(OutsideRoot):
+            service.rollback(op.id)
+    assert files(outside) == {"a.srt": NEW}
+    assert (root / "b.srt").exists()
+
+
+def test_second_rollback_waits_for_the_first(root: Path, journal: Journal) -> None:
+    second: list[bool] = []
+
+    def try_lock(state: State) -> None:
+        if state is State.ROLLING_BACK and not second:
+            with (journal.directory / "lock").open("w") as file:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    second.append(True)
+                except BlockingIOError:
+                    second.append(False)
+
+    service = FileService(root, journal, on_step=try_lock)
+    service.rollback(service.create(root / "film.srt", NEW).id)
+    assert second == [False]
+
+
+def test_replacement_never_gets_wider_or_special_permissions(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target, write_bytes, seen = write(root / "film.srt", OLD), os.write, []
+
+    def watch(handle: int, data: Any) -> int:
+        seen.append(os.fstat(handle).st_mode & 0o7777)
+        return write_bytes(handle, data)
+
+    target.chmod(0o6750)
+    monkeypatch.setattr(os, "write", watch)
+    FileService(root, journal).replace(target, NEW, fingerprint(target))
+    assert 0o600 in seen
+    assert target.stat().st_mode & 0o7777 == 0o750
+
+
+def test_file_with_the_working_name_is_not_deleted(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = uuid.UUID(int=1)
+    monkeypatch.setattr(uuid, "uuid4", lambda: fixed)
+    theirs = write(root / f".submon-{fixed.hex}.tmp", OTHER)
+    with pytest.raises(TargetExists):
+        FileService(root, journal).create(root / "film.srt", NEW)
+    assert files(root) == {theirs.name: OTHER}
+    assert journal.unfinished() == []
+
+
+def test_folder_named_like_a_subtitle(root: Path) -> None:
+    (root / "film.srt").mkdir()
+    before = len(list(Path("/proc/self/fd").iterdir()))
+    for _ in range(5):
+        with pytest.raises(UnsafeName):
+            fingerprint(root / "film.srt")
+    assert len(list(Path("/proc/self/fd").iterdir())) == before

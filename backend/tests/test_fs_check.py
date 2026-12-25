@@ -1,6 +1,8 @@
+import contextlib
 import json
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -45,4 +47,47 @@ def test_missing_folder_is_not_created(program: Path, tmp_path: Path) -> None:
 
 
 def test_published_program_matches_the_code(program: Path) -> None:
-    assert (SPIKE / "fs_check.pyz").read_bytes() == program.read_bytes()
+    published = (SPIKE / "fs_check.pyz").read_bytes()
+    assert published == program.read_bytes(), "run: python spike/build_fs_check.py"
+
+
+REFUSE = "\ndef _refuse(*_, **__):\n    raise OSError(1, 'refused')\n\n_rename_no_replace = _refuse\n"
+NO_LINKS = REFUSE + "os.link = _refuse\n"
+HANG = """
+import sys, time
+if "race" in sys.argv:
+    sys.exit(1) if sys.argv[-1] == "0" else time.sleep(60)
+"""
+
+
+def broken(program: Path, folder: Path, **additions: str) -> Path:
+    copy = folder / "broken.pyz"
+    with zipfile.ZipFile(program) as original, zipfile.ZipFile(copy, "w") as changed:
+        for name in original.namelist():
+            extra = additions.get(Path(name).stem, "") if name.startswith("submon/files/") else ""
+            changed.writestr(name, original.read(name).decode() + extra)
+    return copy
+
+
+@pytest.mark.parametrize(
+    "additions",
+    [{"primitives": NO_LINKS}, {"primitives": REFUSE, "service": "\n_twins = lambda *_: False\n"}],
+    ids=["moves-refused", "interrupted-link-not-recognised"],
+)
+def test_broken_recovery_is_reported(program: Path, tmp_path: Path, additions: dict[str, str]) -> None:
+    (tmp_path / "empty").mkdir()
+    done = run(broken(program, tmp_path, **additions), tmp_path / "empty")
+    assert done.returncode == 1
+    assert json.loads(done.stdout)["checks"]["kill_and_recover"].startswith("FAIL")
+    assert list((tmp_path / "empty").iterdir()) == []
+
+
+def test_no_process_is_left_running(program: Path, tmp_path: Path) -> None:
+    (tmp_path / "empty").mkdir()
+    done = run(broken(program, tmp_path, primitives=HANG), tmp_path / "empty")
+    assert json.loads(done.stdout)["checks"]["race"].startswith("FAIL")
+    left = []
+    for process in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):
+            left += [process] if str(tmp_path).encode() in process.read_bytes() else []
+    assert left == []

@@ -47,6 +47,20 @@ class Operation:
     after: Fingerprint | None
     at: str
 
+    @property
+    def home(self) -> str:
+        """Where the original belongs."""
+        return self.source or self.target
+
+    @property
+    def shelf(self) -> str:
+        """The private name that is published to the target, and that a rollback takes it back to."""
+        return self.staged or self.backup or ""
+
+    @property
+    def result(self) -> Fingerprint | None:
+        return self.after or self.before
+
 
 class Journal:
     def __init__(self, directory: Path) -> None:

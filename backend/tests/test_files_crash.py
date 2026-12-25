@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from crash_child import NEW, use_links
+from crash_child import KINDS, NEW, change, use_links
 from submon.files import primitives
 from submon.files.journal import FINISHED, Journal, State
 from submon.files.primitives import FileOpError, TargetExists, fingerprint
@@ -17,7 +17,6 @@ from submon.files.service import FileService
 
 CHILD = Path(__file__).with_name("crash_child.py")
 OLD, OTHER = b"old\r\n", b"someone else\n"
-KINDS = ["create", "rename", "replace"]
 RESULT = {
     "create": {"film.srt": OLD, "new.srt": NEW},
     "rename": {"new.srt": OLD},
@@ -88,13 +87,7 @@ def assert_settled(folder: Path, kind: str) -> None:
 def commit(kind: str) -> Callable[[Path], str]:
     def start(folder: Path) -> str:
         service = FileService(folder / "library", Journal(folder / "journal"))
-        film, new = folder / "library" / "film.srt", folder / "library" / "new.srt"
-        calls = {
-            "create": lambda: service.create(new, NEW),
-            "rename": lambda: service.rename(film, new, fingerprint(film)),
-            "replace": lambda: service.replace(film, NEW, fingerprint(film)),
-        }
-        return calls[kind]().id
+        return change(service, folder / "library", kind).id
 
     return start
 
@@ -233,3 +226,98 @@ def test_race_replace_against_editor(tmp_path: Path, method: str) -> None:
     assert refused
     assert not list((folder / "library").glob("*.tmp"))
     assert Journal(folder / "journal").unfinished() == []
+
+
+@both_methods
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("undoing", [False, True])
+def test_recovery_waits_for_a_missing_library(tmp_path: Path, kind: str, method: str, undoing: bool) -> None:
+    start = commit(kind) if undoing else lambda _: kind
+    for folder in each_crash(tmp_path / "all", start, method):
+        library, away = folder / "library", folder / "unmounted"
+        library.rename(away)
+        library.mkdir()
+        recover(folder)
+        assert list(library.iterdir()) == []
+        library.rmdir()
+        away.rename(library)
+        recover(folder)
+        assert_settled(folder, kind)
+        if undoing:
+            assert files(folder) == START
+
+
+def interrupted(folder: Path, root: Path) -> FileService:
+    def stop(state: State) -> None:
+        if state is State.PUBLISHED:
+            raise KeyboardInterrupt
+
+    service = FileService(root, Journal(folder / "journal"), on_step=stop)
+    film = root / "film.srt"
+    with pytest.raises(KeyboardInterrupt):
+        service.replace(film, NEW, fingerprint(film))
+    return FileService(root, Journal(folder / "journal"))
+
+
+def test_one_broken_folder_does_not_stop_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    move = primitives.move_no_replace
+    for name in ("a", "b"):
+        (tmp_path / "library" / name).mkdir(parents=True)
+        (tmp_path / "library" / name / "film.srt").write_bytes(OLD)
+        interrupted(tmp_path, tmp_path / "library" / name)
+
+    def read_only(source: Path, target: Path) -> str:
+        if source.parent.name == "a":
+            raise OSError(30, "read-only")
+        return move(source, target)
+
+    monkeypatch.setattr("submon.files.service.move_no_replace", read_only)
+    service = FileService(tmp_path / "library", Journal(tmp_path / "journal"))
+    assert [op.state in FINISHED for op in service.recover()] == [False, True]
+    assert (tmp_path / "library" / "b" / "film.srt").read_bytes() == OLD
+    monkeypatch.undo()
+    assert [op.state for op in service.recover()] == [State.ROLLED_BACK]
+    assert (tmp_path / "library" / "a" / "film.srt").read_bytes() == OLD
+
+
+def test_recovery_leaves_another_library_alone(tmp_path: Path) -> None:
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "film.srt").write_bytes(OLD)
+    first = interrupted(tmp_path, tmp_path / "one")
+    assert FileService(tmp_path / "two", Journal(tmp_path / "journal")).recover() == []
+    assert not (tmp_path / "one" / "film.srt").exists()
+    assert [op.state for op in first.recover()] == [State.ROLLED_BACK]
+
+
+def test_recovery_does_not_follow_a_folder_that_became_a_link(tmp_path: Path) -> None:
+    folder, outside = tmp_path / "library" / "film", tmp_path / "outside"
+    folder.mkdir(parents=True)
+    outside.mkdir()
+    (folder / "film.srt").write_bytes(OLD)
+    interrupted(tmp_path, folder)
+    folder.rename(tmp_path / "moved")
+    folder.symlink_to(outside)
+    for entry in (tmp_path / "moved").iterdir():
+        (outside / entry.name).write_bytes(entry.read_bytes())
+    before = sorted(path.name for path in outside.iterdir())
+    FileService(tmp_path / "library", Journal(tmp_path / "journal")).recover()
+    assert sorted(path.name for path in outside.iterdir()) == before
+
+
+def test_lost_backup_keeps_the_new_file(tmp_path: Path) -> None:
+    folder = fresh(tmp_path / "x")
+    library, steps = folder / "library", []
+
+    def stop(state: State) -> None:
+        steps.append(state)
+        if steps.count(State.ROLLING_BACK) == 2:
+            raise KeyboardInterrupt
+
+    service = FileService(library, Journal(folder / "journal"), on_step=stop)
+    op = change(service, library, "replace")
+    with pytest.raises(KeyboardInterrupt):
+        service.rollback(op.id)
+    Path(str(op.backup)).unlink()
+    assert recover(folder) == [State.FAILED]
+    assert files(folder) == {"film.srt": NEW}

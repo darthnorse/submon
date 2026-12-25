@@ -6,11 +6,12 @@ import sys
 from pathlib import Path
 
 from submon.files import primitives
-from submon.files.journal import Journal, State
+from submon.files.journal import Journal, Operation, State
 from submon.files.primitives import fingerprint
 from submon.files.service import FileService
 
 NEW = b"new\n" * 1000
+KINDS = ["create", "rename", "replace"]
 
 
 class Fuse:
@@ -40,6 +41,15 @@ def use_links(fuse: Fuse | None) -> None:
         os.link = link_then_burn  # type: ignore[assignment]
 
 
+def change(service: FileService, library: Path, kind: str) -> Operation:
+    film, new = library / "film.srt", library / "new.srt"
+    if kind == "create":
+        return service.create(new, NEW)
+    if kind == "rename":
+        return service.rename(film, new, fingerprint(film))
+    return service.replace(film, NEW, fingerprint(film))
+
+
 def main() -> None:
     folder, action, method, steps = Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
     fuse = Fuse(steps)
@@ -47,13 +57,8 @@ def main() -> None:
         use_links(fuse)
     root, journal = folder / "library", Journal(folder / "journal")
     service = FileService(root, journal, on_step=fuse)
-    film = root / "film.srt"
-    if action == "create":
-        service.create(root / "new.srt", NEW)
-    elif action == "rename":
-        service.rename(film, root / "new.srt", fingerprint(film))
-    elif action == "replace":
-        service.replace(film, NEW, fingerprint(film))
+    if action in KINDS:
+        change(service, root, action)
     elif action == "recover":
         service.recover()
     else:

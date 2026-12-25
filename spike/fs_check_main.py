@@ -10,8 +10,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from submon.files.journal import Journal, State
 from submon.files.primitives import TargetExists, fingerprint, move_no_replace
@@ -79,15 +81,21 @@ def kill_and_recover(folder: Path) -> None:
     for kind in RESULTS:
         for steps in range(1, 40):
             check = Check(folder / f"{kind}-{steps}")
-            killed = child(check.library.parent, kind, steps).wait(60) == -signal.SIGKILL
+            with children() as start:
+                code = start(check.library.parent, kind, steps).wait(60)
+            if code not in (0, -signal.SIGKILL):
+                raise AssertionError(f"{kind} failed")
             check.service().recover()
+            if Journal(check.journal).unfinished():
+                raise AssertionError("recovery did not finish")
             if list(check.library.glob(".submon-*.tmp")):
                 raise AssertionError("a temporary file was left behind")
             try:
                 check.expect(film=OLD)
             except AssertionError:
                 check.expect(**RESULTS[kind])
-            if not killed:
+            if code == 0:
+                check.expect(**RESULTS[kind])
                 break
         if steps < 4:
             raise AssertionError("the program was never interrupted")
@@ -95,18 +103,33 @@ def kill_and_recover(folder: Path) -> None:
 
 def race(folder: Path) -> None:
     check = Check(folder)
-    racers = [child(folder, "race", number) for number in range(RACERS)]
-    (folder / "go").touch()
-    if any(racer.wait(120) for racer in racers):
-        raise AssertionError("a racer failed")
+    with children() as start:
+        racers = [start(folder, "race", number) for number in range(RACERS)]
+        (folder / "go").touch()
+        if any(racer.wait(120) for racer in racers):
+            raise AssertionError("a racer failed")
     wins = [line for number in range(RACERS) for line in (folder / f"wins-{number}").read_text().split()]
     if len(wins) != ROUNDS or len({win.split(":")[0] for win in wins}) != ROUNDS:
         raise AssertionError(f"{len(wins)} wins in {ROUNDS} rounds")
     check.expect(film=OLD, **{win.split(":")[0]: win.split(":")[1].encode() * 500 for win in wins})
 
 
-def child(folder: Path, action: str, number: int) -> subprocess.Popen[bytes]:
-    return subprocess.Popen([sys.executable, "-I", sys.argv[0], str(folder), "--child", action, str(number)])
+@contextmanager
+def children() -> Iterator[Callable[[Path, str, int], subprocess.Popen[bytes]]]:
+    """Starts copies of this program, and stops any that still run at the end."""
+    started: list[subprocess.Popen[bytes]] = []
+
+    def start(folder: Path, action: str, number: int) -> subprocess.Popen[bytes]:
+        command = [sys.executable, "-I", sys.argv[0], str(folder), "--child", action, str(number)]
+        started.append(subprocess.Popen(command, stderr=subprocess.DEVNULL))
+        return started[-1]
+
+    try:
+        yield start
+    finally:
+        for process in started:
+            process.kill()
+            process.wait()
 
 
 def run_child(folder: Path, action: str, number: int) -> None:
@@ -114,11 +137,18 @@ def run_child(folder: Path, action: str, number: int) -> None:
     if action != "race":
         left = [number]
 
-        def burn(_: State) -> None:
+        def burn(_: State | None = None) -> None:
             left[0] -= 1
             if left[0] == 0:
                 os.kill(os.getpid(), signal.SIGKILL)
 
+        link = os.link
+
+        def link_then_burn(*args: Any, **kwargs: Any) -> None:
+            link(*args, **kwargs)
+            burn()
+
+        os.link = link_then_burn
         change(FileService(library, journal, on_step=burn), library / "film.srt", action)
         return
     while not (folder / "go").exists():

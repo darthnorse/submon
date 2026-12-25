@@ -32,6 +32,10 @@ class UnsafeName(FileOpError):
     pass
 
 
+class Unsettled(FileOpError):
+    """The files do not show how an interrupted operation ended, for example because a disk is not mounted."""
+
+
 class RollbackConflict(FileOpError):
     pass
 
@@ -54,15 +58,19 @@ def fingerprint(path: Path) -> Fingerprint:
         if error.errno == errno.ELOOP:
             raise UnsafeName(f"{path.name} is a link") from None
         raise
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        raise UnsafeName(f"{path.name} is not a regular file")
     with os.fdopen(handle, "rb") as file:
-        if not stat.S_ISREG(os.fstat(handle).st_mode):
-            raise UnsafeName(f"{path.name} is not a regular file")
         digest = hashlib.file_digest(file, "sha256").hexdigest()
         return Fingerprint(file.tell(), digest)
 
 
 def move_no_replace(source: Path, target: Path) -> str:
-    """Returns the method used. Never falls back to a plain rename, which would overwrite the target."""
+    """Returns the method used. Never falls back to a plain rename, which would overwrite the target.
+
+    The source must be a name only SubMon uses: the link method would delete a file saved there meanwhile.
+    """
     try:
         try:
             _rename_no_replace(source, target)
@@ -85,6 +93,35 @@ def move_no_replace(source: Path, target: Path) -> str:
     return method
 
 
+def take_aside(source: Path, private: Path) -> None:
+    """Moves whatever has the source name at that moment to a name only SubMon uses."""
+    try:
+        _rename_no_replace(source, private)
+    except FileExistsError:
+        raise TargetExists(f"{private.name} already exists") from None
+    except OSError as error:
+        if error.errno not in _UNSUPPORTED:
+            raise
+        _require_links(source, private)
+        source.rename(private)
+    sync_folder(private.parent)
+    if source.parent != private.parent:
+        sync_folder(source.parent)
+
+
+def _require_links(source: Path, private: Path) -> None:
+    """Without hard links the file could be taken aside but never put back."""
+    try:
+        os.link(source, private, follow_symlinks=False)
+    except FileExistsError:
+        raise TargetExists(f"{private.name} already exists") from None
+    except OSError as error:
+        if error.errno in _UNSUPPORTED:
+            raise UnsupportedFilesystem("this filesystem cannot move files without overwriting") from None
+        raise
+    private.unlink()
+
+
 def sync_folder(folder: Path) -> None:
     handle = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -94,7 +131,7 @@ def sync_folder(folder: Path) -> None:
 
 
 def write_new(path: Path, content: bytes, like: os.stat_result | None = None) -> None:
-    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600 if like else 0o666)
     try:
         view = memoryview(content)
         while view:
@@ -112,7 +149,8 @@ def _copy_ownership(handle: int, like: os.stat_result) -> None:
     if (made.st_uid, made.st_gid) != (like.st_uid, like.st_gid):
         with contextlib.suppress(PermissionError):
             os.fchown(handle, like.st_uid, like.st_gid)
-    os.fchmod(handle, stat.S_IMODE(like.st_mode))
+    # Never the setuid and setgid bits: the new file may belong to a different user.
+    os.fchmod(handle, stat.S_IMODE(like.st_mode) & 0o777)
 
 
 def _rename_no_replace(source: Path, target: Path) -> None:
