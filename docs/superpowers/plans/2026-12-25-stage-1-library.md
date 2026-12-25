@@ -25,7 +25,7 @@
 - Latest dependency versions, checked live and locked, except TypeScript `5.x`: openapi-typescript does not accept newer ones. No GPL Python or npm dependency.
 - Comments only for what code cannot say. No TODOs, no commented-out code, no issue numbers.
 - `/multi-review --codex` at each checkpoint; fix all but nitpicks before the next task.
-- The media server is only read: GET requests, never a change. Its token never appears in an address, log, error or API answer.
+- The media server is only read: GET requests, never a change. The one exception is signing in to Jellyfin or Emby with a user name and password, a POST that creates a sign-in for SubMon. Its token never appears in an address, log, error or API answer.
 - The owner's test media servers may be read during development, with credentials from `backend/.env`. Automated tests never use them, and their names, addresses and contents are not committed or reported.
 - Tests use generated files and a fake media server only. Report results on generated files as such.
 
@@ -241,7 +241,7 @@ Rules the tests pin:
 - Folders are visited in sorted order, one transaction per folder, and `last_folder` is saved in the same transaction.
 - A new video gets `identity` `pending`; the scan itself never decides what it is.
 - A changed size or time raises `version`, sets `probe_state` to `pending` and leaves old tracks out of coverage.
-- After a complete walk, unseen files get `missing_since`, except below unreadable folders. More than 20 files and more than 10% unseen gives `needs_confirmation` and marks nothing.
+- After a complete walk, unseen files get `missing_since`, except below unreadable folders. Nothing is marked and the scan ends `needs_confirmation` when the unseen files are more than 200, or more than 20 and over 10%, or more than 3 and over 20%.
 - Events carry a reason and who started them. They are recorded for videos and subtitles added, replaced, gone and back, but not during a root's first scan.
 
 - [ ] **Step 1: Write failing tests:**
@@ -457,9 +457,9 @@ One owner password of at least 10 characters, `hashlib.scrypt`. Sessions last 30
 - [ ] **Step 2:** Run; expect failure. Implement with counts from `coverage`, never by loading the library into memory.
 - [ ] **Step 3:** Run; expect pass. Commit "Add the library and coverage API".
 
-### Task 12: Profile API, and signing in to Plex
+### Task 12: Profile API, and signing in to the server
 
-**Files:** `api/routes/profiles.py`, `tests/test_api_profiles.py`; `servers/plex_account.py`, `api/routes/server.py`, `tests/test_plex_account.py`
+**Files:** `api/routes/profiles.py`, `tests/test_api_profiles.py`; `servers/plex_account.py`, `servers/user_sign_in.py`, `api/routes/server.py`, `tests/test_plex_account.py`, `tests/test_user_sign_in.py`
 
 **Interfaces produced:** `GET`, `POST /profiles`; `PUT`, `DELETE /profiles/{id}`; `POST /profiles/{id}/preview` returning `Impact` and, for an optional `title_id`, the outcome per rule; `PUT /profiles/{id}/folders`. `PUT` carries `version`; a stale one gives 409 `profile_changed`.
 
@@ -485,7 +485,20 @@ Routes: `POST /server/plex/sign-in`, `GET /server/plex/sign-in/{id}`, `POST /ser
 - Each address of the chosen server is tried, local ones first; the first that answers as that server is kept, and the owner can change it.
 - plex.tv is contacted only during a sign-in. Entering an address and token by hand still works.
 
-- [ ] **Step 4:** Check Plex's current sign-in documentation, and read `/root/streammon/internal/auth/plex.go` as a reference. **Step 5: Write failing tests** against a fake plex.tv: both ways; waiting, refused and expired; no servers; a server that is offline; a server shared by someone else; another session asking for the sign-in; no token in any answer or log. **Step 6:** Run; expect failure. Implement. **Step 7:** Run; expect pass. Commit "Sign in to Plex".
+Jellyfin and Emby accept a user name and password instead of an API key:
+
+```python
+# servers/user_sign_in.py
+def sign_in(kind: Literal["jellyfin", "emby"], address: str, username: str, password: str) -> str      # the token; ServerError "refused" when wrong
+```
+
+- `POST /server/sign-in` stores the token it gets, never the password. The password appears in no log, error or answer.
+- A user without administrator rights may not see file paths or every library. SubMon says so instead of connecting with an incomplete view.
+- When the token is refused later, SubMon asks the owner to sign in again.
+
+The tests cover both kinds: right, wrong and empty passwords, a user who is not an administrator, a disabled user, a server that is off, a token refused later.
+
+- [ ] **Step 4:** Check Plex's current sign-in documentation, and read `/root/streammon/internal/auth/plex.go` as a reference. **Step 5: Write failing tests** against a fake plex.tv: both ways; waiting, refused and expired; no servers; a server that is offline; a server shared by someone else; another session asking for the sign-in; no token in any answer or log. **Step 6:** Run; expect failure. Implement. **Step 7:** Run; expect pass. Commit "Sign in to the media server".
 - [ ] **Step 8: Checkpoint 3.** `/multi-review --codex` over Tasks 10 to 12; fix and commit.
 
 ### Task 13: Web app shell, setup and settings
@@ -502,7 +515,7 @@ const api: ReturnType<typeof createClient<paths>>                          // op
 
 `styles.css` starts from `docs/mockups/clickable/style.css` with the same tokens. The font and its licence move into `frontend/`. `npm run types` writes the types from the exported OpenAPI schema; CI fails when they are out of date.
 
-Setup has four steps: password; media server: for Plex, "Sign in with Plex", a code for plex.tv/link, or address and token; for Jellyfin and Emby, address and API key; then a test; libraries, each with its suggested folder and how many sample videos were found there; wanted languages, from a searchable list of all languages with the ones already found in the library first. Settings has Media server, Libraries, Reading (videos and subtitles at once, schedule) and Appearance. The mockup's Providers, Confidence and Connections sections are left out until they work.
+Setup has four steps: password; media server: for Plex, "Sign in with Plex", a code for plex.tv/link, or address and token; for Jellyfin and Emby, address with user name and password, or address and API key; then a test; libraries, each with its suggested folder and how many sample videos were found there; wanted languages, from a searchable list of all languages with the ones already found in the library first. Settings has Media server, Libraries, Reading (videos and subtitles at once, schedule) and Appearance. The mockup's Providers, Confidence and Connections sections are left out until they work.
 
 - [ ] **Step 1: Write failing tests** (Vitest): `useFilters` round trip and page reset; the theme follows the device until chosen, then is remembered; an API error shows its message and a retry button; every `Mark` status has a distinct text and shape.
 - [ ] **Step 2:** Implement; run; expect pass.
