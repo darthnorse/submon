@@ -18,6 +18,7 @@ class VideoQuery:
     season: int | None = None
     episode: int | None = None
     size: int | None = None
+    # For an episode, both ids are the show's.
     imdb_id: str | None = None
     tvdb_id: str | None = None
 
