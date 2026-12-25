@@ -2,7 +2,7 @@
 
 import random
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -148,6 +148,12 @@ def note(sessions: Sessions, title_id: int, kind: str) -> None:
         db.add(Event(at=datetime.now(UTC), kind=kind, actor=Actor.OWNER, title_id=title_id))
 
 
+def away(sessions: Sessions, name: str, *, gone: bool) -> None:
+    with sessions.begin() as db:
+        file = db.scalars(select(MediaFile).where(MediaFile.path == f"{name}.mkv")).one()
+        file.missing_since = datetime.now(UTC) if gone else None
+
+
 def test_id_the_server_removed_is_forgotten(sessions: Sessions, tmp_path: Path) -> None:
     server = library(sessions, tmp_path, "a", "b")
     read(sessions, server, ("a", WRONG))
@@ -219,10 +225,12 @@ def test_history_and_pins_of_joined_titles(sessions: Sessions, tmp_path: Path) -
     assert {"about b", "separated"} <= set(history(sessions, before["b"]))
 
 
-def test_pin_set_between_comparing_and_writing_is_taken_over(sessions: Sessions, tmp_path: Path) -> None:
+@pytest.mark.parametrize("both", [False, True])
+def test_pin_set_between_comparing_and_writing(sessions: Sessions, tmp_path: Path, both: bool) -> None:
     server = library(sessions, tmp_path, "a", "b")
     read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
     before = titles(sessions)
+    pin(sessions, before["a"], "early") if both else None
     server.give(("a", WRONG), ("b", OTHER))
     calls = iter(range(100))
 
@@ -233,9 +241,10 @@ def test_pin_set_between_comparing_and_writing_is_taken_over(sessions: Sessions,
         return False
 
     read_catalog(sessions, server, stop=stop)
-    assert set(pins(sessions).values()) == {"late"}
-    with sessions() as db:
-        assert db.get_one(MediaTitle, before["b"]).profile_id is None
+    assert set(pins(sessions).values()) == {"early" if both else "late"}
+    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
+    assert titles(sessions) == before
+    assert pins(sessions) == {"a": "early" if both else None, "b": "late"}
 
 
 def test_versions_stay_joined_when_the_first_is_deleted(sessions: Sessions, tmp_path: Path) -> None:
@@ -244,8 +253,136 @@ def test_versions_stay_joined_when_the_first_is_deleted(sessions: Sessions, tmp_
     pin(sessions, titles(sessions)["a"], "a")
     same = {"imdb": "tt1", "tmdb": "2"}
     read(sessions, server, ("a", same), ("b", same))
+    away(sessions, "a", gone=True)
     read(sessions, server, ("b", same))
     assert pins(sessions) == {"a": "a", "b": "a"}
+
+
+@pytest.mark.parametrize("oldest_pinned", [False, True])
+def test_merged_title_moves_straight_to_another(
+    sessions: Sessions, tmp_path: Path, oldest_pinned: bool
+) -> None:
+    server = library(sessions, tmp_path, "a", "b", "d")
+    d: Film = "d", {"tvdb": "4"}
+    good: list[Film] = [("a", {"imdb": "tt1"}), ("b", OTHER), d]
+    read(sessions, server, d)
+    read(sessions, server, *good)
+    before = titles(sessions)
+    wanted = {"a": "a", "b": "b", "d": "d" if oldest_pinned else None}
+    for name, profile in wanted.items():
+        if profile:
+            pin(sessions, before[name], profile)
+    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", {"imdb": "tt1", "tmdb": "2"}), d)
+    assert pins(sessions) == {"a": "a", "b": "a", "d": wanted["d"]}
+    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", {"tvdb": "4"}), d)
+    kept = "d" if oldest_pinned else "b"
+    assert pins(sessions) == {"a": "a", "b": kept, "d": kept}
+    with sessions() as db:
+        last = db.scalars(select(Event).where(Event.kind == "merged").order_by(Event.id.desc())).first()
+        assert last
+        assert last.reason == ("pins_differed" if oldest_pinned else "shared_id")
+        profiles = {last.detail["kept"]["profile"], last.detail["merged"]["profile"]}
+        assert profiles == {"b", wanted["d"]}
+    read(sessions, server, *good)
+    assert (titles(sessions), pins(sessions)) == (before, wanted)
+
+
+def test_pin_the_owner_removes_does_not_return(sessions: Sessions, tmp_path: Path) -> None:
+    server = library(sessions, tmp_path, "a", "b")
+    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
+    before = titles(sessions)
+    pin(sessions, before["a"], "a")
+    pin(sessions, before["b"], "b")
+    joined: list[Film] = [("a", {"imdb": "tt1"}), ("b", {"imdb": "tt1", "tmdb": "2"})]
+    read(sessions, server, *joined)
+    with sessions.begin() as db:
+        db.get_one(MediaTitle, before["a"]).profile_id = None
+    read(sessions, server, *joined)
+    assert pins(sessions) == {"a": None, "b": None}
+
+
+def test_new_file_and_name_under_the_same_reference(sessions: Sessions, tmp_path: Path) -> None:
+    """The old file is still on the disk."""
+    server = library(sessions, tmp_path, "a", "better")
+    read(sessions, server, ("a", {"imdb": "tt1"}))
+    pin(sessions, titles(sessions)["a"], "a")
+    server.found = [(title("a", "Other name", {"imdb": "tt1"}), "better.mkv")]
+    read(sessions, server)
+    assert pins(sessions) == {"a": "a", "better": "a"}
+
+
+def test_reference_used_again_for_a_film_of_the_same_name(sessions: Sessions, tmp_path: Path) -> None:
+    server = library(sessions, tmp_path, "old", "new")
+    server.found = [(title("7", "Film", {"imdb": "tt1"}), "old.mkv")]
+    read(sessions, server)
+    pin(sessions, titles(sessions)["old"], "old")
+    server.found = [(title("7", "Film", {"imdb": "tt2"}), "new.mkv")]
+    read(sessions, server)
+    assert pins(sessions) == {"old": "old", "new": None}
+
+
+def test_film_that_shares_only_one_of_two_ids(sessions: Sessions, tmp_path: Path) -> None:
+    server = library(sessions, tmp_path, "a", "b")
+    read(sessions, server, ("a", RIGHT))
+    pin(sessions, titles(sessions)["a"], "a")
+    away(sessions, "a", gone=True)
+    read(sessions, server, ("b", WRONG))
+    assert pins(sessions) == {"a": "a", "b": None}
+
+
+def test_added_again_with_the_ids_of_another_film(sessions: Sessions, tmp_path: Path) -> None:
+    server = library(sessions, tmp_path, "a", "b")
+    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
+    before = titles(sessions)
+    pin(sessions, before["a"], "a")
+    pin(sessions, before["b"], "b")
+    away(sessions, "b", gone=True)
+    server.found = [(title("9", "b", OTHER), "a.mkv")]
+    read(sessions, server)
+    assert (titles(sessions), pins(sessions)) == (before, {"a": "a", "b": "b"})
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_pin_stays_when_a_film_comes_back(sessions: Sessions, tmp_path: Path, gone: bool) -> None:
+    """Its file may be gone from the disk meanwhile, or only the server forgot it."""
+    server = library(sessions, tmp_path, "a", "b", "c")
+    a: Film = "a", {"imdb": "tt1"}
+    c: Film = "c", {"tmdb": "3"}
+    read(sessions, server, a, c)
+    away(sessions, "a", gone=gone)
+    read(sessions, server, ("b", {"imdb": "tt1"}), c)
+    read(sessions, server, ("b", OTHER), c)
+    if not gone:
+        assert named(sessions)["a"] == "a"
+    pin(sessions, titles(sessions)["b"], "b")
+    away(sessions, "a", gone=False)
+    for _ in range(2):
+        read(sessions, server, a, ("b", OTHER), c)
+        assert pins(sessions) == {"a": None, "b": "b", "c": None}
+
+
+@pytest.mark.parametrize("wrong", ["a", "b"])
+@pytest.mark.parametrize("gone", [False, True])
+def test_pin_stays_when_a_merged_film_comes_back(
+    sessions: Sessions, tmp_path: Path, gone: bool, wrong: str
+) -> None:
+    server = library(sessions, tmp_path, "a", "b")
+    a: Film = "a", {"imdb": "tt1"}
+    b: Film = "b", OTHER
+    read(sessions, server, a, b)
+    before = titles(sessions)
+    mistaken: Film = wrong, WRONG
+    read(sessions, server, mistaken, b if wrong == "a" else a)
+    away(sessions, "a", gone=gone)
+    read(sessions, server, mistaken if wrong == "b" else b)
+    read(sessions, server, b)
+    if not gone:
+        assert named(sessions)["a"] == "a"
+    pin(sessions, titles(sessions)["b"], "b")
+    away(sessions, "a", gone=False)
+    read(sessions, server, a, b)
+    assert pins(sessions) == {"a": None, "b": "b"}
+    assert titles(sessions) == before
 
 
 @pytest.mark.parametrize("later", ["same read", "b first", "a first"])
@@ -365,17 +502,24 @@ def test_reading_that_another_one_overtakes(sessions: Sessions, tmp_path: Path, 
 
 @dataclass
 class Item:
-    """One film: what is true of it, and what the server says at the moment."""
+    """One version of a film: what is true of it, and what the server says at the moment."""
 
     name: str
+    film: str
     true: dict[str, str]
+    ref: str
     given: dict[str, str]
-    pinned: bool = False
-    listed: bool = False
-    ref: str = ""
-    film: str = ""
-    """Two versions of one film are two items."""
+    given_name: str
+    listed: bool = True
+    on_disk: bool = True
     added_again: bool = False
+
+    @property
+    def right(self) -> bool:
+        return (self.given, self.given_name) == (self.true, self.film)
+
+    def correct(self) -> None:
+        self.given, self.given_name = dict(self.true), self.film
 
 
 def stored(sessions: Sessions) -> list[tuple[object, ...]]:
@@ -386,115 +530,164 @@ def stored(sessions: Sessions) -> list[tuple[object, ...]]:
         return found
 
 
-def summary(sessions: Sessions) -> tuple[frozenset[frozenset[str]], dict[str, str | None], dict[str, object]]:
-    """What is together, pinned and named, without the ids of rows."""
-    found = titles(sessions)
-    together = {id: frozenset(name for name, other in found.items() if other == id) for id in found.values()}
+def named(sessions: Sessions) -> dict[str, str]:
+    """The name of each file's title."""
     with sessions() as db:
-        ids = {
-            row.id: (row.name, row.imdb_id, row.tmdb_id, row.tvdb_id)
-            for row in db.scalars(select(MediaTitle))
-        }
-    return frozenset(together.values()), pins(sessions), {name: ids[id] for name, id in found.items()}
+        names = dict(db.execute(select(MediaTitle.id, MediaTitle.name)).all())
+    return {file: names[id] for file, id in titles(sessions).items()}
 
 
-def random_world(random: random.Random) -> list[Item]:
-    items = []
-    for n in range(random.randint(2, 5)):
-        ids = {"imdb": f"tt{n}", "tmdb": str(n), "tvdb": str(n)}
-        true = {kind: ids[kind] for kind in random.sample(sorted(ids), random.randint(1, 3))}
-        for version in range(random.choice([1, 1, 1, 2])):
-            name = f"f{n}v{version}"
-            items.append(Item(name, true, dict(true), ref=name, film=f"f{n}"))
-    return items
+class World:
+    """Films that come and go, on a server that makes mistakes, for an owner who pins what is shown right."""
 
+    def __init__(self, sessions: Sessions, seed: int, order: int) -> None:
+        self.sessions = sessions
+        self.chance = random.Random(seed)
+        self.shuffler = random.Random(order)
+        self.server = Server()
+        self.pinned: dict[str, str] = {}
+        self.items: list[Item] = []
+        for n in range(self.chance.randint(2, 4)):
+            ids = {"imdb": f"tt{n}", "tmdb": str(n), "tvdb": str(n)}
+            true = {kind: ids[kind] for kind in self.chance.sample(sorted(ids), self.chance.randint(1, 3))}
+            for version in range(self.chance.choice([1, 1, 2])):
+                name = f"f{n}v{version}"
+                self.items.append(Item(name, f"f{n}", true, name, dict(true), f"f{n}"))
+        for item in self.items:
+            item.listed = item.on_disk = self.chance.random() < 0.8
+        with sessions.begin() as db:
+            for model in (Event, MediaFileTitle, TitleKey, MediaFile, MediaTitle, Profile):
+                db.execute(delete(model))
+        add_files(sessions, *(f"{item.name}.mkv" for item in self.items))
 
-def disturb(random: random.Random, items: Sequence[Item]) -> None:
-    item, other = random.sample(items, 2)
-    kind = random.choice(["imdb", "tmdb", "tvdb"])
-    changes = ["add", "remove", "swap", "correct", "correct", "list", "unlist", "add again"]
-    match random.choice(changes):
-        case "add again":
-            item.added_again = True
-        case "add":
-            if kind in other.true:
-                item.given[kind] = other.true[kind]
-        case "remove":
-            item.given.pop(kind, None)
-        case "swap":
-            item.given, other.given = other.given, item.given
-        case "correct":
-            item.given = dict(item.true)
-        case "list":
-            item.listed = True
-        case "unlist":
-            item.listed = False
+    def come_and_go(self) -> None:
+        item = self.chance.choice(self.items)
+        match self.chance.choice(["server", "disk", "both", "back", "added again"]):
+            case "server":
+                item.listed = not item.listed
+            case "disk":
+                item.on_disk = not item.on_disk
+            case "both":
+                item.listed = item.on_disk = not item.listed
+            case "back":
+                item.listed = item.on_disk = True
+            case "added again":
+                item.added_again = True
 
+    def restore(self) -> None:
+        for item in self.items:
+            item.listed = item.on_disk = True
 
-def play(sessions: Sessions, seed: int, order: int, *, any_time: bool = False) -> tuple[object, ...]:
-    """One world from its beginning to when the server is right again. Gives what is then stored.
+    def correct(self) -> None:
+        for item in self.items:
+            item.correct()
 
-    The server gives an item it adds again a new reference. While the item carries ids of another film,
-    nothing but the name then says which title it was, so its pin can be lost: `any_time` allows that too.
-    Without it, pins are still lost in about one of 800 worlds, none of them among the seeds used here: an
-    item is added again, is then away while another film carries its ids, and both are corrected at once.
-    """
-    chance = random.Random(seed)
-    items = random_world(chance)
-    with sessions.begin() as db:
-        for model in (Event, MediaFileTitle, TitleKey, MediaFile, MediaTitle, Profile):
-            db.execute(delete(model))
-    add_files(sessions, *(f"{item.name}.mkv" for item in items))
-    server = Server()
+    def mistake(self) -> None:
+        item, other = self.chance.sample(self.items, 2)
+        kind = self.chance.choice(["imdb", "tmdb", "tvdb"])
+        match self.chance.choice(["add", "remove", "swap", "swap", "take for"]):
+            case "add":
+                if kind in other.true:
+                    item.given[kind] = other.true[kind]
+            case "remove":
+                item.given.pop(kind, None)
+            case "swap":
+                item.given, other.given = other.given, item.given
+                item.given_name, other.given_name = other.given_name, item.given_name
+            case "take for":
+                item.given, item.given_name = dict(other.true), other.film
 
-    def reading() -> None:
-        listed = [item for item in items if item.listed]
-        for item in listed:
-            others = {pair for other in listed if other.film != item.film for pair in other.given.items()}
-            right = item.given == item.true and others.isdisjoint(item.given.items())
-            if item.added_again and (right or any_time):
+    def is_right(self, item: Item) -> bool:
+        """Also about the other versions, and without another film that carries its ids."""
+        for other in self.items:
+            if other.listed and other.film == item.film and not other.right:
+                return False
+            if other.listed and other.film != item.film and other.given.items() & item.true.items():
+                return False
+        return item.listed and item.on_disk
+
+    def read(self) -> None:
+        for item in self.items:
+            away(self.sessions, item.name, gone=not item.on_disk)
+            if item.added_again and item.listed and item.right:
                 item.ref, item.added_again = f"{item.ref}+", False
-        shuffler.shuffle(listed)
-        server.found = [(title(item.ref, item.film, item.given), f"{item.name}.mkv") for item in listed]
+        listed = [item for item in self.items if item.listed]
+        self.shuffler.shuffle(listed)
+        self.server.found = [
+            (title(item.ref, item.given_name, item.given), f"{item.name}.mkv") for item in listed
+        ]
         if listed:
-            read(sessions, server)
+            read(self.sessions, self.server)
+            self.check_files()
 
-    shuffler = random.Random(order)
-    for item in items:
-        item.listed = chance.random() < 0.7
-    reading()
-    for film in sorted({item.film for item in items if item.listed}):
-        if chance.random() < 0.6:
-            versions = [item for item in items if item.film == film]
-            for item in versions:
-                item.pinned = True
-            [name, *_] = [item.name for item in versions if item.listed]
-            pin(sessions, titles(sessions)[name], film)
-    for _ in range(chance.randint(1, 5)):
-        for _ in range(chance.randint(1, 3)):
-            disturb(chance, items)
-        reading()
-    for item in items:
-        item.given, item.listed = dict(item.true), True
-    reading()
-    found = titles(sessions)
-    assert len(found) == len(items)
-    pairs = {(item.film, found[item.name]) for item in items}
-    assert len(pairs) == len(set(found.values())) == len({item.film for item in items})
-    if not any_time:
-        assert pins(sessions) == {item.name: item.film if item.pinned else None for item in items}
-    before = stored(sessions)
-    reading()
-    assert stored(sessions) == before
-    return summary(sessions)
+    def check_files(self) -> None:
+        found, names = titles(self.sessions), named(self.sessions)
+        right = [item for item in self.items if self.is_right(item)]
+        for item in right:
+            assert names[item.name] == item.film
+            for other in right:
+                assert (found[item.name] == found[other.name]) == (item.film == other.film)
+
+    def maybe_pin(self) -> None:
+        """Not while a film is in two titles, where the owner could pin both, and only one pin can win."""
+        item = self.chance.choice(self.items)
+        found = titles(self.sessions)
+        rows = {found.get(other.name) for other in self.items if other.film == item.film and other.on_disk}
+        if self.is_right(item) and len(rows) == 1 and self.chance.random() < 0.5:
+            name = f"{item.film} {self.chance.random()}"
+            pin(self.sessions, found[item.name], name)
+            self.pinned[item.film] = name
+
+    def check_pins(self) -> None:
+        assert pins(self.sessions) == {item.name: self.pinned.get(item.film) for item in self.items}
+
+    def end(self) -> object:
+        self.correct()
+        self.restore()
+        self.read()
+        before = stored(self.sessions)
+        self.read()
+        assert stored(self.sessions) == before
+        return named(self.sessions), pins(self.sessions)
 
 
-@pytest.mark.parametrize("any_time", [False, True])
+def one_mistake_at_a_time(sessions: Sessions, seed: int, order: int) -> object:
+    """Every film is there when a mistake is made, and nothing else changes before it is corrected."""
+    world = World(sessions, seed, order)
+    world.read()
+    world.maybe_pin()
+    for _ in range(world.chance.randint(1, 3)):
+        for step in (world.restore, world.mistake, world.correct, world.come_and_go):
+            step()
+            world.read()
+            world.maybe_pin()
+    result = world.end()
+    world.check_pins()
+    return result
+
+
+def many_mistakes(sessions: Sessions, seed: int, order: int) -> object:
+    """Pins may get lost here, files never."""
+    world = World(sessions, seed, order)
+    world.read()
+    for _ in range(world.chance.randint(2, 6)):
+        for _ in range(world.chance.randint(1, 3)):
+            world.chance.choice([world.mistake, world.come_and_go])()
+        if world.chance.random() < 0.5:
+            world.chance.choice(world.items).correct()
+        world.read()
+        world.maybe_pin()
+    return world.end()
+
+
+@pytest.mark.parametrize("play", [one_mistake_at_a_time, many_mistakes])
 @pytest.mark.parametrize("block", range(5))
-def test_random_worlds(sessions: Sessions, tmp_path: Path, block: int, any_time: bool) -> None:
+def test_random_worlds(
+    sessions: Sessions, tmp_path: Path, block: int, play: Callable[[Sessions, int, int], object]
+) -> None:
     add_root(sessions, tmp_path / "films")
     for seed in range(block * 40, block * 40 + 40):
         try:
-            assert play(sessions, seed, 1, any_time=any_time) == play(sessions, seed, 2, any_time=any_time)
+            assert play(sessions, seed, 1) == play(sessions, seed, 2)
         except AssertionError as error:
             raise AssertionError(f"world {seed}: {error}") from error

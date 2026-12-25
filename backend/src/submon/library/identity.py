@@ -38,13 +38,13 @@ class Known:
     id: int
     kind: MediaKind
     name: str
-    pinned: bool
+    pin: int | None
+    pin_before_merge: int | None
     source: str | None
     ids: dict[str, str]
     parent: Known | None = None
     """The title this one was merged into. Its own ids, references and pin wait in case that was a mistake."""
-    refs: dict[str, int] = field(default_factory=dict)
-    """The server's references, with a number that is lower the longer one has belonged to this title."""
+    refs: set[str] = field(default_factory=set)
     files: set[int] = field(default_factory=set)
 
     def above(self) -> Iterator[Known]:
@@ -84,7 +84,7 @@ class Group:
 
     @property
     def merged(self) -> list[Known]:
-        """Titles that become part of the first one, and are not yet part of another one here."""
+        """Titles that become part of the first one, and are not yet part of any here."""
         return [title for title in self.homes[1:] if title.parent not in self.homes]
 
 
@@ -92,17 +92,17 @@ def resolve(offers: Sequence[Offer], known: Sequence[Known], *, certain: bool, p
     """All must be of one kind. Offers that are neither known nor on the disk are left out.
 
     Offers are joined only by the ids the server gives now. What was stored tells which title of the
-    database a group is, in this order: the server's own reference or a file under the same name, a stored id,
-    a title that one was merged into, and all files. The name alone never does.
+    database a group is, in this order: the server's own reference, a file, a stored id, and a title that
+    one was merged into.
 
     `certain` is whether the server listed everything it has. `prefix` begins its references.
     """
     groups = _join(offers)
-    claims = _Claims(groups, known, prefix)
-    claims.by_ref_or_name()
+    claims = _Claims(groups, known)
+    claims.by_ref()
+    claims.by_files()
     claims.by_id()
     claims.by_merge()
-    claims.by_files()
     groups = [group for group in groups if group.homes or group.files]
     listed = {offer.key for offer in offers}
     given = {item for offer in offers for item in offer.ids.items()}
@@ -132,8 +132,8 @@ def _join(offers: Sequence[Offer]) -> list[Group]:
     """Joins what shares an id, unless another id of the same kind differs."""
     holding: defaultdict[tuple[str, str], list[Group]] = defaultdict(list)
     groups: list[Group] = []
-    # Those with most ids come first, so that the outcome does not depend on the order of the server's list.
-    for offer in sorted(offers, key=lambda offer: (-len(offer.ids), offer.rank)):
+    # Sorted, so that the outcome does not depend on the order of the server's list.
+    for offer in sorted(offers, key=lambda offer: offer.rank):
         joined = Group(dict(offer.ids), [offer])
         for item in offer.ids.items():
             for group in holding[item]:
@@ -148,39 +148,45 @@ def _join(offers: Sequence[Offer]) -> list[Group]:
 
 
 class _Claims:
-    def __init__(self, groups: Sequence[Group], known: Sequence[Known], prefix: str) -> None:
+    def __init__(self, groups: Sequence[Group], known: Sequence[Known]) -> None:
         self._groups = groups
         self._known = known
-        self._prefix = prefix
         self._by_ref = {ref: title for title in known for ref in title.refs}
         self._holder: dict[Known, Group] = {}
+        listed = set().union(*(group.files for group in groups))
+        self._waiting = {title for title in known if not title.files <= listed}
+        """Titles with a file that is on the disk but that the server does not list. That file must not get
+        the name of another item that has an id by mistake."""
 
     def holder(self, offer: Offer, group: Group) -> Known | None:
         """The title that keeps the reference, so that a merged one is found again when the two part."""
         title = self._by_ref.get(offer.key)
         return title if title in group.homes[1:] else None
 
-    def by_ref_or_name(self) -> None:
-        """A title stays with its oldest reference. When that is gone, the server may have added the item
-        again, so a file under the same name goes before the references that joined later."""
-        named: defaultdict[tuple[int, str], list[Known]] = defaultdict(list)
-        for title in self._known:
-            for file in title.all_files():
-                named[file, fold(title.name)].append(title)
-        claims: defaultdict[Known, list[tuple[int, int, Group]]] = defaultdict(list)
+    def by_ref(self) -> None:
+        """A title stays with the reference that last described it, also when an older one comes back."""
+        claims: defaultdict[Known, list[tuple[bool, Group]]] = defaultdict(list)
         for group in self._groups:
             for offer in group.offers:
                 home = self._by_ref.get(offer.key)
                 if home and _confirms(home, offer):
-                    age = home.refs[offer.key]
-                    oldest = min(home.refs[ref] for ref in home.refs if ref.startswith(self._prefix))
-                    claims[home].append((0 if age == oldest else 2, age, group))
-                name = fold(offer.title.name)
-                for title in {title for file in offer.files for title in named[file, name]}:
-                    claims[title].append((1, 0, group))
+                    claims[home].append((offer.key != home.source, group))
         for title in self._known:
             if title in claims:
-                self._give(title, min(claims[title], key=lambda claim: claim[:2])[2])
+                self._give(title, min(claims[title], key=lambda claim: claim[0])[1])
+
+    def by_files(self) -> None:
+        """For an item the server lists under a new reference, or a new server. What is in a file does not
+        change with the server's opinion, so its ids need not agree."""
+        by_file: defaultdict[int, list[Group]] = defaultdict(list)
+        for group in self._groups:
+            if not group.homes:
+                for file in group.files:
+                    by_file[file].append(group)
+        for title in self._known:
+            shared = [group for file in title.files for group in by_file[file]]
+            if shared and title not in self._holder:
+                self._give(title, min(shared, key=lambda group: group.rank))
 
     def by_id(self) -> None:
         homeless: defaultdict[tuple[str, str], list[Group]] = defaultdict(list)
@@ -189,43 +195,31 @@ class _Claims:
                 for item in group.ids.items():
                     homeless[item].append(group)
         for title in self._known:
-            if title in self._holder:
+            if title in self._holder or title in self._waiting:
                 continue
-            # What a merged title shares with the one it is part of is no sign that it is on its own again.
-            above = [self._holder[other] for other in title.above() if other in self._holder]
             shared = [
                 group
                 for item in title.ids.items()
-                if not any(item in group.ids.items() for group in above)
                 for group in homeless[item]
-                if _agree(title.ids, group.ids) and all(_agree(title.ids, home.ids) for home in group.homes)
+                if _agree(title.ids, group.ids)
             ]
             if shared:
-                self._give(title, min(shared, key=lambda group: (-shared.count(group), group.rank)))
+                self._give(title, min(shared, key=lambda group: group.rank))
 
     def by_merge(self) -> None:
-        """A title others were merged into stays theirs when its own reference is gone."""
+        """A title others were merged into stays theirs when its own reference is gone.
+
+        Not when the server gives fewer ids now: then the one that brought them may have been a mistake.
+        """
         for group in self._groups:
             for home in tuple(group.homes):
                 for title in home.above():
                     if title in group.homes:
                         continue
-                    if title in self._holder or not _share_id(title.ids, group.ids):
+                    if title in self._holder or title in self._waiting:
                         break
-                    if not _agree(title.ids, group.ids):
+                    if not title.ids.items() <= group.ids.items():
                         break
-                    self._give(title, group)
-
-    def by_files(self) -> None:
-        """For titles without ids on a new server: the same one when it would otherwise lose all its files."""
-        free = [title for title in self._known if title not in self._holder and not title.parent]
-        by_file = {file: title for title in reversed(free) for file in title.files}
-        for group in self._groups:
-            files = group.files
-            titles = {by_file[file] for file in files if file in by_file}
-            if not group.homes and len(titles) == 1:
-                [title] = titles
-                if title not in self._holder and title.files <= files and not (title.ids and group.ids):
                     self._give(title, group)
 
     def _give(self, title: Known, group: Group) -> None:
@@ -244,7 +238,8 @@ def _confirms(title: Known, offer: Offer) -> bool:
 
 def _in_order(homes: list[Known]) -> list[Known]:
     def order(title: Known) -> tuple[bool, bool, int]:
-        return any(other in homes for other in title.above()), not title.pinned, title.id
+        # One that leaves the title it was merged into brings its own pin along.
+        return title.parent in homes, not (title.pin or title.pin_before_merge), title.id
 
     return sorted(homes, key=order)
 

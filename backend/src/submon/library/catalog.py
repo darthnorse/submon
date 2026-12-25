@@ -154,7 +154,7 @@ class _Place:
 
 
 class _Overtaken(Exception):
-    """Another reading changed something since this one compared."""
+    """Another reading, or the owner, changed something since this one compared."""
 
 
 def _store(sessions: sessionmaker[Session], prefix: str, answer: _Answer, stop: Callable[[], bool]) -> int:
@@ -303,6 +303,11 @@ class _Update:
         for group in groups:
             if group.homes:
                 title = titles[group.homes[0].id]
+                # The pins decided which of them stays.
+                if len(group.homes) > 1 and any(
+                    titles[home.id].profile_id != home.pin for home in group.homes
+                ):
+                    raise _Overtaken
                 before = _facts(title)
                 _part(db, title)
                 for other in group.merged:
@@ -432,8 +437,9 @@ def _known_titles(db: Session) -> list[Known]:
     parents: dict[int, int] = {}
     for row in db.execute(
         select(
-            *(MediaTitle.id, MediaTitle.kind, MediaTitle.name, MediaTitle.profile_id, MediaTitle.source),
-            *(MediaTitle.merged_into, MediaTitle.imdb_id, MediaTitle.tmdb_id, MediaTitle.tvdb_id),
+            *(MediaTitle.id, MediaTitle.kind, MediaTitle.name, MediaTitle.source, MediaTitle.merged_into),
+            *(MediaTitle.profile_id, MediaTitle.pin_before_merge),
+            *(MediaTitle.imdb_id, MediaTitle.tmdb_id, MediaTitle.tvdb_id),
         ).order_by(MediaTitle.id)
     ):
         ids = {"imdb": row.imdb_id, "tmdb": row.tmdb_id, "tvdb": row.tvdb_id}
@@ -441,7 +447,8 @@ def _known_titles(db: Session) -> list[Known]:
             id=row.id,
             kind=row.kind,
             name=row.name,
-            pinned=row.profile_id is not None,
+            pin=row.profile_id,
+            pin_before_merge=row.pin_before_merge,
             source=row.source,
             ids={name: id for name, id in ids.items() if id},
         )
@@ -449,9 +456,9 @@ def _known_titles(db: Session) -> list[Known]:
             parents[row.id] = row.merged_into
     for child, parent in parents.items():
         titles[child].parent = titles[parent]
-    for id, key, title in db.execute(select(TitleKey.id, TitleKey.key, TitleKey.title_id)):
+    for key, title in db.execute(select(TitleKey.key, TitleKey.title_id)):
         if key.startswith("server:"):
-            titles[title].refs[key] = id
+            titles[title].refs.add(key)
     present = select(MediaFileTitle.title_id, MediaFileTitle.media_file_id).join(
         MediaFile, MediaFile.id == MediaFileTitle.media_file_id
     )
@@ -522,19 +529,19 @@ def _part(db: Session, title: MediaTitle) -> None:
 
 def _merge(db: Session, title: MediaTitle, other: MediaTitle) -> None:
     """The other one keeps its row, ids and references, because the server may have given a wrong id."""
-    pins = title.profile_id, other.profile_id
-    detail = {"type": "title", "kept": _pinned(db, title), "merged": _pinned(db, other)}
-    other.merged_into = title.id
-    if other.profile_id:
-        title.profile_id = title.profile_id or other.profile_id
-        other.pin_before_merge, other.profile_id = other.profile_id, None
-    differ = None not in pins and pins[0] != pins[1]
+    pin = other.profile_id or other.pin_before_merge
+    detail = {
+        "type": "title",
+        "kept": {"name": title.name, "profile": _profile_name(db, title.profile_id)},
+        "merged": {"name": other.name, "profile": _profile_name(db, pin)},
+    }
+    other.merged_into, other.pin_before_merge, other.profile_id = title.id, pin, None
+    differ = pin and title.profile_id != pin
     db.add(_event("merged", "pins_differed" if differ else "shared_id", detail, title_id=title.id))
 
 
-def _pinned(db: Session, title: MediaTitle) -> dict[str, Any]:
-    profile = db.get(Profile, title.profile_id) if title.profile_id else None
-    return {"name": title.name, "profile": profile and profile.name}
+def _profile_name(db: Session, profile_id: int | None) -> str | None:
+    return db.get_one(Profile, profile_id).name if profile_id else None
 
 
 def _store_keys(db: Session, groups: Sequence[Group]) -> None:
@@ -560,7 +567,6 @@ def _store_keys(db: Session, groups: Sequence[Group]) -> None:
     for rows in batched(old, _FILES_AT_ONCE, strict=False):
         db.execute(delete(TitleKey).where(TitleKey.id.in_(rows)))
     if wanted:
-        # A key that moves gets a new row, since the oldest reference of a title decides where it belongs.
         new = [{"kind": kind, "key": key, "title_id": title} for (kind, key), title in wanted.items()]
         db.execute(insert(TitleKey), new)
 
