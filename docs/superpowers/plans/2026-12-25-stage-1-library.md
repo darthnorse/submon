@@ -14,7 +14,7 @@
 
 - Work on branch `stage-1`, which already contains the mockups. Do not push without asking: the repository is public.
 - No write, rename or delete inside a library folder. Nothing under `api/`, `library/` or `worker/` imports `submon.files`.
-- No outbound network request at run time, except to the Plex server the owner entered. SubMon works fully without one. No connection to the owner's real library until Task 17 and the owner's explicit approval.
+- No outbound network request at run time, except to the media server the owner entered, and to TMDB once the owner enters a key. SubMon works fully without either. No connection to the owner's real library until Task 18 and the owner's explicit approval.
 - Unknown is stored as null with a reason, never as "no". Times are stored in UTC.
 - The database lives on local storage in WAL mode with foreign keys on. All schema changes go through Alembic.
 - External processes go through `submon.process.run_tool`: argument lists, always a timeout.
@@ -40,12 +40,12 @@ These answer the outline's open questions. The first six change what the outline
 | 7 | **Names:** own patterns on the folder first, then the file name, then guessit. An uncertain result is shown under "To review" and can be corrected | Measured: guessit alone reads `9-1-1/Season 01/9-1-1 - S01E01` as title "1" with a date, and misses `Season 01/01 - Pilot` |
 | 8 | **Root identity:** the owner confirms the listed folders when adding a root. Every scan then checks 40 known files spread over the library; fewer than half present means "unavailable" | Needs no marker file and no disk numbers, and notices when only the cache drive of a share is mounted |
 | 9 | **Language detection runs in separate processes** | Measured: four threads are no faster than one |
-| 10 | **Time budget** for 60,000 generated files: every title visible within 5 min, tracks read within 30 min, unchanged rescan within 2 min without probing; 50,000 subtitles within 60 min with four workers | Titles show up early because listing does not wait for probing. Disks in a real NAS may be slower; Task 17 measures that |
+| 10 | **Time budget** for 60,000 generated files: every title visible within 5 min, tracks read within 30 min, unchanged rescan within 2 min without probing; 50,000 subtitles within 60 min with four workers | Titles show up early because listing does not wait for probing. Disks in a real NAS may be slower; Task 18 measures that |
 | 11 | **A version is a file.** Coverage counts videos. An episode or movie with several files takes its worst status: missing, unknown, present, not needed | Matches 02-PROFILES: all versions must satisfy the profile |
 | 12 | **A rule covers one language** with ordered variants. Cross-language alternatives and file-format limits are not offered | The approved mockup works this way |
 | 13 | **Progress by polling** every 2 s while work runs | Simpler than SSE; allowed by 03-ARCHITECTURE |
 | 14 | **A show page is a list of seasons and episodes**, not squares: number, name, audio and subtitles per episode. The squares stay on the Coverage page | Owner's choice, 2026-12-25, with Bazarr's show page as the reference |
-| 15 | **Posters, backgrounds and descriptions come from Plex**, optional and read-only, moved here from stage 4 | Owner's wish, 2026-12-25. Plex never decides what is in the library |
+| 15 | **Posters, backgrounds and descriptions come from Plex, Jellyfin or Emby, and from TMDB for what is left.** All optional and read-only, moved here from stage 4 | Owner's wish, 2026-12-25. They never decide what is in the library |
 
 ## Review Focus
 
@@ -64,10 +64,10 @@ backend/src/submon/
   db/{engine,models,migrate}.py, db/migrations/
   names/{tags,video,subtitle}.py      pure parsing, no file access
   library/{roots,walk,scan,identify,sidecars,tracks,languages,review,titles}.py
-  plex/{client,match,artwork}.py
+  artwork/{source,http,plex,jellyfin,tmdb,match,refresh}.py
   profiles/{model,evaluate,coverage,assign}.py
   worker/{supervisor,schedule}.py
-  api/{app,auth,schemas,errors}.py, api/routes/{roots,scans,titles,profiles,overview,activity,review,settings,plex}.py
+  api/{app,auth,schemas,errors}.py, api/routes/{roots,scans,titles,profiles,overview,activity,review,settings,artwork}.py
   language.py             modified: sampling, DETECTOR_VERSION
 backend/tests/gen/library.py          synthetic library trees
 frontend/src/{main,api,shell}.tsx, styles.css, components/, pages/
@@ -431,45 +431,64 @@ One owner password of at least 10 characters, `hashlib.scrypt`. Sessions last 30
 - [ ] **Step 1: Write failing tests:** preview equals the result after saving; a stale version is refused; the default and an assigned profile cannot be deleted; duplicate languages, a choice of another language, and an empty choice list are 422; a folder outside its root is 422; saving marks only that profile's files stale.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Edit profiles through the API".
 
-### Task 12: Posters, backgrounds and descriptions from Plex
+### Task 12: Artwork and descriptions from Plex, Jellyfin and Emby
 
-**Files:** `plex/{client,match,artwork}.py`, `api/routes/plex.py`, `worker/supervisor.py`, a migration, `tests/fake_plex.py`, `tests/test_plex.py`
+**Files:** `artwork/{source,http,plex,jellyfin,match,refresh}.py`, `api/routes/artwork.py`, `worker/supervisor.py`, a migration, `tests/fake_media_server.py`, `tests/test_artwork.py`
 
 **Interfaces produced:**
 ```python
-# client.py
+# source.py
 @dataclass(frozen=True)
-class PlexItem: rating_key: str; kind: Literal["movie", "series"]; name: str; year: int | None; ids: Mapping[str, str]; files: tuple[str, ...]; summary: str | None; poster: str | None; background: str | None; updated_at: int
-class PlexError(Exception)                    # code: "unreachable", "refused", "not_plex", "bad_answer"; never contains the token
-class PlexClient:
-    def __init__(self, address: str, token: str) -> None: ...
+class Item: ref: str; kind: Literal["movie", "series"]; name: str; year: int | None; ids: Mapping[str, str]; files: tuple[str, ...]; summary: str | None; poster: str | None; background: str | None; version: str
+class SourceError(Exception)                  # code: "unreachable", "refused", "wrong_server", "bad_answer", "busy"; never contains the token
+class MediaServer(Protocol):
     def check(self) -> str                    # server name
-    def items(self) -> Iterator[PlexItem]     # movie and show libraries, in pages of 200
-    def image(self, path: str, *, width: int, height: int) -> bytes
+    def items(self) -> Iterator[Item]         # movie and show libraries, in pages of 200
+    def image(self, ref: str, *, width: int) -> bytes
+# plex.py, jellyfin.py
+class PlexServer(MediaServer)                 # PlexServer(address, token)
+class JellyfinServer(MediaServer)             # JellyfinServer(address, token, flavor: Literal["jellyfin", "emby"])
 # match.py
-def match(titles: Sequence[TitleRef], items: Iterable[PlexItem]) -> dict[int, PlexItem]
-# artwork.py
-def refresh(sessions: sessionmaker[Session], client: PlexClient, folder: Path) -> None
+def match(titles: Sequence[TitleRef], items: Iterable[Item]) -> dict[int, Item]
+# refresh.py
+def refresh(sessions: sessionmaker[Session], server: MediaServer, folder: Path) -> None
 ```
 
-Table `title_artwork`: `title_id` unique, `rating_key`, `plex_updated_at`, `summary`, `poster_file`, `background_file`. Images are kept in `/config/artwork`.
+Table `title_artwork`: `title_id` unique, `source`, `ref`, `source_version`, `summary`, `poster_file`, `background_file`, `fetched_at`. Images are kept in `/config/artwork`.
 
-Routes: `GET`, `PUT`, `DELETE /plex`, `POST /plex/test`, `GET /titles/{id}/poster`, `GET /titles/{id}/background`. `GET /titles/{id}` also returns `summary`, `has_poster` and `has_background`; lists return `has_poster`.
+Routes: `GET`, `PUT`, `DELETE /connections/media-server` (`kind`: `plex`, `jellyfin`, `emby`), `POST /connections/media-server/test`, `GET /titles/{id}/poster`, `GET /titles/{id}/background`. `GET /titles/{id}` also returns `summary`, `has_poster` and `has_background`; lists return `has_poster`. One media server at a time.
 
 Rules the tests pin:
-- GET requests only. The token goes in the `X-Plex-Token` header, never in an address, log, error or API answer. `GET /plex` says only that a token is stored.
+- GET requests only. The token goes in a header, never in an address, log, error or API answer. `GET` on the connection says only that a token is stored.
 - Matching: a shared id, then for movies the same folder and file name at the end of the path, then the same folded name and year. Two equally good matches give none. No picture is better than a wrong one.
-- Nothing from Plex changes titles, files, episodes or coverage.
+- Nothing from a source changes titles, files, episodes or coverage.
 - Redirects are not followed. Images must be JPEG, PNG or WebP by content and at most 10 MB; answers have a time and size limit.
-- Refresh runs after a scan that added titles and once a day, only for new or changed items. When Plex is off, stored artwork stays.
-- Removing the connection removes its artwork and token.
+- Refresh runs after a scan that added titles and once a day, only for new or changed items. When the server is off, stored artwork stays.
+- Removing a connection removes its artwork and token.
 
-- [ ] **Step 1:** Check Plex's current API documentation for libraries, ids, paging and image sizes; note the source in the report. Never contact a real server.
-- [ ] **Step 2: Write failing tests** against `fake_plex.py`, a local HTTP server: every rule above; a different path prefix in Plex; two films with one name; a wrong token; an address that is not Plex; a server that stops halfway through a page; an HTML page sent as an image; a summary with markup returned as plain text; coverage and titles equal before and after a refresh; the token absent from all log output, errors and answers.
-- [ ] **Step 3:** Run; expect failure. Implement with `requests`. **Step 4:** Run; expect pass. Commit "Show artwork and descriptions from Plex".
-- [ ] **Step 5: Checkpoint 3.** `/multi-review --codex` over Tasks 9 to 12; fix and commit.
+- [ ] **Step 1:** Check the current API documentation of all three for libraries, ids, paging, sign-in headers and image sizes; note the sources and any difference between Jellyfin and Emby in the report. Never contact a real server.
+- [ ] **Step 2: Write failing tests** against `fake_media_server.py`, a local HTTP server that speaks all three: every rule above, for each kind; a different path prefix on the server; two films with one name; a wrong token; an address that is another kind of server; a server that stops halfway through a page; an HTML page sent as an image; a summary with markup returned as plain text; coverage and titles equal before and after a refresh; the token absent from all log output, errors and answers.
+- [ ] **Step 3:** Run; expect failure. Implement with `requests`. **Step 4:** Run; expect pass. Commit "Show artwork and descriptions from a media server".
 
-### Task 13: Web app shell, setup and settings
+### Task 13: Artwork and descriptions from TMDB
+
+**Files:** `artwork/{tmdb,refresh}.py`, `api/routes/artwork.py`, `tests/test_tmdb.py`
+
+**Interfaces produced:** `class Tmdb: __init__(token: str)`, `check() -> None`, `find(title: TitleRef) -> Item | None`, `image(ref: str, *, width: int) -> bytes`; `refresh` takes `tmdb: Tmdb | None` as well; routes `GET`, `PUT`, `DELETE /connections/tmdb` and `POST /connections/tmdb/test`.
+
+Rules the tests pin:
+- Nothing is sent to TMDB without a key. Only a title's name, year and ids are sent: never a path, a file name or an unidentified title.
+- TMDB fills only what the media server left empty, and is used alone when there is no media server.
+- A stored id is looked up directly. Otherwise exactly one result with the same folded name and year is accepted; anything else gives nothing and is not asked again for 30 days unless the title changes.
+- A `Retry-After` answer is obeyed. Stored data is refreshed before the age limit in TMDB's terms.
+- The owner supplies the key; none is shipped. The attribution TMDB requires is returned with the connection, for Settings to show.
+
+- [ ] **Step 1:** Check TMDB's current API documentation and terms: sign-in header, image addresses, rate limits, caching limit and attribution wording; note them in the report. Make no live request.
+- [ ] **Step 2: Write failing tests** with `responses`: every rule above; a rejected key; a remake with the same name and another year; a series without a year; a limit reached halfway, then continued; the key absent from logs, errors and answers.
+- [ ] **Step 3:** Run; expect failure. Implement. **Step 4:** Run; expect pass. Commit "Fill in missing artwork from TMDB".
+- [ ] **Step 5: Checkpoint 3.** `/multi-review --codex` over Tasks 9 to 13; fix and commit.
+
+### Task 14: Web app shell, setup and settings
 
 **Files:** `frontend/` project, `src/{main,api,shell}.tsx`, `src/styles.css`, `src/api-types.ts` (generated), `src/components/{Mark,Legend,Pager,Select,Tabs,Dialog,Empty,Failure}.tsx`, `src/pages/{SignIn,Setup,Settings}.tsx`, `.github/workflows/ci.yml` (frontend job)
 
@@ -483,14 +502,14 @@ const api: ReturnType<typeof createClient<paths>>                          // op
 
 `styles.css` starts from `docs/mockups/clickable/style.css` with the same tokens. The font and its licence move into `frontend/`. `npm run types` writes the types from the exported OpenAPI schema; CI fails when they are out of date.
 
-Setup has three steps: password; folders, each showing what was found so the owner can confirm it; wanted languages. Settings has Libraries, Reading (videos and subtitles at once, schedule), Connections (Plex address and token, with a test button; nothing else) and Appearance. The mockup's Providers and Confidence sections are left out until they work.
+Setup has three steps: password; folders, each showing what was found so the owner can confirm it; wanted languages. Settings has Libraries, Reading (videos and subtitles at once, schedule), Connections (one media server: Plex, Jellyfin or Emby, with address and token; a TMDB key; a test button for each; nothing else) and Appearance. The mockup's Providers and Confidence sections are left out until they work.
 
 - [ ] **Step 1: Write failing tests** (Vitest): `useFilters` round trip and page reset; the theme follows the device until chosen, then is remembered; an API error shows its message and a retry button; every `Mark` status has a distinct text and shape.
 - [ ] **Step 2:** Implement; run; expect pass.
 - [ ] **Step 3: Playwright** against a real server with a generated library: finish setup, add a folder, see scan progress; a missing folder is explained; sign out and in. An axe check with no serious finding on each page, in light and dark.
 - [ ] **Step 4:** Commit "Add the web app with setup and settings".
 
-### Task 14: Library, title and review pages
+### Task 15: Library, title and review pages
 
 **Files:** `src/pages/{Library,Title,Review}.tsx`, `src/components/{TitleTable,Inspector,Lanes,Seasons,LanguageTag,CorrectTitle}.tsx`, `frontend/e2e/library.spec.ts`
 
@@ -515,7 +534,7 @@ Other differences from the mockup: no Find buttons; decision 5 for the lanes; a 
   - a title containing `<img onerror>` is shown as text.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Add the library, title and review pages".
 
-### Task 15: Overview, coverage, profiles and activity pages
+### Task 16: Overview, coverage, profiles and activity pages
 
 **Files:** `src/pages/{Overview,Coverage,Profiles,Activity}.tsx`, `src/components/{LanguageBar,HistoryChart,Atlas,EpisodePopover,RuleEditor,Progress}.tsx`, `frontend/e2e/overview.spec.ts`
 
@@ -530,9 +549,9 @@ Follow the mockup's functions of the same names. Differences: attention items on
   - pause, continue and stop a scan.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass.
 - [ ] **Step 4:** Take screenshots of every page at 1440, 1024 and 390 px in light and dark; compare with `docs/mockups/selected/` and the clickable set; fix overflow, contrast and anything that looks like a template. Commit "Add overview, coverage, profiles and activity".
-- [ ] **Step 5: Checkpoint 4.** `/multi-review --codex` over Tasks 13 to 15; fix and commit. Show the owner the screenshots, with the new "To review" page, before Task 16.
+- [ ] **Step 5: Checkpoint 4.** `/multi-review --codex` over Tasks 14 to 16; fix and commit. Show the owner the screenshots, with the new "To review" page, before Task 17.
 
-### Task 16: Docker image and scale
+### Task 17: Docker image and scale
 
 **Files:** `Dockerfile`, `.dockerignore`, `compose.yaml`, `docs/install.md`, `spike/bench_library.py`, `spike/results/library.json`, `.github/workflows/ci.yml` (image job)
 
@@ -543,7 +562,7 @@ Stages: Node LTS builds the web files; `python:3.14-slim` with Debian's `ffmpeg`
 - [ ] **Step 3:** `bench_library.py` generates 1,650 movies, 49,000 episodes and 50,000 subtitles as about 60,000 videos and sidecars of varied small content, then measures decision 10's times, memory, disk-read time separately from detection time, and p95 of 200 requests each for overview (target 500 ms) and filtered lists (target 750 ms).
 - [ ] **Step 4:** Fix misses with indexes and queries first, not with more workers. Record results and any remaining miss in `spike/results/library.json`. Commit "Package SubMon and measure a full-size library".
 
-### Task 17: Stage gate and first look at the real library
+### Task 18: Stage gate and first look at the real library
 
 - [ ] **Step 1:** Write `docs/decisions/0002-read-only-library.md`: each line of the stage 1 gate in 05-DELIVERY-PLAN with the test that proves it, measured times, what was only tested on generated files, and changes to the outline. Update `docs/03-ARCHITECTURE.md` where decisions 1, 8 and 13 differ.
 - [ ] **Step 2: Stage review.** `/multi-review --codex` over `main..stage-1`; fix all but nitpicks; everything passes on the final commit.
