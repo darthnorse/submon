@@ -25,6 +25,9 @@ The owner likes 01, 02 and 04, wants one cohesive navigation and visual system a
 The [clickable mockups](clickable/index.html) are the proposal for this, waiting for the owner's approval. They use made-up
 data; open them with `python3 -m http.server` in that folder.
 
+Owner feedback on the clickable set (2026-12-25): the first version still looked AI-made. Keep divider lines between
+sections as in 01, plain compact type, square corners, no floating panels, and an easy light and dark switch.
+
 Agree a cohesive clickable mockup set, including subtitle search results, with the owner before building stage 1 screens.
 
 ## Archived iterations (reference only)

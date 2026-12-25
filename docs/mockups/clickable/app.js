@@ -82,7 +82,7 @@ function overview({ kind = "all", profile = "all", days = "30" }) {
         const parts = kind === "all" ? [["Movies", tally(movies, lang)], ["Series", tally(series, lang)]] : [];
         return `
         <div class="language">
-          <div class="figure"><strong>${percent(count)}</strong><span>${LANGUAGES[lang]}</span></div>
+          <div class="figure"><h3>${LANGUAGES[lang]}</h3><strong>${percent(count)}</strong></div>
           <div>
             <div class="stack">${["e", "x", "m", "u"].filter((state) => count[state]).map((state) => `
               <a class="s-${state}" style="flex-grow:${count[state]}" href="${link("library", { kind: target, lang, show: state, profile })}"
@@ -432,7 +432,7 @@ const CONFIDENCE = [
 const levels = { language: "balanced", sync: "balanced", match: "balanced" };
 
 function settings(section = "libraries") {
-  const sections = [["libraries", "Libraries"], ["providers", "Providers"], ["confidence", "Confidence"], ["connections", "Connections"]];
+  const sections = [["libraries", "Libraries"], ["providers", "Providers"], ["confidence", "Confidence"], ["connections", "Connections"], ["appearance", "Appearance"]];
   const body = {
     libraries: () => `<h2>Libraries</h2><table><thead><tr><th scope="col">Folder</th><th scope="col">Holds</th><th scope="col" class="num">Videos</th><th scope="col">State</th></tr></thead><tbody>${SCANS.map((scan) => `<tr><th scope="row" class="path">${scan.folder}</th><td>${scan.kind}</td><td class="num">${number(scan.files)}</td><td class="${scan.state === "Unavailable" ? "need" : ""}">${scan.state}</td></tr>`).join("")}</tbody></table>
       <button type="button" data-act="soon">Add folder</button>
@@ -447,6 +447,7 @@ function settings(section = "libraries") {
         <p>${each.effect(Math.round(each.base() * each.factor[level]))}</p>
         <details><summary>Exact value</summary><input type="number" step="${each.id === "match" ? 1 : 0.01}" value="${each.values[level]}" aria-label="${each.name}, exact value"> <span class="quiet">Default ${each.values.balanced}</span></details></fieldset>`;
     }).join("")}<p class="quiet">No setting here lets SubMon overwrite a file or skip the preview of a bulk change.</p>`,
+    appearance: () => `<h2>Appearance</h2><fieldset class="confidence"><legend>Theme</legend><div class="choice">${[["device", "Same as this device"], ["light", "Light"], ["dark", "Dark"]].map(([key, text]) => `<label><input type="radio" name="theme" value="${key}" ${key === document.documentElement.dataset.theme ? "checked" : ""}><span>${text}</span></label>`).join("")}</div></fieldset>`,
     connections: () => `<h2>Connections</h2><p>SubMon finds your videos by itself. These are optional.</p><dl class="settings-list">${[["Plex or Jellyfin", "Shows a new subtitle right away"], ["Sonarr", "Checks a new episode within a minute"], ["Radarr", "Checks a new movie within a minute"]].map(([name, use]) => `<div><dt>${name}<span class="quiet block">${use}</span></dt><dd><button type="button" data-act="soon">Connect</button></dd></div>`).join("")}</dl>`,
   };
   return `<div class="head"><h1>Settings</h1></div><div class="settings-page"><nav class="side" aria-label="Settings">${sections.map(([key, text]) => `<a href="#settings/${key}" ${key === section ? 'aria-current="page"' : ""}><b>${text}</b></a>`).join("")}</nav><section>${body[section]()}</section></div>`;
@@ -583,6 +584,8 @@ document.addEventListener("change", ({ target }) => {
     const [field, index] = target.dataset.rule.split("|");
     draft.find((profile) => profile.id === (route.path[1] ?? "family")).rules[index][field] = target.value;
     render();
+  } else if (target.name === "theme") {
+    setTheme(target.value);
   } else if (target.name in levels) {
     levels[target.name] = target.value;
     render();
@@ -603,10 +606,16 @@ $("#find").addEventListener("submit", (event) => {
   if (found) { location.hash = `#title/${found.id}`; $("#query").value = ""; } else toast(`No title matches "${text.replace(/[<>&]/g, "")}"`);
 });
 $("#titles").innerHTML = [...LIBRARY.movies.slice(0, KNOWN_MOVIES.length), ...LIBRARY.series.slice(0, KNOWN_SERIES.length)].map((title) => `<option value="${title.title}">`).join("");
-$("#theme").addEventListener("click", ({ target }) => {
-  const light = document.documentElement.dataset.theme === "dark";
-  document.documentElement.dataset.theme = light ? "light" : "dark";
-  target.textContent = light ? "Dark theme" : "Light theme";
+const deviceIsDark = matchMedia("(prefers-color-scheme: dark)");
+const isDark = () => ({ light: false, dark: true })[document.documentElement.dataset.theme] ?? deviceIsDark.matches;
+function setTheme(theme) {
+  document.documentElement.dataset.theme = localStorage.theme = theme;
+  $("#theme").ariaLabel = $("#theme").title = isDark() ? "Switch to light" : "Switch to dark";
+}
+setTheme(document.documentElement.dataset.theme);
+$("#theme").addEventListener("click", () => {
+  setTheme(isDark() ? "light" : "dark");
+  if (route.path.join("/") === "settings/appearance") render();
 });
 addEventListener("hashchange", follow);
 follow();
