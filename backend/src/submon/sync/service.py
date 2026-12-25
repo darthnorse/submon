@@ -10,6 +10,8 @@ from submon.sync.confidence import agreement, speech_mask
 from submon.sync.cues import CueError, Span, TimedText
 from submon.sync.engine import SyncError, align
 
+MAX_SECONDS = 24 * 3600
+
 
 class ReferenceKind(StrEnum):
     SUBTITLE = "subtitle"
@@ -71,6 +73,8 @@ def check_sync(
         for name, spans in (("subtitle", before), ("reference", spoken)):
             if len(spans) < limits.min_cues:
                 return refuse(f"the {name} has too few cues")
+            if max(end for _, end in spans) > MAX_SECONDS or not any(end > start for start, end in spans):
+                return refuse(f"the {name} has impossible timestamps")
 
         def attempt(split: bool) -> tuple[list[Span], float]:
             left = max(0.001, deadline - time.monotonic())

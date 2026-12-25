@@ -119,6 +119,7 @@ def test_unreadable_subtitle_is_refused(tmp_path: Path) -> None:
 def test_impossible_timestamps_are_refused(tmp_path: Path, stamp: str) -> None:
     result = check(tmp_path, "film.en.srt", f"1\n{stamp}\nHello\n\n".encode() * 30)
     assert result.verdict is Verdict.REFUSED
+    assert "impossible timestamps" in result.reason
 
 
 def test_windows_1252_subtitle_keeps_its_letters(tmp_path: Path) -> None:
