@@ -28,6 +28,10 @@ timeout = 120
 addopts = "-q"
 xfail_strict = true
 
+[tool.uv]
+# auditok is GPL-licensed. ffsubsync needs it only for a voice detector SubMon never selects.
+override-dependencies = ["auditok ; python_version < '0'"]
+
 [tool.ruff]
 line-length = 110
 src = ["src", "tests", "../spike"]

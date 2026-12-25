@@ -2,7 +2,7 @@
 
 ## Proposed stack and boundaries
 
-- Python 3 (supported release selected after dependency spike), FastAPI, Pydantic and SQLAlchemy/Alembic.
+- Python 3.14, FastAPI, Pydantic and SQLAlchemy/Alembic.
 - SQLite WAL on local persistent appdata, foreign keys, transactions and busy timeout, short write transactions, single logical writer for operations-heavy paths. No DB on SMB/NFS; backups via consistent SQLite backup API. Support migration to PostgreSQL later if necessary, not a v1 requirement.
 - React/TypeScript, Vite, TanStack Query/Table or equivalent; actual API data, URL-addressable filters, virtualization where needed, accessible UI primitives, CSS variables/themes. Avoid starting with a generic dashboard starter UI.
 - FFprobe JSON for inventory; FFmpeg or compatible native extractor for safe text extraction. Use process arguments, no shell string interpolation.
@@ -56,8 +56,8 @@ Probe stdout JSON only, timeout, limit output, extract stream index, codec, tags
 
 ### Safe filesystem operation service
 
-Never delete or modify original videos. All subtitle writes go through one service enforcing allowed root, canonical relative path, safe extension, validated provider/upload input, max file size, and no traversal/symlink escapes. Do not allow providers to specify arbitrary file paths. Use safe temp file in target directory, fsync as supported, validate layout/encoding, then atomic publish without overwriting; if replacement explicitly requested, preserve original in a recoverable backup and verify its fingerprint. Atomicity varies by filesystem; test on supported mounts.
-- Create operation journal before mutation (planned → applied → verified → committed, or failed/needs recovery), record before/after paths, sizes/hash and timestamp, actor, reason and job ID. Reconcile incomplete operations on startup; file+DB cannot share one transaction, so audit and recovery are explicit.
+Never delete or modify original videos. All subtitle writes go through one service enforcing allowed root, canonical relative path, safe extension, validated provider/upload input, max file size, and no traversal/symlink escapes. Do not allow providers to specify arbitrary file paths. Use safe temp file in target directory, fsync as supported, validate layout/encoding, then atomic publish without overwriting; if replacement explicitly requested, preserve original in a recoverable backup and verify its fingerprint. Atomicity varies by filesystem; test on supported mounts with the [filesystem check](unraid-filesystem-check.md). Hold folders open for the whole operation before enabling writes, so that a swapped folder cannot redirect them.
+- Create operation journal before mutation (planned → staged → original moved → published → committed, or rolling back → rolled back, or failed), saving each state before the change it names, record before/after paths, sizes/hash and timestamp, actor, reason and job ID. Reconcile incomplete operations on startup, and only when the files show the outcome: missing files may mean an unmounted disk; file+DB cannot share one transaction, so audit and recovery are explicit.
 - Undo/rollback only when current target matches expected post-operation fingerprint and original destination is free or controlled backup matches; never overwrite unrelated intervening edits. Show conflict if changed. Audit rollback.
 - Batch dry-run token includes version, scope, plan and expiry, revalidate before commit. No UI "success" until actual operation verified. Stop on missing/unmounted root.
 - Never auto-delete "orphaned" subtitles after replacement. Flag potential old-release mismatch.
@@ -86,7 +86,7 @@ Initial providers: OpenSubtitles.com, SubVault (formerly Gestdown; Subliminal's 
 
 ## Subtitle sync
 
-ffsubsync (MIT) is the intended engine, behind a thin adapter.
+ffsubsync (MIT) is the engine, behind a thin adapter. It decides the timing only; SubMon rewrites the timestamps in the original text. Its GPL dependency auditok is excluded.
 - Reference order: embedded text track in the same video (any language), then audio analysis. Another external subtitle is a reference only if its own sync was verified.
 - Check before changing: already aligned subtitles are left alone. Support constant offset, framerate drift and mid-file cuts.
 - Below the confidence threshold keep the original and report sync as unconfirmed. Never present a match score as verified sync.
