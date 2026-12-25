@@ -12,14 +12,12 @@ not tested at all.
 
 1. **Sync on real films.** All sync tests used generated dialogue, and the audio was computer speech without music or
    effects. Real audio is harder.
-2. **Moves between two disks of an unRAID share.** The [unRAID check](../unraid-filesystem-check.md) passes, but its
-   optional step for this case has not been run.
-3. **SubDL downloads.** The daily limit was used up, so no SubDL file was opened.
-4. **SubVault downloads and Swedish.** The request budget ran out first.
-5. **Regional Spanish from OpenSubtitles.com.** The codes exist, but no result under them was seen.
-6. **How a public project may supply its OpenSubtitles.com app key.**
-7. **Real subtitle files.** Language was measured on sentences from Tatoeba, not on film dialogue.
-8. **Folder swaps during a file change.** Someone who can already write to the library could swap a folder for a link
+2. **SubDL downloads.** The daily limit was used up, so no SubDL file was opened.
+3. **SubVault downloads and Swedish.** The request budget ran out first.
+4. **Regional Spanish from OpenSubtitles.com.** The codes exist, but no result under them was seen.
+5. **How a public project may supply its OpenSubtitles.com app key.**
+6. **Real subtitle files.** Language was measured on sentences from Tatoeba, not on film dialogue.
+7. **Folder swaps during a file change.** Someone who can already write to the library could swap a folder for a link
    at that moment and redirect one subtitle file.
 
 ## Answers
@@ -122,8 +120,8 @@ standalone check that also runs on unRAID, with results in [filesystems.json](..
 - **Known limit of this method:** a file that another program moves to the same name between that last check and the
   rename, a few microseconds, is lost. The other two methods do not have this gap. Turning on hard links in unRAID
   avoids it.
-- unRAID may put the claim on another disk than the subtitle. SubMon checks afterwards that the claim is gone. This
-  case has not been tried on unRAID; the check has a step for it.
+- unRAID may put the claim on another disk than the subtitle. SubMon checks afterwards that the claim is gone. The
+  [unRAID check](../unraid-filesystem-check.md) passes for this case too, between a cache drive and an array disk.
 - Two earlier versions claimed the name with an empty file. Reviews found that recovery could mistake another program's
   new file for the claim, so they were replaced.
 - A file others can reach is moved to a private name and checked there, so an edit saved meanwhile is kept.

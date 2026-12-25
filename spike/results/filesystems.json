@@ -72,7 +72,8 @@
       "replace": "pass",
       "rollback": "pass",
       "kill_and_recover": "pass",
-      "race": "pass"
+      "race": "pass",
+      "between_disks": "pass"
     },
     "python": "3.14.11"
   }
