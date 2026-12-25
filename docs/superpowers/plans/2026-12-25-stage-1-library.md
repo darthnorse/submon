@@ -453,13 +453,13 @@ Setup has three steps: password; folders, each showing what was found so the own
 
 ### Task 13: Library, title and review pages
 
-**Files:** `src/pages/{Library,Title,Review}.tsx`, `src/components/{TitleTable,Inspector,Lanes,Seasons,CorrectTitle}.tsx`, `frontend/e2e/library.spec.ts`
+**Files:** `src/pages/{Library,Title,Review}.tsx`, `src/components/{TitleTable,Inspector,Lanes,Seasons,LanguageTag,CorrectTitle}.tsx`, `frontend/e2e/library.spec.ts`
 
 Follow the mockup's `library`, `titlePage` and `movieDetails`. The show page follows decision 14 instead of `seriesDetails`:
 
 - Header: name, year, folder, number of videos, missing per language, audio, and the profile with its languages.
 - One table with a heading row per season that opens and closes, newest season first, specials last. The heading row shows what the season lacks, or "Complete", also when closed. The newest season starts open; "Open all" and "Close all" are above the table. What is open survives reload.
-- One row per episode, in order: number, name (blank when the file name has none), audio, and the subtitle languages. A wanted language uses `Mark`, so missing and unknown stand out; other languages found are plain text. A row opens to its files and tracks.
+- One row per episode, in order: number, name (blank when the file name has none), audio, and the subtitle languages. Each wanted language is a `LanguageTag` with its short code, always in the profile's order: filled when present, in the embedded or external color; an empty outline in the missing color when missing; a dashed outline with "?" when unknown; left out when not needed. Other languages found follow as plain text. Each tag names its language and status on hover, on focus and for screen readers, and a legend sits above the table. A row opens to its files and tracks.
 - On a phone, languages move under the name. Actions are left out until stage 2 has some.
 
 Other differences from the mockup: no Find buttons; decision 5 for the lanes; a file section per version when there are several; "Correct title" opens a dialog; a video that could not be read fully says so with "Read again".
@@ -468,7 +468,7 @@ Other differences from the mockup: no Find buttons; decision 5 for the lanes; a 
   - `Die Hard`: found by search, its three tracks listed, "Danish" shown as missing.
   - filters, selection and page survive reload and the back button; arrow keys move the selected row; Enter opens it.
   - at 390 px wide a row opens the title page and nothing scrolls sideways.
-  - a show with three seasons and specials: order, open and closed seasons after reload, a missing language visible on a closed season, an episode without a name, and a file holding two episodes shown on both rows.
+  - a show with three seasons and specials: order, open and closed seasons after reload, a missing language visible on a closed season, an episode without a name, filled, empty and dashed tags with their spoken names, and a file holding two episodes shown on both rows.
   - correct a wrong title, rescan, still correct.
   - each review tab lists its generated example; a suggested name shows before and after, and no button applies it.
   - a title containing `<img onerror>` is shown as text.
