@@ -40,8 +40,8 @@ class SyncThresholds:
 
 
 DEFAULTS = {
-    ReferenceKind.SUBTITLE: SyncThresholds(min_confidence=0.5, tolerance=0.1),
-    ReferenceKind.AUDIO: SyncThresholds(min_confidence=0.5, tolerance=0.3),
+    ReferenceKind.SUBTITLE: SyncThresholds(min_confidence=0.61, tolerance=0.1),
+    ReferenceKind.AUDIO: SyncThresholds(min_confidence=0.61, tolerance=0.3),
 }
 
 

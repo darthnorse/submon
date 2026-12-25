@@ -17,6 +17,7 @@
     }
   },
   "samples_per_cell": 200,
+  "samples_per_mixed_cell": 100,
   "sentences_per_sample": {
     "full": 300,
     "short": 5,
@@ -302,6 +303,6 @@
       }
     }
   },
-  "ms_per_file": 49.7,
-  "peak_memory_mb": 184
+  "ms_per_file": 45.4,
+  "peak_memory_mb": 198
 }

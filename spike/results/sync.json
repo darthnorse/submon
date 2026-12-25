@@ -1,0 +1,194 @@
+{
+  "date": "2026-12-24",
+  "audio_note": "synthetic speech, not film audio",
+  "subtitle": {
+    "min_confidence": 0.61,
+    "matches_defaults": true,
+    "cells": {
+      "offset": {
+        "samples": 40,
+        "refused": 0,
+        "confidence_range": [
+          0.852,
+          0.876
+        ],
+        "seconds_median": 2.24,
+        "reference_megabytes": 0.03,
+        "residual_median": 0.0,
+        "residual_worst_file": 0.01,
+        "residual_worst_cue": 0.01,
+        "cues_over_half_a_second": [
+          0.0,
+          0
+        ],
+        "over_limit": 0,
+        "verdict": "PASS"
+      },
+      "drift": {
+        "samples": 40,
+        "refused": 0,
+        "confidence_range": [
+          0.852,
+          0.876
+        ],
+        "seconds_median": 2.29,
+        "reference_megabytes": 0.03,
+        "residual_median": 0.001,
+        "residual_worst_file": 0.011,
+        "residual_worst_cue": 0.011,
+        "cues_over_half_a_second": [
+          0.0,
+          0
+        ],
+        "over_limit": 0,
+        "verdict": "PASS"
+      },
+      "cut": {
+        "samples": 40,
+        "refused": 0,
+        "confidence_range": [
+          0.85,
+          0.878
+        ],
+        "seconds_median": 2.26,
+        "reference_megabytes": 0.03,
+        "residual_median": 0.005,
+        "residual_worst_file": 0.02,
+        "residual_worst_cue": 30.01,
+        "cues_over_half_a_second": [
+          0.0,
+          3
+        ],
+        "over_limit": 0,
+        "verdict": "PASS"
+      },
+      "none": {
+        "samples": 40,
+        "refused": 0,
+        "confidence_range": [
+          0.852,
+          0.876
+        ],
+        "seconds_median": 2.19,
+        "reference_megabytes": 0.03,
+        "residual_median": 0.0,
+        "residual_worst_file": 0.0,
+        "residual_worst_cue": 0.0,
+        "cues_over_half_a_second": [
+          0.0,
+          0
+        ],
+        "over_limit": 0,
+        "moved": 0,
+        "verdict": "PASS"
+      },
+      "wrong_episode": {
+        "samples": 40,
+        "refused": 40,
+        "confidence_range": [
+          0.29,
+          0.38
+        ],
+        "seconds_median": 2.27,
+        "reference_megabytes": 0.03,
+        "false_fixes": 0,
+        "verdict": "PASS"
+      }
+    }
+  },
+  "audio": {
+    "min_confidence": 0.61,
+    "matches_defaults": true,
+    "cells": {
+      "offset": {
+        "samples": 10,
+        "refused": 0,
+        "confidence_range": [
+          0.926,
+          0.933
+        ],
+        "seconds_median": 2.32,
+        "reference_megabytes": 8.97,
+        "residual_median": 0.0,
+        "residual_worst_file": 0.01,
+        "residual_worst_cue": 0.01,
+        "cues_over_half_a_second": [
+          0.0,
+          0
+        ],
+        "over_limit": 0,
+        "verdict": "PASS"
+      },
+      "drift": {
+        "samples": 10,
+        "refused": 0,
+        "confidence_range": [
+          0.926,
+          0.933
+        ],
+        "seconds_median": 2.5,
+        "reference_megabytes": 8.97,
+        "residual_median": 0.001,
+        "residual_worst_file": 0.01,
+        "residual_worst_cue": 0.01,
+        "cues_over_half_a_second": [
+          0.0,
+          0
+        ],
+        "over_limit": 0,
+        "verdict": "PASS"
+      },
+      "cut": {
+        "samples": 10,
+        "refused": 0,
+        "confidence_range": [
+          0.923,
+          0.933
+        ],
+        "seconds_median": 2.49,
+        "reference_megabytes": 8.97,
+        "residual_median": 0.005,
+        "residual_worst_file": 0.01,
+        "residual_worst_cue": 8.0,
+        "cues_over_half_a_second": [
+          0.0,
+          1
+        ],
+        "over_limit": 0,
+        "verdict": "PASS"
+      },
+      "none": {
+        "samples": 10,
+        "refused": 0,
+        "confidence_range": [
+          0.926,
+          0.933
+        ],
+        "seconds_median": 2.45,
+        "reference_megabytes": 8.97,
+        "residual_median": 0.0,
+        "residual_worst_file": 0.0,
+        "residual_worst_cue": 0.0,
+        "cues_over_half_a_second": [
+          0.0,
+          0
+        ],
+        "over_limit": 0,
+        "moved": 0,
+        "verdict": "PASS"
+      },
+      "wrong_episode": {
+        "samples": 10,
+        "refused": 10,
+        "confidence_range": [
+          0.249,
+          0.329
+        ],
+        "seconds_median": 2.37,
+        "reference_megabytes": 8.97,
+        "false_fixes": 0,
+        "verdict": "PASS"
+      }
+    }
+  }
+}
