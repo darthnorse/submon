@@ -285,6 +285,11 @@ def upgrade() -> None:
             ),
             nullable=False,
         ),
+        sa.Column(
+            "started_by",
+            sa.Enum("schedule", "owner", "server", name="actor", native_enum=False, create_constraint=True),
+            nullable=False,
+        ),
         sa.Column("started", sa.DateTime(), nullable=True),
         sa.Column("finished", sa.DateTime(), nullable=True),
         sa.Column("last_folder", sa.LargeBinary(), nullable=True),
@@ -382,7 +387,6 @@ def upgrade() -> None:
             sa.Enum("exact", "possible", "none", name="match", native_enum=False, create_constraint=True),
             nullable=False,
         ),
-        sa.Column("media_file_id", sa.Integer(), nullable=True),
         sa.Column("last_seen_scan", sa.Integer(), nullable=True),
         sa.Column("missing_since", sa.DateTime(), nullable=True),
         sa.Column(
@@ -404,12 +408,6 @@ def upgrade() -> None:
         sa.Column("path", sa.String(), nullable=False),
         sa.Column("id", sa.Integer(), nullable=False),
         sa.ForeignKeyConstraint(
-            ["media_file_id"],
-            ["media_file.id"],
-            name=op.f("fk_subtitle_file_media_file_id"),
-            ondelete="SET NULL",
-        ),
-        sa.ForeignKeyConstraint(
             ["root_id"], ["root.id"], name=op.f("fk_subtitle_file_root_id"), ondelete="CASCADE"
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_subtitle_file")),
@@ -417,7 +415,6 @@ def upgrade() -> None:
     )
     with op.batch_alter_table("subtitle_file", schema=None) as batch_op:
         batch_op.create_index(batch_op.f("ix_subtitle_file_last_seen_scan"), ["last_seen_scan"], unique=False)
-        batch_op.create_index(batch_op.f("ix_subtitle_file_media_file_id"), ["media_file_id"], unique=False)
 
     op.create_table(
         "title_key",
@@ -473,6 +470,12 @@ def upgrade() -> None:
         "event",
         sa.Column("at", sa.DateTime(), nullable=False),
         sa.Column("kind", sa.String(), nullable=False),
+        sa.Column(
+            "actor",
+            sa.Enum("schedule", "owner", "server", name="actor", native_enum=False, create_constraint=True),
+            nullable=False,
+        ),
+        sa.Column("reason", sa.String(), nullable=True),
         sa.Column("title_id", sa.Integer(), nullable=True),
         sa.Column("episode_id", sa.Integer(), nullable=True),
         sa.Column("media_file_id", sa.Integer(), nullable=True),
@@ -518,6 +521,33 @@ def upgrade() -> None:
             name=op.f("uq_language_result_subtitle_file_id_version_detector_version"),
         ),
     )
+    op.create_table(
+        "subtitle_video",
+        sa.Column("subtitle_file_id", sa.Integer(), nullable=False),
+        sa.Column("media_file_id", sa.Integer(), nullable=False),
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["media_file_id"],
+            ["media_file.id"],
+            name=op.f("fk_subtitle_video_media_file_id"),
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["subtitle_file_id"],
+            ["subtitle_file.id"],
+            name=op.f("fk_subtitle_video_subtitle_file_id"),
+            ondelete="CASCADE",
+        ),
+        sa.PrimaryKeyConstraint("id", name=op.f("pk_subtitle_video")),
+        sa.UniqueConstraint(
+            "subtitle_file_id",
+            "media_file_id",
+            name=op.f("uq_subtitle_video_subtitle_file_id_media_file_id"),
+        ),
+    )
+    with op.batch_alter_table("subtitle_video", schema=None) as batch_op:
+        batch_op.create_index(batch_op.f("ix_subtitle_video_media_file_id"), ["media_file_id"], unique=False)
+
     op.create_table(
         "media_file_title",
         sa.Column("media_file_id", sa.Integer(), nullable=False),

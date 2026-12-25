@@ -14,6 +14,7 @@ class Config:
     folder: Path
     port: int
     web: Path | None
+    media: Path = Path("/media")
 
     @property
     def database(self) -> Path:
@@ -31,6 +32,7 @@ def load_config(*, read_port: bool = True) -> Config:
         folder=Path(os.environ.get("SUBMON_CONFIG") or "/config"),
         port=_port() if read_port else DEFAULT_PORT,
         web=Path(web) if web else None,
+        media=Path(os.environ.get("SUBMON_MEDIA") or "/media"),
     )
 
 

@@ -1,0 +1,974 @@
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import pytest
+from sqlalchemy import event, func, select, update
+from sqlalchemy.orm import Session, sessionmaker
+
+from gen.files import snapshot
+from gen.library import die_hard, make_library
+from library_db import add_root, opened
+from submon.db.models import (
+    Actor,
+    CheckState,
+    Event,
+    Health,
+    Identity,
+    LanguageResult,
+    Match,
+    MediaFile,
+    ProbeState,
+    Root,
+    Scan,
+    ScanState,
+    SubtitleFile,
+    SubtitleVideo,
+)
+from submon.library import scan as scanning
+from submon.library.scan import run_scan
+from submon.library.walk import Folder, walk
+
+type Sessions = sessionmaker[Session]
+
+
+@pytest.fixture
+def sessions(tmp_path: Path) -> Iterator[Sessions]:
+    with opened(tmp_path / "config") as factory:
+        yield factory
+
+
+@pytest.fixture
+def films(tmp_path: Path) -> Path:
+    folder = tmp_path / "films"
+    folder.mkdir()
+    return folder
+
+
+def never() -> bool:
+    return False
+
+
+def queue(sessions: Sessions, root_id: int, actor: Actor = Actor.SCHEDULE) -> int:
+    with sessions.begin() as db:
+        scan = Scan(root_id=root_id, started_by=actor)
+        db.add(scan)
+        db.flush()
+        return scan.id
+
+
+def finish(
+    sessions: Sessions, scan_id: int, *, stop: Callable[[], bool] = never, accept_changes: bool = False
+) -> Scan:
+    run_scan(sessions, scan_id, stop=stop, accept_changes=accept_changes)
+    with sessions() as db:
+        return db.get_one(Scan, scan_id)
+
+
+def scan(sessions: Sessions, root_id: int, *, actor: Actor = Actor.SCHEDULE, accept: bool = False) -> Scan:
+    return finish(sessions, queue(sessions, root_id, actor), accept_changes=accept)
+
+
+def video(sessions: Sessions, path: str) -> MediaFile:
+    with sessions() as db:
+        return db.scalars(select(MediaFile).where(MediaFile.raw_path == os.fsencode(path))).one()
+
+
+def subtitle(sessions: Sessions, path: str) -> SubtitleFile:
+    with sessions() as db:
+        return db.scalars(select(SubtitleFile).where(SubtitleFile.raw_path == os.fsencode(path))).one()
+
+
+def paths(sessions: Sessions, *, missing: bool = False) -> list[str]:
+    with sessions() as db:
+        return sorted(
+            os.fsdecode(raw)
+            for model in (MediaFile, SubtitleFile)
+            for raw in db.scalars(select(model.raw_path).where(model.missing_since.is_not(None) == missing))
+        )
+
+
+def links(sessions: Sessions) -> dict[str, tuple[Match, list[str]]]:
+    with sessions() as db:
+        found = {}
+        for row in db.scalars(select(SubtitleFile).where(SubtitleFile.missing_since.is_(None))):
+            videos = db.scalars(
+                select(MediaFile.path)
+                .join(SubtitleVideo, SubtitleVideo.media_file_id == MediaFile.id)
+                .where(SubtitleVideo.subtitle_file_id == row.id)
+                .order_by(MediaFile.path)
+            )
+            found[row.path] = (row.match, list(videos))
+        return found
+
+
+def events(sessions: Sessions) -> list[tuple[str, str | None, str, str]]:
+    with sessions() as db:
+        rows = db.scalars(select(Event).order_by(Event.id))
+        return [(row.kind, row.reason, row.detail["type"], row.detail["path"]) for row in rows]
+
+
+def settle(sessions: Sessions) -> None:
+    """As if everything had been read, checked and counted."""
+    with sessions.begin() as db:
+        db.execute(
+            update(MediaFile).values(coverage_stale=False, probe_state=ProbeState.OK, tracks_version=1)
+        )
+        db.execute(update(SubtitleFile).values(check_state=CheckState.DONE, language="sv"))
+
+
+def stale(sessions: Sessions) -> list[str]:
+    with sessions() as db:
+        return list(
+            db.scalars(select(MediaFile.path).where(MediaFile.coverage_stale).order_by(MediaFile.path))
+        )
+
+
+def inventory(sessions: Sessions) -> dict[str, Any]:
+    """Everything a scan stores, without ids and times of day."""
+    with sessions() as db:
+        found: dict[str, Any] = {}
+        for model in (MediaFile, SubtitleFile):
+            for row in db.scalars(select(model)):
+                skipped = {"id", "last_seen_scan", "missing_since", "version_changed_at"}
+                values = {c.key: getattr(row, c.key) for c in model.__table__.columns if c.key not in skipped}
+                found[row.path] = values | {"missing": row.missing_since is not None}
+        last = db.scalars(select(Scan).order_by(Scan.id.desc()).limit(1)).one()
+        counts = (last.state, last.files_seen, last.added, last.changed, last.missing, last.links_skipped)
+    return {
+        "files": found,
+        "links": links(sessions),
+        "events": sorted(events(sessions), key=str),
+        "scan": (*counts, last.unreadable),
+    }
+
+
+def change_time(path: Path, seconds: float = 5) -> None:
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + round(seconds * 10**9)))
+
+
+def refuse(monkeypatch: pytest.MonkeyPatch, *folders: Path) -> None:
+    """Tests may run as root, whom permissions do not stop."""
+    real = os.scandir
+
+    def scandir(path: Any) -> Any:
+        if Path(os.fsdecode(path)) in folders:
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+def on_folder(monkeypatch: pytest.MonkeyPatch, act: Callable[[Folder], None]) -> list[str]:
+    """Calls `act` after each folder is read and before it is saved."""
+    seen: list[str] = []
+
+    def watched(
+        root: Path, exclusions: Sequence[str], *, after: PurePosixPath | None = None
+    ) -> Iterator[Folder]:
+        for folder in walk(root, exclusions, after=after):
+            seen.append(str(folder.path))
+            act(folder)
+            yield folder
+
+    monkeypatch.setattr(scanning, "walk", watched)
+    return seen
+
+
+def many(count: int) -> dict[str, bytes]:
+    return {f"Film {n:03}/Film {n:03}.mkv": b"x" for n in range(count)}
+
+
+# Walking
+
+
+def found(folder: Path, *exclusions: str) -> list[str]:
+    return [str(f.path / file.name) for f in walk(folder, exclusions) for file in f.files]
+
+
+def test_which_files_are_listed(films: Path) -> None:
+    videos = "mkv mp4 m4v avi mov ts m2ts webm wmv mpg mpeg flv ogm MKV".split()  # noqa: SIM905
+    subtitles = "srt ass ssa vtt sub sup idx SRT".split()  # noqa: SIM905
+    others = "nfo jpg txt iso part partial !qB mkv.part".split()  # noqa: SIM905
+    make_library(films, {f"A/a{n}.{ext}": b"x" for n, ext in enumerate([*videos, *subtitles, *others])})
+    (films / "A" / "folder.mkv").mkdir()
+    os.mkfifo(films / "A" / "pipe.mkv")
+    [_, folder, _] = walk(films, [])
+    assert {file.name.partition(".")[2] for file in folder.files if file.kind == "video"} == set(videos)
+    assert {file.name.partition(".")[2] for file in folder.files if file.kind == "subtitle"} == set(subtitles)
+    assert [file.name for file in folder.files] == sorted(file.name for file in folder.files)
+
+
+def test_what_is_skipped_everywhere(films: Path) -> None:
+    names = [".hidden", "@eaDir", "#recycle", "$RECYCLE.BIN", "lost+found", "Film.partial"]
+    spec = {f"{place}{name}/A.mkv": b"x" for place in ("", "B/") for name in names}
+    make_library(films, {**spec, "B/B.mkv": b"x", "B/.submon-1.srt": b"x", ".C.mkv": b"x"})
+    assert found(films) == ["B/B.mkv"]
+
+
+def test_extras_series_and_extras_folder(films: Path) -> None:
+    names = [
+        "Extras", "Featurettes", "Trailers", "Behind The Scenes", "Deleted Scenes", "Interviews",
+        "Scenes", "Shorts", "Other", "Sample", "sample",
+    ]  # fmt: skip
+    show = ["Extras/Season 1/Extras S01E01.mkv", "Film/Film-trailers.mkv", "Film/Film.mkv"]
+    skipped = [f"Film/{name}/A.mkv" for name in names]
+    skipped += ["Film/Film-trailer.mkv", "Film/Film-SAMPLE.mkv", "Film/Film-trailer.en.srt"]
+    make_library(films, dict.fromkeys([*show, *skipped, "Extras/Extras/A.mkv"], b"x"))
+    assert found(films) == show
+
+
+def test_exclusion_patterns(films: Path) -> None:
+    kept = ["A/A.mkv", "Kids Movies/B.mkv"]
+    skipped = ["A/A [raw].mkv", "Kids/C.mkv", "A/deep/Kids/D.mkv", "4K/HDR/E.mkv", "caf\u00e9/F.mkv"]
+    make_library(films, dict.fromkeys([*kept, *skipped, "B/4K/HDR/G.mkv"], b"x"))
+    patterns = ("kids/", "*[[]raw].*", "/4K/HDR", "cafe\u0301", "", " ")
+    assert found(films, *patterns) == ["A/A.mkv", "B/4K/HDR/G.mkv", "Kids Movies/B.mkv"]
+
+
+def test_walk_continues_after_any_folder(films: Path) -> None:
+    names = ["A/1/x", "A/2", "A b/1", "A-b", "B/1/x/y", "B/1 x", "C"]
+    make_library(films, {f"{name}/F.mkv": b"x" for name in names})
+    whole = [folder.path for folder in walk(films, [])]
+    assert whole == sorted(whole, key=lambda path: [os.fsencode(part) for part in path.parts])
+    for place, folder in enumerate(whole):
+        assert [f.path for f in walk(films, [], after=folder)] == whole[place + 1 :]
+    assert [str(f.path) for f in walk(films, [], after=PurePosixPath("A b/0 gone"))][:2] == ["A b/1", "A-b"]
+
+
+def test_walk_reports_a_parent_it_can_no_longer_read(films: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    make_library(films, {"A/1/F.mkv": b"x", "A/2/F.mkv": b"x", "B/F.mkv": b"x"})
+    refuse(monkeypatch, films / "A")
+    left = list(walk(films, [], after=PurePosixPath("A/1")))
+    assert [(str(f.path), f.error is not None) for f in left] == [("A", True), ("B", False)]
+
+
+# One scan
+
+
+def test_die_hard(films: Path, sessions: Sessions) -> None:
+    die_hard(films)
+    done = scan(sessions, add_root(sessions, films))
+    name = "Die Hard (1988)/Die Hard (1988)"
+    assert paths(sessions) == [f"{name}.mkv", f"{name}.sv.srt"]
+    film, swedish = video(sessions, f"{name}.mkv"), subtitle(sessions, f"{name}.sv.srt")
+    assert (film.identity, film.probe_state) == (Identity.PENDING, ProbeState.PENDING)
+    assert (film.version, film.tracks_version, film.coverage_stale) == (1, None, True)
+    assert film.size == (films / f"{name}.mkv").stat().st_size
+    assert (swedish.name_language, swedish.check_state) == ("sv", CheckState.PENDING)
+    assert links(sessions) == {f"{name}.sv.srt": (Match.EXACT, [f"{name}.mkv"])}
+    assert (done.state, done.files_seen, done.added, done.changed) == (ScanState.DONE, 2, 2, 0)
+    assert done.started
+    assert done.finished
+    assert events(sessions) == []
+
+
+def test_unchanged_rescan(films: Path, sessions: Sessions) -> None:
+    make_library(films, {**many(3), "Film 000/Film 000.sv.srt": b"x", "Loose.en.srt": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    settle(sessions)
+    before = inventory(sessions)["files"]
+    done = scan(sessions, root_id)
+    assert inventory(sessions)["files"] == before
+    assert (done.files_seen, done.added, done.changed, done.missing) == (5, 0, 0, 0)
+    assert events(sessions) == []
+    assert stale(sessions) == []
+
+
+@pytest.mark.parametrize("same_size", [False, True])
+def test_replaced_video(films: Path, sessions: Sessions, same_size: bool) -> None:
+    make_library(films, {**many(2), "Film 000/Film 000.sv.srt": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    settle(sessions)
+    before = video(sessions, "Film 000/Film 000.mkv")
+    path = films / "Film 000" / "Film 000.mkv"
+    path.write_bytes(b"y" if same_size else b"longer")
+    change_time(path)
+    done = scan(sessions, root_id, actor=Actor.OWNER)
+    after = video(sessions, "Film 000/Film 000.mkv")
+    assert after.id == before.id
+    assert (after.version, after.probe_state, after.tracks_version) == (2, ProbeState.PENDING, 1)
+    assert after.version_changed_at
+    assert (after.size, after.mtime_ns) == (path.stat().st_size, path.stat().st_mtime_ns)
+    assert stale(sessions) == ["Film 000/Film 000.mkv"]
+    assert (done.added, done.changed) == (0, 1)
+    assert events(sessions) == [("replaced", "size_or_time_changed", "video", "Film 000/Film 000.mkv")]
+    with sessions() as db:
+        row = db.scalars(select(Event)).one()
+        assert (row.actor, row.media_file_id) == (Actor.OWNER, before.id)
+
+
+def test_replaced_subtitle_loses_its_language(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"x", "A/A.sv.srt": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    settle(sessions)
+    (films / "A/A.sv.srt").write_bytes(b"longer")
+    scan(sessions, root_id)
+    row = subtitle(sessions, "A/A.sv.srt")
+    assert (row.version, row.check_state, row.language) == (2, CheckState.PENDING, None)
+    assert stale(sessions) == ["A/A.mkv"]
+    assert events(sessions) == [("replaced", "size_or_time_changed", "subtitle", "A/A.sv.srt")]
+
+
+def test_deleted_subtitle_disappears_after_complete_scan_only(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"x", "A/A.sv.srt": b"x", "B/B.mkv": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    settle(sessions)
+    (films / "A/A.sv.srt").unlink()
+    scan_id = queue(sessions, root_id)
+    for _ in range(3):
+        assert finish(sessions, scan_id, stop=lambda: True).state is ScanState.STOPPED
+        assert paths(sessions, missing=True) == []
+    done = finish(sessions, scan_id)
+    assert (done.state, done.missing) == (ScanState.DONE, 1)
+    assert paths(sessions, missing=True) == ["A/A.sv.srt"]
+    assert stale(sessions) == ["A/A.mkv"]
+    assert events(sessions) == [("gone", "not_found", "subtitle", "A/A.sv.srt")]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_returning_file_keeps_its_row(films: Path, sessions: Sessions, changed: bool) -> None:
+    make_library(films, {"A/A.mkv": b"x", "A/A.sv.srt": b"x", **many(4)})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    before = video(sessions, "A/A.mkv"), subtitle(sessions, "A/A.sv.srt")
+    (films / "A").rename(films.parent / "away")
+    scan(sessions, root_id)
+    assert paths(sessions, missing=True) == ["A/A.mkv", "A/A.sv.srt"]
+    settle(sessions)
+    (films.parent / "away").rename(films / "A")
+    if changed:
+        change_time(films / "A/A.mkv")
+        change_time(films / "A/A.sv.srt")
+    done = scan(sessions, root_id)
+    after = video(sessions, "A/A.mkv"), subtitle(sessions, "A/A.sv.srt")
+    assert [row.id for row in after] == [row.id for row in before]
+    assert [row.version for row in after] == ([2, 2] if changed else [1, 1])
+    assert after[1].language == (None if changed else "sv")
+    assert after[0].probe_state is (ProbeState.PENDING if changed else ProbeState.OK)
+    assert paths(sessions, missing=True) == []
+    assert links(sessions) == {"A/A.sv.srt": (Match.EXACT, ["A/A.mkv"])}
+    assert stale(sessions) == ["A/A.mkv"]
+    assert (done.added, done.changed) == (2, 0)
+    reason = "found_again_changed" if changed else "found_again"
+    assert events(sessions)[2:] == [
+        ("back", reason, "video", "A/A.mkv"),
+        ("back", reason, "subtitle", "A/A.sv.srt"),
+    ]
+
+
+def test_returning_subtitle_marks_its_video(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"x", "A/A.sv.srt": b"x", "B/B.mkv": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    away = films.parent / "away.srt"
+    (films / "A/A.sv.srt").rename(away)
+    scan(sessions, root_id)
+    settle(sessions)
+    away.rename(films / "A/A.sv.srt")
+    scan(sessions, root_id)
+    assert stale(sessions) == ["A/A.mkv"]
+
+
+def test_renamed_file(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"x", "A/A.sv.srt": b"x", "B/B.mkv": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    with sessions.begin() as db:
+        subtitle_id = db.scalars(select(SubtitleFile.id)).one()
+        result = {"version": 1, "detector_version": 1, "language": "sv", "reason": "detected"}
+        db.add(LanguageResult(subtitle_file_id=subtitle_id, **result))
+    settle(sessions)
+    (films / "A/A.mkv").rename(films / "A/A better.mkv")
+    scan(sessions, root_id)
+    assert paths(sessions) == ["A/A better.mkv", "A/A.sv.srt", "B/B.mkv"]
+    assert paths(sessions, missing=True) == ["A/A.mkv"]
+    assert links(sessions) == {"A/A.sv.srt": (Match.POSSIBLE, ["A/A better.mkv"])}
+    assert stale(sessions) == ["A/A better.mkv", "A/A.mkv"]
+    after = subtitle(sessions, "A/A.sv.srt")
+    assert (after.id, after.version, after.language) == (subtitle_id, 1, "sv")
+    with sessions() as db:
+        assert db.scalar(select(func.count()).select_from(LanguageResult)) == 1
+    assert events(sessions) == [
+        ("added", "new_file", "video", "A/A better.mkv"),
+        ("gone", "not_found", "video", "A/A.mkv"),
+    ]
+
+
+# Subtitles and their videos
+
+
+def test_subtitle_of_two_videos(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"x", "A/A.sv.srt": b"x", "B/B.mkv": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    settle(sessions)
+    make_library(films, {"A/A.mp4": b"x"})
+    scan(sessions, root_id)
+    assert links(sessions) == {"A/A.sv.srt": (Match.EXACT, ["A/A.mkv", "A/A.mp4"])}
+    assert subtitle(sessions, "A/A.sv.srt").check_state is CheckState.DONE
+    (films / "A/A.mkv").unlink()
+    scan(sessions, root_id)
+    assert links(sessions) == {"A/A.sv.srt": (Match.EXACT, ["A/A.mp4"])}
+
+
+def test_changed_name_language_is_checked_again(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"x", "A/A.en.srt": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    settle(sessions)
+    assert subtitle(sessions, "A/A.en.srt").name_language == "en"
+    make_library(films, {"A/A.en.mkv": b"x"})
+    scan(sessions, root_id)
+    row = subtitle(sessions, "A/A.en.srt")
+    assert (row.name_language, row.check_state, row.language, row.version) == (
+        None,
+        CheckState.PENDING,
+        "sv",
+        1,
+    )
+    assert links(sessions) == {"A/A.en.srt": (Match.EXACT, ["A/A.en.mkv"])}
+    assert stale(sessions) == ["A/A.en.mkv", "A/A.mkv"]
+
+
+def test_subs_folder_beside_a_single_video(films: Path, sessions: Sessions) -> None:
+    spec = {
+        "A/A.mkv": b"x", "A/A.mp4": b"x", "A/Subs/2_English.srt": b"x", "A/subtitles/A.sv.srt": b"x",
+        "B/B1.mkv": b"x", "B/B2.mkv": b"x", "B/Subs/English.srt": b"x", "B/Subs/B2.sv.srt": b"x",
+        "C/C.mkv": b"x", "C/Other things/English.srt": b"x",
+        "D/D.mkv": b"x", "D/Subs/Own.mkv": b"x", "D/Subs/Own.sv.srt": b"x",
+        "Subs/Season 1/E.mkv": b"x", "Subs/E.srt": b"x",
+    }  # fmt: skip
+    make_library(films, spec)
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    assert links(sessions) == {
+        "A/Subs/2_English.srt": (Match.EXACT, ["A/A.mkv", "A/A.mp4"]),
+        "A/subtitles/A.sv.srt": (Match.EXACT, ["A/A.mkv", "A/A.mp4"]),
+        "B/Subs/English.srt": (Match.NONE, []),
+        "B/Subs/B2.sv.srt": (Match.EXACT, ["B/B2.mkv"]),
+        "C/Other things/English.srt": (Match.NONE, []),
+        "D/Subs/Own.sv.srt": (Match.EXACT, ["D/Subs/Own.mkv"]),
+        "Subs/E.srt": (Match.NONE, []),
+    }
+    assert subtitle(sessions, "A/Subs/2_English.srt").name_language == "en"
+    settle(sessions)
+    (films / "B/B1.mkv").unlink()
+    scan(sessions, root_id)
+    assert links(sessions)["B/Subs/English.srt"] == (Match.EXACT, ["B/B2.mkv"])
+    assert stale(sessions) == ["B/B1.mkv", "B/B2.mkv"]
+
+
+def test_idx_and_sub_are_one_subtitle(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"x", "A/A.en.idx": b"12", "A/A.en.SUB": b"345", "A/A.sv.sub": b"x"})
+    root_id = add_root(sessions, films)
+    assert scan(sessions, root_id).files_seen == 3
+    assert sorted(links(sessions)) == ["A/A.en.idx", "A/A.sv.sub"]
+    assert subtitle(sessions, "A/A.en.idx").size == 5
+    change_time(films / "A/A.en.SUB")
+    scan(sessions, root_id)
+    assert subtitle(sessions, "A/A.en.idx").version == 2
+    make_library(films, {"A/A.sv.idx": b"x"})
+    scan(sessions, root_id)
+    assert sorted(links(sessions)) == ["A/A.en.idx", "A/A.sv.idx"]
+
+
+def test_many_videos_in_one_folder(films: Path, sessions: Sessions) -> None:
+    names = [f"Show - {n:04} - Part" for n in range(1500)]
+    make_library(films, {f"Show/{name}{end}": b"x" for name in names for end in (".mkv", ".en.srt")})
+    scan(sessions, add_root(sessions, films))
+    assert links(sessions) == {f"Show/{name}.en.srt": (Match.EXACT, [f"Show/{name}.mkv"]) for name in names}
+
+
+# Interruptions
+
+
+def changed_library(base: Path) -> None:
+    """A scanned library, and then changes of every kind for the next scan."""
+    films = base / "films"
+    spec = {
+        **many(4),
+        "Film 000/Film 000.sv.srt": b"x",
+        "Film 001/Subs/en.srt": b"x",
+        "Film 002/Film 002.en.srt": b"x",
+    }
+    make_library(films, spec)
+    with opened(base / "config") as sessions:
+        root_id = add_root(sessions, films)
+        scan(sessions, root_id)
+        settle(sessions)
+        (films / "Film 000/Film 000.mkv").rename(films / "Film 000/Film 000.mp4")
+        (films / "Film 002/Film 002.en.srt").unlink()
+        (films / "Film 003/Film 003.mkv").write_bytes(b"longer")
+        (films / "Film 003/link.mkv").symlink_to("Film 003.mkv")
+        make_library(films, {"Film 004/Film 004.mkv": b"x", "Film 001/Film 001b.mkv": b"x"})
+        queue(sessions, root_id)
+
+
+def test_stop_and_continue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    changed_library(tmp_path)
+    shutil.copytree(tmp_path / "config", tmp_path / "whole")
+    with opened(tmp_path / "whole") as sessions:
+        expected_folders = on_folder(monkeypatch, lambda folder: None)
+        finish(sessions, 2)
+        expected = inventory(sessions)
+    assert expected["scan"][0] is ScanState.DONE
+
+    with opened(tmp_path / "config") as sessions:
+        seen = on_folder(monkeypatch, lambda folder: None)
+        states = [finish(sessions, 2, stop=lambda: True).state for _ in expected_folders]
+        assert set(states) == {ScanState.STOPPED}
+        assert finish(sessions, 2).state is ScanState.DONE
+        assert seen == expected_folders
+        assert inventory(sessions) == expected
+
+
+def run_and_die(config: Path, steps: int) -> bool:
+    """Runs scan 2 in a child killed at the given step. True when it was killed, False when it finished."""
+    child = os.fork()
+    if not child:
+        left = steps
+
+        def burn(session: Session) -> None:
+            nonlocal left
+            left -= 1
+            if left == 0:
+                os.kill(os.getpid(), signal.SIGKILL)
+
+        status = 1
+        try:
+            event.listen(Session, "before_commit", burn)
+            event.listen(Session, "after_commit", burn)
+            with opened(config) as sessions:
+                run_scan(sessions, 2, stop=never)
+            status = 0
+        finally:
+            os._exit(status)
+    result = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    assert result in (0, -signal.SIGKILL)
+    return result != 0
+
+
+def test_process_killed_midway(tmp_path: Path) -> None:
+    changed_library(tmp_path)
+    shutil.copytree(tmp_path / "config", tmp_path / "whole")
+    with opened(tmp_path / "whole") as sessions:
+        finish(sessions, 2)
+        expected = inventory(sessions)
+    steps = 1
+    while True:
+        config = tmp_path / f"config-{steps}"
+        shutil.copytree(tmp_path / "config", config)
+        if not run_and_die(config, steps):
+            break
+        with opened(config) as sessions:
+            with sessions() as db:
+                finished = db.get_one(Scan, 2).state is ScanState.DONE
+            if not finished:
+                finish(sessions, 2)
+            assert inventory(sessions) == expected, steps
+        steps += 1
+    assert steps > 20
+
+
+def test_older_scan_does_not_continue_after_a_newer_one(films: Path, sessions: Sessions) -> None:
+    make_library(films, many(4))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    older, newer = queue(sessions, root_id), queue(sessions, root_id)
+
+    def after(count: int) -> Callable[[], bool]:
+        answers = iter([False] * count)
+        return lambda: next(answers, True)
+
+    for scan_id, count in ((older, 2), (newer, 1), (older, 3), (newer, 0)):
+        assert finish(sessions, scan_id, stop=after(count)).state is ScanState.STOPPED
+    for scan_id in (older, newer):
+        done = finish(sessions, scan_id)
+        assert (done.state, done.files_seen) == (ScanState.DONE, 4)
+        assert paths(sessions, missing=True) == []
+
+
+# When the disk is not what it was
+
+
+def broken(films: Path, how: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    films.rename(films.parent / "away")
+    if how == "empty":
+        films.mkdir()
+    elif how == "unreadable":
+        films.mkdir()
+        refuse(monkeypatch, films)
+    elif how == "another library":
+        make_library(films, {"Else/Else.mkv": b"x"})
+
+
+BROKEN = [
+    ("missing", Health.UNAVAILABLE),
+    ("unreadable", Health.UNAVAILABLE),
+    ("empty", Health.EMPTY),
+    ("another library", Health.UNRECOGNIZED),
+]
+
+
+@pytest.mark.parametrize(("how", "health"), BROKEN)
+def test_unhealthy_root_marks_nothing(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch, how: str, health: Health
+) -> None:
+    make_library(films, many(5))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    with monkeypatch.context() as during:
+        broken(films, how, during)
+        done = scan(sessions, root_id)
+    assert done.state is ScanState.FAILED
+    assert done.error
+    assert str(films) not in done.error
+    assert paths(sessions) == sorted(many(5))
+    with sessions() as db:
+        assert db.get_one(Root, root_id).health is health
+
+    shutil.rmtree(films, ignore_errors=True)
+    (films.parent / "away").rename(films)
+    assert scan(sessions, root_id).state is ScanState.DONE
+    with sessions() as db:
+        assert db.get_one(Root, root_id).health is Health.OK
+
+
+@pytest.mark.parametrize("accept", [False, True])
+@pytest.mark.parametrize("folders", [0, 1, 3])
+@pytest.mark.parametrize("how", [how for how, _ in BROKEN])
+def test_disk_unmounted_during_the_walk(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch, how: str, folders: int, accept: bool
+) -> None:
+    make_library(films, many(5))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+
+    def unmount(folder: Folder) -> None:
+        if len(seen) == folders + 1:
+            broken(films, how, monkeypatch)
+
+    seen = on_folder(monkeypatch, unmount)
+    done = scan(sessions, root_id, accept=accept)
+    assert done.state is ScanState.FAILED
+    assert paths(sessions, missing=True) == []
+
+
+@pytest.mark.parametrize("accept", [False, True])
+def test_part_of_the_disks_lost_during_the_walk(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch, accept: bool
+) -> None:
+    make_library(films, many(15))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+
+    def lose(folder: Folder) -> None:
+        if folder.path.name == "Film 008":
+            for name in list(many(15))[6:12]:
+                shutil.rmtree((films / name).parent, ignore_errors=True)
+
+    with monkeypatch.context() as during:
+        on_folder(during, lose)
+        assert scan(sessions, root_id, accept=accept).state is ScanState.FAILED
+    assert paths(sessions, missing=True) == []
+    assert scan(sessions, root_id).missing == 6
+
+
+def test_disk_that_comes_back_during_the_scan(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(5))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    away = films.parent / "away"
+
+    def flicker(folder: Folder) -> None:
+        if folder.path.name == "Film 001":
+            films.rename(away)
+        elif folder.path.name == "Film 004":
+            away.rename(films)
+
+    on_folder(monkeypatch, flicker)
+    scan(sessions, root_id)
+    assert paths(sessions, missing=True) == []
+
+
+def test_first_scan_of_a_disk_that_goes_away_is_not_complete(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(5))
+    root_id = add_root(sessions, films)
+    with monkeypatch.context() as during:
+        on_folder(during, lambda folder: broken(films, "empty", during) if folder.path.name == "" else None)
+        assert scan(sessions, root_id).state is ScanState.FAILED
+    films.rmdir()
+    (films.parent / "away").rename(films)
+    assert scan(sessions, root_id).added == 5
+    assert events(sessions) == []
+
+
+def test_half_the_share_missing(films: Path, sessions: Sessions) -> None:
+    make_library(films, many(100))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    for name in list(many(100))[:70]:
+        shutil.rmtree((films / name).parent)
+    assert scan(sessions, root_id).state is ScanState.FAILED
+    assert paths(sessions, missing=True) == []
+    done = scan(sessions, root_id, accept=True)
+    assert (done.state, done.missing) == (ScanState.DONE, 70)
+    with sessions() as db:
+        assert db.get_one(Root, root_id).health is Health.OK
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_unreadable_folder_keeps_its_files(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch, resumed: bool
+) -> None:
+    make_library(films, {**many(6), "Kids/A/A.mkv": b"x", "Kids/B/B.mkv": b"x", "Kids 2/C.mkv": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    (films / "Kids/B/B.mkv").unlink()
+    (films / "Kids 2/C.mkv").unlink()
+    scan_id = queue(sessions, root_id)
+    if resumed:
+        while finish(sessions, scan_id, stop=lambda: True).last_folder != "Kids/A":
+            pass
+    with monkeypatch.context() as during:
+        refuse(during, films / "Kids")
+        done = finish(sessions, scan_id)
+    assert (done.state, done.unreadable) == (ScanState.DONE, ["Kids"])
+    assert paths(sessions, missing=True) == ["Kids 2/C.mkv"]
+    scan(sessions, root_id)
+    assert paths(sessions, missing=True) == ["Kids 2/C.mkv", "Kids/B/B.mkv"]
+
+
+def test_file_that_cannot_be_looked_at_is_kept(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(3))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    real = os.scandir
+
+    class Entry:
+        def __init__(self, entry: os.DirEntry[bytes]) -> None:
+            self.name, self.is_symlink, self.is_dir = entry.name, entry.is_symlink, entry.is_dir
+            self.is_file = entry.is_file
+
+        def stat(self, *, follow_symlinks: bool) -> os.stat_result:
+            raise OSError(5, "Input/output error")
+
+    class Listing:
+        def __init__(self, path: bytes) -> None:
+            self.entries = [Entry(e) if e.name == b"Film 001.mkv" else e for e in real(path)]
+
+        def __enter__(self) -> Any:
+            return iter(self.entries)
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+    monkeypatch.setattr(os, "scandir", Listing)
+    done = scan(sessions, root_id)
+    assert (done.state, done.unreadable) == (ScanState.DONE, ["Film 001"])
+    assert paths(sessions, missing=True) == []
+
+
+def test_sharp_drop_waits_for_confirmation(films: Path, sessions: Sessions) -> None:
+    make_library(films, many(100))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    gone = list(many(100))[10:31]
+    for name in gone:
+        (films / name).unlink()
+    make_library(films, {"New/New.mkv": b"x"})
+    (films / "Film 000/Film 000.mkv").write_bytes(b"longer")
+    waiting = scan(sessions, root_id)
+    assert waiting.state is ScanState.NEEDS_CONFIRMATION
+    assert waiting.error
+    assert "21 of 100" in waiting.error
+    assert (waiting.added, waiting.changed, waiting.missing) == (1, 1, 0)
+    assert paths(sessions, missing=True) == []
+    assert "New/New.mkv" in paths(sessions)
+
+    make_library(films, {gone[0]: b"x"})
+    (films / "Film 099/Film 099.mkv").unlink()
+    done = finish(sessions, waiting.id, accept_changes=True)
+    assert (done.state, done.error) == (ScanState.DONE, None)
+    assert paths(sessions, missing=True) == [*gone[1:], "Film 099/Film 099.mkv"]
+
+
+@pytest.mark.parametrize(("known", "gone"), [(100, 20), (300, 30)])
+def test_smaller_drop_needs_no_confirmation(films: Path, sessions: Sessions, known: int, gone: int) -> None:
+    make_library(films, many(known))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    for name in list(many(known))[:gone]:
+        (films / name).unlink()
+    assert scan(sessions, root_id).missing == gone
+
+
+def test_newly_excluded_files_leave_with_that_reason(films: Path, sessions: Sessions) -> None:
+    make_library(films, {**many(5), **{f"Kids/{name}": b"x" for name in many(40)}})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    with sessions.begin() as db:
+        db.get_one(Root, root_id).exclusions = ["Kids"]
+    done = scan(sessions, root_id)
+    assert (done.state, done.missing) == (ScanState.DONE, 40)
+    assert paths(sessions) == sorted(many(5))
+    assert {reason for _, reason, _, _ in events(sessions)} == {"excluded"}
+
+
+# Odd files
+
+
+def test_link_loop_and_link_out_of_root(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"x"})
+    outside = make_library(films.parent / "outside", {"B.mkv": b"x"})
+    (films / "A/loop").symlink_to(films)
+    (films / "out").symlink_to(outside)
+    (films / "A/B.mkv").symlink_to(outside / "B.mkv")
+    (films / "A/broken.mkv").symlink_to("nothing")
+    (films / ".hidden").symlink_to(outside)
+    done = scan(sessions, add_root(sessions, films))
+    assert paths(sessions) == ["A/A.mkv"]
+    assert done.links_skipped == 4
+
+
+def test_folder_replaced_by_a_link_is_gone(films: Path, sessions: Sessions) -> None:
+    make_library(films, many(3))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    (films / "Film 001").rename(films.parent / "moved")
+    (films / "Film 001").symlink_to(films.parent / "moved")
+    scan(sessions, root_id)
+    assert paths(sessions, missing=True) == ["Film 001/Film 001.mkv"]
+
+
+def test_name_not_utf8(films: Path, sessions: Sessions) -> None:
+    folder = os.fsdecode(b"S\xe9rie")
+    names = [
+        os.fsdecode(name)
+        for name in (b"S\xe9rie/caf\xe9.mkv", b"S\xe9rie/caf\xe8.mkv", b"S\xe9rie/caf\xe9.sv.srt")
+    ]
+    make_library(films, dict.fromkeys(names, b"x"))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    assert paths(sessions) == sorted(names)
+    assert video(sessions, names[0]).path == video(sessions, names[1]).path == "S\ufffdrie/caf\ufffd.mkv"
+    with sessions() as db:
+        [link] = db.scalars(select(SubtitleVideo))
+        assert link.media_file_id == video(sessions, names[0]).id
+    (films / names[1]).unlink()
+    scan_id = queue(sessions, root_id)
+    finish(sessions, scan_id, stop=lambda: True)
+    assert finish(sessions, scan_id, stop=lambda: True).last_folder == folder
+    finish(sessions, scan_id)
+    assert paths(sessions, missing=True) == [names[1]]
+    json.dumps(events(sessions), ensure_ascii=False).encode()
+
+
+def test_name_with_newline_and_quotes(films: Path, sessions: Sessions) -> None:
+    names = ["A\n\"b\" 'c'/A\n\"b\" 'c' % _ [1].mkv", "A\n\"b\" 'c'/A\n\"b\" 'c' % _ [1].sv.srt"]
+    make_library(films, dict.fromkeys(names, b"x"))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    assert scan(sessions, root_id).added == 0
+    assert links(sessions) == {names[1]: (Match.EXACT, [names[0]])}
+
+
+def test_empty_file_and_strange_times(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"", "B/B.mkv": b"x", "C/C.mkv": b"x", "D/D.mkv": b"x"})
+    year = 365 * 24 * 3600 * 10**9
+    os.utime(films / "B/B.mkv", ns=(0, 100 * year))
+    os.utime(films / "C/C.mkv", ns=(0, 400 * year))
+    os.utime(films / "D/D.mkv", ns=(0, -year))
+    root_id = add_root(sessions, films)
+    done = scan(sessions, root_id)
+    assert (done.state, done.added) == (ScanState.DONE, 4)
+    assert video(sessions, "A/A.mkv").size == 0
+    assert video(sessions, "B/B.mkv").mtime_ns == 100 * year
+    done = scan(sessions, root_id)
+    assert (done.added, done.changed) == (0, 0)
+
+
+# Promises
+
+
+def test_scan_writes_nothing(films: Path, sessions: Sessions) -> None:
+    die_hard(films)
+    make_library(films, {"A/A.idx": b"x", "A/A.sub": b"x"})
+
+    def everything() -> dict[Path, object]:
+        return {
+            p: snapshot(p) if p.is_file() else (sorted(p.iterdir()), p.stat().st_mtime_ns)
+            for p in films.rglob("*")
+        }
+
+    before = everything(), sorted(films.iterdir()), films.stat().st_mtime_ns
+    root_id = add_root(sessions, films)
+    folders = [films, *(p for p in films.rglob("*") if p.is_dir())]
+    for path in films.rglob("*.*"):
+        if path.is_file():
+            path.chmod(0o444)
+    for folder in folders:
+        folder.chmod(0o555)
+    try:
+        assert scan(sessions, root_id).state is ScanState.DONE
+        assert scan(sessions, root_id).state is ScanState.DONE
+    finally:
+        for folder in folders:
+            folder.chmod(0o755)
+    assert (everything(), sorted(films.iterdir()), films.stat().st_mtime_ns) == before
+
+
+def test_database_is_free_while_folders_are_read(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(3))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    (films / "Film 000/Film 000.mkv").unlink()
+    scan_id = queue(sessions, root_id)
+    real = os.scandir
+
+    def scandir(path: Any) -> Any:
+        with sessions() as db:
+            connection = db.connection().connection.driver_connection
+            assert connection
+            connection.execute("PRAGMA busy_timeout=0")
+            connection.execute("BEGIN IMMEDIATE")
+            connection.rollback()
+            connection.execute("PRAGMA busy_timeout=10000")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert finish(sessions, scan_id).missing == 1
+
+
+def test_no_file_changing_code_is_loaded() -> None:
+    code = (
+        "import importlib, pkgutil, sys, submon.library as package\n"
+        "names = [m.name for m in pkgutil.walk_packages(package.__path__, 'submon.library.')]\n"
+        "for name in names: importlib.import_module(name)\n"
+        "assert 'submon.library.scan' in names\n"
+        "print([name for name in sys.modules if name.startswith('submon.files')])\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert done.stdout.strip() == "[]"

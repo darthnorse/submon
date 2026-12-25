@@ -93,7 +93,7 @@ def test_migrate_creates_schema_matching_models(sessions: sessionmaker[Session])
         tables = set(db.scalars(text("SELECT name FROM sqlite_master WHERE type = 'table'")))
     assert tables - {"alembic_version"} == {
         "root", "media_title", "title_key", "episode", "media_file", "media_file_title", "track",
-        "subtitle_file", "language_result", "track_facts", "profile", "profile_rule",
+        "subtitle_file", "subtitle_video", "language_result", "track_facts", "profile", "profile_rule",
         "profile_assignment", "media_server", "coverage", "coverage_day", "scan", "event",
         "setting", "account", "session",
     }  # fmt: skip
@@ -153,7 +153,12 @@ def test_names_that_are_not_utf8_survive_in_keys_and_positions(sessions: session
         add(db, models.TitleKey(kind=models.MediaKind.SERIES, key=folder, title_id=title.id))
         profile_id = add_rule(db).profile_id
         add(db, models.ProfileAssignment(root_id=root.id, folder=folder, profile_id=profile_id))
-        add(db, models.Scan(root_id=root.id, last_folder=folder, unreadable=[folder]))
+        add(
+            db,
+            models.Scan(
+                root_id=root.id, started_by=models.Actor.OWNER, last_folder=folder, unreadable=[folder]
+            ),
+        )
     with sessions() as db:
         assert db.scalars(select(models.TitleKey).where(models.TitleKey.key == folder)).one().key == folder
         assert db.scalars(select(models.ProfileAssignment)).one().folder == folder
@@ -164,7 +169,7 @@ def test_names_that_are_not_utf8_survive_in_keys_and_positions(sessions: session
 def test_times_read_back_in_utc(sessions: sessionmaker[Session]) -> None:
     local = datetime(2026, 12, 25, 12, 0, tzinfo=timezone(timedelta(hours=2)))
     with sessions.begin() as db:
-        add(db, models.Event(at=local, kind="added"))
+        add(db, models.Event(at=local, kind="added", actor=models.Actor.OWNER))
     with sessions() as db:
         at = db.scalars(select(models.Event)).one().at
     assert at == local
@@ -173,7 +178,7 @@ def test_times_read_back_in_utc(sessions: sessionmaker[Session]) -> None:
 
 def test_time_without_zone_is_refused(sessions: sessionmaker[Session]) -> None:
     with sessions() as db, pytest.raises(StatementError, match="time zone"):
-        add(db, models.Event(at=datetime(2026, 12, 25), kind="added"))
+        add(db, models.Event(at=datetime(2026, 12, 25), kind="added", actor=models.Actor.OWNER))
 
 
 def test_one_link_per_file_title_and_episode(sessions: sessionmaker[Session]) -> None:
@@ -209,18 +214,22 @@ def test_history_and_subtitles_outlive_a_video(sessions: sessionmaker[Session]) 
     with sessions.begin() as db:
         root = add_root(db)
         file = add_file(db, root)
-        add(
+        subtitle = add(
             db,
             models.SubtitleFile(
-                root_id=root.id, raw_path=b"A/A.srt", size=1, mtime_ns=1,
-                match=models.Match.EXACT, media_file_id=file.id,
+                root_id=root.id, raw_path=b"A/A.srt", size=1, mtime_ns=1, match=models.Match.EXACT
             ),
-        )  # fmt: skip
-        add(db, models.Event(at=datetime.now(UTC), kind="gone", media_file_id=file.id))
+        )
+        add(db, models.SubtitleVideo(subtitle_file_id=subtitle.id, media_file_id=file.id))
+        add(
+            db,
+            models.Event(at=datetime.now(UTC), kind="gone", actor=models.Actor.OWNER, media_file_id=file.id),
+        )
     with sessions.begin() as db:
         db.delete(db.scalars(select(models.MediaFile)).one())
     with sessions() as db:
-        assert db.scalars(select(models.SubtitleFile)).one().media_file_id is None
+        assert count(db, models.SubtitleFile) == 1
+        assert count(db, models.SubtitleVideo) == 0
         assert db.scalars(select(models.Event)).one().media_file_id is None
 
 
@@ -538,7 +547,7 @@ def test_upgrade_that_breaks_a_reference_is_undone(
 ) -> None:
     with_a_row(config)
     old = dump(config.database)
-    orphan = "INSERT INTO scan VALUES (99, 'done', NULL, NULL, NULL, 0, 0, 0, 0, '[]', 0, NULL, 1)"
+    orphan = "INSERT INTO scan VALUES (99, 'done', 'owner', NULL, NULL, NULL, 0, 0, 0, 0, '[]', 0, NULL, 1)"
     with_next_revision(monkeypatch, tmp_path, f'op.execute("{orphan}")')
     assert "point at nothing" in fail_to_start(config)
     assert dump(config.database) == old
@@ -622,14 +631,15 @@ def test_file_that_is_not_a_database(config: Config) -> None:
 
 
 def test_config_from_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    for name in ("SUBMON_CONFIG", "SUBMON_PORT", "SUBMON_WEB"):
+    for name in ("SUBMON_CONFIG", "SUBMON_PORT", "SUBMON_WEB", "SUBMON_MEDIA"):
         monkeypatch.delenv(name, raising=False)
-    assert load_config() == Config(folder=Path("/config"), port=8383, web=None)
+    assert load_config() == Config(folder=Path("/config"), port=8383, web=None, media=Path("/media"))
     monkeypatch.setenv("SUBMON_CONFIG", str(tmp_path))
     monkeypatch.setenv("SUBMON_PORT", "9000")
     monkeypatch.setenv("SUBMON_WEB", str(tmp_path / "web"))
+    monkeypatch.setenv("SUBMON_MEDIA", str(tmp_path / "media"))
     config = load_config()
-    assert config == Config(folder=tmp_path, port=9000, web=tmp_path / "web")
+    assert config == Config(tmp_path, port=9000, web=tmp_path / "web", media=tmp_path / "media")
     assert (config.database, config.backups) == (tmp_path / "submon.db", tmp_path / "backups")
 
 

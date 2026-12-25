@@ -1,0 +1,171 @@
+import os
+import stat
+import unicodedata
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
+from typing import Literal
+
+VIDEOS = frozenset("mkv mp4 m4v avi mov ts m2ts webm wmv mpg mpeg flv ogm".split())  # noqa: SIM905
+# The same as in submon.files.service, which nothing here may import.
+SUBTITLES = frozenset("srt ass ssa vtt sub sup idx".split())  # noqa: SIM905
+
+_SYSTEM_NAMES = frozenset({"@eadir", "#recycle", "$recycle.bin", "lost+found"})
+_UNFINISHED = (".part", ".partial", ".!qb")
+_EXTRAS = frozenset(
+    {
+        "extras", "featurettes", "trailers", "behind the scenes", "deleted scenes", "interviews",
+        "scenes", "shorts", "other", "sample",
+    }
+)  # fmt: skip
+_EXTRA_ENDINGS = ("-trailer", "-sample")
+_INT64 = 2**63 - 1
+
+type Position = tuple[bytes, ...]
+
+
+@dataclass(frozen=True)
+class Found:
+    name: str
+    size: int
+    mtime_ns: int
+    kind: Literal["video", "subtitle"]
+
+
+@dataclass(frozen=True)
+class Folder:
+    path: PurePosixPath
+    files: tuple[Found, ...]
+    links: int
+    error: str | None
+    """Set when something in the folder could not be read, so what is not listed may still be there."""
+
+
+class Rules:
+    """Decides by name alone what a scan leaves out."""
+
+    def __init__(self, exclusions: Sequence[str]) -> None:
+        patterns = [_fold(pattern.strip()) for pattern in exclusions]
+        self._names = [p.rstrip("/") for p in patterns if p.rstrip("/") and "/" not in p.rstrip("/")]
+        self._paths = [p.strip("/") for p in patterns if "/" in p.rstrip("/")]
+
+    def skip(self, position: Position, *, folder: bool) -> bool:
+        """Judges the last name of a path below the root, not the folders above it."""
+        parts = [_fold(os.fsdecode(part)) for part in position]
+        name = parts[-1]
+        if skipped_everywhere(name):
+            return True
+        if len(parts) > 1 and (name in _EXTRAS if folder else _stem(name).endswith(_EXTRA_ENDINGS)):
+            return True
+        return any(fnmatchcase(name, pattern) for pattern in self._names) or any(
+            fnmatchcase("/".join(parts), pattern) for pattern in self._paths
+        )
+
+    def skip_file(self, position: Position) -> bool:
+        """Judges a file together with the folders above it."""
+        above = (position[:end] for end in range(1, len(position)))
+        return any(self.skip(folder, folder=True) for folder in above) or self.skip(position, folder=False)
+
+
+def skipped_everywhere(name: str) -> bool:
+    name = name.casefold()
+    return name.startswith(".") or name in _SYSTEM_NAMES or name.endswith(_UNFINISHED)
+
+
+def walk(root: Path, exclusions: Sequence[str], *, after: PurePosixPath | None = None) -> Iterator[Folder]:
+    """Lists the folders below `root`, and `root` itself, each before those inside it, in order of name.
+
+    With `after`, only the folders later in that order are given. The ones above `after` are listed again
+    to find those, and given only when they can no longer be read.
+    """
+    rules = Rules(exclusions)
+    start = None if after is None else position_of(after)
+    waiting: list[Position] = [()]
+    while waiting:
+        position = waiting.pop()
+        folder, inside = _read(os.fsencode(root), position, rules)
+        if start is None or position > start or folder.error:
+            yield folder
+        if start is not None:
+            inside = [child for child in inside if child > start or child == start[: len(child)]]
+        waiting += sorted(inside, reverse=True)
+
+
+def look(root: Path, folder: PurePosixPath, exclusions: Sequence[str]) -> Folder:
+    """Reads one folder as `walk` would, and gives it empty when `walk` would not reach it."""
+    rules = Rules(exclusions)
+    position = position_of(folder)
+    for end in range(1, len(position) + 1):
+        above = position[:end]
+        try:
+            reached = stat.S_ISDIR(os.lstat(b"/".join((os.fsencode(root), *above))).st_mode)
+        except FileNotFoundError, NotADirectoryError:
+            reached = False
+        except OSError as error:
+            return Folder(folder, (), 0, _reason(error))
+        if not reached or rules.skip(above, folder=True):
+            return Folder(folder, (), 0, None)
+    return _read(os.fsencode(root), position, rules)[0]
+
+
+def position_of(folder: PurePosixPath) -> Position:
+    return tuple(os.fsencode(part) for part in folder.parts)
+
+
+def _read(root: bytes, position: Position, rules: Rules) -> tuple[Folder, list[Position]]:
+    files: list[Found] = []
+    inside: list[Position] = []
+    extras: list[str] = []
+    links = 0
+    problem: str | None = None
+    try:
+        with os.scandir(b"/".join((root, *position))) as entries:
+            for entry in entries:
+                child = (*position, entry.name)
+                name = os.fsdecode(entry.name)
+                try:
+                    if entry.is_symlink():
+                        links += not rules.skip(child, folder=False)
+                    elif entry.is_dir(follow_symlinks=False):
+                        if not rules.skip(child, folder=True):
+                            inside.append(child)
+                    elif kind := _kind(name):
+                        if rules.skip(child, folder=False):
+                            extras.append(_stem(name))
+                        elif entry.is_file(follow_symlinks=False):
+                            status = entry.stat(follow_symlinks=False)
+                            # Some filesystems keep times that a database column cannot.
+                            time = max(-_INT64, min(status.st_mtime_ns, _INT64))
+                            files.append(Found(name, status.st_size, time, kind))
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    problem = _reason(error)
+    except OSError as error:
+        problem = _reason(error)
+    # "Film-trailer.en.srt" belongs to a skipped trailer, and would otherwise count for "Film".
+    prefixes = tuple(f"{stem}." for stem in extras if stem.casefold().endswith(_EXTRA_ENDINGS))
+    kept = (file for file in files if not (file.kind == "subtitle" and file.name.startswith(prefixes)))
+    ordered = tuple(sorted(kept, key=lambda file: os.fsencode(file.name)))
+    path = PurePosixPath(*(os.fsdecode(part) for part in position))
+    return Folder(path, ordered, links, problem), inside
+
+
+def _kind(name: str) -> Literal["video", "subtitle"] | None:
+    extension = name.rpartition(".")[2].lower()
+    if extension in VIDEOS:
+        return "video"
+    return "subtitle" if extension in SUBTITLES else None
+
+
+def _stem(name: str) -> str:
+    return name.rpartition(".")[0]
+
+
+def _reason(error: OSError) -> str:
+    return error.strerror or "unknown error"
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()

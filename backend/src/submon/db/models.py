@@ -110,6 +110,14 @@ class ScanState(StrEnum):
     NEEDS_CONFIRMATION = "needs_confirmation"
 
 
+class Actor(StrEnum):
+    """Who started something."""
+
+    SCHEDULE = "schedule"
+    OWNER = "owner"
+    SERVER = "server"
+
+
 class UTCDateTime(TypeDecorator[datetime]):
     """SQLite keeps no time zone, so every time is stored as UTC and given it back when read."""
 
@@ -166,14 +174,18 @@ class Base(DeclarativeBase):
     id: Mapped[int] = mapped_column(primary_key=True)
 
 
+def shown(raw_path: bytes) -> str:
+    return raw_path.decode(errors="replace")
+
+
 class _HasPath:
     raw_path: Mapped[bytes]
     path: Mapped[str]
-    """For display only: two different files can show the same."""
+    """For display only: two different files can show the same. Bulk statements must set it with shown()."""
 
     @validates("raw_path")
     def _show(self, key: str, raw_path: bytes) -> bytes:
-        self.path = raw_path.decode(errors="replace")
+        self.path = shown(raw_path)
         return raw_path
 
 
@@ -326,7 +338,6 @@ class SubtitleFile(_HasPath, Base):
     name_language: Mapped[str | None]
     form: Mapped[Form] = mapped_column(_one_of(Form), default=Form.FULL)
     match: Mapped[Match] = mapped_column(_one_of(Match))
-    media_file_id: Mapped[int | None] = _ref("media_file.id", ondelete="SET NULL", index=True)
     last_seen_scan: Mapped[int | None] = mapped_column(index=True)
     missing_since: Mapped[datetime | None]
     check_state: Mapped[CheckState] = mapped_column(_one_of(CheckState), default=CheckState.PENDING)
@@ -334,6 +345,16 @@ class SubtitleFile(_HasPath, Base):
     language_from: Mapped[LanguageFrom | None] = mapped_column(_one_of(LanguageFrom))
     needs_review: Mapped[bool] = mapped_column(default=False)
     review_reason: Mapped[str | None]
+
+
+class SubtitleVideo(Base):
+    """Videos that share a name share their subtitles. The subtitle's `match` says whether the link counts."""
+
+    __tablename__ = "subtitle_video"
+    __table_args__ = (UniqueConstraint("subtitle_file_id", "media_file_id"),)
+
+    subtitle_file_id: Mapped[int] = _ref("subtitle_file.id")
+    media_file_id: Mapped[int] = _ref("media_file.id", index=True)
 
 
 class LanguageResult(Base):
@@ -431,6 +452,7 @@ class Scan(Base):
 
     root_id: Mapped[int] = _ref("root.id")
     state: Mapped[ScanState] = mapped_column(_one_of(ScanState), default=ScanState.QUEUED)
+    started_by: Mapped[Actor] = mapped_column(_one_of(Actor))
     started: Mapped[datetime | None]
     finished: Mapped[datetime | None]
     last_folder: Mapped[str | None] = mapped_column(FileName)
@@ -448,6 +470,8 @@ class Event(Base):
 
     at: Mapped[datetime] = mapped_column(index=True)
     kind: Mapped[str]
+    actor: Mapped[Actor] = mapped_column(_one_of(Actor))
+    reason: Mapped[str | None]
     title_id: Mapped[int | None] = _ref("media_title.id", ondelete="SET NULL", index=True)
     episode_id: Mapped[int | None] = _ref("episode.id", ondelete="SET NULL", index=True)
     media_file_id: Mapped[int | None] = _ref("media_file.id", ondelete="SET NULL", index=True)

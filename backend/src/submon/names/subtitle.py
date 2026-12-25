@@ -30,7 +30,7 @@ def parse_subtitle(name: str, videos: Sequence[str]) -> SubtitleName:
     if found := _videos_of(stem, videos):
         matched, tail = found
         return SubtitleName("exact", matched, *_read(read_words(tail, file_name=True)))
-    only = tuple(videos) if len({_same(_stem(video)) for video in videos}) == 1 else ()
+    only = tuple(videos) if len({stem_key(video) for video in videos}) == 1 else ()
     return SubtitleName("possible" if only else "none", only, *_read_end(stem))
 
 
@@ -50,9 +50,14 @@ def _videos_of(stem: str, videos: Sequence[str]) -> tuple[tuple[str, ...], str] 
     ends = [len(stem), *(i for i in range(len(stem) - 1, 0, -1) if stem[i] in _AFTER_STEM)]
     for end in ends:
         start = _same(stem[:end])
-        if matched := tuple(video for video in videos if _same(_stem(video)) == start):
+        if matched := tuple(video for video in videos if stem_key(video) == start):
             return matched, stem[end:]
     return None
+
+
+def stem_key(name: str) -> str:
+    """Equal for files whose names differ only in their extension, letter case or Unicode form."""
+    return _same(_stem(name))
 
 
 def _stem(video: str) -> str:
