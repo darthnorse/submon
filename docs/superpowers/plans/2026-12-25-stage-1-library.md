@@ -14,7 +14,7 @@
 
 - Work on branch `stage-1`, which already contains the mockups. Do not push without asking: the repository is public.
 - No write, rename or delete inside a library folder. Nothing under `api/`, `library/` or `worker/` imports `submon.files`.
-- No outbound network request at run time, except to the media server the owner entered. No Sonarr or Radarr needed. No connection to the owner's real library or media server until Task 17 and the owner's explicit approval.
+- No outbound network request at run time, except to the media server the owner entered, and to plex.tv while the owner signs in to Plex. No Sonarr or Radarr needed. No connection to the owner's real library or media server until Task 17 and the owner's explicit approval.
 - Unknown is stored as null with a reason, never as "no". Times are stored in UTC.
 - The database lives on local storage in WAL mode with foreign keys on. All schema changes go through Alembic.
 - External processes go through `submon.process.run_tool`: argument lists, always a timeout.
@@ -25,6 +25,7 @@
 - Comments only for what code cannot say. No TODOs, no commented-out code, no issue numbers.
 - `/multi-review --codex` at each checkpoint; fix all but nitpicks before the next task.
 - The media server is only read: GET requests, never a change. Its token never appears in an address, log, error or API answer.
+- The owner's test media servers may be read during development, with credentials from `backend/.env`. Automated tests never use them, and their names, addresses and contents are not committed or reported.
 - Tests use generated files and a fake media server only. Report results on generated files as such.
 
 ## Decisions
@@ -454,15 +455,36 @@ One owner password of at least 10 characters, `hashlib.scrypt`. Sessions last 30
 - [ ] **Step 2:** Run; expect failure. Implement with counts from `coverage`, never by loading the library into memory.
 - [ ] **Step 3:** Run; expect pass. Commit "Add the library and coverage API".
 
-### Task 12: Profile API
+### Task 12: Profile API, and signing in to Plex
 
-**Files:** `api/routes/profiles.py`, `tests/test_api_profiles.py`
+**Files:** `api/routes/profiles.py`, `tests/test_api_profiles.py`; `servers/plex_account.py`, `api/routes/server.py`, `tests/test_plex_account.py`
 
 **Interfaces produced:** `GET`, `POST /profiles`; `PUT`, `DELETE /profiles/{id}`; `POST /profiles/{id}/preview` returning `Impact` and, for an optional `title_id`, the outcome per rule; `PUT /profiles/{id}/folders`. `PUT` carries `version`; a stale one gives 409 `profile_changed`.
 
 - [ ] **Step 1: Write failing tests:** preview equals the result after saving; a stale version is refused; the default and an assigned profile cannot be deleted; duplicate languages, a choice of another language, and an empty choice list are 422; a folder outside its root is 422; saving marks only that profile's files stale.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Edit profiles through the API".
-- [ ] **Step 4: Checkpoint 3.** `/multi-review --codex` over Tasks 10 to 12; fix and commit.
+
+Signing in to Plex replaces typing a token. Two ways, both from Plex's own sign-in service: a Plex window opened from SubMon, and a short code to type at plex.tv/link, for when a window cannot open.
+
+```python
+# servers/plex_account.py
+@dataclass(frozen=True)
+class SignIn: id: str; code: str; window: str | None; expires_at: datetime      # window: the address to open; None for a plex.tv/link code
+@dataclass(frozen=True)
+class PlexChoice: name: str; server_id: str; addresses: tuple[str, ...]; owned: bool
+class PlexAccount:
+    def start(self, *, link: bool) -> SignIn
+    def finish(self, sign_in: SignIn) -> list[PlexChoice] | None                 # None while waiting
+```
+
+Routes: `POST /server/plex/sign-in`, `GET /server/plex/sign-in/{id}`, `POST /server/plex/choose`. Rules the tests pin:
+- SubMon keeps one random client id per installation and the token for the chosen server only, never the account's token.
+- No token reaches the browser. A sign-in belongs to the session that started it, works once and expires.
+- Each address of the chosen server is tried, local ones first; the first that answers as that server is kept, and the owner can change it.
+- plex.tv is contacted only during a sign-in. Entering an address and token by hand still works.
+
+- [ ] **Step 4:** Check Plex's current sign-in documentation, and read `/root/streammon/internal/auth/plex.go` as a reference. **Step 5: Write failing tests** against a fake plex.tv: both ways; waiting, refused and expired; no servers; a server that is offline; a server shared by someone else; another session asking for the sign-in; no token in any answer or log. **Step 6:** Run; expect failure. Implement. **Step 7:** Run; expect pass. Commit "Sign in to Plex".
+- [ ] **Step 8: Checkpoint 3.** `/multi-review --codex` over Tasks 10 to 12; fix and commit.
 
 ### Task 13: Web app shell, setup and settings
 
@@ -478,7 +500,7 @@ const api: ReturnType<typeof createClient<paths>>                          // op
 
 `styles.css` starts from `docs/mockups/clickable/style.css` with the same tokens. The font and its licence move into `frontend/`. `npm run types` writes the types from the exported OpenAPI schema; CI fails when they are out of date.
 
-Setup has four steps: password; media server, with kind, address, token and a test; libraries, each with its suggested folder and how many sample videos were found there; wanted languages, from a searchable list of all languages with the ones already found in the library first. Settings has Media server, Libraries, Reading (videos and subtitles at once, schedule) and Appearance. The mockup's Providers, Confidence and Connections sections are left out until they work.
+Setup has four steps: password; media server: for Plex, "Sign in with Plex", a code for plex.tv/link, or address and token; for Jellyfin and Emby, address and API key; then a test; libraries, each with its suggested folder and how many sample videos were found there; wanted languages, from a searchable list of all languages with the ones already found in the library first. Settings has Media server, Libraries, Reading (videos and subtitles at once, schedule) and Appearance. The mockup's Providers, Confidence and Connections sections are left out until they work.
 
 - [ ] **Step 1: Write failing tests** (Vitest): `useFilters` round trip and page reset; the theme follows the device until chosen, then is remembered; an API error shows its message and a retry button; every `Mark` status has a distinct text and shape.
 - [ ] **Step 2:** Implement; run; expect pass.
