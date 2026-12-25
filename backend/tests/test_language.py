@@ -1,11 +1,12 @@
+import codecs
 import random
 import time
 from itertools import chain
 
 import pytest
 
-from gen.subtitles import Cue, make_cues, to_ass, to_srt, with_texts
-from submon.language import MAX_BYTES, Reason, Thresholds, decode, detect_language, dialogue_text
+from gen.subtitles import BILINGUAL_LAYOUTS, Cue, make_cues, to_ass, to_srt, with_texts
+from submon.language import MAX_BYTES, Reason, Thresholds, _rank, decode, detect_language, dialogue_text
 
 
 def srt(language: str, count: int, seed: int = 1) -> bytes:
@@ -80,18 +81,18 @@ def test_markup_does_not_count_as_dialogue() -> None:
     assert dialogue_text(styled) == ["Up here now"]
 
 
-MALFORMED = [
-    b'{"info": {}, "styles": {}, "events": [1]}',
-    b'{"info":0}',
-    b'{"info":' + b"[" * 500_000,
-    b'<tt xmlns="http://www.w3.org/ns/ttml"><bo',
-    random.Random(1).randbytes(4000),
-    b"\x00" * 500,
-]
-
-
 @pytest.mark.parametrize(
-    "content", [b"", b"   \n", random.Random(1).randbytes(4000), b"\x00" * 500, *MALFORMED]
+    "content",
+    [
+        b"",
+        b"   \n",
+        random.Random(1).randbytes(4000),
+        b"\x00" * 500,
+        b'{"info": {}, "styles": {}, "events": [1]}',
+        b'{"info":0}',
+        b'{"info":' + b"[" * 500_000,
+        b'<tt xmlns="http://www.w3.org/ns/ttml"><bo',
+    ],
 )
 def test_unreadable(content: bytes) -> None:
     result = detect_language(content)
@@ -119,16 +120,10 @@ def lines(language: str, count: int, seed: int) -> list[str]:
 
 
 @pytest.mark.parametrize(("first", "second"), [("en", "es"), ("en", "sv"), ("sv", "es")])
-@pytest.mark.parametrize("layout", ["two_and_one", "one_and_two", "two_and_two", "alternating_pairs"])
+@pytest.mark.parametrize("layout", BILINGUAL_LAYOUTS)
 def test_two_languages_are_mixed_in_every_layout(first: str, second: str, layout: str) -> None:
     a, b = lines(first, 200, seed=1), lines(second, 200, seed=2)
-    pairs = range(0, 200, 2)
-    texts = {
-        "two_and_one": [f"{a[n]}\n{a[n + 1]}\n{b[n]}" for n in pairs],
-        "one_and_two": [f"{a[n]}\n{b[n]}\n{b[n + 1]}" for n in pairs],
-        "two_and_two": [f"{a[n]}\n{a[n + 1]}\n{b[n]}\n{b[n + 1]}" for n in pairs],
-        "alternating_pairs": [t for n in pairs for t in (f"{a[n]}\n{a[n + 1]}", f"{b[n]}\n{b[n + 1]}")],
-    }[layout]
+    texts = BILINGUAL_LAYOUTS[layout](a, b)
     result = detect_language(to_srt(with_texts(texts)).encode())
     assert (result.language, result.reason) == (None, Reason.MIXED)
 
@@ -197,3 +192,26 @@ def test_frame_based_subtitles_are_read() -> None:
         "Where are you?\nOver here.",
         "Wait.",
     ]
+
+
+def test_a_few_bilingual_cues_do_not_make_a_long_file_mixed() -> None:
+    english, spanish = lines("en", 600, seed=1), lines("es", 12, seed=2)
+    texts = english[:588] + [f"{a}\n{b}" for a, b in zip(english[588:], spanish, strict=True)]
+    assert detect_language(to_srt(with_texts(texts)).encode()).language == "en"
+
+
+def test_unmatched_music_marker_only_removes_its_own_line() -> None:
+    texts = ["♪ singing\nWait for me!", "♪ la la\nla la ♪\nStop!"]
+    assert dialogue_text(to_srt(with_texts(texts)).encode()) == ["Wait for me!", "Stop!"]
+
+
+def test_damaged_utf8_with_a_byte_order_mark_is_read() -> None:
+    content = codecs.BOM_UTF8 + to_srt(with_texts(RUSSIAN * 40)).encode() + b"\xff"
+    assert detect_language(content).language == "ru"
+
+
+def test_single_line_files_are_compared_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    ranked: list[str] = []
+    monkeypatch.setattr("submon.language._rank", lambda text: ranked.append(text) or _rank(text))
+    detect_language(to_srt(make_cues("en", count=200, seed=1)).encode())
+    assert len(ranked) == len(set(ranked))

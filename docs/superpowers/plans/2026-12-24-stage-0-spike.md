@@ -172,7 +172,7 @@ def detect_language(content: bytes, thresholds: Thresholds = Thresholds()) -> La
 
 - [ ] **Step 1:** Read Tatoeba's current licence page and record licence, URL and date in the results file. If it does not permit this use, stop and choose another open corpus.
 - [ ] **Step 2:** Download the sentence exports for `eng spa swe dan nob por ita fra deu` to `spike/cache/`. Split sentences by a hash of their id into calibration and evaluation halves.
-- [ ] **Step 3:** From each half build, per language, 200 samples each of: full-length (300 sentences), short (5), forced-like (15), markup-heavy (300, with tags and sound cues). Add 200 mixed samples per pair for `en+es`, `en+sv`, `sv+da`, `sv+nb`. Wrap all as SRT.
+- [ ] **Step 3:** From each half build, per language, 200 samples each of: full-length (300 sentences), short (5), forced-like (15), markup-heavy (300, with tags and sound cues). Add 100 mixed samples per pair and bilingual layout (six layouts) for `en+es`, `en+sv`, `sv+da`, `sv+nb`. Wrap all as SRT.
 - [ ] **Step 4:** Choose thresholds on the calibration half only, giving zero wrong labels on full-length EN/ES/SV with the lowest unknown rate. Set them as the `Thresholds` defaults.
 - [ ] **Step 5:** Report on the evaluation half: correct, wrong and unknown counts per language and sample type, the full confusion table for `sv/da/nb`, time per file and peak memory. Print PASS or FAIL for "zero wrong labels on full-length EN/ES/SV".
 - [ ] **Step 6:** Rerun `uv run pytest tests/test_language.py`. Commit "Calibrate language detection against an open corpus".

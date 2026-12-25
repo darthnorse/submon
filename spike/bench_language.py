@@ -11,7 +11,7 @@ from datetime import date
 from functools import cache
 from pathlib import Path
 
-from gen.subtitles import to_srt, with_texts
+from gen.subtitles import BILINGUAL_LAYOUTS, to_srt, with_texts
 from submon import language
 from submon.language import Reason, Thresholds, detect_language
 
@@ -31,20 +31,14 @@ CODES = {
 OWNER = ("en", "es", "sv")
 SIZES = {"full": 300, "short": 5, "forced": 15, "markup": 300}
 MIXES = [("en", "es"), ("en", "sv"), ("sv", "da"), ("sv", "nb")]
-LAYOUTS = (
-    "one_after_the_other",
-    "alternating",
-    "alternating_pairs",
-    "two_and_one",
-    "one_and_two",
-    "two_and_two",
-)
 SAMPLES = 200
+MIXED_SAMPLES = 100
 MEMORY_PROBE = """
-import re, sys
+import json, re, sys
 from pathlib import Path
 from submon.language import detect_language
-detect_language(sys.stdin.buffer.read())
+for text in json.load(sys.stdin):
+    detect_language(text.encode())
 print(int(re.search(r"VmHWM:\\s+(\\d+)", Path("/proc/self/status").read_text())[1]) // 1024)
 """
 
@@ -73,24 +67,9 @@ def with_markup(texts: list[str], rng: random.Random) -> list[str]:
     return [rng.choice(decorate)(text) for text in texts]
 
 
-def bilingual(layout: str, a: list[str], b: list[str]) -> list[str]:
-    pairs = range(0, len(a) - 1, 2)
-    match layout:
-        case "one_after_the_other":
-            return a + b
-        case "alternating":
-            return list(itertools.chain.from_iterable(zip(a, b, strict=True)))
-        case "alternating_pairs":
-            return [t for n in pairs for t in (f"{a[n]}\n{a[n + 1]}", f"{b[n]}\n{b[n + 1]}")]
-        case "two_and_one":
-            return [f"{a[n]}\n{a[n + 1]}\n{b[n]}" for n in pairs]
-        case "one_and_two":
-            return [f"{a[n]}\n{b[n]}\n{b[n + 1]}" for n in pairs]
-        case _:
-            return [f"{a[n]}\n{a[n + 1]}\n{b[n]}\n{b[n + 1]}" for n in pairs]
-
-
-def build(pools: dict[str, list[str]], samples: int, seed: int) -> list[tuple[str, str, bytes]]:
+def build(
+    pools: dict[str, list[str]], samples: int, mixed_samples: int, seed: int
+) -> list[tuple[str, str, bytes]]:
     rng = random.Random(seed)
     cases = []
     for code, pool in pools.items():
@@ -99,10 +78,10 @@ def build(pools: dict[str, list[str]], samples: int, seed: int) -> list[tuple[st
                 texts = rng.sample(pool, size)
                 cases.append((kind, code, subtitle(with_markup(texts, rng) if kind == "markup" else texts)))
     for a, b in MIXES:
-        for layout in LAYOUTS:
-            for _ in range(samples // 2):
-                texts = bilingual(layout, rng.sample(pools[a], 150), rng.sample(pools[b], 150))
-                cases.append(("mixed", f"{a}+{b} {layout}", subtitle(texts)))
+        for name, layout in BILINGUAL_LAYOUTS.items():
+            for _ in range(mixed_samples):
+                texts = layout(rng.sample(pools[a], 150), rng.sample(pools[b], 150))
+                cases.append(("mixed", f"{a}+{b} {name}", subtitle(texts)))
     return cases
 
 
@@ -141,7 +120,7 @@ def main() -> None:
 
     plain_rank, plain_text = language._rank, language.dialogue_text
     language._rank, language.dialogue_text = cache(plain_rank), cache(plain_text)
-    cases = build(calibration, 60, seed=1)
+    cases = build(calibration, 60, 30, seed=1)
     grid = itertools.product((200,), (0.6, 0.7, 0.8, 0.9, 0.95), (0.1, 0.2, 0.3))
     tried = [(score(tally(cases, limits)), limits) for limits in itertools.starmap(Thresholds, grid)]
     tried.sort(key=lambda item: (item[0], -item[1].min_confidence, item[1].mixed_share))
@@ -151,7 +130,7 @@ def main() -> None:
         print("  ", *item)
     language._rank, language.dialogue_text = plain_rank, plain_text
 
-    cases = build(evaluation, SAMPLES, seed=2)
+    cases = build(evaluation, SAMPLES, MIXED_SAMPLES, seed=2)
     started = time.perf_counter()
     table = tally(cases, best)
     elapsed = time.perf_counter() - started
@@ -164,6 +143,14 @@ def main() -> None:
             {code: tuple(cell[v] for v in ("correct", "wrong", "unknown")) for code, cell in cells.items()},
         )
     print("PASS" if passed else "FAIL", "zero wrong labels on full-length EN/ES/SV")
+    one_per_cell = {(kind, code): content.decode() for kind, code, content in cases}
+    peak = subprocess.run(
+        [sys.executable, "-c", MEMORY_PROBE],
+        input=json.dumps(list(one_per_cell.values())),
+        capture_output=True,
+        check=True,
+        text=True,
+    ).stdout
     report = {
         "date": date.today().isoformat(),
         "corpus": {
@@ -173,17 +160,14 @@ def main() -> None:
             "sentences": {code: len(calibration[code]) + len(evaluation[code]) for code in CODES},
         },
         "samples_per_cell": SAMPLES,
+        "samples_per_mixed_cell": MIXED_SAMPLES,
         "sentences_per_sample": SIZES,
         "thresholds": best.__dict__,
         "matches_defaults": best == Thresholds(),
         "criterion_zero_wrong_owner_languages_full": passed,
         "results": table,
         "ms_per_file": round(1000 * elapsed / len(cases), 1),
-        "peak_memory_mb": int(
-            subprocess.run(
-                [sys.executable, "-c", MEMORY_PROBE], input=cases[0][2], capture_output=True, check=True
-            ).stdout
-        ),
+        "peak_memory_mb": int(peak),
     }
     (ROOT / "results" / "language.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
 

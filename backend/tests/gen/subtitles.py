@@ -1,5 +1,6 @@
 import random
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from gen.dialogue import LINES
@@ -27,6 +28,28 @@ def make_cues(language: str, *, count: int, seed: int, start: float = 5.0) -> li
 
 def with_texts(texts: list[str]) -> list[Cue]:
     return [Cue(n * 3 + 1, n * 3 + 3, text) for n, text in enumerate(texts)]
+
+
+def _in_pairs(texts: list[str]) -> list[str]:
+    return [f"{first}\n{second}" for first, second in zip(texts[::2], texts[1::2], strict=True)]
+
+
+def _alternate(a: list[str], b: list[str]) -> list[str]:
+    return [text for pair in zip(a, b, strict=True) for text in pair]
+
+
+def _stack(a: list[str], b: list[str]) -> list[str]:
+    return [f"{first}\n{second}" for first, second in zip(a, b, strict=True)]
+
+
+BILINGUAL_LAYOUTS: dict[str, Callable[[list[str], list[str]], list[str]]] = {
+    "one_after_the_other": lambda a, b: a + b,
+    "alternating": _alternate,
+    "alternating_pairs": lambda a, b: _alternate(_in_pairs(a), _in_pairs(b)),
+    "two_and_one": lambda a, b: _stack(_in_pairs(a), b[::2]),
+    "one_and_two": lambda a, b: _stack(a[::2], _in_pairs(b)),
+    "two_and_two": lambda a, b: _stack(_in_pairs(a), _in_pairs(b)),
+}
 
 
 def translate_cues(cues: list[Cue], language: str, *, seed: int) -> list[Cue]:

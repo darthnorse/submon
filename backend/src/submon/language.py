@@ -41,7 +41,6 @@ class LanguageResult:
 
 
 _BOMS = (
-    (codecs.BOM_UTF8, "utf-8-sig"),
     (codecs.BOM_UTF32_LE, "utf-32"),
     (codecs.BOM_UTF32_BE, "utf-32"),
     (codecs.BOM_UTF16_LE, "utf-16"),
@@ -52,7 +51,7 @@ _FORMATS = frozenset({"srt", "ass", "ssa", "vtt", "microdvd", "mpl2", "tmp"})
 # pysubs2 takes quadratic time on unclosed braces.
 _UNCLOSED_BRACE = re.compile(r"\{(?=[^{}]*(?:\{|\Z))")
 _SOUND = re.compile(r"\[[^\[\]]{0,200}\]|\([^()]{0,200}\)|\{[^{}]{0,200}\}")
-_MUSIC = re.compile(r"[♪♫][^♪♫]*(?:[♪♫]|\Z)|^[ \t]*#[ \t].*$", re.MULTILINE)
+_MUSIC = re.compile(r"[♪♫][^♪♫]*[♪♫]|[♪♫].*$|^[ \t]*#[ \t].*$", re.MULTILINE)
 _TAG = re.compile(r"<[^<>]{1,200}>")
 _LINK = re.compile(r"https?://|www\.|[\w-]\.(?:com|net|org|tv|io)\b", re.IGNORECASE)
 _SPEAKER = re.compile(r"\s*([^\W\d_][\w .'-]{0,40}):\s*")
@@ -63,6 +62,7 @@ def decode(content: bytes) -> str | None:
     for bom, encoding in _BOMS:
         if content.startswith(bom):
             return _decode_as(content, encoding)
+    content = content.removeprefix(codecs.BOM_UTF8)
     text = _decode_as(content, "utf-8")
     if text is None:
         text = _decode_damaged_utf8(content)
@@ -191,17 +191,16 @@ def _has_parallel_languages(cues: list[str], limits: Thresholds) -> bool:
     split = [cue.split("\n") for cue in cues]
     lines = [line for cue in split for line in cue]
     stacked = [cue for cue in split if len(cue) > 1]
-    views = (
-        (cues[::2], cues[1::2]),
-        (lines[::2], lines[1::2]),
-        ([cue[0] for cue in stacked], [cue[-1] for cue in stacked]),
-    )
-    return any(_differ("\n".join(first), "\n".join(second), limits) for first, second in views)
+    views = [(cues[::2], cues[1::2])]
+    if stacked:
+        views.append((lines[::2], lines[1::2]))
+        views.append(([cue[0] for cue in stacked], [cue[-1] for cue in stacked]))
+    needed = max(limits.min_chars / 2, limits.mixed_share * sum(map(len, lines)))
+    return any(_differ("\n".join(first), "\n".join(second), needed, limits) for first, second in views)
 
 
-def _differ(first: str, second: str, limits: Thresholds) -> bool:
-    smaller = min(len(first), len(second))
-    if smaller < max(limits.min_chars / 2, limits.mixed_share * (len(first) + len(second))):
+def _differ(first: str, second: str, needed: float, limits: Thresholds) -> bool:
+    if min(len(first), len(second)) < needed:
         return False
     languages = {_confident(_rank(first), limits), _confident(_rank(second), limits)}
     return len(languages - {None}) > 1
