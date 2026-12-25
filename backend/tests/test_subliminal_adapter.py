@@ -12,7 +12,7 @@ import responses
 
 from provider_contract import contract_checks
 from submon.providers import subliminal_adapter
-from submon.providers.base import FailureKind, MediaKind, ProviderAdapter, ProviderFailure, VideoQuery
+from submon.providers.base import FailureKind, MediaKind, ProviderAdapter, ProviderFailure, Quota, VideoQuery
 from submon.providers.subliminal_adapter import opensubtitles_com, subtis, subvault
 
 SRT = b"1\n00:00:01,000 --> 00:00:02,000\nHola\n"
@@ -24,6 +24,7 @@ KEY, USER, PASSWORD = "key-7f3a", "user-7f3a", "password-7f3a"
 SUBVAULT = "https://api.subvault.tv"
 SUBTIS = "https://api.subt.is/v1"
 OPENSUBTITLES = "https://api.opensubtitles.com/api/v1"
+OPENSUBTITLES_VIP = "https://vip-api.opensubtitles.com/api/v1"
 
 
 def opensubtitles() -> ProviderAdapter:
@@ -32,10 +33,14 @@ def opensubtitles() -> ProviderAdapter:
 
 def stub_subvault(mock: responses.RequestsMock) -> None:
     mock.get(re.compile(f"{SUBVAULT}/shows/search/.*"), json={"shows": [{"id": 7, "name": "Breaking Bad"}]})
-    found = {"hearingImpaired": True, "downloadUri": "/subtitles/download/abc", "version": "720p HDTV LOL"}
+    found = {
+        "hearingImpaired": True,
+        "downloadUri": "/subtitles/download/3Df15bUM",
+        "version": "HDTV LOL",
+    }
     body = {"episode": {"title": "Pilot", "number": 1, "season": 1}, "matchingSubtitles": [found]}
     mock.get(re.compile(f"{SUBVAULT}/subtitles/get/7/1/1/.*"), json=body)
-    mock.get(f"{SUBVAULT}/subtitles/download/abc", body=SRT, content_type="application/x-subrip")
+    mock.get(f"{SUBVAULT}/subtitles/download/3Df15bUM", body=SRT, content_type="application/x-subrip")
 
 
 def stub_subtis(mock: responses.RequestsMock) -> None:
@@ -70,7 +75,6 @@ def stub_opensubtitles(
     mock: responses.RequestsMock, *, base: str = OPENSUBTITLES, remaining: int = 99
 ) -> None:
     mock.get(f"{base}/subtitles", json={"data": [os_item(1, "es")], "total_pages": 1})
-    mock.post(f"{base}/login", json={"token": "token-7f3a"})
     link = "https://files.opensubtitles.example/1.srt"
     mock.post(f"{base}/download", json={"link": link, "remaining": remaining})
     mock.get(link, body=SRT)
@@ -95,6 +99,8 @@ SPANISH = frozenset({"es"})
 @pytest.fixture
 def mock() -> Any:
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        for base in (OPENSUBTITLES, OPENSUBTITLES_VIP):
+            mock.post(f"{base}/login", json={"token": "token-7f3a"})
         yield mock
 
 
@@ -114,7 +120,7 @@ def test_subvault_uses_new_address(mock: responses.RequestsMock) -> None:
     stub_subvault(mock)
     found = subvault().search(EPISODE, SPANISH, timeout=5)
     assert found[0].hearing_impaired is True
-    assert found[0].release == "720p HDTV LOL"
+    assert found[0].release == "HDTV LOL"
     assert "season" in found[0].matches
     assert all(call.request.url.startswith(SUBVAULT) for call in mock.calls)
     assert mock.calls[0].request.headers["User-Agent"].startswith("SubMon v")
@@ -172,7 +178,7 @@ def test_malformed_json_from_subtis_is_permanent(mock: responses.RequestsMock) -
 
 
 @pytest.mark.parametrize("requested", [{"es-419"}, {"es-ES"}, {"es-419", "es-ES"}])
-@every_provider
+@pytest.mark.parametrize("case", CASES[:2])
 def test_regional_request_searches_generic_spanish_once(
     case: Case, mock: responses.RequestsMock, requested: set[str]
 ) -> None:
@@ -183,6 +189,52 @@ def test_regional_request_searches_generic_spanish_once(
     found = case.make().search(case.video, frozenset(requested), timeout=5)
     assert [call.request.url for call in mock.calls] == generic
     assert {candidate.language for candidate in found} == {"es"}
+
+
+@pytest.mark.parametrize(
+    ("requested", "codes"),
+    [
+        ({"es-419"}, "ea,es"),
+        ({"es-ES"}, "es,sp"),
+        ({"es"}, "ea,es,sp"),
+        ({"es-MX"}, "ea,es"),
+        ({"es-AR"}, "es"),
+        ({"pt"}, "pt-br,pt-pt"),
+        ({"zh"}, "zh-cn,zh-tw"),
+        ({"nb"}, "no"),
+    ],
+)
+def test_opensubtitles_language_codes(mock: responses.RequestsMock, requested: set[str], codes: str) -> None:
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": [], "total_pages": 0})
+    opensubtitles().search(FILM, frozenset(requested), timeout=5)
+    assert mock.calls[-1].request.params["languages"] == codes
+
+
+def test_opensubtitles_reports_the_spanish_region(mock: responses.RequestsMock) -> None:
+    items = [os_item(1, "es"), os_item(2, "ea"), os_item(3, "sp")]
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": items, "total_pages": 1})
+    adapter = opensubtitles()
+    found = {candidate.id: candidate.language for candidate in adapter.search(FILM, SPANISH, timeout=5)}
+    assert found == {"1": "es", "2": "es-419", "3": "es-ES"}
+    assert adapter.capabilities.reports_region
+    assert {"es", "es-419", "es-ES"} <= adapter.capabilities.languages
+    assert not subtis().capabilities.reports_region
+    assert subtis().capabilities.languages == {"es"}
+
+
+def test_subvault_ids_are_complete(mock: responses.RequestsMock) -> None:
+    stub_subvault(mock)
+    assert subvault().search(EPISODE, SPANISH, timeout=5)[0].id == "3Df15bUM"
+
+
+def test_quota_follows_the_last_download(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    reset = datetime.now(UTC) + timedelta(hours=2)
+    answer = {"link": "https://files.opensubtitles.example/1.srt", "remaining": 99}
+    mock.replace("POST", f"{OPENSUBTITLES}/download", json=answer | {"reset_time_utc": reset.isoformat()})
+    adapter = opensubtitles()
+    adapter.fetch(adapter.search(FILM, SPANISH, timeout=5)[0], timeout=5)
+    assert adapter.quota() == Quota(remaining=99, limit=None, resets_at=reset)
 
 
 def test_unsupported_media_makes_no_request(mock: responses.RequestsMock) -> None:
@@ -213,7 +265,6 @@ def test_only_the_file_name_is_sent(mock: responses.RequestsMock) -> None:
 @pytest.mark.parametrize("status", [406, 407])
 def test_download_limit_is_rate_limit(mock: responses.RequestsMock, status: int) -> None:
     mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": [os_item(1, "es")], "total_pages": 1})
-    mock.post(f"{OPENSUBTITLES}/login", json={"token": "token-7f3a"})
     reset = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
     mock.post(f"{OPENSUBTITLES}/download", status=status, json={"remaining": -1, "reset_time_utc": reset})
     adapter = opensubtitles()
@@ -230,7 +281,7 @@ def test_last_allowed_download_is_kept(mock: responses.RequestsMock) -> None:
 
 
 def test_vip_uses_vip_address(mock: responses.RequestsMock) -> None:
-    vip = "https://vip-api.opensubtitles.com/api/v1"
+    vip = OPENSUBTITLES_VIP
     stub_opensubtitles(mock, base=vip)
     adapter = opensubtitles_com(api_key=KEY, username=USER, password=PASSWORD, vip=True)
     found = adapter.search(FILM, SPANISH, timeout=5)
@@ -240,7 +291,6 @@ def test_vip_uses_vip_address(mock: responses.RequestsMock) -> None:
 
 
 def test_quota(mock: responses.RequestsMock) -> None:
-    mock.post(f"{OPENSUBTITLES}/login", json={"token": "token-7f3a"})
     mock.get(
         f"{OPENSUBTITLES}/infos/user", json={"data": {"allowed_downloads": 1000, "remaining_downloads": 998}}
     )
@@ -263,9 +313,13 @@ def test_each_account_logs_in_for_itself(mock: responses.RequestsMock) -> None:
 def test_rejected_login_is_auth(mock: responses.RequestsMock) -> None:
     stub_opensubtitles(mock)
     mock.replace("POST", f"{OPENSUBTITLES}/login", status=401)
-    adapter = opensubtitles()
-    found = adapter.search(FILM, SPANISH, timeout=5)
-    assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is FailureKind.AUTH
+    assert failure(lambda: opensubtitles().search(FILM, SPANISH, timeout=5)).kind is FailureKind.AUTH
+
+
+def test_search_is_logged_in(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    opensubtitles().search(FILM, SPANISH, timeout=5)
+    assert mock.calls[-1].request.headers["Authorization"] == "Bearer token-7f3a"
 
 
 def test_expired_token_logs_in_again(mock: responses.RequestsMock) -> None:
@@ -363,8 +417,9 @@ def test_app_key_is_not_sent_to_another_host(mock: responses.RequestsMock) -> No
     mock.get(f"{OPENSUBTITLES}/subtitles", status=302, headers={"Location": elsewhere})
     mock.get(elsewhere, json={"data": [], "total_pages": 0})
     assert opensubtitles().search(FILM, SPANISH, timeout=5) == []
-    assert mock.calls[0].request.headers["Api-Key"] == KEY
-    assert "Api-Key" not in mock.calls[1].request.headers
+    first, redirected = (call.request.headers for call in mock.calls if call.request.method == "GET")
+    assert first["Api-Key"] == KEY
+    assert "7f3a" not in str(redirected)
 
 
 def test_downloaded_bytes_are_unchanged(mock: responses.RequestsMock) -> None:

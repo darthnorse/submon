@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import quote
 
 import requests
-from babelfish import Language
+from babelfish import Language, language_converters
 from babelfish.exceptions import LanguageError
 from subliminal.exceptions import ProviderError
 from subliminal.providers.gestdown import GestdownProvider
@@ -48,6 +48,17 @@ _GUESSED = {
     "resolution": "screen_size",
     "video_codec": "video_codec",
     "audio_codec": "audio_codec",
+}
+
+
+# babelfish cannot build es-419, so Mexico stands for Latin American Spanish inside this module.
+_LATIN_AMERICAN = Language("spa", "MX")
+_GENERIC_SPANISH = Language("spa")
+_OPENSUBTITLES_CODES = {
+    "ea": _LATIN_AMERICAN,
+    "sp": Language("spa", "ES"),
+    "zh-cn": Language("zho", "CN"),
+    "pt-pt": Language("por", "PT"),
 }
 
 
@@ -116,6 +127,7 @@ class _SubVaultProvider(GestdownProvider):
 
 
 class _SubliminalAdapter:
+    reports_region = False
     reports_hearing_impaired = False
     reports_forced = False
     needs_credentials = False
@@ -128,8 +140,8 @@ class _SubliminalAdapter:
                 for kind, video in ((MediaKind.MOVIE, Movie), (MediaKind.EPISODE, Episode))
                 if video in provider.video_types
             ),
-            languages=frozenset(str(language) for language in provider.languages if _is_trusted(language)),
-            reports_region=False,
+            languages=frozenset(_tag(language) for language in provider.languages),
+            reports_region=self.reports_region,
             needs_credentials=self.needs_credentials,
         )
         self._provider = provider
@@ -140,13 +152,13 @@ class _SubliminalAdapter:
         provider.session = self._api
 
     def search(self, video: VideoQuery, languages: frozenset[str], *, timeout: float) -> list[Candidate]:
-        wanted = {language for tag in languages if (language := self._language(tag))}
+        wanted = {language for tag in languages for language in self._languages(tag)}
         if video.kind not in self.capabilities.media or not wanted:
             return []
         target = _video(video)
         with self._call(timeout):
             try:
-                found = self._provider.list_subtitles(target, wanted)
+                found = self._find(target, wanted)
             except ProviderError:
                 if self._api.status == 404:
                     return []
@@ -154,8 +166,8 @@ class _SubliminalAdapter:
             return [
                 Candidate(
                     provider=self.id,
-                    id=subtitle.id,
-                    language=str(subtitle.language),
+                    id=self._id(subtitle),
+                    language=_tag(subtitle.language),
                     release=getattr(subtitle, "release", None) or getattr(subtitle, "release_group", None),
                     hearing_impaired=subtitle.hearing_impaired if self.reports_hearing_impaired else None,
                     forced=subtitle.foreign_only if self.reports_forced else None,
@@ -184,15 +196,23 @@ class _SubliminalAdapter:
     def _link(self, subtitle: Any) -> str:
         raise NotImplementedError
 
-    def _language(self, tag: str) -> Any:
+    def _find(self, video: Video, languages: set[Any]) -> list[Any]:
+        return list(self._provider.list_subtitles(video, languages))
+
+    def _id(self, subtitle: Any) -> str:
+        return str(subtitle.id)
+
+    def _languages(self, tag: str) -> set[Any]:
+        """A tag without a region accepts every region; one with a region also accepts unlabelled results."""
         try:
-            exact = Language.fromietf(tag)
+            exact = _LATIN_AMERICAN if tag == "es-419" else Language.fromietf(tag)
         except ValueError, LanguageError:
-            return None
+            return set()
         # Providers list Norwegian as one language, without saying Bokmål or Nynorsk.
-        generic = Language({"nob": "nor", "nno": "nor"}.get(exact.alpha3, exact.alpha3))
-        supported = self.capabilities.languages
-        return next((option for option in (exact, generic) if str(option) in supported), None)
+        base = {"nob": "nor", "nno": "nor"}.get(exact.alpha3, exact.alpha3)
+        if exact.country:
+            return {exact, Language(base)}.intersection(self._provider.languages)
+        return {language for language in self._provider.languages if language.alpha3 == base}
 
     @contextmanager
     def _call(self, timeout: float) -> Iterator[None]:
@@ -210,6 +230,10 @@ class _SubliminalAdapter:
 class _SubVault(_SubliminalAdapter):
     reports_hearing_impaired = True
 
+    def _id(self, subtitle: Any) -> str:
+        """Subliminal cuts the id at its first capital letter, so two subtitles can share one."""
+        return str(subtitle.page_link).rsplit("/", 1)[-1]
+
     def _link(self, subtitle: Any) -> str:
         return str(subtitle.page_link)
 
@@ -224,18 +248,32 @@ class _OpenSubtitles(_SubliminalAdapter):
 
     reports_hearing_impaired = True
     reports_forced = True
+    reports_region = True
     needs_credentials = True
     _login_expires = 0.0
+    _last_download: Quota | None = None
 
     def quota(self) -> Quota | None:
+        """The account page counts other apps too, so prefer what the last download said is left."""
+        last = self._last_download
+        if last and last.resets_at and last.resets_at > datetime.now(UTC):
+            return last
         with self._call(QUOTA_TIMEOUT), self._logged_in():
             data = self._provider.api_get("infos/user")["data"]
             return Quota(data["remaining_downloads"], data["allowed_downloads"], resets_at=None)
 
+    def _find(self, video: Video, languages: set[Any]) -> list[Any]:
+        """The VIP address refuses searches without a login."""
+        with self._logged_in():
+            return super()._find(video, languages)
+
     def _link(self, subtitle: Any) -> str:
         with self._logged_in():
             body = {"file_id": subtitle.file_id, "sub_format": "srt"}
-            return str(self._provider.api_post("download", body)["link"])
+            answer = self._provider.api_post("download", body)
+        if reset := answer.get("reset_time_utc"):
+            self._last_download = Quota(answer["remaining"], None, _moment(reset))
+        return str(answer["link"])
 
     @contextmanager
     def _logged_in(self) -> Iterator[None]:
@@ -257,20 +295,27 @@ def subvault() -> ProviderAdapter:
 
 
 def subtis() -> ProviderAdapter:
-    return _Subtis("subtis", SubtisProvider())
+    provider: Any = SubtisProvider()
+    # Subliminal labels every result with whichever Spanish region was asked for.
+    provider.languages = frozenset({_GENERIC_SPANISH})
+    return _Subtis("subtis", provider)
 
 
 def opensubtitles_com(*, api_key: str, username: str, password: str, vip: bool = False) -> ProviderAdapter:
-    provider = OpenSubtitlesComVipProvider if vip else OpenSubtitlesComProvider
-    return _OpenSubtitles(
-        "opensubtitlescom",
-        provider(username, password, apikey=api_key, max_result_pages=MAX_RESULT_PAGES),
-    )
+    kind = OpenSubtitlesComVipProvider if vip else OpenSubtitlesComProvider
+    provider: Any = kind(username, password, apikey=api_key, max_result_pages=MAX_RESULT_PAGES)
+    # "zh-US" is Subliminal's name for files that mix Chinese and English.
+    provider.languages = (kind.languages - {Language("zho", "US")}) | set(_OPENSUBTITLES_CODES.values())
+    codes = language_converters["opensubtitlescom"]
+    for code, language in _OPENSUBTITLES_CODES.items():
+        key = (language.alpha3, language.country.alpha2)
+        codes.from_opensubtitlescom[code] = key
+        codes.to_opensubtitlescom[key] = code
+    return _OpenSubtitles("opensubtitlescom", provider)
 
 
-def _is_trusted(language: Any) -> bool:
-    """Subtis repeats whichever Spanish region was asked for, and "zh-US" is a code for bilingual files."""
-    return not (language.alpha3 == "spa" and language.country) and str(language) != "zh-US"
+def _tag(language: Any) -> str:
+    return "es-419" if language == _LATIN_AMERICAN else str(language)
 
 
 def _video(query: VideoQuery) -> Video:
@@ -296,11 +341,15 @@ def _retry_after(response: requests.Response) -> float | None:
     try:
         if header:
             return float(header) if header.isdecimal() else _seconds_until(parsedate_to_datetime(header))
-        return _seconds_until(datetime.fromisoformat(response.json()["reset_time_utc"]))
+        return _seconds_until(_moment(response.json()["reset_time_utc"]))
     except ValueError, KeyError, TypeError:
         return None
 
 
+def _moment(text: str) -> datetime:
+    moment = datetime.fromisoformat(text)
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
 def _seconds_until(moment: datetime) -> float:
-    aware = moment if moment.tzinfo else moment.replace(tzinfo=UTC)
-    return max(0.0, (aware - datetime.now(UTC)).total_seconds())
+    return max(0.0, (moment - datetime.now(UTC)).total_seconds())
