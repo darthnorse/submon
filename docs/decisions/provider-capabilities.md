@@ -13,7 +13,7 @@ Checked on 2026-12-25 (UTC) with `spike/probe_providers.py`, using *The Matrix* 
 | Address | `api.opensubtitles.com/api/v1`; VIP accounts use `vip-api.opensubtitles.com/api/v1` | Verified live |
 | Authentication | App key, plus username and password. The VIP address answered 401 to a search with only an app key | Verified live |
 | Request rate | Login 1 per second. Search and download 50 per second on the VIP address | Verified live |
-| Account allowance | The VIP account shows 1,000 downloads a day | Verified live |
+| Account allowance | VIP accounts show 1,000 downloads a day | Verified live |
 | App allowance | While the account showed 0 left, a download worked and reported 99 left. This fits a separate allowance of 100 for an app in dev mode | Verified live; the reason is inferred |
 | Allowance after dev mode | Whether SubMon then shares the account's 1,000 with other apps | Unknown |
 | Media | Movies verified live. Episodes documented | Mixed |

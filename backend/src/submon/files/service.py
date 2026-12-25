@@ -20,6 +20,7 @@ from submon.files.primitives import (
     exists,
     fingerprint,
     finish_claim,
+    is_claim,
     move_no_replace,
     sync_folder,
     take_aside,
@@ -154,19 +155,21 @@ class FileService:
         """Finishes or undoes an interrupted operation, but only when the files show how far it got."""
         if op.state is State.PLANNED:
             return self._save(op, undone)
+        for public, private in ((op.home, op.backup), (op.target, op.shelf)):
+            if private and is_claim(Path(public), Path(private)):
+                self._remove(op, private)
         if op.state is State.ROLLING_BACK:
             return self._finish_rollback(op)
         if op.state is State.PUBLISHED:
             sync_folder(Path(op.target).parent)
-            if self._finish_move(op, op.shelf, op.target):
-                return self._save(op, State.COMMITTED)
+            self._finish_move(op, op.shelf, op.target)
             if not _exists(op.shelf):
                 if _exists(op.target):
                     return self._save(op, State.COMMITTED if _is(op.target, op.result) else State.FAILED)
                 if op.kind is not Kind.REPLACE:
                     raise Unsettled("neither the old nor the new file was found")
             op = self._save_unpublished(op)
-        restored = not op.backup or self._restore(op)
+        restored = self._restore(op)
         self._remove(op, op.staged)
         return self._save(op, undone if restored else State.FAILED)
 
@@ -175,7 +178,7 @@ class FileService:
         return self._save(op, State.ORIGINAL_MOVED if op.backup else State.STAGED)
 
     def _finish_move(self, op: Operation, private: str, target: str) -> bool:
-        """Completes a move that was interrupted while the file had both names, or an empty one."""
+        """Completes a move that was interrupted while the file had both names, or a claimed one."""
         if finish_claim(Path(private), Path(target)):
             self._on_step(op.state)
             return True
@@ -185,17 +188,17 @@ class FileService:
         return False
 
     def _finish_rollback(self, op: Operation) -> Operation:
-        self._finish_move(op, op.shelf, op.target)
+        if op.backup:
+            self._finish_move(op, op.backup, op.home)
         if _exists(op.shelf) and not _is(op.shelf, op.result):
             return self._give_back(op)
-        if op.backup and _is(op.home, op.before) and (not _exists(op.backup) or _twins(op.backup, op.home)):
-            self._remove(op, op.backup)
+        if op.backup and not _exists(op.backup) and _is(op.home, op.before):
             self._remove(op, op.staged)
             return self._save(op, State.ROLLED_BACK)
         if not _exists(op.shelf):
             if _is(op.target, op.result):
                 self._take_aside(op, op.target, op.shelf)
-            elif _exists(op.target):
+            elif _exists(op.target) or _exists(op.home):
                 return self._save(op, State.FAILED)
             elif op.kind is Kind.RENAME or (op.backup and not _exists(op.backup)):
                 raise Unsettled("neither the old nor the new file was found")
@@ -216,12 +219,13 @@ class FileService:
 
     def _restore(self, op: Operation) -> bool:
         """False when another file now has the name; the original then stays available as the backup."""
-        if not op.backup or not _exists(op.backup):
+        if not op.backup:
+            return True
+        self._finish_move(op, op.backup, op.home)
+        if not _exists(op.backup):
             if not _exists(op.home):
                 raise Unsettled("neither the original nor its backup was found")
             return _is(op.home, op.before)
-        if self._finish_move(op, op.backup, op.home):
-            return True
         try:
             self._move(op, op.backup, op.home)
         except TargetExists:

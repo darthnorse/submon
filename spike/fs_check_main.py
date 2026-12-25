@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import platform
 import shutil
 import signal
@@ -147,18 +148,26 @@ def between_disks(folder: Path, disk_folder: Path) -> str:
     library.mkdir(parents=True, exist_ok=True)
     if files(folder) != START:
         raise AssertionError("the disk folder is not part of the share")
-    (library / "new.srt").touch()
-    same_disk = (on_disk / "new.srt").exists()
-    (library / "new.srt").unlink()
-    if same_disk:
-        return "not tested: new files go to the same disk"
-    done = change(service_for(folder), library, "rename")
+    rename, on_same_disk = os.rename, []
+
+    def watch(source: Path, target: Path) -> None:
+        if target.is_symlink():
+            on_same_disk.append((on_disk / target.name).is_symlink())
+        rename(source, target)
+
+    os.rename = watch  # type: ignore[assignment]
+    try:
+        done = change(service_for(folder), library, "rename")
+    finally:
+        os.rename = rename
     if files(folder) != RESULT["rename"]:
         raise AssertionError("the file was not renamed")
     service_for(folder).rollback(done.id)
     if files(folder) != START:
         raise AssertionError("undoing the rename did not restore the file")
-    return "pass"
+    if not on_same_disk:
+        return "not tested: SubMon moves files here without claiming a name first"
+    return "not tested: new files go to the same disk" if all(on_same_disk) else "pass"
 
 
 def examine(folder: Path, disk_folder: Path | None) -> dict[str, object]:

@@ -10,7 +10,6 @@ from pathlib import Path
 
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
-_CLAIM_MODE = 0o600
 _UNSUPPORTED = {errno.EINVAL, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP}
 
 
@@ -84,61 +83,74 @@ def move_no_replace(source: Path, target: Path) -> str:
                 raise
         try:
             os.link(source, target, follow_symlinks=False)
-            source.unlink()
-            return "link"
         except OSError as error:
             if error.errno not in _UNSUPPORTED:
                 raise
-        _claim(target)
-        if not is_claim(target):
-            raise FileExistsError
-        # A file that another program saves under this name at this very moment is lost.
-        source.rename(target)
-        if is_claim(target):
-            raise FileOpError("the moved file did not replace the empty file that claimed its name")
+        else:
+            source.unlink()
+            return "link"
+        _claim(source, target)
+        _swap(source, target)
         return "claim"
 
 
 def take_aside(source: Path, private: Path) -> None:
-    """Moves whatever has the source name at that moment to a name only SubMon uses."""
+    """Moves whatever has the source name at that moment to a name only SubMon uses.
+
+    Claiming the private name first shows that the file can also be moved back.
+    """
     with _moving(source, private):
         try:
             _rename_no_replace(source, private)
         except OSError as error:
             if error.errno not in _UNSUPPORTED:
                 raise
-            if exists(private):
-                raise FileExistsError from None
-            source.rename(private)
+            _claim(source, private)
+            _swap(source, private)
 
 
 def finish_claim(source: Path, target: Path) -> bool:
     """Completes a move that stopped after claiming the target name."""
-    if not (exists(source) and is_claim(target)) or os.path.samestat(os.lstat(source), os.lstat(target)):
+    if not is_claim(source, target):
         return False
     with _moving(source, target):
-        source.rename(target)
+        _swap(source, target)
     return True
 
 
-def _claim(target: Path) -> None:
-    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, _CLAIM_MODE)
+def is_claim(source: Path, target: Path) -> bool:
     try:
-        recognizable = stat.S_IMODE(os.fstat(handle).st_mode) == _CLAIM_MODE
-    finally:
-        os.close(handle)
-    if not recognizable:
-        target.unlink()
-        raise UnsupportedFilesystem("this filesystem cannot move files without overwriting")
-
-
-def is_claim(path: Path) -> bool:
-    """Other programs also start with an empty file, but not one that only its owner may read."""
-    try:
-        found = os.lstat(path)
+        return target.readlink() == _claim_text(source, target)
     except FileNotFoundError:
         return False
-    return found.st_size == 0 and found.st_mode == stat.S_IFREG | _CLAIM_MODE
+    except OSError as error:
+        if error.errno == errno.EINVAL:
+            return False
+        raise
+
+
+def _claim_text(source: Path, target: Path) -> Path:
+    """Names the move, and leads below a file, so that a program opening the claim fails and loses nothing."""
+    return source.relative_to(target.parent, walk_up=True) / "claimed"
+
+
+def _claim(source: Path, target: Path) -> None:
+    try:
+        target.symlink_to(_claim_text(source, target))
+    except OSError as error:
+        if error.errno not in _UNSUPPORTED:
+            raise
+        raise UnsupportedFilesystem("this filesystem cannot move files without overwriting") from None
+
+
+def _swap(source: Path, target: Path) -> None:
+    if not is_claim(source, target):
+        raise FileExistsError
+    # A file that another program moves to this name at this very moment is lost.
+    source.rename(target)
+    # A share that merges disks could keep showing the claim from another disk.
+    if is_claim(source, target):
+        raise FileOpError("the moved file did not replace the link that claimed its name")
 
 
 def exists(path: Path) -> bool:

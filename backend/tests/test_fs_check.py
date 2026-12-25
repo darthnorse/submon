@@ -55,7 +55,11 @@ def test_published_program_matches_the_code(program: Path) -> None:
 
 REFUSE = "\ndef _refuse(*_, **__):\n    raise OSError(1, 'refused')\n\n_rename_no_replace = _refuse\n"
 CLAIM = REFUSE + "os.link = _refuse\n"
-NO_CLAIM = CLAIM + "os.O_EXCL = 0\n"
+NO_CLAIM = """
+def move_no_replace(source, target):
+    source.replace(target)
+    return "overwrite"
+"""
 HANG = """
 import sys, time
 if "race" in sys.argv:
@@ -101,17 +105,33 @@ def test_passes_where_a_name_must_be_claimed(program: Path, tmp_path: Path) -> N
     assert report["checks"] == dict.fromkeys(CHECKS, "pass")
 
 
-@pytest.mark.parametrize("merged", [False, True])
-def test_move_between_disks_is_checked(program: Path, tmp_path: Path, merged: bool) -> None:
-    share, disk = tmp_path / "share", tmp_path / "disk"
-    share.mkdir()
-    disk.symlink_to(share) if merged else disk.mkdir()
+def check_between_disks(program: Path, share: Path, disk: Path) -> tuple[int, str]:
     command = [sys.executable, "-I", str(program), str(share), "--disk-folder", str(disk)]
     done = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
-    result = json.loads(done.stdout)["checks"]["between_disks"]
-    assert result.startswith("not tested" if merged else "FAIL")
-    assert done.returncode == (0 if merged else 1)
     assert list(share.iterdir()) == list(disk.iterdir()) == []
+    return done.returncode, json.loads(done.stdout)["checks"]["between_disks"]
+
+
+def test_folders_that_are_not_one_share_are_reported(program: Path, tmp_path: Path) -> None:
+    share, disk = tmp_path / "share", tmp_path / "disk"
+    share.mkdir()
+    disk.mkdir()
+    code, result = check_between_disks(program, share, disk)
+    assert code == 1
+    assert "not part of the share" in result
+
+
+@pytest.mark.parametrize(("addition", "reason"), [("", "without claiming"), (CLAIM, "same disk")])
+def test_move_that_stayed_on_one_disk_is_not_called_tested(
+    program: Path, tmp_path: Path, addition: str, reason: str
+) -> None:
+    share, disk = tmp_path / "share", tmp_path / "disk"
+    share.mkdir()
+    disk.symlink_to(share)
+    code, result = check_between_disks(broken(program, tmp_path, primitives=addition), share, disk)
+    assert code == 0
+    assert result.startswith("not tested")
+    assert reason in result
 
 
 def test_no_process_is_left_running(program: Path, tmp_path: Path) -> None:

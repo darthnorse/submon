@@ -60,7 +60,6 @@
       "symlink": "ok",
       "exclusive_create_race": "200 winners for 200 names"
     },
-    "kernel": "6.18.58-Unraid",
     "python": "3.14.11"
   }
 }

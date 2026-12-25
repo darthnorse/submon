@@ -1,5 +1,4 @@
 import multiprocessing
-import os
 import signal
 import subprocess
 import sys
@@ -32,12 +31,6 @@ from submon.files.service import FileService
 CHILD = Path(__file__).with_name("crash_child.py")
 OTHER = b"someone else\n"
 each_method = pytest.mark.parametrize("method", METHODS)
-
-
-@pytest.fixture(autouse=True)
-def _restore_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(primitives, "_rename_no_replace", primitives._rename_no_replace)
-    monkeypatch.setattr(os, "link", os.link)
 
 
 def run_child(folder: Path, action: str, method: str, steps: int) -> bool:
@@ -174,9 +167,9 @@ def keep_editing(path: str, stop: float) -> None:
 
 
 @each_method
-def test_race_replace_against_editor(tmp_path: Path, method: str) -> None:
+def test_race_replace_against_editor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str) -> None:
     folder = fresh(tmp_path / "race")
-    allow_only(method)
+    allow_only(method, monkeypatch.setattr)
     target = folder / "library" / "film.srt"
     service = service_for(folder)
     context = multiprocessing.get_context("fork")

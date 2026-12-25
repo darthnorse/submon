@@ -57,7 +57,8 @@ docker run --rm --network none --user 99:100 -v /mnt/user/media/submon-check:/ch
 rmdir /mnt/user/media/submon-check; rmdir /mnt/disk1/media/submon-check 2>/dev/null
 ```
 
-The result has one more line, `between_disks`. "Not tested" means that new files went to that same disk; try another one.
+The result has one more line, `between_disks`. "Not tested: new files go to the same disk" means that you should try
+another disk.
 
 ## Read the result
 

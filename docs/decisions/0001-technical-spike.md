@@ -4,8 +4,9 @@ Date: 2026-12-24, updated 2026-12-25 after the first check on unRAID. Design: [s
 
 ## Outcome
 
-SubMon can be built as planned. One criterion was missed at first: the owner's unRAID share refused both ways SubMon
-moved files. A third way is built and tested, but has not run on unRAID yet. Several answers rest on generated data, and some things were not tested at all.
+SubMon can be built as planned. One criterion was missed at first: an unRAID user share refused both ways SubMon moved
+files. A third way is built and tested, but has not run on unRAID yet. Several answers rest on generated data, and some
+things were not tested at all.
 
 ### Not proven yet
 
@@ -107,19 +108,24 @@ standalone check that also runs on unRAID, with results in [filesystems.json](..
 - **Standalone check:** the same kills for changes and undo, using the way of moving files that the filesystem supports,
   and 8 processes racing 25 times.
 
-- **unRAID** (`shfs`, hard links switched off, kernel 6.18): a rename that refuses to overwrite gives `EINVAL` and a hard
+- **unRAID** (`shfs`, with hard links switched off): a rename that refuses to overwrite gives `EINVAL` and a hard
   link gives `EPERM`. Creating a file only if its name is free works: 8 processes racing for 200 names gave one winner
   each.
-- There SubMon claims the free name with an empty file, checks that it is still its own, and renames the finished
-  subtitle over it. No half-written file is ever visible, the move needs no extra space, and the file keeps its date and
-  permissions. After a crash, SubMon recognizes its claim as an empty file that only its owner may read.
-- **Known limit of this method:** a file that another program saves under the same name between that last check and the
+- There SubMon claims the free name with a small link that leads nowhere and names the operation. It checks that the
+  link is still its own and renames the finished subtitle over it. No half-written file is ever visible, no content is
+  copied, and the file keeps its date and permissions. After a crash, the link shows whose claim it was.
+- A program that opens the claimed name in that instant gets an error instead of losing its work.
+- Before SubMon takes an original away, it claims the private name the same way. If that is not possible, nothing has
+  been moved yet.
+- On a completely full disk, claiming can fail after the original was taken. The original is then kept under its private
+  name and put back by the next recovery that finds space.
+- **Known limit of this method:** a file that another program moves to the same name between that last check and the
   rename, a few microseconds, is lost. The other two methods do not have this gap. Turning on hard links in unRAID
   avoids it.
 - unRAID may put the claim on another disk than the subtitle. SubMon checks afterwards that the claim is gone. This
   case has not been tried on unRAID; the check has a step for it.
-- A first version copied the subtitle into the claimed file. The review found that recovery could then damage files of
-  other programs, so it was replaced.
+- Two earlier versions claimed the name with an empty file. Reviews found that recovery could mistake another program's
+  new file for the claim, so they were replaced.
 - A file others can reach is moved to a private name and checked there, so an edit saved meanwhile is kept.
 - Recovery finishes only when the files show the outcome. An unmounted library that shows
   an empty folder is left for later. One whose mount folder holds other files is not recognized yet; stage 1 gives each

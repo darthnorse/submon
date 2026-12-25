@@ -35,16 +35,16 @@ class Fuse:
 METHODS = ["renameat2", "link", "claim"]
 
 
-def allow_only(method: str) -> None:
+def allow_only(method: str, put: Callable[[object, str, object], None] = setattr) -> None:
     """Refuses the better ways to move a file, as some filesystems do."""
 
     def refuse(*_: object, **__: object) -> None:
         raise OSError(errno.EPERM, "refused")
 
     if method != "renameat2":
-        primitives._rename_no_replace = refuse  # type: ignore[assignment]
+        put(primitives, "_rename_no_replace", refuse)
     if method == "claim":
-        os.link = refuse  # type: ignore[assignment]
+        put(os, "link", refuse)
 
 
 def burn_inside_moves(fuse: Fuse) -> None:
