@@ -6,9 +6,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from functools import partial
 from pathlib import PureWindowsPath
 from typing import Any, Self, cast
 from urllib.parse import quote, urljoin, urlsplit
+from weakref import WeakSet
 
 import requests
 import urllib3
@@ -73,51 +75,43 @@ _OPENSUBTITLES_CODES = {
 }
 
 
-class _TimedHeaders:
-    """Python limits the wait for each byte of the headers, so a slow server could hold a call for hours."""
-
-    timeout: Any
-    sock: Any
-
-    def getresponse(self) -> Any:
-        timer = threading.Timer(self.timeout, self._hang_up)
-        self._hung_up = False
-        timer.start()
-        try:
-            answer = super().getresponse()  # type: ignore[misc]
-        finally:
-            timer.cancel()
-        # Python reads headers that were cut off as a complete answer.
-        if self._hung_up:
-            raise TimeoutError
-        return answer
-
-    def _hang_up(self) -> None:
-        self._hung_up = True
-        with suppress(OSError, AttributeError):
-            self.sock.shutdown(socket.SHUT_RDWR)
-
-
-class _Connection(_TimedHeaders, urllib3.connection.HTTPConnection):
-    pass
-
-
-class _SecureConnection(_TimedHeaders, urllib3.connection.HTTPSConnection):
-    pass
-
-
-class _Pool(urllib3.HTTPConnectionPool):
-    ConnectionCls = _Connection
-
-
-class _SecurePool(urllib3.HTTPSConnectionPool):
-    ConnectionCls = _SecureConnection
-
-
 class _Adapter(HTTPAdapter):
+    """Remembers its connections, so that another thread can end a request that takes too long."""
+
+    def __init__(self) -> None:
+        self._connections: WeakSet[Any] = WeakSet()
+        self._adding = threading.Lock()
+        super().__init__()
+
     def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
         super().init_poolmanager(*args, **kwargs)
-        self.poolmanager.pool_classes_by_scheme = {"http": _Pool, "https": _SecurePool}
+        self._remember_connections(self.poolmanager)
+
+    def proxy_manager_for(self, *args: Any, **kwargs: Any) -> Any:
+        manager = super().proxy_manager_for(*args, **kwargs)
+        self._remember_connections(manager)
+        return manager
+
+    def hang_up(self) -> None:
+        with self._adding:
+            for connection in self._connections:
+                with suppress(OSError, AttributeError):
+                    connection.sock.shutdown(socket.SHUT_RDWR)
+
+    def _remember_connections(self, manager: Any) -> None:
+        pools = {"http": urllib3.HTTPConnectionPool, "https": urllib3.HTTPSConnectionPool}
+        manager.pool_classes_by_scheme = {name: partial(self._pool, kind) for name, kind in pools.items()}
+
+    def _pool(self, kind: Any, *args: Any, **kwargs: Any) -> Any:
+        pool = kind(*args, **kwargs)
+        pool.ConnectionCls = partial(self._connection, pool.ConnectionCls)
+        return pool
+
+    def _connection(self, kind: Any, *args: Any, **kwargs: Any) -> Any:
+        connection = kind(*args, **kwargs)
+        with self._adding:
+            self._connections.add(connection)
+        return connection
 
 
 class _Session(requests.Session):
@@ -128,8 +122,9 @@ class _Session(requests.Session):
     ) -> None:
         super().__init__()
         self.headers["User-Agent"] = USER_AGENT
+        self.adapter = _Adapter()
         for scheme in ("http://", "https://"):
-            self.mount(scheme, _Adapter())
+            self.mount(scheme, self.adapter)
         self.provider = provider
         self.for_files = for_files
         self.not_found = (404, *also_not_found)
@@ -157,11 +152,29 @@ class _Session(requests.Session):
         self.status = None
         kwargs.update(stream=True, timeout=self._left(), allow_redirects=False)
         try:
-            with super().request(method, url, *args, **kwargs) as response:
+            with self._time_limit(), super().request(method, url, *args, **kwargs) as response:
                 response._content = self._read(response)
         except requests.RequestException, urllib3.exceptions.HTTPError:
             raise self.failure(FailureKind.TRANSIENT, "could not be reached") from None
+        # An answer that was cut off can look complete.
+        self._left()
         return response
+
+    @contextmanager
+    def _time_limit(self) -> Iterator[None]:
+        """Python only limits the wait for each byte, so a slow server could hold a request for hours."""
+        done = threading.Event()
+
+        def watch(wait: float) -> None:
+            while not done.wait(wait):
+                self.adapter.hang_up()
+                wait = 0.1
+
+        threading.Thread(target=watch, args=(self._left(),), daemon=True).start()
+        try:
+            yield
+        finally:
+            done.set()
 
     def _next_address(self, method: str, response: requests.Response) -> str:
         """Only a file may come from another host: API requests carry the app key and the login."""
@@ -191,13 +204,11 @@ class _Session(requests.Session):
         return left
 
     def _read(self, response: requests.Response) -> bytes:
-        """Reads what has arrived, because waiting for a full block lets a slow server ignore the deadline."""
         content = bytearray()
         while chunk := response.raw.read1(65536, decode_content=True):
             content += chunk
             if len(content) > MAX_RESPONSE_BYTES:
                 raise self.failure(FailureKind.PERMANENT, "sent too much data")
-            self._left()
         return bytes(content)
 
 

@@ -19,14 +19,15 @@ SEEDS = {ReferenceKind.SUBTITLE: (15, 40), ReferenceKind.AUDIO: (5, 10)}
 CUES = {ReferenceKind.SUBTITLE: 400, ReferenceKind.AUDIO: 200}
 RESIDUAL_LIMIT = {ReferenceKind.SUBTITLE: 0.2, ReferenceKind.AUDIO: 0.5}
 CUT_LIMIT = 0.5
+EXPECTED_REFUSALS = {"the reference covers too little of the subtitle"}
 LATE_CUTS = (10, 15, 25)
 CUTS = ("cut", "late_cut")
 RIGHT = ("offset", "drift", "cut", "late_cut", "none", "short")
-WRONG = ("wrong_episode", "wrong_short", "wrong_barely_overlapping", "wrong_short_reference")
+MUST_REFUSE = ("wrong_episode", "wrong_short", "wrong_barely_overlapping", "short_reference")
 
 
 def cases(kind: ReferenceKind) -> tuple[str, ...]:
-    return tuple(e for e in RIGHT + WRONG if kind is ReferenceKind.SUBTITLE or e != "wrong_short_reference")
+    return tuple(e for e in RIGHT + MUST_REFUSE if kind is ReferenceKind.SUBTITLE or e != "short_reference")
 
 
 def cut_cue(error: str, count: int, seed: int) -> int:
@@ -47,7 +48,7 @@ def damaged(error: str, truth: list[Cue], seed: int) -> list[Cue]:
             return truth
         case "short":
             return shift(truth[:40], (-20, 5, 20)[seed % 3])
-        case "wrong_short_reference":
+        case "short_reference":
             return shift(truth, 10)
         case "wrong_short":
             return make_cues("en", count=40, seed=seed + 50_000, start=(60, 300)[seed % 2])
@@ -74,7 +75,7 @@ def run_seed(kind: ReferenceKind, seed: int) -> list[dict]:
             opening.write_text(to_srt(translated[: (25, 40)[seed % 2]]))
         for error in cases(kind):
             path = full
-            if error in ("wrong_short", "wrong_short_reference") and kind is ReferenceKind.SUBTITLE:
+            if error in ("wrong_short", "short_reference") and kind is ReferenceKind.SUBTITLE:
                 path = opening
             subtitle = folder / "subtitle.srt"
             subtitle.write_text(to_srt(damaged(error, truth, seed)))
@@ -86,6 +87,7 @@ def run_seed(kind: ReferenceKind, seed: int) -> list[dict]:
                 "seed": seed,
                 "verdict": result.verdict,
                 "confidence": result.confidence,
+                "reason": result.reason,
                 "seconds": time.perf_counter() - started,
                 "bytes_read": path.stat().st_size,
             }
@@ -111,7 +113,10 @@ def summary(kind: ReferenceKind, error: str, rows: list[dict], minimum: float) -
         "seconds_median": round(median(row["seconds"] for row in rows), 2),
         "reference_megabytes": round(median(row["bytes_read"] for row in rows) / 1e6, 2),
     }
-    if error in WRONG:
+    failed = {row["reason"] for row in rows if row["confidence"] is None} - EXPECTED_REFUSALS
+    if failed:
+        raise RuntimeError(f"{error}: {failed}")
+    if error in MUST_REFUSE:
         return cell | {"false_fixes": len(accepted), "verdict": "SUGGEST-ONLY" if accepted else "PASS"}
     if not accepted:
         return cell | {"verdict": "SUGGEST-ONLY"}
@@ -135,7 +140,7 @@ def main() -> None:
             rows = [row for found in pool.map(run_seed, [kind] * len(seeds), seeds) for row in found]
             tuning = [row for row in rows if row["seed"] < 1000 + calibration]
             scored = [row for row in tuning if row["confidence"] is not None]
-            wrong = max(row["confidence"] for row in scored if row["error"] in WRONG)
+            wrong = max(row["confidence"] for row in scored if row["error"] in MUST_REFUSE)
             right = min(row["confidence"] for row in scored if row["error"] in RIGHT)
             minimum = round((wrong + right) / 2, 2)
             cells = defaultdict(list)

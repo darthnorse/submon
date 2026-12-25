@@ -20,6 +20,7 @@ from crash_child import (
     START,
     assert_settled,
     change,
+    each_run,
     files,
     fresh,
     run_until_killed,
@@ -62,27 +63,19 @@ def rollback(folder: Path) -> None:
 def kill_and_recover(folder: Path) -> None:
     for kind in KINDS:
         for undoing in (False, True):
-            interrupt(folder / f"{kind}-{undoing}", kind, undoing=undoing)
+            for place, killed in each_run(folder / f"{kind}-{undoing}", kind, undoing, killed_child):
+                service_for(place).recover()
+                assert_settled(place, kind, undoing=undoing)
+                if not killed and not undoing and visible(place) != RESULT[kind]:
+                    raise AssertionError(f"{kind} did not reach its result")
 
 
-def interrupt(folder: Path, kind: str, *, undoing: bool) -> None:
-    """Kills the change, or its undo, at every step in turn until it gets through."""
-    for steps in range(1, 40):
-        place = fresh(folder / str(steps))
-        action = change(service_for(place), place / "library", kind).id if undoing else kind
-        with children() as start:
-            code = start(place, action, steps).wait(60)
-        if code not in (0, -signal.SIGKILL):
-            raise AssertionError(f"{kind} failed")
-        service_for(place).recover()
-        assert_settled(place, kind)
-        expected = START if undoing else RESULT[kind]
-        if (undoing or not code) and visible(place) != expected:
-            raise AssertionError(f"{kind} did not reach its result")
-        if not code:
-            break
-    if code or steps < 4:
-        raise AssertionError("the program was not interrupted at every step")
+def killed_child(folder: Path, action: str, steps: int) -> bool:
+    with children() as start:
+        code = start(folder, action, steps).wait(60)
+    if code not in (0, -signal.SIGKILL):
+        raise AssertionError("the program failed")
+    return code != 0
 
 
 def race(folder: Path) -> None:

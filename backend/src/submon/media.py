@@ -84,7 +84,9 @@ def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: f
     suffix, codec = _EXTRACT_AS[track.codec]
     target = dest_dir / f"track-{track.index}{suffix}"
     # FFmpeg's default rebases on the earliest stream, often audio priming, which moves every cue.
-    data, _ = _probe_json(path, timeout=timeout)
+    data, problems = _probe_json(path, timeout=timeout)
+    if problems:
+        raise MediaError("the video could not be read fully")
     video_start = _video_start(data)
     with tempfile.TemporaryDirectory(dir=dest_dir) as scratch:
         partial = Path(scratch) / target.name

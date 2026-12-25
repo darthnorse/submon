@@ -3,6 +3,7 @@
 import os
 import signal
 import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from submon.files import primitives
@@ -69,18 +70,26 @@ def states(folder: Path) -> list[State]:
     return [journal.get(path.stem).state for path in journal.directory.glob("*.json")]
 
 
-def service_for(folder: Path) -> FileService:
-    return FileService(folder / "library", Journal(folder / "journal"))
+def service_for(folder: Path, on_step: Callable[[State], None] = lambda _: None) -> FileService:
+    return FileService(folder / "library", Journal(folder / "journal"), on_step=on_step)
 
 
-def assert_settled(folder: Path, kind: str) -> None:
+def require(correct: bool, problem: str) -> None:
+    """Unlike an assert statement, this also works under "python -O"."""
+    if not correct:
+        raise AssertionError(problem)
+
+
+def assert_settled(folder: Path, kind: str, *, undoing: bool = False) -> None:
     left, found = visible(folder), states(folder)
-    assert left in (START, RESULT[kind]), f"{kind} left {sorted(left)}"
-    finished = left == RESULT[kind]
-    # A crash can come before the first journal entry, so there may be none.
-    assert set(found) <= {State.COMMITTED if finished else State.ROLLED_BACK}, f"{kind} ended as {found}"
+    finished = left == RESULT[kind] and not undoing
+    require(finished or left == START, f"{kind} left {sorted(left)}")
+    # Only a change that was killed before its first journal entry leaves none.
+    unrecorded = found == [] and not finished and not undoing
+    end = State.COMMITTED if finished else State.ROLLED_BACK
+    require(unrecorded or found == [end], f"{kind} ended as {found}")
     backups = [content for name, content in files(folder).items() if name.endswith(".bak")]
-    assert backups == ([OLD] if kind == "replace" and finished else []), f"{kind} has the wrong backup"
+    require(backups == ([OLD] if kind == "replace" and finished else []), f"{kind} has the wrong backup")
 
 
 def change(service: FileService, library: Path, kind: str) -> Operation:
@@ -96,14 +105,28 @@ def run_until_killed(folder: Path, action: str, steps: int) -> None:
     """The action is a kind of change, "recover", or the id of an operation to roll back."""
     fuse = Fuse(steps)
     burn_after_links(fuse)
-    root = folder / "library"
-    service = FileService(root, Journal(folder / "journal"), on_step=fuse)
+    service = service_for(folder, fuse)
     if action in KINDS:
-        change(service, root, action)
+        change(service, folder / "library", action)
     elif action == "recover":
         service.recover()
     else:
         service.rollback(action)
+
+
+def each_run(
+    folder: Path, kind: str, undoing: bool, run: Callable[[Path, str, int], bool]
+) -> Iterator[tuple[Path, bool]]:
+    """Kills the change, or its undo, at every step until it finishes; yields whether it was killed."""
+    for steps in range(1, 40):
+        place = fresh(folder / str(steps))
+        action = change(service_for(place), place / "library", kind).id if undoing else kind
+        killed = run(place, action, steps)
+        require(killed or steps > 3, f"{kind} was not interrupted at every step")
+        yield place, killed
+        if not killed:
+            return
+    raise AssertionError(f"{kind} never finished")
 
 
 if __name__ == "__main__":

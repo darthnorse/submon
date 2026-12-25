@@ -258,21 +258,24 @@ def test_only_the_cue_itself_is_retimed_in_vtt(tmp_path: Path) -> None:
     assert keep in result.content.decode()
 
 
-def test_damaged_text_is_refused_rather_than_changed(tmp_path: Path) -> None:
-    content = to_srt(shift(make_cues("sv", count=200, seed=1), 10)).encode()
+def damage(content: bytes) -> bytes:
     damaged = content.replace("ä".encode(), b"\xe4", 1)
     assert damaged != content
-    subtitle, reference = tmp_path / "damaged.srt", tmp_path / "reference.srt"
-    subtitle.write_bytes(damaged)
-    reference.write_text(to_srt(make_cues("sv", count=200, seed=1)))
-    kind = ReferenceKind.SUBTITLE
-    result = check_sync(subtitle, Reference(reference, kind))
+    return damaged
+
+
+def test_damaged_text_is_refused_rather_than_changed(tmp_path: Path) -> None:
+    late = to_srt(shift(TRUTH, 10)).replace("e", "ä").encode()
+    result = check(tmp_path, "late.srt", damage(late))
     assert (result.verdict, result.content) == (Verdict.REFUSED, None)
     assert "damaged" in result.reason
-    fine = tmp_path / "fine.srt"
-    fine.write_bytes(content)
-    subtitle.write_bytes(reference.read_bytes().replace("ä".encode(), b"\xe4", 1))
-    assert check_sync(fine, Reference(subtitle, kind)).verdict is Verdict.CORRECTED
+
+
+def test_damaged_text_in_the_reference_does_no_harm(tmp_path: Path) -> None:
+    subtitle, reference = tmp_path / "late.srt", tmp_path / "damaged.srt"
+    subtitle.write_text(to_srt(shift(TRUTH, 10)))
+    reference.write_bytes(damage(to_srt(REFERENCE).encode()))
+    assert check_sync(subtitle, Reference(reference, ReferenceKind.SUBTITLE)).verdict is Verdict.CORRECTED
 
 
 @pytest.mark.parametrize(("kind", "write"), [("srt", to_srt), ("ass", to_ass)])

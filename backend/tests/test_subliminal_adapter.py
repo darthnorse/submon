@@ -527,22 +527,28 @@ def test_norwegian_meets_the_contract(mock: responses.RequestsMock) -> None:
     contract_checks(opensubtitles(), FILM, frozenset({"nb"}))
 
 
-@pytest.mark.parametrize("part", ["headers", "body"])
-def test_slow_answer_stops_at_the_deadline(monkeypatch: pytest.MonkeyPatch, part: str) -> None:
+@pytest.mark.parametrize("proxied", [False, True])
+@pytest.mark.parametrize(
+    "start", [b"X-Slow: ", b"Content-Length: 1000\r\n\r\n", b"Transfer-Encoding: chunked\r\n\r\n"]
+)
+def test_slow_answer_stops_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, start: bytes, proxied: bool
+) -> None:
     def drip(server: socket.socket) -> None:
         connection, _ = server.accept()
         with connection, contextlib.suppress(OSError):
             connection.recv(65536)
-            start = b"X-Slow: " if part == "headers" else b"Content-Length: 1000\r\n\r\n"
             connection.sendall(b"HTTP/1.1 200 OK\r\n" + start)
             for _ in range(20):
-                connection.sendall(b" ")
+                connection.sendall(b"0")
                 time.sleep(0.25)
 
     with socket.create_server(("127.0.0.1", 0)) as server:
-        monkeypatch.setattr(
-            subliminal_adapter.SubtisProvider, "server_url", f"http://127.0.0.1:{server.getsockname()[1]}"
-        )
+        address = f"http://127.0.0.1:{server.getsockname()[1]}"
+        if proxied:
+            monkeypatch.setenv("http_proxy", address)
+            address = "http://subtis.test"
+        monkeypatch.setattr(subliminal_adapter.SubtisProvider, "server_url", address)
         threading.Thread(target=drip, args=(server,), daemon=True).start()
         started = time.monotonic()
         assert failure(lambda: subtis().search(FILM, SPANISH, timeout=1)).kind is FailureKind.TRANSIENT

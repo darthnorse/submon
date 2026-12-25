@@ -3,7 +3,6 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +15,7 @@ from crash_child import (
     START,
     assert_settled,
     change,
+    each_run,
     files,
     fresh,
     refuse_rename,
@@ -49,29 +49,28 @@ def recover(folder: Path) -> list[State]:
     return [op.state for op in service_for(folder).recover()]
 
 
-def each_crash(tmp_path: Path, start: Callable[[Path], str], method: str) -> list[Path]:
-    tmp_path.mkdir(exist_ok=True)
-    crashed = []
-    for steps in range(1, 40):
-        folder = fresh(tmp_path / f"{len(list(tmp_path.iterdir()))}-{steps}")
-        if not run_child(folder, start(folder), method, steps):
-            assert len(crashed) >= 3
-            return crashed
-        crashed.append(folder)
-    raise AssertionError("the operation never finished")
+def each_crash(tmp_path: Path, kind: str, method: str, *, undoing: bool = False) -> list[Path]:
+    def run(folder: Path, action: str, steps: int) -> bool:
+        return run_child(folder, action, method, steps)
+
+    return [folder for folder, killed in each_run(tmp_path, kind, undoing, run) if killed]
 
 
-def commit(kind: str) -> Callable[[Path], str]:
-    def start(folder: Path) -> str:
-        return change(service_for(folder), folder / "library", kind).id
-
-    return start
+def test_shared_check_rejects_a_change_without_a_record(tmp_path: Path) -> None:
+    """Also when Python drops assert statements, because the unRAID check relies on it."""
+    folder = fresh(tmp_path / "unrecorded")
+    (folder / "library" / "film.srt").rename(folder / "library" / "new.srt")
+    code = "import sys, crash_child, pathlib; crash_child.assert_settled(pathlib.Path(sys.argv[1]), 'rename')"
+    done = subprocess.run(
+        [sys.executable, "-O", "-c", code, str(folder)], cwd=CHILD.parent, capture_output=True, text=True
+    )
+    assert "AssertionError: rename ended as []" in done.stderr
 
 
 @both_methods
 @pytest.mark.parametrize("kind", KINDS)
 def test_kill_at_every_step(tmp_path: Path, kind: str, method: str) -> None:
-    for folder in each_crash(tmp_path, lambda _: kind, method):
+    for folder in each_crash(tmp_path, kind, method):
         recover(folder)
         assert_settled(folder, kind)
         settled = files(folder)
@@ -82,28 +81,24 @@ def test_kill_at_every_step(tmp_path: Path, kind: str, method: str) -> None:
 @both_methods
 @pytest.mark.parametrize("kind", KINDS)
 def test_kill_during_rollback(tmp_path: Path, kind: str, method: str) -> None:
-    for folder in each_crash(tmp_path, commit(kind), method):
+    for folder in each_crash(tmp_path, kind, method, undoing=True):
         recover(folder)
-        assert files(folder) == START
-        assert states(folder) == [State.ROLLED_BACK]
+        assert_settled(folder, kind, undoing=True)
 
 
 @both_methods
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("undoing", [False, True])
 def test_kill_during_recovery(tmp_path: Path, kind: str, method: str, undoing: bool) -> None:
-    start = commit(kind) if undoing else lambda _: kind
     (tmp_path / "second").mkdir()
-    for number, folder in enumerate(each_crash(tmp_path / "first", start, method)):
+    for number, folder in enumerate(each_crash(tmp_path / "first", kind, method, undoing=undoing)):
         for steps in range(1, 20):
             copy = tmp_path / "second" / f"{number}-{steps}"
             subprocess.run(["cp", "-a", "--", str(folder), str(copy)], check=True)
             relocate(folder, copy)
             killed = run_child(copy, "recover", method, steps)
             recover(copy)
-            assert_settled(copy, kind)
-            if undoing:
-                assert files(copy) == START
+            assert_settled(copy, kind, undoing=undoing)
             if not killed:
                 break
 
@@ -117,7 +112,7 @@ def relocate(folder: Path, copy: Path) -> None:
 @pytest.mark.parametrize("kind", KINDS)
 def test_recovery_preserves_foreign_files(tmp_path: Path, kind: str, method: str) -> None:
     name = "film.srt" if kind == "replace" else "new.srt"
-    for folder in each_crash(tmp_path, lambda _: kind, method):
+    for folder in each_crash(tmp_path, kind, method):
         target = folder / "library" / name
         saved = folder / "library" / "theirs"
         saved.write_bytes(OTHER)
@@ -135,7 +130,7 @@ def test_recovery_preserves_foreign_files(tmp_path: Path, kind: str, method: str
 def race_to_create(folder: str, number: int, barrier: Any, wins: Any) -> None:
     if number % 2:
         refuse_rename()
-    service = FileService(Path(folder) / "library", Journal(Path(folder) / "journal"))
+    service = service_for(Path(folder))
     for turn in range(50):
         barrier.wait()
         try:
@@ -182,7 +177,7 @@ def test_race_replace_against_editor(tmp_path: Path, method: str) -> None:
     if method == "link":
         refuse_rename()
     target = folder / "library" / "film.srt"
-    service = FileService(folder / "library", Journal(folder / "journal"))
+    service = service_for(folder)
     context = multiprocessing.get_context("fork")
     editor = context.Process(target=keep_editing, args=(str(target), time.monotonic() + 3))
     editor.start()
@@ -208,8 +203,7 @@ def test_race_replace_against_editor(tmp_path: Path, method: str) -> None:
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("undoing", [False, True])
 def test_recovery_waits_for_a_missing_library(tmp_path: Path, kind: str, method: str, undoing: bool) -> None:
-    start = commit(kind) if undoing else lambda _: kind
-    for folder in each_crash(tmp_path / "all", start, method):
+    for folder in each_crash(tmp_path / "all", kind, method, undoing=undoing):
         library, away = folder / "library", folder / "unmounted"
         library.rename(away)
         library.mkdir()

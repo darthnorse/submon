@@ -159,9 +159,10 @@ def main() -> None:
         )
     print("PASS" if passed else "FAIL", "zero wrong labels on full-length EN/ES/SV")
     one_per_cell = {(kind, code): content.decode() for kind, code, content in cases}
+    films = [subtitle(evaluation[code][:FILM_SENTENCES]).decode() for code in OWNER]
     peak = subprocess.run(
         [sys.executable, "-c", MEMORY_PROBE],
-        input=json.dumps(list(one_per_cell.values())),
+        input=json.dumps([*one_per_cell.values(), *films]),
         capture_output=True,
         check=True,
         text=True,

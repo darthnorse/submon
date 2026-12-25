@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from gen.media import AudioSpec, SubSpec, make_media
 from gen.subtitles import make_cues, to_srt
 from submon import media, process
 from submon.media import MediaError, SubtitleTrack, extract_text, probe
+from submon.sync.service import Reference, ReferenceKind, Verdict, check_sync
 
 CUES = make_cues("en", count=60, seed=1)
 VTT = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nprivate text\n"
@@ -192,16 +194,34 @@ def test_error_hides_a_path_that_is_not_utf8(tmp_path: Path) -> None:
     assert "secret" not in str(caught.value)
 
 
+def complaining_ffprobe(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = shutil.which("ffprobe")
+    tool = folder / "bin" / "ffprobe"
+    tool.parent.mkdir()
+    tool.write_text(f'#!/bin/sh\nfor last; do :; done\necho "$last: damaged" >&2\nexec {real} "$@"\n')
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}:{os.environ['PATH']}")
+
+
 def test_probe_reports_problems_it_worked_around(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     video = make_video(tmp_path / "secret-title.mkv")
     assert probe(video).problems is None
-    tool = tmp_path / "bin" / "ffprobe"
-    tool.parent.mkdir()
-    streams = '{"streams": [{"index": 0, "codec_type": "video"}]}'
-    tool.write_text(f"#!/bin/sh\necho \"${{8}}: damaged\" >&2\necho '{streams}'\n")
-    tool.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tool.parent}:{os.environ['PATH']}")
+    complaining_ffprobe(tmp_path, monkeypatch)
     problems = probe(video).problems
     assert problems is not None
     assert "damaged" in problems
     assert "secret-title" not in problems
+
+
+def test_an_incomplete_probe_is_not_used_for_timing(
+    tmp_path: Path, dest: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video, subtitle = make_video(tmp_path / "film.mkv"), tmp_path / "film.srt"
+    track = probe(video).subtitles[0]
+    subtitle.write_text(to_srt(CUES))
+    complaining_ffprobe(tmp_path, monkeypatch)
+    with pytest.raises(MediaError, match="not be read fully"):
+        extract_text(video, track, dest)
+    result = check_sync(subtitle, Reference(video, ReferenceKind.AUDIO))
+    assert result.verdict is Verdict.REFUSED
+    assert "not be read fully" in result.reason

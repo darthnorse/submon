@@ -146,9 +146,12 @@ def _with_length(spans: list[Span]) -> list[Span]:
 
 def _listen(video: Path, deadline: float) -> Mask:
     try:
-        tracks = probe(video, timeout=_left(deadline)).audio
+        info = probe(video, timeout=_left(deadline))
     except MediaError:
         raise SyncError(f"{video.name} cannot be read as a video") from None
+    if info.problems:
+        raise SyncError(f"{video.name} could not be read fully")
+    tracks = info.audio
     if not tracks:
         raise SyncError(f"{video.name} has no audio")
     chosen = next((n for n, track in enumerate(tracks) if track.default), 0)
