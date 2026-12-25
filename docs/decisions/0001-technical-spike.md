@@ -195,7 +195,6 @@ licences are as stated in each package's own metadata.
   exclusion works for installs with uv; the Docker image must be built that way.
 - guessit is LGPL-3.0-or-later and faust-cchardet offers MPL, GPL or LGPL. Both are used unmodified as separate
   packages. Include their licence texts in the image.
-- The repository says MIT but has no `LICENSE` file yet.
 
 ### FFmpeg plan
 
