@@ -1,5 +1,5 @@
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -16,8 +16,9 @@ from submon.servers.base import (
     rows,
     text,
     whole,
+    with_a_title,
 )
-from submon.servers.http import PAGE_SIZE, Connection, clean_token, read_pages
+from submon.servers.http import Connection, NotFound, clean_token, read_list
 
 _KINDS: dict[object, Kind] = {"movies": "movie", "tvshows": "series"}
 _IMAGE = re.compile(r"([\w-]+)/(Primary|Backdrop)/([\w-]+)")
@@ -27,10 +28,12 @@ _MOST_EPISODES_IN_A_FILE = 100
 class Jellyfin:
     _name = "Jellyfin"
     _title_fields = "ProviderIds,Overview"
+    _entry_fields = "MediaSources"
     _no_collections: ClassVar = {"CollapseBoxSetItems": "false"}
 
     def __init__(self, address: str, token: str) -> None:
         self._server = Connection(address, self._sign_in(clean_token(token)))
+        self._unaccounted: dict[tuple[str, str], int] = {}
 
     def check(self) -> ServerInfo:
         # Asked without the token first, so that another kind of server never receives it.
@@ -49,11 +52,17 @@ class Jellyfin:
             if folder.get("CollectionType") in ("movies", "tvshows")
         ]
 
+    def mixed_libraries(self) -> list[str]:
+        return [
+            text(folder.get("Name")) or ""
+            for folder in self._folders()
+            if folder.get("CollectionType") in (None, "", "mixed")
+        ]
+
     def titles(self, library: Library) -> Iterator[Title]:
-        type = "Movie" if library.kind == "movie" else "Series"
-        for item in self._items(library, type, {"Fields": self._title_fields}):
+        def convert(item: dict[str, Any]) -> Title:
             id = identifier(item.get("Id"))
-            yield make_title(
+            return make_title(
                 ref=id,
                 kind=library.kind,
                 name=text(item.get("Name")),
@@ -64,39 +73,57 @@ class Jellyfin:
                 background=_image_ref(id, "Backdrop", _first(item.get("BackdropImageTags"), 0)),
             )
 
+        type = "Movie" if library.kind == "movie" else "Series"
+        yield from self._list(library, type, {"Fields": self._title_fields}, convert)
+
     def entries(self, library: Library) -> Iterator[Entry]:
         movies = library.kind == "movie"
-        # Each version of a video can be an item of its own that lists the files of all the others.
-        given: set[object] = set()
-        for item in self._items(
-            library, "Movie" if movies else "Episode", {"Fields": "MediaSources", "EnableImages": "false"}
-        ):
+
+        def convert(item: dict[str, Any]) -> list[Entry] | None:
             title = item.get("Id" if movies else "SeriesId")
             if title is None:
-                continue
-            for source in rows(item, "MediaSources"):
-                file = path(source.get("Path"))
-                if file is None or source.get("Protocol", "File") != "File":
-                    continue
-                for number, name in [(None, None)] if movies else _episodes(item):
-                    entry = Entry(
-                        file=file,
-                        title_ref=identifier(title),
-                        season=None if movies else whole(item.get("ParentIndexNumber")),
-                        episode=number,
-                        episode_name=name,
-                    )
-                    key = file if movies else (file, entry.title_ref, entry.season, number)
-                    if key not in given:
-                        given.add(key)
-                        yield entry
+                return None
+            return [
+                Entry(
+                    file=file,
+                    title_ref=identifier(title),
+                    season=None if movies else whole(item.get("ParentIndexNumber")),
+                    episode=number,
+                    episode_name=name,
+                )
+                for file in self._files(item)
+                for number, name in ([(None, None)] if movies else _episodes(item))
+            ]
+
+        query = {"Fields": self._entry_fields, "EnableImages": "false"}
+        found = self._list(library, "Movie" if movies else "Episode", query, convert)
+        # Each version of a video can be an item of its own that lists the files of all the others.
+        given: set[object] = set()
+        for entry in with_a_title(found):
+            key = entry.file if movies else (entry.file, entry.title_ref, entry.season, entry.episode)
+            if key not in given:
+                given.add(key)
+                yield entry
+
+    def unaccounted(self, library: Library) -> int:
+        return sum(count for (id, _), count in self._unaccounted.items() if id == library.id)
 
     def image(self, ref: str, *, width: int) -> bytes:
         found = _IMAGE.fullmatch(ref)
         if not found:
             raise ServerError("bad_answer", f"This image is not from this {self._name} server.")
         id, type, tag = found.groups()
-        return self._server.image(f"/Items/{quote(id)}/Images/{type}", {"MaxWidth": width, "Tag": tag})
+        query = {"MaxWidth": width, "Tag": tag}
+        return self._server.image(f"/Items/{quote(id)}/Images/{type}", query, ordinary="/System/Info")
+
+    def _files(self, item: Mapping[str, Any]) -> list[str]:
+        files = _source_files(item)
+        # The list has only the first part of a video that is split over several files.
+        if (whole(item.get("PartCount")) or 1) > 1:
+            id = quote(identifier(item.get("Id")), safe="")
+            for part in self._rows(self._server.json(f"/Videos/{id}/AdditionalParts")):
+                files += _source_files(part)
+        return files
 
     def _sign_in(self, token: str) -> dict[str, str]:
         # Jellyfin 12 no longer accepts X-Emby-Token.
@@ -120,37 +147,47 @@ class Jellyfin:
                 return ServerInfo(name, id)
         raise ServerError("wrong_server", f"{self._server.address} is not a server of the kind {self._name}.")
 
-    def _items(self, library: Library, type: str, query: Mapping[str, str]) -> Iterator[dict[str, Any]]:
-        return self._pages(
-            "/Items",
-            {
-                "ParentId": library.id,
-                "Recursive": "true",
-                "IncludeItemTypes": type,
-                # Many episodes share a name, and many items a date, but hardly any share both. Without a
-                # fixed order the pages could overlap.
-                "SortBy": "DateCreated,SortName",
-                "EnableUserData": "false",
-                **self._no_collections,
-                **query,
-            },
-            "Id",
-        )
+    def _list[T](
+        self,
+        library: Library,
+        type: str,
+        query: Mapping[str, str],
+        convert: Callable[[dict[str, Any]], T],
+    ) -> list[T]:
+        query = {
+            "ParentId": library.id,
+            "Recursive": "true",
+            "IncludeItemTypes": type,
+            # Many episodes share a name, and many items a date, but hardly any share both. Without a fixed
+            # order the pages could overlap.
+            "SortBy": "DateCreated,SortName",
+            "EnableUserData": "false",
+            **self._no_collections,
+            **query,
+        }
+        found, self._unaccounted[library.id, type] = self._read("/Items", query, "Id", convert)
+        return found
 
-    def _pages(self, path: str, query: Mapping[str, str], id_name: str) -> Iterator[dict[str, Any]]:
-        def fetch(start: int) -> tuple[list[dict[str, Any]], object]:
-            answer = self._server.json(path, {**query, "StartIndex": start, "Limit": PAGE_SIZE})
-            if not isinstance(answer, dict):
-                raise ServerError("bad_answer", f"The answer is not one {self._name} gives.")
-            return rows(answer, "Items"), answer.get("TotalRecordCount")
+    def _read[T](
+        self, path: str, query: Mapping[str, str], id_name: str, convert: Callable[[dict[str, Any]], T]
+    ) -> tuple[list[T], int]:
+        def fetch(start: int, size: int) -> tuple[list[dict[str, Any]], object]:
+            answer = self._server.json(path, {**query, "StartIndex": start, "Limit": size})
+            return self._rows(answer), answer.get("TotalRecordCount")
 
-        return read_pages(fetch, id_name)
+        return read_list(fetch, id_name, convert)
+
+    def _rows(self, answer: object) -> list[dict[str, Any]]:
+        if not isinstance(answer, dict):
+            raise ServerError("bad_answer", f"The answer is not one {self._name} gives.")
+        return rows(answer, "Items")
 
 
 class Emby(Jellyfin):
     _name = "Emby"
-    # Emby has the year only when asked for it.
+    # Emby leaves some of these out unless they are asked for by name.
     _title_fields = "ProviderIds,Overview,ProductionYear"
+    _entry_fields = "MediaSources,SeriesId,PartCount"
     _no_collections: ClassVar = {"GroupItemsIntoCollections": "false"}
 
     def _sign_in(self, token: str) -> dict[str, str]:
@@ -161,12 +198,18 @@ class Emby(Jellyfin):
 
     def _folders(self) -> list[dict[str, Any]]:
         try:
-            return list(self._pages("/Library/VirtualFolders/Query", {}, "ItemId"))
-        except ServerError as error:
-            if error.code != "bad_answer":
-                raise
+            return self._read("/Library/VirtualFolders/Query", {}, "ItemId", dict)[0]
+        except NotFound:
             # Older versions have only this address, which the current documentation no longer lists.
             return super()._folders()
+
+
+def _source_files(item: Mapping[str, Any]) -> list[str]:
+    return [
+        file
+        for source in rows(item, "MediaSources")
+        if source.get("Protocol", "File") == "File" and (file := path(source.get("Path")))
+    ]
 
 
 def _episodes(item: Mapping[str, Any]) -> list[tuple[int | None, str | None]]:

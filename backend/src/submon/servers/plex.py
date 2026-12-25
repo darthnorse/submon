@@ -1,5 +1,5 @@
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.parse import quote
 
@@ -17,8 +17,9 @@ from submon.servers.base import (
     rows,
     text,
     whole,
+    with_a_title,
 )
-from submon.servers.http import PAGE_SIZE, Connection, clean_token, read_pages
+from submon.servers.http import Connection, clean_token, read_list
 
 _KINDS: dict[object, Kind] = {"movie": "movie", "show": "series"}
 _MOVIE, _SHOW, _EPISODE = 1, 2, 4
@@ -30,6 +31,7 @@ _ID_NAMES = {"themoviedb": "tmdb", "thetvdb": "tvdb"}
 class Plex:
     def __init__(self, address: str, token: str) -> None:
         self._server = Connection(address, {"X-Plex-Token": clean_token(token)})
+        self._unaccounted: dict[tuple[str, int], int] = {}
 
     def check(self) -> ServerInfo:
         # Asked without the token first, so that another kind of server never receives it.
@@ -54,9 +56,13 @@ class Plex:
             if section.get("type") in ("movie", "show")
         ]
 
+    def mixed_libraries(self) -> list[str]:
+        """Plex has none."""
+        return []
+
     def titles(self, library: Library) -> Iterator[Title]:
-        for item in self._items(library, _MOVIE if library.kind == "movie" else _SHOW):
-            yield make_title(
+        def convert(item: dict[str, Any]) -> Title:
+            return make_title(
                 ref=identifier(item.get("ratingKey")),
                 kind=library.kind,
                 name=text(item.get("title")),
@@ -68,48 +74,67 @@ class Plex:
                 updated=whole(item.get("updatedAt")),
             )
 
+        yield from self._list(library, _MOVIE if library.kind == "movie" else _SHOW, convert)
+
     def entries(self, library: Library) -> Iterator[Entry]:
         movies = library.kind == "movie"
-        for item in self._items(library, _MOVIE if movies else _EPISODE):
+
+        def convert(item: dict[str, Any]) -> list[Entry] | None:
             title = item.get("ratingKey" if movies else "grandparentRatingKey")
             if title is None:
-                continue
-            for media in rows(item, "Media"):
-                for part in rows(media, "Part"):
-                    if file := path(part.get("file")):
-                        yield Entry(
-                            file=file,
-                            title_ref=identifier(title),
-                            season=None if movies else whole(item.get("parentIndex")),
-                            episode=None if movies else whole(item.get("index")),
-                            episode_name=None if movies else text(item.get("title")),
-                        )
+                return None
+            return [
+                Entry(
+                    file=file,
+                    title_ref=identifier(title),
+                    season=None if movies else whole(item.get("parentIndex")),
+                    episode=None if movies else whole(item.get("index")),
+                    episode_name=None if movies else text(item.get("title")),
+                )
+                for media in rows(item, "Media")
+                for part in rows(media, "Part")
+                if (file := path(part.get("file")))
+            ]
+
+        yield from with_a_title(self._list(library, _MOVIE if movies else _EPISODE, convert))
+
+    def unaccounted(self, library: Library) -> int:
+        return sum(count for (id, _), count in self._unaccounted.items() if id == library.id)
 
     def image(self, ref: str, *, width: int) -> bytes:
         if not _IMAGE.fullmatch(ref):
             raise ServerError("bad_answer", "This image is not from this Plex server.")
         # Plex fits an image inside the box, so the height is one that no poster reaches.
-        return self._server.image("/photo/:/transcode", {"url": ref, "width": width, "height": 2 * width})
+        box: dict[str, str | int] = {"url": ref, "width": width, "height": 2 * width}
+        try:
+            return self._server.image("/photo/:/transcode", box)
+        except ServerError as error:
+            # Plex documents that resizing may need the token inside the address, where SubMon never puts it.
+            if error.code == "unreachable":
+                raise
+        return self._server.image(ref, ordinary="/")
 
     def _container(self, path: str, *, signed: bool) -> dict[str, Any]:
         answer = self._server.json(path, signed=signed, otherwise="wrong_server")
         return _media_container(answer, "wrong_server")
 
-    def _items(self, library: Library, type: int) -> Iterator[dict[str, Any]]:
-        def fetch(start: int) -> tuple[list[dict[str, Any]], object]:
-            answer = self._server.json(
+    def _list[T](self, library: Library, type: int, convert: Callable[[dict[str, Any]], T]) -> list[T]:
+        def fetch(start: int, size: int) -> tuple[list[dict[str, Any]], object]:
+            answer, headers = self._server.json_and_headers(
                 f"/library/sections/{quote(library.id, safe='')}/all",
                 {
                     "type": type,
                     "includeGuids": 1,
                     "X-Plex-Container-Start": start,
-                    "X-Plex-Container-Size": PAGE_SIZE,
+                    "X-Plex-Container-Size": size,
                 },
             )
             container = _media_container(answer)
-            return rows(container, "Metadata"), container.get("totalSize")
+            total = container.get("totalSize", headers.get("X-Plex-Container-Total-Size"))
+            return rows(container, "Metadata"), total
 
-        return read_pages(fetch, "ratingKey")
+        found, self._unaccounted[library.id, type] = read_list(fetch, "ratingKey", convert)
+        return found
 
 
 def _media_container(answer: Any, otherwise: ErrorCode = "bad_answer") -> dict[str, Any]:

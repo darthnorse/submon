@@ -24,6 +24,8 @@ class FakeEpisode:
     names: tuple[str, ...]
     """Two names are two episodes in one file."""
     files: tuple[str, ...]
+    later_parts: tuple[str, ...] = ()
+    """The rest of a video that is split over several files."""
 
 
 @dataclass
@@ -37,6 +39,7 @@ class FakeTitle:
     background: str | None = None
     updated: int = 1
     files: tuple[str, ...] = ()
+    later_parts: tuple[str, ...] = ()
     episodes: list[FakeEpisode] = field(default_factory=list)
 
 
@@ -78,6 +81,8 @@ class FakeMediaServer:
     largest_page: int = 1000
     images: dict[str, bytes] = field(default_factory=dict)
     old_emby: bool = False
+    total_in_header: bool = False
+    """Plex may give the length of a list there only."""
     change: Callable[[Asked, Any], Any] = lambda asked, answer: answer
     replies: dict[str, Reply] = field(default_factory=dict)
     """Given instead of the usual answer, by path."""
@@ -95,13 +100,18 @@ class FakeMediaServer:
             return Reply(body=result, type="image/jpeg")
         if isinstance(result, int):
             return Reply(result, PAGE, "text/html")
-        return Reply(body=json.dumps(self.change(asked, result)).encode())
+        headers = {}
+        if self.total_in_header and "totalSize" in result.get("MediaContainer", ()):
+            headers["X-Plex-Container-Total-Size"] = str(result["MediaContainer"].pop("totalSize"))
+        return Reply(body=json.dumps(self.change(asked, result)).encode(), headers=headers)
 
     def _plex(self, path: str, asked: Asked) -> Any:
         if path == "/identity":
             return {"MediaContainer": {"size": 0, "machineIdentifier": SERVER_ID, "version": "1.43"}}
         if asked.headers.get("x-plex-token") != TOKEN:
             return 401
+        if path in self.images:
+            return self.images[path]
         if asked.headers.get("accept") != "application/json" and not path.startswith("/photo/"):
             return 406
         if path == "/":
@@ -146,7 +156,14 @@ class FakeMediaServer:
             if library is None:
                 return 404
             render = _emby_episodes if asked.query["IncludeItemTypes"] == "Episode" else _emby_titles
-            return self._items(render(library), asked)
+            items = render(library)
+            if self.kind == "emby":
+                for name in {"SeriesId", "ProductionYear"} - set(asked.query["Fields"].split(",")):
+                    for item in items:
+                        item.pop(name, None)
+            return self._items(items, asked)
+        if found := re.fullmatch(r"/Videos/([^/]+)/AdditionalParts", path):
+            return self._later_parts(found[1])
         if found := re.fullmatch(r"/Items/([^/]+)/Images/(Primary|Backdrop)", path):
             return self.images.get(f"{found[1]}/{found[2]}/{asked.query['Tag']}", 404)
         return 404
@@ -165,6 +182,18 @@ class FakeMediaServer:
             for library in self.libraries
         ]  # fmt: skip
 
+    def _later_parts(self, id: str) -> dict[str, Any] | int:
+        for library in self.libraries:
+            for title in library.titles:
+                for video in (title, *title.episodes):
+                    if video.id == id:
+                        parts = [
+                            {"Id": f"{id}-{n}", "Name": "Part", "MediaSources": _emby_media((file,))}
+                            for n, file in enumerate(video.later_parts)
+                        ]
+                        return {"Items": parts, "TotalRecordCount": len(parts)}
+        return 404
+
     def _items(self, items: list[Any], asked: Asked) -> dict[str, Any]:
         page = self._page(items, int(asked.query["StartIndex"]), int(asked.query["Limit"]))
         return {"Items": page, "TotalRecordCount": len(items)}
@@ -180,8 +209,11 @@ def _given(**values: Any) -> dict[str, Any]:
     return {name: value for name, value in values.items() if value is not None}
 
 
-def _plex_media(files: tuple[str, ...]) -> list[dict[str, Any]]:
-    return [{"id": n, "Part": [{"id": n, "file": file}]} for n, file in enumerate(files)]
+def _plex_media(files: tuple[str, ...], later_parts: tuple[str, ...]) -> list[dict[str, Any]]:
+    media = [{"id": n, "Part": [{"file": file}]} for n, file in enumerate(files)]
+    if later_parts:
+        media[0]["Part"] = [{"file": file} for file in (files[0], *later_parts)]
+    return media
 
 
 def _plex_titles(library: FakeLibrary) -> list[dict[str, Any]]:
@@ -192,7 +224,7 @@ def _plex_titles(library: FakeLibrary) -> list[dict[str, Any]]:
             Guid=[{"id": f"{name}://{id}"} for name, id in title.ids.items()] or None,
             thumb=title.poster and f"/library/metadata/{title.id}/thumb/{title.poster}",
             art=title.background and f"/library/metadata/{title.id}/art/{title.background}",
-            Media=_plex_media(title.files) if title.files else None,
+            Media=_plex_media(title.files, title.later_parts) if title.files else None,
         )
         for title in library.titles
     ]  # fmt: skip
@@ -203,7 +235,7 @@ def _plex_episodes(library: FakeLibrary) -> list[dict[str, Any]]:
         _given(
             ratingKey=f"{episode.id}-{n}", title=name, grandparentRatingKey=title.id,
             parentIndex=episode.season, index=None if episode.number is None else episode.number + n,
-            Media=_plex_media(episode.files),
+            Media=_plex_media(episode.files, episode.later_parts),
         )
         for title in library.titles
         for episode in title.episodes
@@ -223,6 +255,7 @@ def _emby_titles(library: FakeLibrary) -> list[dict[str, Any]]:
             ImageTags={"Primary": title.poster} if title.poster else {},
             BackdropImageTags=[title.background] if title.background else [],
             MediaSources=_emby_media(title.files),
+            PartCount=len(title.later_parts) + 1 if title.later_parts else None,
         )
         for title in library.titles
     ]  # fmt: skip
@@ -235,6 +268,7 @@ def _emby_episodes(library: FakeLibrary) -> list[dict[str, Any]]:
             IndexNumber=episode.number,
             IndexNumberEnd=(episode.number or 0) + len(episode.names) - 1 if episode.names[1:] else None,
             MediaSources=_emby_media(episode.files),
+            PartCount=len(episode.later_parts) + 1 if episode.later_parts else None,
         )
         for title in library.titles
         for episode in title.episodes
@@ -247,6 +281,7 @@ def serving(server: FakeMediaServer) -> Iterator[FakeMediaServer]:
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def handle_one_request(self) -> None:
             try:

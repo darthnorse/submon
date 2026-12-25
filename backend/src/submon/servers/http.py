@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
@@ -10,12 +10,17 @@ from urllib3.exceptions import HTTPError, ReadTimeoutError
 from submon.servers.base import ErrorCode, ServerError, identifier, whole
 
 PAGE_SIZE = 500
+MOST_ITEMS = 1_000_000
 JSON_LIMIT = 64 * 1024 * 1024
 IMAGE_LIMIT = 10 * 1024 * 1024
 CONNECT_LIMIT = 10.0
 SILENCE_LIMIT = 60.0
 TIME_LIMIT = 180.0
 """For one whole answer, so that a server sending a byte at a time cannot hold a worker."""
+
+
+class NotFound(ServerError):
+    """The server does not have this address."""
 
 
 def clean_token(token: str) -> str:
@@ -48,14 +53,34 @@ class Connection:
         otherwise: ErrorCode = "bad_answer",
     ) -> Any:
         """`otherwise` is the error for an answer that a server of the right kind would not give."""
-        content = self._get(path, query, "application/json", JSON_LIMIT, signed, otherwise)
+        return self.json_and_headers(path, query, signed=signed, otherwise=otherwise)[0]
+
+    def json_and_headers(
+        self,
+        path: str,
+        query: Mapping[str, str | int] | None = None,
+        *,
+        signed: bool = True,
+        otherwise: ErrorCode = "bad_answer",
+    ) -> tuple[Any, Mapping[str, str]]:
+        content, headers = self._get(path, query, "application/json", JSON_LIMIT, signed, otherwise)
         try:
-            return json.loads(content)
+            return json.loads(content), headers
         except ValueError, RecursionError:
             raise ServerError(otherwise, f"{self.address} did not answer as expected.") from None
 
-    def image(self, path: str, query: Mapping[str, str | int]) -> bytes:
-        content = self._get(path, query, "image/jpeg, image/png, image/webp", IMAGE_LIMIT, True, "bad_answer")
+    def image(
+        self, path: str, query: Mapping[str, str | int] | None = None, *, ordinary: str | None = None
+    ) -> bytes:
+        """`ordinary` is an address any valid token can read, to tell a refused image from a refused token."""
+        accept = "image/jpeg, image/png, image/webp"
+        try:
+            content, _ = self._get(path, query, accept, IMAGE_LIMIT, True, "bad_answer")
+        except ServerError as error:
+            if error.code != "refused" or ordinary is None:
+                raise
+            self.json(ordinary)
+            raise ServerError("bad_answer", f"{self.address} did not give an image it listed.") from None
         if not (
             content.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n"))
             or (content.startswith(b"RIFF") and content[8:12] == b"WEBP")
@@ -71,7 +96,7 @@ class Connection:
         limit: int,
         signed: bool,
         otherwise: ErrorCode,
-    ) -> bytes:
+    ) -> tuple[bytes, Mapping[str, str]]:
         deadline = monotonic() + TIME_LIMIT
         headers = {"Accept": accept, **(self._sign_in if signed else {})}
         try:
@@ -93,7 +118,7 @@ class Connection:
             raise ServerError("unreachable", f"{self.address} could not be reached.") from None
         with response:
             self._check_status(response.status_code, signed, otherwise)
-            return self._read(response, limit, deadline)
+            return self._read(response, limit, deadline), response.headers
 
     def _check_status(self, status: int, signed: bool, otherwise: ErrorCode) -> None:
         if status == 200:
@@ -104,7 +129,8 @@ class Connection:
             raise ServerError("busy", f"{self.address} cannot answer now (status {status}).")
         if 300 <= status < 400:
             raise ServerError(otherwise, f"{self.address} sends visitors to another address. Enter that one.")
-        raise ServerError(otherwise, f"{self.address} did not answer as expected (status {status}).")
+        error = NotFound if status == 404 else ServerError
+        raise error(otherwise, f"{self.address} did not answer as expected (status {status}).")
 
     def _read(self, response: requests.Response, limit: int, deadline: float) -> bytes:
         content = bytearray()
@@ -126,28 +152,54 @@ class Connection:
         return ServerError("busy", f"{self.address} took too long to answer.")
 
 
-def read_pages(
-    fetch: Callable[[int], tuple[list[dict[str, Any]], object]], id_name: str
-) -> Iterator[dict[str, Any]]:
-    """Raises unless every item came exactly once: a missing one would look like a deleted one."""
-    seen: set[str] = set()
-    total: int | None = None
-    while total is None or len(seen) < total:
-        items, reported = fetch(len(seen))
-        count = whole(reported)
-        if count is None:
-            raise ServerError("bad_answer", "The media server did not say how long its list is.")
-        if total is not None and count != total:
+type Fetch = Callable[[int, int], tuple[list[dict[str, Any]], object]]
+"""Takes a start and a size. Gives those items and the length of the whole list."""
+
+
+def read_list[T](fetch: Fetch, id_name: str, convert: Callable[[dict[str, Any]], T]) -> tuple[list[T], int]:
+    """Also gives how many items the server counts but does not list.
+
+    Some servers miscount for good, so a second reading tells that from a list that was changing.
+    """
+    items, total = _read_once(fetch, id_name, convert)
+    if len(items) < total:
+        again, total_again = _read_once(fetch, id_name, lambda item: None)
+        if total_again != total or again.keys() != items.keys():
             raise _changed()
-        total = count
-        if len(seen) + len(items) > total or (not items and len(seen) < total):
-            raise ServerError("bad_answer", "The media server's list is not as long as it says.")
-        for item in items:
-            id = identifier(item.get(id_name))
-            if id in seen:
+        if not items:
+            raise ServerError("bad_answer", "The media server counts items but shows none of them.")
+    return list(items.values()), total - len(items)
+
+
+def _read_once[T](
+    fetch: Fetch, id_name: str, convert: Callable[[dict[str, Any]], T]
+) -> tuple[dict[str, T], int]:
+    items: dict[str, T] = {}
+    total: int | None = None
+    start = 0
+    while total is None or start < total:
+        # Each range starts where it was planned, so an item left out of one does not shift the next. Inside
+        # a range the rest is asked for again, because the server may give less at a time than was asked.
+        end, reached = start + PAGE_SIZE, start
+        while reached < end and (total is None or reached < total):
+            page, reported = fetch(reached, end - reached)
+            count = whole(reported)
+            if count is None or count > MOST_ITEMS:
+                raise ServerError("bad_answer", "The media server did not say how long its list is.")
+            if total is not None and count != total:
                 raise _changed()
-            seen.add(id)
-            yield item
+            total = count
+            reached += len(page)
+            if reached > total:
+                raise ServerError("bad_answer", "The media server's list is longer than it says.")
+            for item in page:
+                id = identifier(item.get(id_name))
+                if id not in items:
+                    items[id] = convert(item)
+            if not page:
+                break
+        start = end
+    return items, total
 
 
 def _changed() -> ServerError:

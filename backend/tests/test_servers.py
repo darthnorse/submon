@@ -166,29 +166,43 @@ def later_page(asked: Asked) -> bool:
     return (asked.query.get("X-Plex-Container-Start") or asked.query.get("StartIndex")) != "0"
 
 
-def ends_early(asked: Asked, answer: Any) -> Any:
-    if later_page(asked):
-        body(answer).pop("Metadata", None)
-        body(answer).pop("Items", None)
+def rows(answer: Any) -> list[Any]:
+    return body(answer).get("Metadata") or body(answer).get("Items") or []
+
+
+def item_id(item: Any) -> str:
+    return str(item.get("ratingKey") or item["Id"]).removesuffix("-0")
+
+
+def leave_out(answer: Any, *ids: str) -> Any:
+    items = rows(answer)
+    items[:] = [item for item in items if item_id(item) not in ids]
     return answer
+
+
+def add_to_total(answer: Any, count: int) -> Any:
+    body(answer)["totalSize" if "totalSize" in body(answer) else "TotalRecordCount"] += count
+    return answer
+
+
+def first_page(asked: Asked) -> bool:
+    return not later_page(asked)
 
 
 def grows(asked: Asked, answer: Any) -> Any:
-    if later_page(asked):
-        body(answer)["totalSize" if "totalSize" in body(answer) else "TotalRecordCount"] += 1
-    return answer
-
-
-def repeats(asked: Asked, answer: Any) -> Any:
-    items = body(answer)["Metadata" if "Metadata" in body(answer) else "Items"]
-    if later_page(asked):
-        items[0]["ratingKey"] = items[0]["Id"] = "e0" if "SeriesId" in items[0] else "e0-0"
-    return answer
+    return add_to_total(answer, 1) if later_page(asked) else answer
 
 
 def overflows(asked: Asked, answer: Any) -> Any:
-    body(answer)["totalSize" if "totalSize" in body(answer) else "TotalRecordCount"] = 5
-    return answer
+    return add_to_total(answer, -20)
+
+
+def shows_nothing(asked: Asked, answer: Any) -> Any:
+    return leave_out(answer, *(f"e{n}" for n in range(25)))
+
+
+def counts_too_many_to_read(asked: Asked, answer: Any) -> Any:
+    return add_to_total(answer, 10**12)
 
 
 def has_no_total(asked: Asked, answer: Any) -> Any:
@@ -198,18 +212,98 @@ def has_no_total(asked: Asked, answer: Any) -> Any:
 
 
 def has_no_id(asked: Asked, answer: Any) -> Any:
-    for item in body(answer).get("Metadata") or body(answer).get("Items"):
+    for item in rows(answer):
         item.pop("ratingKey", None)
         item.pop("Id", None)
     return answer
 
 
-@pytest.mark.parametrize("change", [ends_early, grows, repeats, overflows, has_no_total, has_no_id])
-def test_a_list_that_is_not_whole_raises(fake: FakeMediaServer, change: Callable[[Asked, Any], Any]) -> None:
+@pytest.mark.parametrize(
+    "change", [grows, overflows, shows_nothing, counts_too_many_to_read, has_no_total, has_no_id]
+)
+def test_a_list_that_cannot_be_trusted_raises(
+    fake: FakeMediaServer, change: Callable[[Asked, Any], Any]
+) -> None:
     fake.libraries = many_episodes(25)
     fake.largest_page = 10
     fake.change = change
-    assert failure(lambda: list(client(fake).entries(SHOWS))).code == "bad_answer"
+    assert failure(lambda: next(client(fake).entries(SHOWS))).code == "bad_answer"
+
+
+def in_each_pass(*changes: Callable[[Any], Any]) -> Callable[[Asked, Any], Any]:
+    passes = 0
+
+    def change(asked: Asked, answer: Any) -> Any:
+        nonlocal passes
+        passes += first_page(asked)
+        return changes[passes - 1](answer)
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        (lambda answer: leave_out(answer, "e3"), lambda answer: leave_out(answer, "e4")),
+        (lambda answer: leave_out(answer, "e3"), lambda answer: answer),
+        (lambda answer: leave_out(answer, "e3"), lambda answer: add_to_total(leave_out(answer, "e3"), 1)),
+    ],
+    ids=["other item", "item is back", "other total"],
+)
+def test_a_list_that_differs_when_read_again_raises(
+    fake: FakeMediaServer, changes: tuple[Callable[[Any], Any], ...]
+) -> None:
+    fake.libraries = many_episodes(25)
+    fake.change = in_each_pass(*changes)
+    assert failure(lambda: next(client(fake).entries(SHOWS))).code == "bad_answer"
+
+
+@pytest.mark.parametrize("largest_page", [7, 1000])
+@pytest.mark.parametrize("count", [25, 1201])
+def test_items_the_server_always_leaves_out_are_counted(
+    fake: FakeMediaServer, largest_page: int, count: int
+) -> None:
+    fake.libraries = many_episodes(count)
+    fake.largest_page = largest_page
+    fake.change = lambda asked, answer: leave_out(answer, "e3", "e6", "e24")
+    server = client(fake)
+    assert [entry.episode for entry in server.entries(SHOWS)] == [
+        n for n in range(count) if n not in (3, 6, 24)
+    ]
+    assert server.unaccounted(SHOWS) == 3
+    fake.change = lambda asked, answer: answer
+    assert len(list(server.entries(SHOWS))) == count
+    assert server.unaccounted(SHOWS) == 0
+
+
+def test_a_total_that_is_always_too_high(fake: FakeMediaServer) -> None:
+    fake.change = lambda asked, answer: add_to_total(answer, 700)
+    server = client(fake)
+    assert len(list(server.titles(MOVIES))) == 3
+    assert server.unaccounted(MOVIES) == 700
+    assert len(list(server.entries(MOVIES))) == 3
+    assert server.unaccounted(MOVIES) == 700
+
+
+def test_equal_names_that_make_an_item_come_twice(fake: FakeMediaServer) -> None:
+    fake.libraries = many_episodes(25)
+    fake.largest_page = 10
+
+    def swap(asked: Asked, answer: Any) -> Any:
+        for item in rows(answer):
+            if item_id(item) == "e10":
+                item.update({"ratingKey": "e9-0"} if "ratingKey" in item else {"Id": "e9"})
+        return answer
+
+    fake.change = swap
+    server = client(fake)
+    assert [entry.episode for entry in server.entries(SHOWS)] == [n for n in range(25) if n != 10]
+    assert server.unaccounted(SHOWS) == 1
+
+
+def test_plex_total_in_a_header() -> None:
+    with serving(FakeMediaServer("plex", many_episodes(501), total_in_header=True)) as fake:
+        assert len(list(client(fake).entries(SHOWS))) == 501
 
 
 LIST_PATH = {"plex": "/library/sections/1/all", "jellyfin": "/Items", "emby": "/Items"}
@@ -360,10 +454,32 @@ def test_image(fake: FakeMediaServer, content: bytes) -> None:
         assert "300" in fake.asked[-1].query.values()
 
 
+RESIZER = "/photo/:/transcode"
+
+
 @pytest.mark.parametrize("content", [PAGE, b"", b"GIF89a", b"RIFF\x10\0\0\0WAVEfmt ", b"<svg/>"])
 def test_what_is_not_an_image(fake: FakeMediaServer, content: bytes) -> None:
     ref, _ = pictures(fake, content)
     assert failure(lambda: client(fake).image(ref, width=300)).code == "bad_answer"
+
+
+@pytest.mark.parametrize("reply", [Reply(401), Reply(404), Reply(500), Reply(body=PAGE)])
+def test_plex_gives_the_whole_image_when_it_does_not_resize(reply: Reply) -> None:
+    with serving(FakeMediaServer("plex", library(), replies={RESIZER: reply})) as fake:
+        ref, _ = pictures(fake, JPEG)
+        assert client(fake).image(ref, width=300) == JPEG
+        assert [asked.path for asked in fake.asked[-2:]] == [RESIZER, ref]
+        assert not any(TOKEN in asked.path + str(asked.query) for asked in fake.asked)
+        fake.images[ref] = JPEG + bytes(http.IMAGE_LIMIT)
+        assert failure(lambda: client(fake).image(ref, width=300)).code == "bad_answer"
+
+
+def test_a_refused_image_is_not_a_refused_token(fake: FakeMediaServer) -> None:
+    ref, _ = pictures(fake, JPEG)
+    path = f"/Items/{'/Images/'.join(ref.split('/')[:2])}"
+    fake.replies = dict.fromkeys([RESIZER, ref, path], Reply(401))
+    assert failure(lambda: client(fake).image(ref, width=300)).code == "bad_answer"
+    assert failure(lambda: client(fake, token="another").image(ref, width=300)).code == "refused"
 
 
 def test_image_that_is_too_large(fake: FakeMediaServer) -> None:
@@ -495,13 +611,57 @@ def test_versions_listed_as_items_of_their_own_are_read_once(kind: str) -> None:
     [
         {"MediaSources": [{"Protocol": "Http", "Path": "http://elsewhere/a.mkv"}]},
         {"MediaSources": None},
-        {"SeriesId": None},
     ],
-    ids=["stream", "no source", "no series"],
+    ids=["stream", "no source"],
 )
-def test_items_without_a_file_or_a_series_are_skipped(kind: str, values: dict[str, object]) -> None:
+def test_items_without_a_file_are_skipped(kind: str, values: dict[str, object]) -> None:
     with serving(FakeMediaServer(kind, many_episodes(2), change=emby_change(**values))) as fake:
         assert list(client(fake).entries(SHOWS)) == []
+
+
+def without_a_show(*numbers: int) -> Callable[[Asked, Any], Any]:
+    def change(asked: Asked, answer: Any) -> Any:
+        for number in numbers:
+            for name in ("SeriesId", "grandparentRatingKey"):
+                rows(answer)[number].pop(name, None)
+        return answer
+
+    return change
+
+
+def test_an_episode_without_a_show_is_skipped(fake: FakeMediaServer) -> None:
+    fake.libraries = many_episodes(2)
+    fake.change = without_a_show(0)
+    assert [entry.episode for entry in client(fake).entries(SHOWS)] == [1]
+    fake.change = without_a_show(0, 1)
+    assert failure(lambda: next(client(fake).entries(SHOWS))).code == "bad_answer"
+
+
+def test_videos_in_parts(fake: FakeMediaServer) -> None:
+    fake.libraries[0].titles[0].later_parts = ("/data/movies/Amelie/a-cd2.mkv",)
+    fake.libraries[1].titles[0].episodes[2].later_parts = ("/data/shows/H/pt2.mkv", "/data/shows/H/pt3.mkv")
+    movies = {entry.file: entry for entry in client(fake).entries(MOVIES)}
+    assert len(movies) == 4
+    assert movies["/data/movies/Amelie/a-cd2.mkv"].title_ref == "10"
+    episodes = list(client(fake).entries(SHOWS))
+    for file in ("/data/shows/H/2-3.mkv", "/data/shows/H/pt2.mkv", "/data/shows/H/pt3.mkv"):
+        found = [(entry.title_ref, entry.season, entry.episode) for entry in episodes if entry.file == file]
+        assert found == [("20", 1, 2), ("20", 1, 3)]
+    assert len(episodes) == 11
+
+
+def test_libraries_of_mixed_content_are_named(fake: FakeMediaServer) -> None:
+    fake.libraries.append(FakeLibrary("4", "Everything", "", ("/data/all",)))
+    assert client(fake).libraries() == [MOVIES, SHOWS]
+    assert client(fake).mixed_libraries() == ([] if fake.kind == "plex" else ["Everything"])
+
+
+@pytest.mark.parametrize("reply", [Reply(body=b"{}"), Reply(302), Reply(body=b"{", sent=1)])
+def test_emby_uses_the_older_library_list_only_when_the_other_is_missing(reply: Reply) -> None:
+    query = "/Library/VirtualFolders/Query"
+    with serving(FakeMediaServer("emby", library(), old_emby=True, replies={query: reply})) as fake:
+        assert failure(client(fake).libraries).code == "bad_answer"
+        assert [asked.path for asked in fake.asked] == [query]
 
 
 @pytest.mark.parametrize("last", [0, 1, 2_000_000_000, "x"])

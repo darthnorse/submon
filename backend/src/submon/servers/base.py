@@ -59,12 +59,16 @@ class ServerError(Exception):
 
 
 class MediaServer(Protocol):
-    """Every method raises ServerError. A list is whole only once its iterator has ended without one."""
+    """Every method raises ServerError. A list is read to its end before its first item is given."""
 
     def check(self) -> ServerInfo: ...
 
     def libraries(self) -> list[Library]:
         """Movie and show libraries only."""
+        ...
+
+    def mixed_libraries(self) -> list[str]:
+        """Names of the libraries that hold movies and shows together, which SubMon cannot read."""
         ...
 
     def titles(self, library: Library) -> Iterator[Title]: ...
@@ -73,8 +77,12 @@ class MediaServer(Protocol):
         """One for each file and movie or episode."""
         ...
 
+    def unaccounted(self, library: Library) -> int:
+        """How many items the server counts in this library but did not list when it was last read."""
+        ...
+
     def image(self, ref: str, *, width: int) -> bytes:
-        """For a poster or background of a title. The width is the most it may have."""
+        """For a poster or background of a title. It may be wider when the server does not resize it."""
         ...
 
 
@@ -112,6 +120,14 @@ def rows(container: Mapping[str, Any], name: str) -> list[dict[str, Any]]:
     if not isinstance(found, list) or not all(isinstance(row, dict) for row in found):
         raise ServerError("bad_answer", "The media server sent a list SubMon does not understand.")
     return found
+
+
+def with_a_title(found: list[list[Entry] | None]) -> Iterator[Entry]:
+    """None stands for an episode without a show. If all are, the server did not send what was asked."""
+    if found and all(entries is None for entries in found):
+        raise ServerError("bad_answer", "The media server did not say which shows its episodes belong to.")
+    for entries in found:
+        yield from entries or ()
 
 
 def text(value: object) -> str | None:
