@@ -68,7 +68,7 @@ backend/src/submon/
   db/{engine,models,migrate}.py, db/migrations/
   names/{tags,subtitle,fold}.py       pure parsing, no file access
   servers/{base,http,plex,jellyfin}.py
-  library/{folders,roots,walk,scan,sidecars,catalog,artwork,tracks,languages,review,titles}.py
+  library/{folders,roots,walk,scan,sidecars,identity,catalog,artwork,tracks,languages,review,titles}.py
   profiles/{model,evaluate,coverage,assign}.py
   worker/{supervisor,schedule}.py
   api/{app,auth,schemas,errors}.py, api/routes/{roots,scans,titles,profiles,overview,activity,review,settings,server}.py
@@ -261,7 +261,7 @@ Rules the tests pin:
 
 ### Task 5: Titles, episodes and artwork from the server
 
-**Files:** `library/{catalog,artwork}.py`, `names/fold.py`, `tests/test_catalog.py`
+**Files:** `library/{identity,catalog,artwork}.py`, `names/fold.py`, `tests/test_catalog.py`
 
 **Interfaces produced:**
 ```python
@@ -316,7 +316,7 @@ def resolve_language(name: str | None, detected: LanguageResult | None) -> Resol
 def pending_checks(db: Session, limit: int) -> list[CheckTask]
 def save_check(db: Session, task: CheckTask, result: LanguageResult) -> None
 # worker/supervisor.py
-class Worker:                             # after each scan: read_catalog, then refresh_artwork; again every 10 minutes while files wait
+class Worker:                             # after each scan: read_catalog, then refresh_artwork; again every 10 minutes while files wait or a recent one is unknown
     def __init__(self, sessions: sessionmaker[Session], config: Config) -> None: ...
     def start(self) -> None: ...
     def stop(self, timeout: float = 20) -> None: ...
