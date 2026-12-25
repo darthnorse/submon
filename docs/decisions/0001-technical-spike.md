@@ -1,25 +1,23 @@
 # 0001: Technical spike
 
-Date: 2026-12-24, updated 2026-12-25 after the first check on unRAID. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
+Date: 2026-12-24, updated 2026-12-25 after the checks on unRAID. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
 
 ## Outcome
 
 SubMon can be built as planned. One criterion was missed at first: an unRAID user share refused both ways SubMon moved
-files. A third way is built and tested, but has not run on unRAID yet. Several answers rest on generated data, and some
-things were not tested at all.
+files. A third way was added and passes every check there. Several answers rest on generated data, and some things were
+not tested at all.
 
 ### Not proven yet
 
 1. **Sync on real films.** All sync tests used generated dialogue, and the audio was computer speech without music or
    effects. Real audio is harder.
-2. **File changes on unRAID.** The first run of the [unRAID check](../unraid-filesystem-check.md) failed safely: nothing
-   was changed. It must pass with the new claim method before SubMon writes to that library.
-3. **SubDL downloads.** The daily limit was used up, so no SubDL file was opened.
-4. **SubVault downloads and Swedish.** The request budget ran out first.
-5. **Regional Spanish from OpenSubtitles.com.** The codes exist, but no result under them was seen.
-6. **How a public project may supply its OpenSubtitles.com app key.**
-7. **Real subtitle files.** Language was measured on sentences from Tatoeba, not on film dialogue.
-8. **Folder swaps during a file change.** Someone who can already write to the library could swap a folder for a link
+2. **SubDL downloads.** The daily limit was used up, so no SubDL file was opened.
+3. **SubVault downloads and Swedish.** The request budget ran out first.
+4. **Regional Spanish from OpenSubtitles.com.** The codes exist, but no result under them was seen.
+5. **How a public project may supply its OpenSubtitles.com app key.**
+6. **Real subtitle files.** Language was measured on sentences from Tatoeba, not on film dialogue.
+7. **Folder swaps during a file change.** Someone who can already write to the library could swap a folder for a link
    at that moment and redirect one subtitle file.
 
 ## Answers
@@ -30,7 +28,7 @@ things were not tested at all.
 | 2 | Recognize subtitle language safely? | Yes, and it says "unknown" when unsure | Met |
 | 3 | Sync, and refuse when it should? | Yes, on generated data | Met |
 | 4 | Use the owner's providers? | Search works on all four; downloads work on two and are unproven on two | Recorded per provider |
-| 5 | Write without ever overwriting? | Yes on ZFS and tmpfs; not yet shown on unRAID | Missed on unRAID, fix untested there |
+| 5 | Write without ever overwriting? | Yes on ZFS, tmpfs and an unRAID share | Met, after a third way to move files was added |
 
 ### 1. Tracks and text
 
@@ -122,8 +120,8 @@ standalone check that also runs on unRAID, with results in [filesystems.json](..
 - **Known limit of this method:** a file that another program moves to the same name between that last check and the
   rename, a few microseconds, is lost. The other two methods do not have this gap. Turning on hard links in unRAID
   avoids it.
-- unRAID may put the claim on another disk than the subtitle. SubMon checks afterwards that the claim is gone. This
-  case has not been tried on unRAID; the check has a step for it.
+- unRAID may put the claim on another disk than the subtitle. SubMon checks afterwards that the claim is gone. The
+  [unRAID check](../unraid-filesystem-check.md) passes for this case too, between a cache drive and an array disk.
 - Two earlier versions claimed the name with an empty file. Reviews found that recovery could mistake another program's
   new file for the claim, so they were replaced.
 - A file others can reach is moved to a private name and checked there, so an edit saved meanwhile is kept.
@@ -197,7 +195,6 @@ licences are as stated in each package's own metadata.
   exclusion works for installs with uv; the Docker image must be built that way.
 - guessit is LGPL-3.0-or-later and faust-cchardet offers MPL, GPL or LGPL. Both are used unmodified as separate
   packages. Include their licence texts in the image.
-- The repository says MIT but has no `LICENSE` file yet.
 
 ### FFmpeg plan
 

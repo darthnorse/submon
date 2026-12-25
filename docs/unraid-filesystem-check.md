@@ -20,7 +20,7 @@ Open the unRAID terminal. Replace `media` with the name of the share that holds 
 2. Download the check:
 
    ```sh
-   curl -fsSL -o /tmp/fs_check.pyz https://raw.githubusercontent.com/darthnorse/submon/stage-0/spike/fs_check.pyz
+   curl -fsSL -o /tmp/fs_check.pyz https://raw.githubusercontent.com/darthnorse/submon/main/spike/fs_check.pyz
    ```
 
 3. Run it. The first time, Docker also downloads Python, about 45 MB.

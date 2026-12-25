@@ -60,7 +60,7 @@ then; its states and tests stay.
 | FFmpeg can lose data and report success | Store the message, show the file as "could not be read fully", and allow a retry |
 | A provider file had the wrong film's name | Never trust a file name alone; show disagreement for review |
 | Interrupted changes need proof of the outcome | Use the same "unavailable, not deleted" rule for scans |
-| Writes are not yet proven on unRAID | Rename suggestions are shown but cannot be applied |
+| Folder swaps during a write are not handled yet | Rename suggestions are shown but cannot be applied |
 
 ## Faster language detection
 
