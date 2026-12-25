@@ -1,12 +1,13 @@
 import re
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from functools import cache
 from typing import Literal
 
 from babel import Locale, localedata
+from babel.languages import get_official_languages
 from babelfish import COUNTRIES, LANGUAGE_MATRIX
 
 type Form = Literal["full", "sdh", "forced"]
@@ -36,8 +37,15 @@ VARIANTS: dict[str, dict[str, Variant]] = {
         "es-419": Variant(
             "Latin American Spanish",
             frozenset(_LATIN_AMERICA),
-            ("latino", "latam", "latinoamericano", "latinoamérica", "hispanoamérica"),
-            ("latin american", "latin america", "latin", "mexican", "mexico"),
+            ("latino", "latam", "latinoamericano", "latinoamérica", "hispanoamérica", "ea"),
+            (
+                "latin american",
+                "latin america",
+                "américa latina",
+                "latin",
+                "mexican",
+                "mexico",
+            ),
         ),
     },
     "pt": {
@@ -65,7 +73,7 @@ VARIANTS: dict[str, dict[str, Variant]] = {
         "zh-Hant": Variant(
             "Traditional Chinese",
             frozenset({"TW", "HK", "MO"}),
-            ("cht", "zt", "繁體", "繁体", "繁中"),
+            ("cht", "zt", "zht", "繁體", "繁体", "繁中"),
             ("traditional", "taiwan", "hong kong"),
         ),
     },
@@ -85,10 +93,23 @@ _CODE_ALIASES = {
     "chs": "zh-Hans",
     "cht": "zh-Hant",
     "zt": "zh-Hant",
+    "zht": "zh-Hant",
+    "ea": "es-419",
 }
-# Dolby Vision, special edition, "subtitles" and telesync, as often as they are languages.
-_ALSO_RELEASE_WORDS = frozenset({"dv", "se", "st", "ts"})
+# Retired codes, read only from tags: in a file name "mo" is more likely a word.
+_TAG_ALIASES = {"mo": "ro", "mol": "ro"}
 _NOT_A_LANGUAGE = frozenset({"und", "mul", "mis", "zxx"})
+# Small languages whose two-letter code release names use for a country: Sweden, Brazil, Korea, Taiwan,
+# Estonia, Slovenia, Belgium, Switzerland, Ireland, Saudi Arabia, Latin America, Colombia, Costa Rica,
+# Venezuela, South Africa, Bosnia, Armenia and Malaysia. "ca" is left out: it is how Catalan is written.
+COUNTRY_CODES = frozenset("se br kr tw ee si be ch ie sa la co cr ve za ba am my".split())  # noqa: SIM905
+# The codes that are not also words or release tags, so they count beside words SubMon does not know.
+CLEAR_CODES = frozenset(
+    "en es fr sv nl pl ru zh eng spa fre fra ger deu swe dan nor dut nld ita por rus jpn kor zho ces cze "  # noqa: SIM905
+    "ell heb ron srp hrv slv ukr vie bul slk isl lav".split()
+)
+# Country codes that release names also put after a language, separated by a dot.
+_DOTTED_COUNTRIES = frozenset({"br", "tw"})
 # Where the code table's English name is not what people call the language.
 _ENGLISH_NAMES = {
     "el": "Greek",
@@ -152,7 +173,7 @@ def known_languages() -> list[str]:
 
 def normalize(tag: str) -> str | None:
     tag = tag.strip()
-    if alias := _CODE_ALIASES.get(tag.lower()):
+    if alias := _CODE_ALIASES.get(tag.lower()) or _TAG_ALIASES.get(tag.lower()):
         return alias
     if not _TAG.fullmatch(tag):
         return None
@@ -162,6 +183,9 @@ def normalize(tag: str) -> str | None:
         return None
     variants = VARIANTS.get(base, {})
     for subtag in subtags:
+        alias = _CODE_ALIASES.get(subtag)
+        if alias in variants:
+            return alias
         if f"{base}-{subtag.title()}" in variants:
             return f"{base}-{subtag.title()}"
     for subtag in subtags:
@@ -184,6 +208,8 @@ class Kind(Enum):
     LANGUAGE = auto()
     # A code not to be trusted beside words SubMon does not know.
     RARE_LANGUAGE = auto()
+    # A lone country code that is also a small language.
+    COUNTRY = auto()
     VARIANT = auto()
     SDH = auto()
     FORCED = auto()
@@ -201,6 +227,14 @@ class Word:
     # The language; for a variant word, the language it names when it is not describing another.
     language: str | None = None
     variants: tuple[str, ...] = ()
+    # The code as written, when one word was read as a code.
+    code: str | None = None
+    # A code with its region or script.
+    paired: bool = False
+
+    @property
+    def is_code(self) -> bool:
+        return self.paired or bool(self.code) or "".join(self.text).lower() in _CODE_ALIASES
 
 
 _MARKERS = {
@@ -261,7 +295,7 @@ def _phrases() -> dict[tuple[str, ...], Word]:
     return phrases
 
 
-def read_words(text: str, *, negation_needs_hyphen: bool = False) -> list[Word]:
+def read_words(text: str, *, file_name: bool = False) -> list[Word]:
     """Splits a title, or the end of a file name, into what each word says."""
     parts: list[str] = []
     joiners: list[str] = []
@@ -275,49 +309,54 @@ def read_words(text: str, *, negation_needs_hyphen: bool = False) -> list[Word]:
                 joiners.append(joiner if parts[:-1] else "")
                 joiner = ""
     folded = [fold(part) for part in parts]
+    # In a file name "no" is Norwegian, and only a hyphen ties "non" to what it cancels.
+    negations = ("non", "not") if file_name else ("non", "not", "no")
 
     words: list[Word] = []
     start = 0
     while start < len(parts):
         word, end = _read_at(parts, folded, joiners, start)
-        # A release group hangs on the release word before it: "x264-SE".
-        if joiners[start] == "-" and words and words[-1].kind is Kind.UNKNOWN:
+        # A release group hangs on the release word before it: "x264-SE". A full name is still a name.
+        hanging = joiners[start] == "-" and words and words[-1].kind is Kind.UNKNOWN
+        if hanging and (word.kind is not Kind.LANGUAGE or word.is_code):
             word, end = Word(Kind.UNKNOWN, ()), start + 1
-        negated = folded[start] in ("non", "not") and start + 1 < len(parts)
-        if negated and (not negation_needs_hyphen or joiners[start + 1] == "-"):
+        negates = folded[start] in negations and start + 1 < len(parts)
+        if negates and (not file_name or joiners[start + 1] == "-"):
             after, after_end = _read_at(parts, folded, joiners, start + 1)
-            if after.kind in (Kind.SDH, Kind.FORCED):
+            if after.kind in (Kind.SDH, Kind.FORCED, Kind.SIGNS):
                 word, end = Word(Kind.NOISE, ()), after_end
-        words.append(Word(word.kind, tuple(parts[start:end]), word.language, word.variants))
+        words.append(replace(word, text=tuple(parts[start:end])))
         start = end
     return words
 
 
 def _read_at(parts: Sequence[str], folded: list[str], joiners: list[str], start: int) -> tuple[Word, int]:
     code = parts[start].lower()
-    if code in _ANY_CODE:
+    if base := _ANY_CODE.get(code):
+        base = base.partition("-")[0]
         end = start + 1
-        while end < len(parts) and joiners[end] and _is_subtag(folded[end]):
+        while end < len(parts) and _is_subtag(base, folded[end], joiners[end]):
             end += 1
         tag = normalize("-".join(parts[start:end])) if end > start + 1 else None
-        if tag:
-            base = tag.partition("-")[0]
-            if base in _KNOWN:
-                return Word(Kind.LANGUAGE, (), base, (tag,) if tag != base else ()), end
+        if tag and (base := tag.partition("-")[0]) in _KNOWN:
+            return Word(Kind.LANGUAGE, (), base, (tag,) if tag != base else (), paired=True), end
 
     for end in range(min(len(parts), start + _PHRASE_WORDS), start, -1):
         if word := _phrases().get(tuple(folded[start:end])):
             return word, end
 
     if code == "hi":
-        return Word(Kind.HI, (), "hi"), start + 1
-    alias = _CODE_ALIASES.get(code)
-    if tag := alias or _ANY_CODE.get(code):
+        return Word(Kind.HI, (), "hi", code=code), start + 1
+    if tag := _CODE_ALIASES.get(code) or _ANY_CODE.get(code):
         base = tag.partition("-")[0]
         if base in _KNOWN:
-            rare = code in _ALSO_RELEASE_WORDS or (len(base) == 3 and base != "yue")
-            kind = Kind.RARE_LANGUAGE if rare else Kind.LANGUAGE
-            return Word(kind, (), base, (tag,) if tag != base else ()), start + 1
+            if code in COUNTRY_CODES:
+                kind = Kind.COUNTRY
+            elif len(base) == 3 and base != "yue":
+                kind = Kind.RARE_LANGUAGE
+            else:
+                kind = Kind.LANGUAGE
+            return Word(kind, (), base, (tag,) if tag != base else (), code=code), start + 1
     # Chinese and Japanese titles run words together.
     for phrase, word in _phrases().items():
         if word.variants and not phrase[0].isascii() and phrase[0] in folded[start]:
@@ -325,11 +364,26 @@ def _read_at(parts: Sequence[str], folded: list[str], joiners: list[str], start:
     return Word(Kind.UNKNOWN, ()), start + 1
 
 
-def _is_subtag(part: str) -> bool:
-    if part in _SCRIPTS or part == "419":
-        return True
+def _is_subtag(base: str, part: str, joiner: str) -> bool:
+    """Whether `part` is the region or script of the language before it, not a word of its own."""
     # "cc" is also a country, the Cocos Islands.
-    return part.upper() in COUNTRIES and (part,) not in _phrases()
+    if (part,) in _phrases():
+        return False
+    variant = normalize(f"{base}-{part}") in VARIANTS.get(base, {})
+    if part in _SCRIPTS or part == "419":
+        return bool(joiner) or variant
+    if part.upper() not in COUNTRIES:
+        return False
+    if not joiner:
+        return variant and (part not in _ANY_CODE or part in _DOTTED_COUNTRIES)
+    # "en-fr" names two languages; "es-AR" names a country where Spanish is spoken.
+    return part not in _ANY_CODE or variant or base in _spoken_in(part.upper())
+
+
+@cache
+def _spoken_in(country: str) -> frozenset[str]:
+    official = get_official_languages(country, regional=True, de_facto=True)
+    return frozenset(_ANY_CODE.get(code.partition("_")[0], code) for code in official)
 
 
 def form_from(words: Sequence[Word], *, hi: bool) -> Form:
@@ -341,7 +395,7 @@ def form_from(words: Sequence[Word], *, hi: bool) -> Form:
 
 def form_of(title: str | None, *, forced: bool, hearing_impaired: bool) -> Form:
     words = read_words(title or "")
-    stated = form_from(words, hi=any(word.kind is Kind.HI for word in words[1:]))
+    stated = form_from(words, hi=any(word.kind is Kind.HI for word in words[len(words) > 1 :]))
     if forced or stated == "forced":
         return "forced"
     return "sdh" if hearing_impaired else stated

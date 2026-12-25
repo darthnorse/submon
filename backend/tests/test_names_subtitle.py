@@ -61,6 +61,14 @@ def read(tail: str) -> SubtitleName:
         ("und", None),
         ("mul", None),
         ("zxx", None),
+        ("zh-CHT", "zh-Hant"),
+        ("zh-CHS", "zh-Hans"),
+        ("mo", "ro"),
+        ("mol", "ro"),
+        ("ea", "es-419"),
+        ("zht", "zh-Hant"),
+        ("se", "se"),
+        ("br", "br"),
         ("", None),
         ("xx", None),
         ("English", None),
@@ -84,6 +92,7 @@ def test_detector_codes_survive_normalize() -> None:
         ("es", "Español (Latinoamérica)", "es-419"),
         ("es", "Spanish [es-MX]", "es-419"),
         ("es", "Castellano", "es-ES"),
+        ("es", "América Latina", "es-419"),
         ("es", "European Spanish", "es-ES"),
         ("es", "Spain and Latin America", "es"),
         ("es", "Commentary", "es"),
@@ -115,7 +124,9 @@ def test_region_from_title(language: str, title: str | None, expected: str) -> N
         ("English [HI]", False, False, "sdh"),
         ("Hearing Impaired", False, False, "sdh"),
         ("English (Non-SDH)", False, False, "full"),
-        ("Hi", False, False, "full"),
+        ("HI", False, False, "sdh"),
+        ("Hi there", False, False, "full"),
+        ("No signs", False, False, "full"),
         ("Director's commentary", False, False, "full"),
     ],
 )
@@ -195,7 +206,7 @@ def test_display_name(tag: str, expected: str) -> None:
 )
 def test_language_in_a_name(tail: str, language: str) -> None:
     result = read(tail)
-    assert (result.match, result.video, result.language) == ("exact", "Film.mkv", language)
+    assert (result.match, result.videos, result.language) == ("exact", ("Film.mkv",), language)
 
 
 @pytest.mark.parametrize(
@@ -212,7 +223,6 @@ def test_language_in_a_name(tail: str, language: str) -> None:
         (".sub.dub.default", ()),
         (".en.es", ("en", "es")),
         (".English.Svenska", ("English", "Svenska")),
-        (".pt.br", ("pt", "br")),
     ],
 )
 def test_name_without_a_language(tail: str, unread: tuple[str, ...]) -> None:
@@ -247,28 +257,157 @@ def test_form_in_a_name(tail: str, language: str | None, form: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "videos", "match", "video", "language"),
+    ("name", "videos", "match", "matched", "language"),
     [
-        ("The English Patient.srt", ["The English Patient.mkv"], "exact", "The English Patient.mkv", None),
-        ("Alien 3.en.srt", ["Alien.mkv", "Alien 3.mkv"], "exact", "Alien 3.mkv", "en"),
-        ("alien.EN.SRT", ["Alien.mkv", "Alien 3.mkv"], "exact", "Alien.mkv", "en"),
-        ("Cafe\u0301.fr.srt", ["Café.mkv"], "exact", "Café.mkv", "fr"),
-        ("Die.Hard.DVDRip.srt", ["Die Hard (1988).mkv"], "possible", "Die Hard (1988).mkv", None),
-        ("Die.Hard.DVDRip.srt", ["Die Hard (1988).mkv", "Heat.mkv"], "none", None, None),
-        ("Alienation.en.srt", ["Alien.mkv", "Heat.mkv"], "none", None, None),
-        ("Film.en.srt", [], "none", None, None),
-        (".srt", ["Film.mkv"], "possible", "Film.mkv", None),
+        ("The English Patient.srt", ["The English Patient.mkv"], "exact", ["The English Patient.mkv"], None),
+        ("Alien 3.en.srt", ["Alien.mkv", "Alien 3.mkv"], "exact", ["Alien 3.mkv"], "en"),
+        ("alien.EN.SRT", ["Alien.mkv", "Alien 3.mkv"], "exact", ["Alien.mkv"], "en"),
+        ("Cafe\u0301.fr.srt", ["Café.mkv"], "exact", ["Café.mkv"], "fr"),
+        ("Film.en.srt", ["Film.mkv", "Film.mp4", "Heat.mkv"], "exact", ["Film.mkv", "Film.mp4"], "en"),
+        ("Other.srt", ["Film.mkv", "Film.mp4"], "possible", ["Film.mkv", "Film.mp4"], None),
+        ("Die.Hard.DVDRip.srt", ["Die Hard (1988).mkv"], "possible", ["Die Hard (1988).mkv"], None),
+        ("Die.Hard.DVDRip.srt", ["Die Hard (1988).mkv", "Heat.mkv"], "none", [], None),
+        ("Alienation.en.srt", ["Alien.mkv", "Heat.mkv"], "none", [], "en"),
+        ("Film.en.srt", [], "none", [], "en"),
+        (".srt", ["Film.mkv"], "possible", ["Film.mkv"], None),
     ],
 )
-def test_matching(name: str, videos: list[str], match: str, video: str | None, language: str | None) -> None:
+def test_matching(name: str, videos: list[str], match: str, matched: list[str], language: str | None) -> None:
     result = parse_subtitle(name, videos)
-    assert (result.match, result.video, result.language) == (match, video, language)
+    assert (result.match, result.videos, result.language) == (match, tuple(matched), language)
+
+
+@pytest.mark.parametrize(
+    ("name", "language", "form"),
+    [
+        ("Die.Hard.DVDRip.en.srt", "en", "full"),
+        ("Die.Hard.en.forced.srt", "en", "forced"),
+        ("English.srt", "en", "full"),
+        ("2_English.srt", "en", "full"),
+        ("Die.Hard.pt-BR.srt", "pt-BR", "full"),
+        ("Die.Hard.pob.srt", "pt-BR", "full"),
+        ("The.English.srt", None, "full"),
+        ("Die.Hard.Swedish.srt", None, "full"),
+        ("Die.Hard.Swedish.SDH.srt", "sv", "sdh"),
+        ("Oh.No.srt", None, "full"),
+        ("Die.Hard.x264.YTS.LT.srt", None, "full"),
+    ],
+)
+def test_end_of_an_unmatched_name(name: str, language: str | None, form: str) -> None:
+    result = parse_subtitle(name, ["Heat.mkv"])
+    assert (result.match, result.language, result.form) == ("possible", language, form)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ".en-es",
+        ".es-en",
+        ".en-fr",
+        ".fr-en",
+        ".en-it",
+        ".it-en",
+        ".en-de",
+        ".de-en",
+        ".en_sv",
+        ".sv_en",
+        ".es-pt",
+        ".pt-es",
+        ".en-se",
+        ".se.en",
+        ".es.ar",
+        ".fr.ca",
+        ".es.la",
+        " - My Way",
+        " - No Way Out",
+        " - Oh No",
+        " - It Happened",
+        " - Is Anybody There",
+        " - He Said",
+        " - El Camino",
+        " - La Haine",
+        " - German Lessons",
+        " - To Catch a Thief",
+        " - Am Ende",
+        " - So Long",
+        " - Or Else",
+        " - Be Cool",
+        " - As You Were",
+        " - Polish Wedding",
+        " - Es War Einmal",
+        " - San Francisco",
+        ".x264.YTS.LT",
+        ".YTS.AM",
+        ".rarbg.to",
+        ".pt.1",
+        ".Vol.2",
+        ".BR-Rip",
+        ".Part.No.3",
+        ".WEB.x264.SE",
+        ".FRENCH.1080p.BluRay.x264-GRP",
+        ".KOREAN.1080p.BluRay.x264-GRP",
+        ".JAPANESE.1080p.BluRay.x264-GRP",
+        ".DANISH.720p.HDTV",
+        ".720p.HDTV.x264-DIMENSION.HI",
+        ".WEB.HI",
+        ".x264-en",
+    ],
+)
+def test_words_and_country_codes_are_not_languages(tail: str) -> None:
+    result = parse_subtitle(f"Show - S01E01{tail}.srt", ["Show - S01E01.mkv"])
+    assert (result.match, result.language, result.form) == ("exact", None, "full")
+    assert result.unread
+
+
+@pytest.mark.parametrize(
+    ("tail", "language", "form"),
+    [
+        (".KOREAN.1080p.WEBRip.x264.en", "en", "full"),
+        (".GERMAN.2160p.UHD.sv", "sv", "full"),
+        (" - My Way.en", "en", "full"),
+        (" - French Kiss.en", "en", "full"),
+        (" - Oh No.es", "es", "full"),
+        (".en.addic7ed.com", "en", "full"),
+        (".HDTV.LOL.English.HI.C.orig.Addic7ed.com", "en", "sdh"),
+        (".es-419.addic7ed.com", "es-419", "full"),
+        (".YIFY-English", "en", "full"),
+        (" - Signs.en", "en", "full"),
+        (" - Songs of Love.en", "en", "full"),
+        (".en.signs", "en", "forced"),
+        (".zh.hant", "zh-Hant", "full"),
+        (".zh.hans", "zh-Hans", "full"),
+        (".es.419", "es-419", "full"),
+        (".pt.br", "pt-BR", "full"),
+        (".zh.tw", "zh-Hant", "full"),
+        (".es-AR", "es-419", "full"),
+        (".es-ar", "es-419", "full"),
+        (".es-LA", "es-419", "full"),
+        (".fr-CA", "fr-CA", "full"),
+        (".pt-PT", "pt-PT", "full"),
+        (".de-DE", "de", "full"),
+        (".ca-ES", "ca", "full"),
+        (".nl-BE", "nl", "full"),
+        (".ea", "es-419", "full"),
+        (".zht", "zh-Hant", "full"),
+        (".sme", "se", "full"),
+    ],
+)
+def test_language_among_other_words(tail: str, language: str, form: str) -> None:
+    result = parse_subtitle(f"Show - S01E01{tail}.srt", ["Show - S01E01.mkv"])
+    assert (result.language, result.form) == (language, form)
+
+
+@pytest.mark.parametrize("code", ["se", "br", "kr", "tw", "ee", "si", "be", "ch", "la", "my"])
+def test_lone_country_code_is_unknown(code: str) -> None:
+    result = read(f".{code}")
+    assert (result.language, result.unread) == (None, (code,))
+    assert suggest_name("Film.mkv", code, "full", ".srt") != f"Film.{code}.srt"
 
 
 def test_undecodable_names_do_not_raise() -> None:
     result = parse_subtitle("Film\udcff.en.\udcfe.srt", ["Film\udcff.mkv"])
     assert (result.match, result.language, result.unread) == ("exact", "en", ("\udcfe",))
-    json.dumps([result.video, result.unread])
+    json.dumps([result.videos, result.unread])
     assert form_of("\udcff", forced=False, hearing_impaired=False) == "full"
     assert region_from_title("es", "\udcff Latino") == "es-419"
 
@@ -285,4 +424,4 @@ def test_suggested_names_read_back(form: str) -> None:
     for video in ("Film (2001).mkv", "The English Patient.mkv"):
         for tag in tags:
             name = suggest_name(video, tag, form, ".srt")
-            assert parse_subtitle(name, [video]) == SubtitleName("exact", video, tag, form, ()), name
+            assert parse_subtitle(name, [video]) == SubtitleName("exact", (video,), tag, form, ()), name
