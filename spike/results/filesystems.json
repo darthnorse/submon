@@ -1,0 +1,45 @@
+{
+  "zfs": {
+    "filesystem": "zfs",
+    "move_method": "renameat2",
+    "checks": {
+      "create": "pass",
+      "rename": "pass",
+      "replace": "pass",
+      "rollback": "pass",
+      "kill_and_recover": "pass",
+      "race": "pass"
+    },
+    "kernel": "7.0.14-28-pve",
+    "python": "3.14.11"
+  },
+  "tmpfs": {
+    "filesystem": "tmpfs",
+    "move_method": "renameat2",
+    "checks": {
+      "create": "pass",
+      "rename": "pass",
+      "replace": "pass",
+      "rollback": "pass",
+      "kill_and_recover": "pass",
+      "race": "pass"
+    },
+    "kernel": "7.0.14-28-pve",
+    "python": "3.14.11"
+  },
+  "zfs_in_docker": {
+    "filesystem": "zfs",
+    "move_method": "renameat2",
+    "checks": {
+      "create": "pass",
+      "rename": "pass",
+      "replace": "pass",
+      "rollback": "pass",
+      "kill_and_recover": "pass",
+      "race": "pass"
+    },
+    "kernel": "7.0.14-28-pve",
+    "python": "3.14.11"
+  },
+  "unraid": "not run yet"
+}

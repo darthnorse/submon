@@ -3,3 +3,4 @@
 __pycache__/
 *.pyz
 spike/cache/
+!spike/fs_check.pyz
