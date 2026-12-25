@@ -5,6 +5,7 @@ description = "Self-hosted, filesystem-first subtitle management"
 license = "MIT"
 requires-python = ">=3.14"
 dependencies = [
+    "chardet>=7.8.0",
     "ffsubsync>=0.5.1",
     "lingua-language-detector>=2.2.0",
     "numpy>=2.5.5",

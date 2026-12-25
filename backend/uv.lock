@@ -911,6 +911,7 @@ name = "submon"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "chardet" },
     { name = "ffsubsync" },
     { name = "lingua-language-detector" },
     { name = "numpy" },
@@ -931,6 +932,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "chardet", specifier = ">=7.8.0" },
     { name = "ffsubsync", specifier = ">=0.5.1" },
     { name = "lingua-language-detector", specifier = ">=2.2.0" },
     { name = "numpy", specifier = ">=2.5.5" },
