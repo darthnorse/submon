@@ -1,7 +1,11 @@
 # Stage 1 outline: the read-only library view
 
 Input for the stage 1 plan, adjusted for the [stage 0 findings](decisions/0001-technical-spike.md). Stage 1 reads the
-library and shows it. It changes no media or subtitle file, contacts no provider, and works with nothing else connected.
+library and shows it. It changes no media or subtitle file, contacts no subtitle provider, and needs only a media server (Plex, Jellyfin or Emby).
+
+**Changed by the owner on 2026-12-25:** the media server is required and identifies every video, so names are not parsed for
+titles or episodes. Where this outline differs, the
+[stage 1 plan](superpowers/plans/2026-12-25-stage-1-library.md) applies.
 
 **Done when** *Die Hard* is found on disk without Radarr, its tracks and subtitles are listed, and its missing languages
 are shown.

@@ -6,13 +6,13 @@ A next-generation subtitle manager: the extensibility and control of existing to
 
 ### Principles
 
-- Filesystem existence and media fingerprints are authoritative; optional external managers enrich metadata.
+- Filesystem existence and media fingerprints are authoritative. A required media server (Plex, Jellyfin or Emby) supplies titles, seasons, episodes, ids and artwork.
 - Profiles are explicit, flexible, deterministic and explainable.
 - Default to simple setup, with advanced controls available on demand.
 - Prefer existing good subtitles to unnecessary downloads; do not overwrite by language accident.
 - Every real action and failure is visible in the UI and audit trail.
 - Directly serve large libraries without repeatedly opening tens of thousands of MKVs or saturating NAS storage.
-- No mandatory external service or cloud account; provider/metadata credentials are optional.
+- No mandatory cloud account, and no external service besides the owner's media server; provider/metadata credentials are optional.
 
 ## Setup wizard
 
@@ -67,7 +67,7 @@ A next-generation subtitle manager: the extensibility and control of existing to
 
 **MVP-B (find and download):** complete safe-write service, verified providers, manual queued search, candidate scoring, text extraction, subtitle sync, rollback, activity, provider backoff and provider statistics.
 
-**MVP-C (bulk and automatic):** bulk repair and bulk sync, automatic search disabled by default, optional media server and Sonarr/Radarr connections.
+**MVP-C (bulk and automatic):** bulk repair and bulk sync, automatic search disabled by default, telling the media server about new subtitles, and optional Sonarr/Radarr connections.
 
 **MVP-D (production polish):** flexible profile assignment, saved views, trend history, safe upgrades, accessibility, responsive dark and light themes, operational backup/restore.
 

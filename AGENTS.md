@@ -3,7 +3,7 @@
 Read docs/00-START-HERE.md and all numbered specification documents in docs/ before changing code. The project is intended to be an original MIT-licensed application (verify all shipped dependencies and binaries). No Bazarr GPL code reuse. Subliminal is a candidate provider engine, not a requirement to support every Bazarr provider.
 
 ## Non-negotiable
-- Filesystem is source of truth. No mandatory Plex/Sonarr/Radarr/Emby/Jellyfin. A missing mount is not a deleted library.
+- The filesystem decides what exists; a media server (Plex, Jellyfin or Emby, required) decides what each video is. Never identify videos from file names. No mandatory Sonarr/Radarr. A missing mount is not a deleted library, and an unreachable server changes nothing already known.
 - Read-only mode first. Never modify media video files. Never delete or overwrite existing subtitles silently. Confirm writes per root, and use dry-run/preview, safe no-clobber operation service, audit and conditional rollback.
 - Validate current file identity and profile version before any queued mutation. No successful status stale from cache.
 - Profile evaluator is deterministic, explainable and tested; use scope-aware denominators and no double counting. Unknown, inapplicable and missing separate.

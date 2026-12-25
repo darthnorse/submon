@@ -27,7 +27,7 @@ Use incremental vertical slices, test-driven core logic, Git commits after verif
 - Local text extraction from embedded tracks when requested, with no video changes; image subtitles are not converted to text.
 - Subtitle sync (see 03-ARCHITECTURE) on new downloads and on request for one existing subtitle.
 - Provider statistics recorded from the first search (see 01-PRODUCT).
-- Gate: a movie present on disk and unknown to any external manager can be found, searched, downloaded, sync-checked and rolled back. Collisions, interrupted writes, missing roots, restart, file changed after preview, rollback conflict and malicious path/archive fixtures lose no content and never modify a video. Fake-provider integration tests, then an owner-authorized small live test. Quotas respected and stale jobs rejected.
+- Gate: a movie on disk and in the media server but unknown to Sonarr and Radarr can be found, searched, downloaded, sync-checked and rolled back. Collisions, interrupted writes, missing roots, restart, file changed after preview, rollback conflict and malicious path/archive fixtures lose no content and never modify a video. Fake-provider integration tests, then an owner-authorized small live test. Quotas respected and stale jobs rejected.
 
 ### 3: Bulk repairs
 - Bulk repair plan built on the stage 1 detector evidence, applied through the stage 2 file service. Per-file evidence, subset selection, resumable apply, bulk rollback, export manifest.
@@ -36,7 +36,7 @@ Use incremental vertical slices, test-driven core logic, Git commits after verif
 
 ### 4: Automation and connections
 - Automatic search, disabled by default: priority, fairness, per-provider limits, pause, supersede.
-- Optional Plex/Emby/Jellyfin enrichment and Sonarr/Radarr import hints. The core stays fully functional with none connected, and removing a title from a manager changes nothing in SubMon.
+- Tell the media server about new subtitles, and optional Sonarr/Radarr import hints. The core stays fully functional without Sonarr and Radarr, and removing a title from a manager changes nothing in SubMon.
 - Gate: restarts do not duplicate writes, quotas respected, integration loss or path mismatch leaves the inventory correct.
 
 ### 5: Production usability
@@ -56,7 +56,7 @@ Use incremental vertical slices, test-driven core logic, Git commits after verif
 | Provider | stub search/rank/error classes, auth failure, timeout, known/unknown quota, retry-after, rate limits and deduplication, malicious archive/input, superseded media, candidate no language metadata, manual override audit |
 | Queue & storage | transaction constraints, lease reclaim, cancellation, restart, priority fairness, rollup reconciliation, backup consistent restore, migration tests |
 | API/UI | auth and mutation guards, filters/pagination, real progress, profile preview, drill-down correctness, empty/error/partial results, keyboard, accessible chart legends/cells, tablet/mobile inspector, actual API contract |
-| Integrations | no optional external manager installed, disconnected metadata source, removed manager title but present on disk, path mapping mismatch, library root stale; core remains correct |
+| Integrations | no Sonarr or Radarr installed, media server unreachable or replaced, removed manager title but present on disk, path mapping mismatch, library root stale; core remains correct |
 
 ## Initial non-binding engineering targets (measure on representative hardware)
 

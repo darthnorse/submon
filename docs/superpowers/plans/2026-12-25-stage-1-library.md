@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A running app that finds every video on disk by itself, lists its tracks and subtitles, and shows which wanted languages are missing, without changing any media or subtitle file.
+**Goal:** A running app that shows every video in the owner's media server libraries, lists its tracks and subtitles, and shows which wanted languages are missing, without changing any media or subtitle file.
 
-**Architecture:** One Python process serves the API and the built web pages, and runs a background worker. The worker lists folders first, then reads tracks, then recognizes subtitle languages. Pending work is found by querying the inventory, so a restart simply continues. A pure profile evaluator fills a `coverage` table that every screen reads.
+**Architecture:** One Python process serves the API and the built web pages, and runs a background worker. The worker lists the folders, asks the media server which movie or episode each file is, then reads tracks, then recognizes subtitle languages. The disk decides what exists; the server decides what it is. Pending work is found by querying the inventory, so a restart simply continues. A pure profile evaluator fills a `coverage` table that every screen reads.
 
-**Tech Stack:** Python 3.14, FastAPI, SQLAlchemy, Alembic, SQLite, guessit, FFprobe, Lingua; React, TypeScript, Vite, TanStack Query, React Router, Biome, Vitest, Playwright; Docker.
+**Tech Stack:** Python 3.14, FastAPI, SQLAlchemy, Alembic, SQLite, Plex, Jellyfin and Emby over HTTP, FFprobe, Lingua; React, TypeScript, Vite, TanStack Query, React Router, Biome, Vitest, Playwright; Docker.
 
 **Spec:** `docs/stage-1-outline.md`, with `docs/02-PROFILES.md` (evaluation), `docs/03-ARCHITECTURE.md` (inventory, API), `docs/04-UX.md`, `docs/05-DELIVERY-PLAN.md` (stage 1 gate) and `docs/mockups/clickable/` (screens).
 
@@ -14,7 +14,7 @@
 
 - Work on branch `stage-1`, which already contains the mockups. Do not push without asking: the repository is public.
 - No write, rename or delete inside a library folder. Nothing under `api/`, `library/` or `worker/` imports `submon.files`.
-- No outbound network request at run time, except to the media server the owner entered, and to TMDB once the owner turns it on. SubMon works fully without either. No connection to the owner's real library until Task 18 and the owner's explicit approval.
+- No outbound network request at run time, except to the media server the owner entered. No Sonarr or Radarr needed. No connection to the owner's real library or media server until Task 17 and the owner's explicit approval.
 - Unknown is stored as null with a reason, never as "no". Times are stored in UTC.
 - The database lives on local storage in WAL mode with foreign keys on. All schema changes go through Alembic.
 - External processes go through `submon.process.run_tool`: argument lists, always a timeout.
@@ -23,7 +23,8 @@
 - Latest dependency versions, checked live and locked, except TypeScript `5.x`: openapi-typescript does not accept newer ones. No GPL Python or npm dependency.
 - Comments only for what code cannot say. No TODOs, no commented-out code, no issue numbers.
 - `/multi-review --codex` at each checkpoint; fix all but nitpicks before the next task.
-- Tests use generated files only. Report results on generated files as such.
+- The media server is only read: GET requests, never a change. Its token never appears in an address, log, error or API answer.
+- Tests use generated files and a fake media server only. Report results on generated files as such.
 
 ## Decisions
 
@@ -32,28 +33,28 @@ These answer the outline's open questions. The first six change what the outline
 | # | Decision | Why |
 | --- | --- | --- |
 | 1 | **No `job` table yet.** Files carry their own "tracks read" and "language checked" version; pending work is a query | Restart-safe with fewer parts. The general queue arrives in stage 2, where downloads need it |
-| 2 | **Added tables:** `title_key`, `track_facts`, `profile_assignment`, `event`, `coverage_day`, `setting`, `account`, `session` | Corrections that survive rescans, fast previews, history, sign-in |
+| 2 | **Added tables:** `media_server`, `title_key`, `track_facts`, `profile_assignment`, `event`, `coverage_day`, `setting`, `account`, `session` | The server connection, stable titles, fast previews, history, sign-in |
 | 3 | **Confidence settings wait for stage 2.** Stage 1 uses the measured default | Changing the language limit means checking every file again, and the other two settings have nothing to act on |
 | 4 | **Coverage history records from day one**; the chart appears after two days of data | Past days cannot be reconstructed later |
 | 5 | **The running-time lanes use separate text subtitles only.** An embedded track says "Inside the video" | Reading embedded cues means reading the whole video |
-| 6 | **One new page, "To review"**, reached from "Needs a look": unknown languages, names that disagree, unmatched subtitles, suggested names, unidentified videos | The mockups have no place for these |
-| 7 | **Names:** own patterns on the folder first, then the file name, then guessit. An uncertain result is shown under "To review" and can be corrected | Measured: guessit alone reads `9-1-1/Season 01/9-1-1 - S01E01` as title "1" with a date, and misses `Season 01/01 - Pilot` |
-| 8 | **Root identity:** the owner confirms the listed folders when adding a root. Every scan then checks 40 known files spread over the library; fewer than half present means "unavailable" | Needs no marker file and no disk numbers, and notices when only the cache drive of a share is mounted |
+| 6 | **One new page, "To review"**, reached from "Needs a look": unknown languages, names that disagree, unmatched subtitles, suggested names, videos the media server does not know | The mockups have no place for these |
+| 7 | **A media server is required** (Plex, Jellyfin or Emby). It supplies titles, years, ids, seasons, episode names, artwork and descriptions. SubMon never works these out from file names. A wrong title is corrected on the server | Owner's choice, 2026-12-25. Replaces the rule that SubMon works with nothing else connected |
+| 8 | **Folders come from the server's libraries.** SubMon suggests where each one is mounted and the owner confirms it, seeing how many of 40 sample videos were found there. Every scan checks 40 known files again; fewer than half present means "unavailable" | Needs no marker file and no disk numbers, and notices when only the cache drive of a share is mounted |
 | 9 | **Language detection runs in separate processes** | Measured: four threads are no faster than one |
-| 10 | **Time budget** for 60,000 generated files: every title visible within 5 min, tracks read within 30 min, unchanged rescan within 2 min without probing; 50,000 subtitles within 60 min with four workers | Titles show up early because listing does not wait for probing. Disks in a real NAS may be slower; Task 18 measures that |
+| 10 | **Time budget** for 60,000 generated files: every title visible within 5 min, tracks read within 30 min, unchanged rescan within 2 min without probing; 50,000 subtitles within 60 min with four workers | Titles show up early because listing does not wait for probing. Disks in a real NAS may be slower; Task 17 measures that |
 | 11 | **A version is a file.** Coverage counts videos. An episode or movie with several files takes its worst status: missing, unknown, present, not needed | Matches 02-PROFILES: all versions must satisfy the profile |
 | 12 | **A rule covers one language** with ordered variants. Cross-language alternatives and file-format limits are not offered | The approved mockup works this way |
 | 13 | **Progress by polling** every 2 s while work runs | Simpler than SSE; allowed by 03-ARCHITECTURE |
 | 14 | **A show page is a list of seasons and episodes**, not squares: number, name, audio and subtitles per episode. The squares stay on the Coverage page | Owner's choice, 2026-12-25, with Bazarr's show page as the reference |
-| 15 | **Posters, backgrounds and descriptions come from Plex, Jellyfin or Emby, and from TMDB for what is left.** All optional and read-only, moved here from stage 4 | Owner's wish, 2026-12-25. They never decide what is in the library |
+| 15 | **The server can be away.** Everything already known keeps working. New videos wait as "not identified yet". A title the server drops stays while its file is on disk | A server restart or an emptied trash must not empty SubMon |
 
 ## Review Focus
 
 - Subtitle named `Film.hi.srt` is Hindi, `Film.en.hi.srt` is English for the hearing impaired. (Task 3)
-- A series called "Extras" at the top of a root is indexed, while `Die Hard (1988)/Extras/` is skipped. (Task 4)
 - A file name that is not valid UTF-8 is listed and probed, and does not stop the scan or break the JSON. (Task 4)
-- Searching "amelie" finds "Amélie", and "%" is searched as a plain character. (Task 10)
-- A file still being copied during a scan is not stuck as "could not be read": it is tried again once its size or time changes. (Task 6)
+- Searching "amelie" finds "Amélie", and "%" is searched as a plain character. (Task 11)
+- The server names a folder `/data/movies` or `D:\Movies` that SubMon sees as `/media/movies`: files still match. (Task 5)
+- A file still being copied during a scan is not stuck as "could not be read": it is tried again once its size or time changes. (Task 7)
 
 ## Files
 
@@ -62,14 +63,15 @@ backend/src/submon/
   config.py               environment: SUBMON_CONFIG (/config), SUBMON_PORT (8383), SUBMON_WEB
   cli.py                  submon serve | backup | reset-password
   db/{engine,models,migrate}.py, db/migrations/
-  names/{tags,video,subtitle}.py      pure parsing, no file access
-  library/{roots,walk,scan,identify,sidecars,tracks,languages,review,titles}.py
-  artwork/{source,http,plex,jellyfin,tmdb,match,refresh}.py
+  names/{tags,subtitle,fold}.py       pure parsing, no file access
+  servers/{base,http,plex,jellyfin}.py
+  library/{folders,roots,walk,scan,sidecars,catalog,artwork,tracks,languages,review,titles}.py
   profiles/{model,evaluate,coverage,assign}.py
   worker/{supervisor,schedule}.py
-  api/{app,auth,schemas,errors}.py, api/routes/{roots,scans,titles,profiles,overview,activity,review,settings,artwork}.py
+  api/{app,auth,schemas,errors}.py, api/routes/{roots,scans,titles,profiles,overview,activity,review,settings,server}.py
   language.py             modified: sampling, DETECTOR_VERSION
 backend/tests/gen/library.py          synthetic library trees
+backend/tests/fake_media_server.py    local HTTP server speaking all three
 frontend/src/{main,api,shell}.tsx, styles.css, components/, pages/
 frontend/e2e/
 Dockerfile, compose.yaml, docs/install.md
@@ -82,7 +84,7 @@ Backend commands run from `backend/`: `uv run pytest`, `uv run ruff check . ../s
 
 ### Task 1: Database, migrations and backup
 
-**Files:** `config.py`, `cli.py`, `db/`, `tests/test_db.py`; modify `pyproject.toml` (add fastapi, uvicorn, sqlalchemy, alembic, guessit; script `submon = "submon.cli:main"`)
+**Files:** `config.py`, `cli.py`, `db/`, `tests/test_db.py`; modify `pyproject.toml` (add fastapi, uvicorn, sqlalchemy, alembic; script `submon = "submon.cli:main"`)
 
 **Interfaces produced:**
 ```python
@@ -132,51 +134,43 @@ Tables, all with integer primary keys. Paths are stored as text with `surrogatee
 
 CI upgrades an empty database here. A filled database from the previous release is added with the first release after this one, since none exists yet.
 
-### Task 2: Video names
+### Task 2: Reading Plex, Jellyfin and Emby
 
-**Files:** `names/video.py`, `library/identify.py`, `tests/test_names_video.py`
+**Files:** `servers/{base,http,plex,jellyfin}.py`, `tests/fake_media_server.py`, `tests/test_servers.py`; modify `db/models.py`, migration 0001 and `pyproject.toml`
 
 **Interfaces produced:**
 ```python
-# names/video.py
+# base.py
 @dataclass(frozen=True)
-class VideoName:
-    kind: Literal["movie", "series"]; name: str; year: int | None
-    season: int | None; episodes: tuple[int, ...]; edition: str | None
-    episode_name: str | None             # from the file name, without quality and release words
-    ids: Mapping[str, str]               # "imdb", "tmdb", "tvdb"
-    source: Literal["folder", "file", "guess"]; certain: bool; key: str
-def parse_video(relative: PurePosixPath, kind: Literal["movie", "series"]) -> VideoName
-def fold(text: str) -> str               # casefold, strip accents and punctuation, collapse spaces
-# library/identify.py
-def identify(db: Session, file: MediaFile, root: Root) -> None   # links title and episodes; never touches identified_by == "owner"
+class Library: id: str; name: str; kind: Literal["movie", "series"]; folders: tuple[str, ...]
+@dataclass(frozen=True)
+class Title: ref: str; kind: Literal["movie", "series"]; name: str; year: int | None; ids: Mapping[str, str]; summary: str | None; poster: str | None; background: str | None; version: str     # ids: "imdb", "tmdb", "tvdb"
+@dataclass(frozen=True)
+class Entry: file: str; title_ref: str; season: int | None; episode: int | None; episode_name: str | None
+class ServerError(Exception)                  # code: "unreachable", "refused", "wrong_server", "bad_answer", "busy"; never contains the token
+class MediaServer(Protocol):
+    def check(self) -> ServerInfo             # name and the server's own id
+    def libraries(self) -> list[Library]      # movie and show libraries only
+    def titles(self, library: Library) -> Iterator[Title]
+    def entries(self, library: Library) -> Iterator[Entry]      # one per file and movie or episode
+    def image(self, ref: str, *, width: int) -> bytes
+def connect(kind: Literal["plex", "jellyfin", "emby"], address: str, token: str) -> MediaServer
 ```
 
-`key` is the series folder path for series, and `fold(name)|year` for movies, or the id when one is given. Order for movies: parent folder matching `Name (Year)`; the file name instead when it has its own `Name (Year)` with another year; then guessit. Order for series: the folder above a season folder (`Season N`, `Series N`, `SN`, `Specials`, `Säsong N`, `Temporada N`), else the file's folder, else guessit. Episode patterns: `S01E02`, `S01E01-E03`, `S01E01E02`, `1x05`, and a leading number only inside a season folder. No year for a movie, or no episode for a series, gives `certain=False`.
+Schema changes, made in migration 0001 because it is unreleased:
+- New `media_server`: `kind`, `address`, `token`, `name`, `server_id`, `last_read`, `problem`. The database file is readable by its owner only.
+- `root`: add `library_id`, `server_folder`. `media_title`: drop `identified_by` and `needs_review`; add `summary`, `poster_file`, `background_file`, `artwork_version`. `media_file`: drop `identified_by`; add `identity` (`pending`, `known`, `unknown`).
+- Remove the direct guessit dependency.
 
-- [ ] **Step 1: Write failing tests**, one parametrized table:
+Rules the tests pin:
+- Lists are read in pages. A list that ends early, or changes while being read, raises instead of looking complete.
+- Redirects are not followed. Answers have a time and size limit. Images must be JPEG, PNG or WebP by content and at most 10 MB.
+- Text from the server is plain text; markup is not interpreted.
 
-| Path | Expected |
-| --- | --- |
-| `Die Hard (1988)/Die Hard (1988) Bluray-1080p.mkv` | Die Hard, 1988, certain |
-| `Die Hard (1988) {imdb-tt0095016}/Die Hard.mkv` | id `tt0095016` |
-| `Alien (1979) [tmdbid-348]/Alien (1979).avi` | id `348`, name "Alien" |
-| `1917 (2019)/1917 (2019).mkv`, `2012 (2009)/2012 (2009).mkv` | names "1917" and "2012" |
-| `Trilogy (1990)/Second Film (1992).mkv` | Second Film, 1992 |
-| `Se7en.1995.1080p.BluRay.x264-GRP.mkv` | Se7en, 1995, source `guess` |
-| `random.mkv` | uncertain |
-| `9-1-1/Season 01/9-1-1 - S01E01 - Pilot.mkv` | 9-1-1, season 1, episode 1, named "Pilot" |
-| `8 Simple Rules/Season 2/8 Simple Rules - S02E23 - Finale Part Un (1) WEBDL-1080p.mkv` | episode 23, named "Finale Part Un (1)" |
-| `Show/Season 1/Show.S01E02.1080p.WEB.x264-GRP.mkv` | episode 2, no name |
-| `24/Season 01/24 - S01E01 - 12.00 AM.mkv` | 24, season 1, episode 1, named "12.00 AM" |
-| `The 100 (2014)/Season 01/01 - Pilot.mkv` | season 1, episode 1 |
-| `Kids/Bluey (2018)/Specials/Bluey (2018) - S00E03.mkv` | Bluey, 2018, season 0, episode 3 |
-| `Friends (1994)/Season 10/Friends (1994) - S10E17-E18.mkv` | episodes 17 and 18 |
-| `The Daily Show/2019/The Daily Show - 2019-03-04.mkv` | The Daily Show, no episode, uncertain |
-| `Naruto/Naruto - 134 [1080p].mkv` | Naruto, no episode, uncertain |
-
-  Also: `test_two_files_one_movie` gives one title with two files; `test_same_name_other_year` gives two titles; `test_owner_correction_survives` runs `identify` twice after a correction; `test_corrected_folder_takes_new_files`: a new file in a corrected folder joins the corrected title through `title_key`.
-- [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Identify movies and episodes from names".
+- [ ] **Step 1:** Read the owner's own project StreamMon (Go, `/root/streammon/internal/media/{plex,embybase,jellyfin,emby}` and `internal/httputil`) for addresses, parameters, sign-in headers, version differences and response shapes. The owner offered it for this. Write SubMon's code new in Python. It does not read file paths, and it takes a short page for the end of a list, which is not enough here. Do not open its database, `data/` or environment files, and do not copy names from its test data.
+- [ ] **Step 2:** Check the current API documentation of all three for libraries, file paths, ids, paging, sign-in headers and image sizes. Note the sources and every difference between Jellyfin and Emby in the report. Never contact a real server.
+- [ ] **Step 3: Write failing tests** for each kind: libraries with two folders; a movie with two files; an episode with two files; one file holding two episodes; specials; an episode without a number; a title without year or ids; a wrong token; an address that is another kind of server or a plain web page; a server that stops halfway through a page; an HTML page sent as an image; an address with a path or a trailing slash; the token absent from logs, errors and `repr`.
+- [ ] **Step 4:** Run; expect failure. Implement with `requests`. **Step 5:** Run; expect pass. Commit "Read libraries from Plex, Jellyfin and Emby".
 
 ### Task 3: Language tags and subtitle names
 
@@ -207,17 +201,20 @@ Only the part after the longest matching video stem is read, so words in a title
 
 ### Task 4: Roots and scanning
 
-**Files:** `library/{roots,walk,scan,sidecars}.py`, `tests/gen/library.py`, `tests/test_scan.py`, `tests/test_roots.py`
+**Files:** `library/{folders,roots,walk,scan,sidecars}.py`, `tests/gen/library.py`, `tests/test_scan.py`, `tests/test_roots.py`
 
 **Interfaces produced:**
 ```python
 # gen/library.py
 def make_library(folder: Path, spec: Mapping[str, bytes | MediaSpec]) -> Path
 def die_hard(folder: Path) -> Path     # movie with embedded English and es-419 PGS tracks and an external Swedish .srt
+# folders.py
+def to_relative(server_folder: str, file: str) -> PurePosixPath | None      # also Windows paths; None when the file is elsewhere
+def suggest_folder(server_folder: str, files: Sequence[str], media: Path) -> Path | None     # the same path, else a folder below `media` that holds the files
 # roots.py
 @dataclass(frozen=True)
-class RootCheck: ok: bool; problem: str | None; folders: int; examples: tuple[str, ...]; writable: bool
-def check_new_root(path: Path, existing: Sequence[Path]) -> RootCheck
+class RootCheck: ok: bool; problem: str | None; sampled: int; found: int; examples: tuple[str, ...]; writable: bool
+def check_new_root(path: Path, existing: Sequence[Path], server_folder: str, files: Sequence[str]) -> RootCheck    # refused below half found
 def check_health(db: Session, root: Root) -> Health          # decision 8
 # walk.py
 @dataclass(frozen=True)
@@ -231,18 +228,20 @@ def run_scan(sessions: sessionmaker[Session], scan_id: int, *, stop: Callable[[]
 
 Rules the tests pin:
 - Videos: `.mkv .mp4 .m4v .avi .mov .ts .m2ts .webm .wmv .mpg .mpeg .flv .ogm`. Subtitles: the extensions in `files/service.py`, repeated here because of the import rule. An `.idx` and `.sub` pair is one picture subtitle.
-- Skipped anywhere: names starting with `.` (so `.submon-*` too), `@eaDir`, `#recycle`, `$RECYCLE.BIN`, `lost+found`, `*.part`, `*.partial`, `*.!qB`, and the owner's exclusion patterns. Skipped only inside a title's folder: `Extras`, `Featurettes`, `Trailers`, `Behind The Scenes`, `Deleted Scenes`, `Interviews`, `Scenes`, `Shorts`, `Other`, `Sample`, and files ending in `-trailer` or `-sample`.
+- `suggest_folder` looks below `SUBMON_MEDIA` (default `/media`), at most three levels deep.
+- Skipped anywhere: names starting with `.` (so `.submon-*` too), `@eaDir`, `#recycle`, `$RECYCLE.BIN`, `lost+found`, `*.part`, `*.partial`, `*.!qB`, and the owner's exclusion patterns. Skipped below the first level of a root: `Extras`, `Featurettes`, `Trailers`, `Behind The Scenes`, `Deleted Scenes`, `Interviews`, `Scenes`, `Shorts`, `Other`, `Sample`, and files ending in `-trailer` or `-sample`.
 - Links are not followed; their number is stored on the scan.
 - `Subs` or `Subtitles` beside a single video belongs to that video.
 - Folders are visited in sorted order, one transaction per folder, and `last_folder` is saved in the same transaction.
+- A new video gets `identity` `pending`; the scan itself never decides what it is.
 - A changed size or time raises `version`, sets `probe_state` to `pending` and leaves old tracks out of coverage.
 - After a complete walk, unseen files get `missing_since`, except below unreadable folders. More than 20 files and more than 10% unseen gives `needs_confirmation` and marks nothing.
 - Events are recorded for videos and subtitles added, replaced, gone and back, but not during a root's first scan.
 
 - [ ] **Step 1: Write failing tests:**
-  - Roots: `test_refuses_missing_file_nested_and_duplicate_roots` (also through a link and a second path to the same folder); `test_confirmation_lists_folders`.
+  - Roots: `test_refuses_missing_file_nested_and_duplicate_roots` (also through a link and a second path to the same folder); `test_confirmation_counts_sample_videos`; `test_suggest_folder` for the same path, another mount path, a Windows path, two equally good folders (none suggested) and no match.
   - Health: root missing, unreadable, empty, and holding another library's files: health is set, no file is marked, the scan ends `failed`. `test_half_the_share_missing`: with 100 known files of which 70 vanish, nothing is marked.
-  - `test_die_hard`: one movie, one video, one subtitle, no other service configured.
+  - `test_die_hard`: one video and one subtitle, waiting to be identified.
   - `test_unchanged_rescan`: no version raised, no event, nothing pending.
   - `test_replaced_video`, `test_replaced_same_size_new_time`, `test_deleted_subtitle_disappears_after_complete_scan_only`, `test_returning_file_keeps_its_row`, `test_renamed_file`.
   - `test_stop_and_continue`: stop after each folder in turn, then continue; the result equals one uninterrupted scan and no folder is read twice.
@@ -253,9 +252,35 @@ Rules the tests pin:
   - `test_no_file_changing_code_is_loaded`: importing `submon.library`, `submon.worker` and `submon.api` in a new process does not load `submon.files`.
 - [ ] **Step 2:** Run; expect failure. Implement with `os.scandir` on bytes paths.
 - [ ] **Step 3:** Run; expect pass. Commit "Scan libraries without changing them".
-- [ ] **Step 4: Checkpoint 1.** `/multi-review --codex` over Tasks 1 to 4; fix and commit.
 
-### Task 5: Sampled language detection
+### Task 5: Titles, episodes and artwork from the server
+
+**Files:** `library/{catalog,artwork}.py`, `names/fold.py`, `tests/test_catalog.py`
+
+**Interfaces produced:**
+```python
+# names/fold.py
+def fold(text: str) -> str                    # casefold, strip accents and punctuation, collapse spaces; for searching
+# catalog.py
+def read_catalog(sessions: sessionmaker[Session], server: MediaServer, *, stop: Callable[[], bool]) -> CatalogResult      # counts: known, unknown, not_on_disk
+# artwork.py
+def refresh_artwork(sessions: sessionmaker[Session], server: MediaServer, folder: Path, *, stop: Callable[[], bool]) -> int      # images kept in /config/artwork
+```
+
+Rules the tests pin:
+- A file is matched by its path below the library folder: exact first, then with Unicode forms made equal. Never by a similar name.
+- `title_key` holds the server's own reference and every id. A film in two libraries, or on a newly connected server, is one title when an id is shared. Two different ids of one kind are two titles.
+- A library is applied only after it was read completely. An error halfway leaves everything as it was.
+- A file the server does not list becomes `unknown`, but one that already has a title keeps it. A file the server moved to another title or episode follows it.
+- Pinned profiles, history and coverage stay with a title when its name, year or artwork changes.
+- Files the server lists but the disk does not have are counted, never added.
+- Artwork is fetched only when its version changed. One bad image does not stop the rest.
+
+- [ ] **Step 1: Write failing tests:** every rule above for Plex and Jellyfin; `test_die_hard` as a movie with its year, ids and artwork, without Sonarr or Radarr; a mount path that differs from the server's; a file name that is not UTF-8 stays `unknown`; one file with two episodes; a rename on the server; the server off, then back; a title removed on the server while its file stays; an id corrected on the server; a second server replacing the first; 50,000 entries applied within 60 s.
+- [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Identify videos through the media server".
+- [ ] **Step 4: Checkpoint 1.** `/multi-review --codex` over Tasks 1 to 5; fix and commit.
+
+### Task 6: Sampled language detection
 
 **Files:** `language.py`, `tests/test_language.py`, `spike/bench_language.py`, `spike/results/language.json`
 
@@ -268,7 +293,7 @@ Longer files are reduced to 20 evenly spaced runs of consecutive cues of about 6
 - [ ] **Step 3:** Implement. **Gate:** no wrong label in any single-language or two-language case, and no block case that `sample=False` finds and `sample=True` misses at 25% or more. If it fails, double `SAMPLE_CHARS` and repeat up to 48,000; then keep `sample=False` as the default. Never loosen the gate.
 - [ ] **Step 4:** Record the seconds per film-length file. Commit "Detect language from a sample of long files".
 
-### Task 6: Background worker, tracks and languages
+### Task 7: Background worker, tracks and languages
 
 **Files:** `library/{tracks,languages}.py`, `worker/{supervisor,schedule}.py`, `tests/test_worker.py`, `tests/test_tracks.py`
 
@@ -284,12 +309,12 @@ def resolve_language(name: str | None, detected: LanguageResult | None) -> Resol
 def pending_checks(db: Session, limit: int) -> list[CheckTask]
 def save_check(db: Session, task: CheckTask, result: LanguageResult) -> None
 # worker/supervisor.py
-class Worker:
+class Worker:                             # after each scan: read_catalog, then refresh_artwork; again every 10 minutes while files wait
     def __init__(self, sessions: sessionmaker[Session], config: Config) -> None: ...
     def start(self) -> None: ...
     def stop(self, timeout: float = 20) -> None: ...
     def wake(self) -> None: ...
-    def progress(self) -> Progress        # scans running, probes and checks left, evaluation pending
+    def progress(self) -> Progress        # scans running, videos waiting for the server, probes and checks left, evaluation pending
 ```
 
 Settings read by the worker: `probe_workers` (default 4, 1 to 16), `language_workers` (default 4, 1 to 8), `schedule` (`nightly` at 04:00 local time, `six_hours`, `manual`), `paused`. One supervisor thread writes results in batches; probes run in threads because FFprobe is its own process; checks run in a process pool.
@@ -316,10 +341,11 @@ Settings read by the worker: `probe_workers` (default 4, 1 to 16), `language_wor
   - `test_restart_continues`: kill the process with work half done; a new worker finishes without repeating finished files, and a `running` scan continues.
   - `test_stop_is_prompt`: `stop()` returns within its timeout during a slow probe and leaves no child process.
   - `test_crashing_check_process`: a check that kills its process is recorded as `unreadable`; the others finish.
+  - `test_server_away`: scans, probes and checks finish without the server, and waiting videos are identified when it returns.
   - `test_schedule` with a fixed clock, across a daylight-saving change, and never two scans of one root at once.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Read tracks and languages in the background".
 
-### Task 7: Profile evaluator
+### Task 8: Profile evaluator
 
 **Files:** `profiles/{model,evaluate}.py`, `tests/test_evaluate.py`
 
@@ -351,7 +377,7 @@ Meaning: forced subtitles never count as full. `es` counts only when `es` is amo
   - a property test over 2,000 seeded random facts: order of tracks never matters, and adding a subtitle never turns present into missing.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Evaluate language profiles".
 
-### Task 8: Assignment, coverage and history
+### Task 9: Assignment, coverage and history
 
 **Files:** `profiles/{assign,coverage}.py`, `tests/test_coverage.py`
 
@@ -375,9 +401,9 @@ A profile pinned to a title wins, then the longest matching folder, then the def
   - `test_unavailable_root`: its files stay in the library but are left out of coverage.
   - `test_record_day_twice` keeps one row per combination.
 - [ ] **Step 2:** Run; expect failure. Implement; the worker calls `refresh` after each batch and `record_day` when idle and once a day, and deletes events older than 365 days. **Step 3:** Run; expect pass. Commit "Calculate coverage from profiles".
-- [ ] **Step 4: Checkpoint 2.** `/multi-review --codex` over Tasks 5 to 8; fix and commit.
+- [ ] **Step 4: Checkpoint 2.** `/multi-review --codex` over Tasks 6 to 9; fix and commit.
 
-### Task 9: API foundation and sign-in
+### Task 10: API foundation and sign-in
 
 **Files:** `api/{app,auth,errors,schemas}.py`, `cli.py`, `tests/test_auth.py`, `tests/api.py` (client helper)
 
@@ -388,41 +414,42 @@ One owner password of at least 10 characters, `hashlib.scrypt`. Sessions last 30
 - [ ] **Step 1: Write failing tests:** every `/api/v1` route except the four above answers 401 without a session, by walking the app's routes; `/setup` works once, then 409; wrong and missing `Origin` give 403; the delay; `reset-password` ends all sessions; an unexpected exception gives a correlation id and no path or traceback; `/readyz` is 503 before migration finishes; `../` in a web path returns no file from outside the web folder.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Serve the API behind a password".
 
-### Task 10: Library and coverage API
+### Task 11: Library and coverage API
 
-**Files:** `library/{titles,review}.py`, `api/routes/{roots,scans,titles,overview,activity,review,settings}.py`, `tests/test_api_library.py`, `tests/test_api_overview.py`
+**Files:** `library/{titles,review}.py`, `api/routes/{roots,scans,titles,overview,activity,review,settings,server}.py`, `tests/test_api_library.py`, `tests/test_api_overview.py`
 
 **Interfaces produced** (all under `/api/v1`; lists take `page`, 1-based, and return `{items, total, page, pages}`):
 
 | Route | Notes |
 | --- | --- |
+| `GET`, `PUT /server`, `POST /server/test`, `GET /server/libraries` | Libraries come with a suggested folder for each. `GET` says only that a token is stored. Another server asks for confirmation first |
 | `POST /roots/check`, `GET`, `POST /roots`, `PATCH`, `DELETE /roots/{id}` | Delete forgets the inventory only. Adding queues a scan |
 | `POST /roots/{id}/accept` | Confirms an unrecognized root or a sharp drop |
 | `GET`, `POST /scans`, `POST /scans/{id}/stop` | A second scan of a busy root returns the running one |
 | `GET /titles?kind&show&lang&profile&q&sort&page` | `show`: `all`, `missing`, `unknown`, `embedded`, `external`. 25 per page |
-| `GET /titles/{id}` | Files, tracks, subtitles, evidence, reasons; for a series, seasons with each episode's number, name, audio languages, status per wanted language and other subtitle languages found; sets `opened_at` |
-| `PATCH /titles/{id}` | Name, year, pinned profile. Same name and year as another title joins them |
-| `PUT /files/{id}/episodes`, `POST /files/{id}/retry` | Manual correction; read again |
+| `GET /titles/{id}`, `GET /titles/{id}/poster`, `GET /titles/{id}/background` | Description, files, tracks, subtitles, evidence, reasons; for a series, seasons with each episode's number, name, audio languages, status per wanted language and other subtitle languages found; sets `opened_at` |
+| `PATCH /titles/{id}` | Pinned profile |
+| `POST /files/{id}/retry` | Read again |
 | `GET /titles/{id}/lanes` | Cue times from external text subtitles, at most 5 MB each |
 | `GET /atlas?kind&lang&profile&gaps&page` | Series: 12 per page with one status per episode. Movies: by decade |
 | `GET /overview?kind&profile`, `GET /coverage/history?kind&profile&days` | Counts per language, split by movies and series; attention list |
 | `GET /activity`, `GET /progress` | Events; live counts |
-| `GET /review?tab&page` | `language`, `disagree`, `unmatched`, `names`, `unidentified`. Suggested names carry `conflict` when the name is taken or suggested twice |
+| `GET /review?tab&page` | `language`, `disagree`, `unmatched`, `names`, `unknown_videos`. Suggested names carry `conflict` when the name is taken or suggested twice |
 | `GET`, `PATCH /settings` | Worker counts, schedule, paused |
 
 - [ ] **Step 1: Write failing tests:**
-  - `test_die_hard_end_to_end`: add a root through the API, run the worker until idle; `GET /titles/{id}` shows English embedded, Swedish external, Latin American Spanish as a picture track, and with the profile en, es-419 and da, Danish missing.
+  - `test_die_hard_end_to_end`: connect the fake server and add its library through the API, run the worker until idle; `GET /titles/{id}` shows English embedded, Swedish external, Latin American Spanish as a picture track, and with the profile en, es-419 and da, Danish missing.
   - `test_drill_down_matches_overview`: for every language, kind, profile and status in a random library, the overview count equals the number of videos behind the linked list.
   - `test_percent_never_rounds_up_to_100`: 999 of 1,000 is 99; an empty scope is null.
   - search: "amelie" finds "Amélie"; "%" and "_" match themselves; a path fragment and `tt0095016` find the title.
   - `test_pages_are_stable` with equal sort names; page beyond the end returns the last page.
-  - corrections survive a rescan; joining two titles keeps both files; an unknown id is 404 and a bad filter is 422, both in the error format.
+  - an unknown id is 404 and a bad filter is 422, both in the error format; no answer from any route contains the token.
   - `test_suggested_names_change_nothing`, with a conflict and with two subtitles wanting the same name.
   - `test_lanes_file_gone_or_replaced_by_link`: a clear error, and nothing outside the root is read.
 - [ ] **Step 2:** Run; expect failure. Implement with counts from `coverage`, never by loading the library into memory.
 - [ ] **Step 3:** Run; expect pass. Commit "Add the library and coverage API".
 
-### Task 11: Profile API
+### Task 12: Profile API
 
 **Files:** `api/routes/profiles.py`, `tests/test_api_profiles.py`
 
@@ -430,66 +457,9 @@ One owner password of at least 10 characters, `hashlib.scrypt`. Sessions last 30
 
 - [ ] **Step 1: Write failing tests:** preview equals the result after saving; a stale version is refused; the default and an assigned profile cannot be deleted; duplicate languages, a choice of another language, and an empty choice list are 422; a folder outside its root is 422; saving marks only that profile's files stale.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Edit profiles through the API".
+- [ ] **Step 4: Checkpoint 3.** `/multi-review --codex` over Tasks 10 to 12; fix and commit.
 
-### Task 12: Artwork and descriptions from Plex, Jellyfin and Emby
-
-**Files:** `artwork/{source,http,plex,jellyfin,match,refresh}.py`, `api/routes/artwork.py`, `worker/supervisor.py`, a migration, `tests/fake_media_server.py`, `tests/test_artwork.py`
-
-**Interfaces produced:**
-```python
-# source.py
-@dataclass(frozen=True)
-class Item: ref: str; kind: Literal["movie", "series"]; name: str; year: int | None; ids: Mapping[str, str]; files: tuple[str, ...]; summary: str | None; poster: str | None; background: str | None; version: str
-class SourceError(Exception)                  # code: "unreachable", "refused", "wrong_server", "bad_answer", "busy"; never contains the token
-class MediaServer(Protocol):
-    def check(self) -> str                    # server name
-    def items(self) -> Iterator[Item]         # movie and show libraries, in pages of 200
-    def image(self, ref: str, *, width: int) -> bytes
-# plex.py, jellyfin.py
-class PlexServer(MediaServer)                 # PlexServer(address, token)
-class JellyfinServer(MediaServer)             # JellyfinServer(address, token, flavor: Literal["jellyfin", "emby"])
-# match.py
-def match(titles: Sequence[TitleRef], items: Iterable[Item]) -> dict[int, Item]
-# refresh.py
-def refresh(sessions: sessionmaker[Session], server: MediaServer, folder: Path) -> None
-```
-
-Table `title_artwork`: `title_id` unique, `source`, `ref`, `source_version`, `summary`, `poster_file`, `background_file`, `fetched_at`. Images are kept in `/config/artwork`.
-
-Routes: `GET`, `PUT`, `DELETE /connections/media-server` (`kind`: `plex`, `jellyfin`, `emby`), `POST /connections/media-server/test`, `GET /titles/{id}/poster`, `GET /titles/{id}/background`. `GET /titles/{id}` also returns `summary`, `has_poster` and `has_background`; lists return `has_poster`. One media server at a time.
-
-Rules the tests pin:
-- GET requests only. The token goes in a header, never in an address, log, error or API answer. `GET` on the connection says only that a token is stored.
-- Matching: a shared id, then for movies the same folder and file name at the end of the path, then the same folded name and year. Two equally good matches give none. No picture is better than a wrong one.
-- Nothing from a source changes titles, files, episodes or coverage.
-- Redirects are not followed. Images must be JPEG, PNG or WebP by content and at most 10 MB; answers have a time and size limit.
-- Refresh runs after a scan that added titles and once a day, only for new or changed items. When the server is off, stored artwork stays.
-- Removing a connection removes its artwork and token.
-
-- [ ] **Step 1:** Check the current API documentation of all three for libraries, ids, paging, sign-in headers and image sizes; note the sources and any difference between Jellyfin and Emby in the report. Never contact a real server.
-- [ ] **Step 2: Write failing tests** against `fake_media_server.py`, a local HTTP server that speaks all three: every rule above, for each kind; a different path prefix on the server; two films with one name; a wrong token; an address that is another kind of server; a server that stops halfway through a page; an HTML page sent as an image; a summary with markup returned as plain text; coverage and titles equal before and after a refresh; the token absent from all log output, errors and answers.
-- [ ] **Step 3:** Run; expect failure. Implement with `requests`. **Step 4:** Run; expect pass. Commit "Show artwork and descriptions from a media server".
-
-### Task 13: Artwork and descriptions from TMDB
-
-**Files:** `artwork/{tmdb,refresh}.py`, `api/routes/artwork.py`, `tests/test_tmdb.py`
-
-**Interfaces produced:** `Config.tmdb_key: str | None`, `class Tmdb: __init__(token: str)`, `check() -> None`, `find(title: TitleRef) -> Item | None`, `image(ref: str, *, width: int) -> bytes`; `refresh` takes `tmdb: Tmdb | None` as well; routes `GET`, `PUT`, `DELETE /connections/tmdb` and `POST /connections/tmdb/test`.
-
-Rules the tests pin:
-- SubMon ships its own TMDB key, added to the image at build time from `SUBMON_TMDB_KEY` and never committed. The owner can use another one in Settings. A build without a key says that one is needed.
-- Nothing is sent to TMDB until the owner turns it on, in setup or in Settings. Only a title's name, year and ids are sent: never a path, a file name or an unidentified title.
-- TMDB fills only what the media server left empty, and is used alone when there is no media server.
-- A stored id is looked up directly. Otherwise exactly one result with the same folded name and year is accepted; anything else gives nothing and is not asked again for 30 days unless the title changes.
-- A `Retry-After` answer is obeyed. Stored data is refreshed before the age limit in TMDB's terms.
-- The attribution TMDB requires is returned with the connection, for Settings to show.
-
-- [ ] **Step 1:** Check TMDB's current API documentation and terms: sign-in header, image addresses, rate limits, caching limit, attribution wording and whether a key may ship inside a public application; note them in the report. Make no live request.
-- [ ] **Step 2: Write failing tests** with `responses`: every rule above; a rejected key; a remake with the same name and another year; a series without a year; a limit reached halfway, then continued; the key absent from logs, errors and answers.
-- [ ] **Step 3:** Run; expect failure. Implement. **Step 4:** Run; expect pass. Commit "Fill in missing artwork from TMDB".
-- [ ] **Step 5: Checkpoint 3.** `/multi-review --codex` over Tasks 9 to 13; fix and commit.
-
-### Task 14: Web app shell, setup and settings
+### Task 13: Web app shell, setup and settings
 
 **Files:** `frontend/` project, `src/{main,api,shell}.tsx`, `src/styles.css`, `src/api-types.ts` (generated), `src/components/{Mark,Legend,Pager,Select,Tabs,Dialog,Empty,Failure}.tsx`, `src/pages/{SignIn,Setup,Settings}.tsx`, `.github/workflows/ci.yml` (frontend job)
 
@@ -503,26 +473,26 @@ const api: ReturnType<typeof createClient<paths>>                          // op
 
 `styles.css` starts from `docs/mockups/clickable/style.css` with the same tokens. The font and its licence move into `frontend/`. `npm run types` writes the types from the exported OpenAPI schema; CI fails when they are out of date.
 
-Setup has three steps: password; folders, each showing what was found so the owner can confirm it; wanted languages, with a choice to get posters and descriptions from TMDB. Settings has Libraries, Reading (videos and subtitles at once, schedule), Connections (one media server: Plex, Jellyfin or Emby, with address and token; TMDB on or off, with an optional key of your own; a test button for each; nothing else) and Appearance. The mockup's Providers and Confidence sections are left out until they work.
+Setup has four steps: password; media server, with kind, address, token and a test; libraries, each with its suggested folder and how many sample videos were found there; wanted languages. Settings has Media server, Libraries, Reading (videos and subtitles at once, schedule) and Appearance. The mockup's Providers, Confidence and Connections sections are left out until they work.
 
 - [ ] **Step 1: Write failing tests** (Vitest): `useFilters` round trip and page reset; the theme follows the device until chosen, then is remembered; an API error shows its message and a retry button; every `Mark` status has a distinct text and shape.
 - [ ] **Step 2:** Implement; run; expect pass.
-- [ ] **Step 3: Playwright** against a real server with a generated library: finish setup, add a folder, see scan progress; a missing folder is explained; sign out and in. An axe check with no serious finding on each page, in light and dark.
+- [ ] **Step 3: Playwright** against the real backend with a generated library and the fake media server: finish setup, add a library, see scan progress; a wrong token, a server that is off and a folder that is not mounted are each explained; sign out and in. An axe check with no serious finding on each page, in light and dark.
 - [ ] **Step 4:** Commit "Add the web app with setup and settings".
 
-### Task 15: Library, title and review pages
+### Task 14: Library, title and review pages
 
-**Files:** `src/pages/{Library,Title,Review}.tsx`, `src/components/{TitleTable,Inspector,Lanes,Seasons,LanguageTag,CorrectTitle}.tsx`, `frontend/e2e/library.spec.ts`
+**Files:** `src/pages/{Library,Title,Review}.tsx`, `src/components/{TitleTable,Inspector,Lanes,Seasons,LanguageTag}.tsx`, `frontend/e2e/library.spec.ts`
 
 Follow the mockup's `library`, `titlePage` and `movieDetails`. The show page follows decision 14 instead of `seriesDetails`:
 
 - Movie and show pages open with the poster, name, facts and description over the dimmed background picture. Text keeps a contrast of at least 4.5 to 1 on any picture in both themes. Without artwork the header is plain, with no placeholder picture.
 - Show header: name, year, folder, number of videos, missing per language, audio, and the profile with its languages.
 - One table with a heading row per season that opens and closes, newest season first, specials last. The heading row shows what the season lacks, or "Complete", also when closed. The newest season starts open; "Open all" and "Close all" are above the table. What is open survives reload.
-- One row per episode, in order: number, name (blank when the file name has none), audio, and the subtitle languages. Each wanted language is a `LanguageTag` with its short code, always in the profile's order: filled when present, in the embedded or external color; an empty outline in the missing color when missing; a dashed outline with "?" when unknown; left out when not needed. Other languages found follow as plain text. Each tag names its language and status on hover, on focus and for screen readers, and a legend sits above the table. A row opens to its files and tracks.
+- One row per episode, in order: number, name (blank when the server has none), audio, and the subtitle languages. Each wanted language is a `LanguageTag` with its short code, always in the profile's order: filled when present, in the embedded or external color; an empty outline in the missing color when missing; a dashed outline with "?" when unknown; left out when not needed. Other languages found follow as plain text. Each tag names its language and status on hover, on focus and for screen readers, and a legend sits above the table. A row opens to its files and tracks.
 - On a phone, languages move under the name. Actions are left out until stage 2 has some.
 
-Other differences from the mockup: no Find buttons; decision 5 for the lanes; a file section per version when there are several; "Correct title" opens a dialog; a video that could not be read fully says so with "Read again".
+Other differences from the mockup: no Find buttons; decision 5 for the lanes; a file section per version when there are several; a video the server does not know is listed under "To review" with its path, and told apart from one still waiting; a video that could not be read fully says so with "Read again".
 
 - [ ] **Step 1: Write failing Playwright tests:**
   - `Die Hard`: found by search, its three tracks listed, "Danish" shown as missing.
@@ -530,16 +500,16 @@ Other differences from the mockup: no Find buttons; decision 5 for the lanes; a 
   - at 390 px wide a row opens the title page and nothing scrolls sideways.
   - a show with three seasons and specials: order, open and closed seasons after reload, a missing language visible on a closed season, an episode without a name, filled, empty and dashed tags with their spoken names, and a file holding two episodes shown on both rows.
   - with and without artwork, also on a white and on a black background picture: readable, and nothing moves when the picture arrives.
-  - correct a wrong title, rescan, still correct.
+  - with the media server off, the library still opens and says that new videos are waiting.
   - each review tab lists its generated example; a suggested name shows before and after, and no button applies it.
   - a title containing `<img onerror>` is shown as text.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass. Commit "Add the library, title and review pages".
 
-### Task 16: Overview, coverage, profiles and activity pages
+### Task 15: Overview, coverage, profiles and activity pages
 
 **Files:** `src/pages/{Overview,Coverage,Profiles,Activity}.tsx`, `src/components/{LanguageBar,HistoryChart,Atlas,EpisodePopover,RuleEditor,Progress}.tsx`, `frontend/e2e/overview.spec.ts`
 
-Follow the mockup's functions of the same names. Differences: attention items only for things that exist in this stage (unavailable folder, unknown language, replaced videos of the last 7 days, unidentified videos, unreadable videos, a scan waiting for confirmation); history says "Starts tomorrow" with fewer than two days; Activity has Scans and History; no Undo; profile preferences are the three stage 1 options. Load the dataviz skill before writing the chart.
+Follow the mockup's functions of the same names. Differences: attention items only for things that exist in this stage (unavailable folder, unknown language, replaced videos of the last 7 days, videos the server does not know, a server that cannot be reached, unreadable videos, a scan waiting for confirmation); history says "Starts tomorrow" with fewer than two days; Activity has Scans and History; no Undo; profile preferences are the three stage 1 options. Load the dataviz skill before writing the chart.
 
 - [ ] **Step 1: Write failing Playwright tests:**
   - each bar segment opens a list whose total equals the segment's number.
@@ -550,23 +520,23 @@ Follow the mockup's functions of the same names. Differences: attention items on
   - pause, continue and stop a scan.
 - [ ] **Step 2:** Run; expect failure. Implement. **Step 3:** Run; expect pass.
 - [ ] **Step 4:** Take screenshots of every page at 1440, 1024 and 390 px in light and dark; compare with `docs/mockups/selected/` and the clickable set; fix overflow, contrast and anything that looks like a template. Commit "Add overview, coverage, profiles and activity".
-- [ ] **Step 5: Checkpoint 4.** `/multi-review --codex` over Tasks 14 to 16; fix and commit. Show the owner the screenshots, with the new "To review" page, before Task 17.
+- [ ] **Step 5: Checkpoint 4.** `/multi-review --codex` over Tasks 13 to 15; fix and commit. Show the owner the screenshots, with the new "To review" page, before Task 16.
 
-### Task 17: Docker image and scale
+### Task 16: Docker image and scale
 
 **Files:** `Dockerfile`, `.dockerignore`, `compose.yaml`, `docs/install.md`, `spike/bench_library.py`, `spike/results/library.json`, `.github/workflows/ci.yml` (image job)
 
-Stages: Node LTS builds the web files; `python:3.14-slim` with Debian's `ffmpeg` and `uv sync --locked --no-dev`, so the auditok exclusion holds. Runs as 99:100 by default, works with any `--user`, exposes 8383, and has a health check. Media mounts are `:ro` in every example. Licence texts of all packages and FFmpeg's build details are in `/licenses`. The TMDB key is a build argument that the owner's CI secret supplies; a build without it works. The image is built and tested, not published.
+Stages: Node LTS builds the web files; `python:3.14-slim` with Debian's `ffmpeg` and `uv sync --locked --no-dev`, so the auditok exclusion holds. Runs as 99:100 by default, works with any `--user`, exposes 8383, and has a health check. Media mounts are `:ro` in every example. Licence texts of all packages and FFmpeg's build details are in `/licenses`. The image is built and tested, not published.
 
-- [ ] **Step 1: Write a failing image test** in CI: start with a read-only library, `--read-only` root filesystem, a `/config` volume and user 1234:1234; set up through the API; Die Hard is complete; restart keeps everything; `docker stop` ends within 20 s; `pip list` has no auditok; with `--network none` everything still works.
-- [ ] **Step 2:** Implement until it passes. Write `docs/install.md` for Compose and unRAID, with `media` as the share name.
-- [ ] **Step 3:** `bench_library.py` generates 1,650 movies, 49,000 episodes and 50,000 subtitles as about 60,000 videos and sidecars of varied small content, then measures decision 10's times, memory, disk-read time separately from detection time, and p95 of 200 requests each for overview (target 500 ms) and filtered lists (target 750 ms).
+- [ ] **Step 1: Write a failing image test** in CI: start with a read-only library, `--read-only` root filesystem, a `/config` volume and user 1234:1234; set up through the API; Die Hard is complete; restart keeps everything; `docker stop` ends within 20 s; `pip list` has no auditok; on an internal network with only the fake media server everything works.
+- [ ] **Step 2:** Implement until it passes. Write `docs/install.md` for Compose and unRAID, with `media` as the share name, and how to get a Plex token or a Jellyfin or Emby API key.
+- [ ] **Step 3:** `bench_library.py` generates 1,650 movies, 49,000 episodes and 50,000 subtitles as about 60,000 videos and sidecars of varied small content, served as libraries by the fake media server, then measures decision 10's times, memory, disk-read time separately from detection time, and p95 of 200 requests each for overview (target 500 ms) and filtered lists (target 750 ms).
 - [ ] **Step 4:** Fix misses with indexes and queries first, not with more workers. Record results and any remaining miss in `spike/results/library.json`. Commit "Package SubMon and measure a full-size library".
 
-### Task 18: Stage gate and first look at the real library
+### Task 17: Stage gate and first look at the real library
 
-- [ ] **Step 1:** Write `docs/decisions/0002-read-only-library.md`: each line of the stage 1 gate in 05-DELIVERY-PLAN with the test that proves it, measured times, what was only tested on generated files, and changes to the outline. Update `docs/03-ARCHITECTURE.md` where decisions 1, 8 and 13 differ.
+- [ ] **Step 1:** Write `docs/decisions/0002-read-only-library.md`: each line of the stage 1 gate in 05-DELIVERY-PLAN with the test that proves it, measured times, what was only tested on generated files, and changes to the outline. Update `docs/03-ARCHITECTURE.md` where decisions 1 and 13 differ.
 - [ ] **Step 2: Stage review.** `/multi-review --codex` over `main..stage-1`; fix all but nitpicks; everything passes on the final commit.
-- [ ] **Step 3: Ask the owner** for permission to run on the real library, mounted `:ro`, starting with movies only. Do not proceed without a clear yes.
-- [ ] **Step 4:** With the owner, record: scan, track and language times on their disks; the share of videos under "To review"; and 20 titles compared by hand, including *Die Hard*. Turn each wrong identification into a test using an invented name with the same pattern, fix it, and add only totals to the decision record.
+- [ ] **Step 3: Ask the owner** for permission to connect to the real media server and run on the real library, mounted `:ro`, starting with movies only. The owner enters the token in the app, never in the chat. Do not proceed without a clear yes.
+- [ ] **Step 4:** With the owner, record: scan, track and language times on their disks; the number of videos the server does not know, and why; and 20 titles compared by hand, including *Die Hard*. Turn each mistake into a test with invented names, fix it, and add only totals to the decision record.
 - [ ] **Step 5:** Present the results, misses first, and ask about merging, pushing and publishing an image.

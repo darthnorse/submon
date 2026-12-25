@@ -10,7 +10,7 @@
 
 The owner currently uses Plex and Bazarr, and occasionally removes completed series or preferred movie versions from Sonarr/Radarr without deleting the media itself. Subtitle management must continue to cover those files. A configuration error caused different-language subtitle files to share one basename with no language suffix. That can leave only one surviving file per media item while metadata incorrectly suggests multiple subtitles exist. A replacement movie also demonstrated why a stale external manager's path must never become SubMon's source of truth.
 
-SubMon independently discovers and reconciles the media filesystem, understands subtitle coverage, recovers mislabeled/unlabeled subtitles safely, and obtains missing subtitles through existing provider libraries. It should work without Sonarr, Radarr, Plex, Emby or Jellyfin.
+SubMon independently discovers and reconciles the media filesystem, understands subtitle coverage, recovers mislabeled/unlabeled subtitles safely, and obtains missing subtitles through existing provider libraries. It works without Sonarr or Radarr. It requires one media server, Plex, Jellyfin or Emby, which tells it what each video is (owner's decision, 2026-12-25).
 
 ## Read in this order
 
