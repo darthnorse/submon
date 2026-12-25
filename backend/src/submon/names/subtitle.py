@@ -117,9 +117,7 @@ def _read(words: Sequence[Word], start: int = 0) -> tuple[str | None, Form, tupl
                 (languages if index in accepted else unread).append(index)
             case Kind.HI:
                 # "hi" after a language means hearing impaired; otherwise it is Hindi.
-                # Among release words, "HI.en" marks the language that follows.
-                marks_next = index in doubtful and not word.spaced and index + 1 in accepted
-                if marks_next or any(words[i].kind is not Kind.COUNTRY for i in languages):
+                if any(words[i].kind is not Kind.COUNTRY for i in languages):
                     hearing_impaired = True
                 else:
                     (languages if index in accepted else unread).append(index)
@@ -132,10 +130,12 @@ def _read(words: Sequence[Word], start: int = 0) -> tuple[str | None, Form, tupl
                 unread.append(index)
             case Kind.SIGNS:
                 # Before any language, "signs" and "songs" are more likely words of a title.
-                if languages:
+                if index in closing and languages:
                     form_words.append(word)
             case _:
-                form_words.append(word)
+                # A marker among or before unknown words is more likely part of a title.
+                if index in closing:
+                    form_words.append(word)
 
     stated = {words[i].language for i in languages}
     variants = {tag for i in languages for tag in words[i].variants}
