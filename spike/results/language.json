@@ -303,6 +303,13 @@
       }
     }
   },
-  "ms_per_file": 45.4,
-  "peak_memory_mb": 198
+  "ms_mean_all_samples": 40.2,
+  "ms_median_film_length": {
+    "sentences": 1200,
+    "files": 30,
+    "en": 268.3,
+    "es": 290.7,
+    "sv": 237.8
+  },
+  "peak_memory_mb": 197
 }

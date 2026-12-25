@@ -1,4 +1,6 @@
 import re
+import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from statistics import median
@@ -8,8 +10,11 @@ import pysubs2
 import pytest
 
 from gen.files import snapshot_folder
+from gen.media import AudioSpec, SubSpec, make_media
 from gen.subtitles import Cue, make_cues, to_ass, to_srt, translate_cues
 from gen.timing import cut, scale, shift, start_errors
+from submon.media import extract_text, probe
+from submon.sync.confidence import speech_mask
 from submon.sync.service import Reference, ReferenceKind, SyncResult, SyncThresholds, Verdict, check_sync
 
 TRUTH = make_cues("en", count=400, seed=1, start=60)
@@ -251,3 +256,43 @@ def test_only_the_cue_itself_is_retimed_in_vtt(tmp_path: Path) -> None:
     result = check(tmp_path, "film.en.vtt", original.encode())
     assert result.content is not None
     assert keep in result.content.decode()
+
+
+def test_damaged_text_is_refused_rather_than_changed(tmp_path: Path) -> None:
+    content = to_srt(shift(make_cues("sv", count=200, seed=1), 10)).encode()
+    damaged = content.replace("ä".encode(), b"\xe4", 1)
+    assert damaged != content
+    subtitle, reference = tmp_path / "damaged.srt", tmp_path / "reference.srt"
+    subtitle.write_bytes(damaged)
+    reference.write_text(to_srt(make_cues("sv", count=200, seed=1)))
+    kind = ReferenceKind.SUBTITLE
+    result = check_sync(subtitle, Reference(reference, kind))
+    assert (result.verdict, result.content) == (Verdict.REFUSED, None)
+    assert "damaged" in result.reason
+    fine = tmp_path / "fine.srt"
+    fine.write_bytes(content)
+    subtitle.write_bytes(reference.read_bytes().replace("ä".encode(), b"\xe4", 1))
+    assert check_sync(fine, Reference(subtitle, kind)).verdict is Verdict.CORRECTED
+
+
+@pytest.mark.parametrize(("kind", "write"), [("srt", to_srt), ("ass", to_ass)])
+def test_embedded_track_in_another_language_is_a_reference(
+    tmp_path: Path, kind: str, write: Callable[[list[Cue]], str]
+) -> None:
+    track = SubSpec(write(REFERENCE), kind, "swe")
+    video = make_media(
+        tmp_path / "film.mkv", duration=REFERENCE[-1].end + 5, audio=[AudioSpec("eng")], subtitles=[track]
+    )
+    extracted = extract_text(video, probe(video).subtitles[0], tmp_path)
+    subtitle = tmp_path / "late.srt"
+    subtitle.write_text(to_srt(shift(TRUTH, 10)))
+    result = check_sync(subtitle, Reference(extracted, ReferenceKind.SUBTITLE))
+    assert result.verdict is Verdict.CORRECTED
+    assert result.offset == pytest.approx(-10, abs=0.05)
+
+
+def test_many_overlapping_cues_are_quick() -> None:
+    started = time.perf_counter()
+    mask = speech_mask([(1.0, 2.0), (5.0, 4.0)] + [(3.0, 86_000.0)] * 250_000)
+    assert time.perf_counter() - started < 3
+    assert [bool(mask[n]) for n in (50, 150, 250, 350)] == [False, True, False, True]

@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 
@@ -181,3 +182,26 @@ def test_long_error_output_does_not_reveal_part_of_a_path(tmp_path: Path) -> Non
     with pytest.raises(MediaError) as caught:
         media._run(["sh", "-c", script, media._url(path)], timeout=10)
     assert "ppp" not in str(caught.value)
+
+
+def test_error_hides_a_path_that_is_not_utf8(tmp_path: Path) -> None:
+    bad = tmp_path / os.fsdecode(b"secret-\xe9.mkv")
+    bad.write_bytes(b"not a video" * 100)
+    with pytest.raises(MediaError) as caught:
+        probe(bad)
+    assert "secret" not in str(caught.value)
+
+
+def test_probe_reports_problems_it_worked_around(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    video = make_video(tmp_path / "secret-title.mkv")
+    assert probe(video).problems is None
+    tool = tmp_path / "bin" / "ffprobe"
+    tool.parent.mkdir()
+    streams = '{"streams": [{"index": 0, "codec_type": "video"}]}'
+    tool.write_text(f"#!/bin/sh\necho \"${{8}}: damaged\" >&2\necho '{streams}'\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}:{os.environ['PATH']}")
+    problems = probe(video).problems
+    assert problems is not None
+    assert "damaged" in problems
+    assert "secret-title" not in problems

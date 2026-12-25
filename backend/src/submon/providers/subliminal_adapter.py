@@ -1,8 +1,9 @@
 import re
+import socket
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import PureWindowsPath
@@ -12,6 +13,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import requests
 import urllib3
 from babelfish import Language, language_converters
+from requests.adapters import HTTPAdapter
 from subliminal.exceptions import ProviderError
 from subliminal.providers.gestdown import GestdownProvider
 from subliminal.providers.opensubtitlescom import (
@@ -71,6 +73,53 @@ _OPENSUBTITLES_CODES = {
 }
 
 
+class _TimedHeaders:
+    """Python limits the wait for each byte of the headers, so a slow server could hold a call for hours."""
+
+    timeout: Any
+    sock: Any
+
+    def getresponse(self) -> Any:
+        timer = threading.Timer(self.timeout, self._hang_up)
+        self._hung_up = False
+        timer.start()
+        try:
+            answer = super().getresponse()  # type: ignore[misc]
+        finally:
+            timer.cancel()
+        # Python reads headers that were cut off as a complete answer.
+        if self._hung_up:
+            raise TimeoutError
+        return answer
+
+    def _hang_up(self) -> None:
+        self._hung_up = True
+        with suppress(OSError, AttributeError):
+            self.sock.shutdown(socket.SHUT_RDWR)
+
+
+class _Connection(_TimedHeaders, urllib3.connection.HTTPConnection):
+    pass
+
+
+class _SecureConnection(_TimedHeaders, urllib3.connection.HTTPSConnection):
+    pass
+
+
+class _Pool(urllib3.HTTPConnectionPool):
+    ConnectionCls = _Connection
+
+
+class _SecurePool(urllib3.HTTPSConnectionPool):
+    ConnectionCls = _SecureConnection
+
+
+class _Adapter(HTTPAdapter):
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _Pool, "https": _SecurePool}
+
+
 class _Session(requests.Session):
     """Raises failures itself, because some Subliminal providers turn them into empty results."""
 
@@ -79,6 +128,8 @@ class _Session(requests.Session):
     ) -> None:
         super().__init__()
         self.headers["User-Agent"] = USER_AGENT
+        for scheme in ("http://", "https://"):
+            self.mount(scheme, _Adapter())
         self.provider = provider
         self.for_files = for_files
         self.not_found = (404, *also_not_found)
@@ -336,8 +387,7 @@ class _OpenSubtitles(_SubliminalAdapter):
 
     def quota(self) -> Quota | None:
         """The account page counts other apps too, so prefer what the last download said is left."""
-        last = self._last_download
-        if last and last.resets_at and last.resets_at > _now():
+        if last := self._known_allowance():
             return last
         with self._call(QUOTA_TIMEOUT), self._logged_in():
             data = self._provider.api_get("infos/user")["data"]
@@ -349,6 +399,9 @@ class _OpenSubtitles(_SubliminalAdapter):
             return super()._find(video, languages)
 
     def _link(self, subtitle: Any) -> str:
+        if (last := self._known_allowance()) and last.remaining == 0 and last.resets_at:
+            wait = _seconds_until(last.resets_at)
+            raise self._api.failure(FailureKind.RATE_LIMIT, "has no downloads left", wait)
         with self._logged_in():
             body = {"file_id": subtitle.file_id, "sub_format": "srt"}
             try:
@@ -360,6 +413,10 @@ class _OpenSubtitles(_SubliminalAdapter):
         reset = answer.get("reset_time_utc")
         self._remember(answer.get("remaining"), _moment(reset) if reset else None)
         return str(answer["link"])
+
+    def _known_allowance(self) -> Quota | None:
+        last = self._last_download
+        return last if last and last.resets_at and last.resets_at > _now() else None
 
     def _remember(self, remaining: int | None, resets_at: datetime | None) -> None:
         self._last_download = Quota(remaining, None, resets_at)

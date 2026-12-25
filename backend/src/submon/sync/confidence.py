@@ -9,9 +9,12 @@ type Mask = NDArray[np.bool_]
 
 
 def speech_mask(cues: list[Span]) -> Mask:
-    mask = np.zeros(round(max(end for _, end in cues) * RATE), dtype=np.bool_)
-    for start, end in cues:
-        mask[round(start * RATE) : round(end * RATE)] = True
+    frames = np.rint(np.array(cues) * RATE).astype(np.int64)
+    length = frames[:, 1].max()
+    starts, ends = frames[frames[:, 1] > frames[:, 0]].T
+    # Counting how many cues are open keeps the cost independent of how much they overlap.
+    changes = np.bincount(starts, minlength=length + 1) - np.bincount(ends, minlength=length + 1)
+    mask: Mask = np.cumsum(changes)[:length] > 0
     return mask
 
 

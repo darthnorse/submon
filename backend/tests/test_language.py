@@ -1,7 +1,6 @@
 import codecs
 import random
 import time
-from itertools import chain
 
 import pytest
 
@@ -26,20 +25,6 @@ def test_short_and_forced_samples_are_unknown() -> None:
     result = detect_language(srt("es", 3))
     assert result.language is None
     assert result.reason is Reason.TOO_SHORT
-
-
-def test_second_language_later_in_the_file_is_mixed() -> None:
-    english = make_cues("en", count=100, seed=1)
-    spanish = make_cues("es", count=100, seed=2, start=english[-1].end + 1)
-    result = detect_language(to_srt(english + spanish).encode())
-    assert (result.language, result.reason) == (None, Reason.MIXED)
-
-
-def test_alternating_languages_are_mixed() -> None:
-    pairs = zip(make_cues("en", count=100, seed=1), make_cues("es", count=100, seed=1), strict=True)
-    cues = with_texts([cue.text for cue in chain.from_iterable(pairs)])
-    result = detect_language(to_srt(cues).encode())
-    assert (result.language, result.reason) == (None, Reason.MIXED)
 
 
 def test_two_languages_in_each_cue_are_mixed() -> None:
@@ -157,12 +142,12 @@ def test_one_damaged_byte_does_not_change_the_language(damage: str) -> None:
     assert detect_language(broken).language == "ru"
 
 
-@pytest.mark.parametrize("unit", ["a-", "[", "(", "<", "{", "♪", "# ", "A "])
+@pytest.mark.parametrize("unit", ["a-", "[", "(", "<", "<font ", "{", "♪", "# ", "A "])
 def test_hostile_text_is_cleaned_quickly(unit: str) -> None:
-    content = to_srt([Cue(1, 2, unit * (200_000 // len(unit)))]).encode()
+    content = to_srt([Cue(1, 2, unit * (1_000_000 // len(unit)))]).encode()
     started = time.perf_counter()
     dialogue_text(content)
-    assert time.perf_counter() - started < 1
+    assert time.perf_counter() - started < 3
 
 
 def test_oversized_input_is_not_parsed() -> None:

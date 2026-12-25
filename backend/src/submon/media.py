@@ -53,6 +53,8 @@ class MediaInfo:
     duration: float | None
     audio: tuple[AudioTrack, ...]
     subtitles: tuple[SubtitleTrack, ...]
+    problems: str | None = None
+    """What FFprobe complained about while still answering, so tracks may be missing."""
 
 
 class MediaError(Exception):
@@ -64,7 +66,7 @@ class NotExtractable(MediaError):
 
 
 def probe(path: Path, *, timeout: float = 30) -> MediaInfo:
-    data = _probe_json(path, timeout=timeout)
+    data, problems = _probe_json(path, timeout=timeout)
     streams = data["streams"]
     duration = data.get("format", {}).get("duration")
     video_start = _video_start(data)
@@ -72,6 +74,7 @@ def probe(path: Path, *, timeout: float = 30) -> MediaInfo:
         duration=float(duration) if duration else None,
         audio=tuple(_audio(s, video_start) for s in streams if s.get("codec_type") == "audio"),
         subtitles=tuple(_subtitle(s) for s in streams if s.get("codec_type") == "subtitle"),
+        problems=problems or None,
     )
 
 
@@ -81,7 +84,8 @@ def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: f
     suffix, codec = _EXTRACT_AS[track.codec]
     target = dest_dir / f"track-{track.index}{suffix}"
     # FFmpeg's default rebases on the earliest stream, often audio priming, which moves every cue.
-    video_start = _video_start(_probe_json(path, timeout=timeout))
+    data, _ = _probe_json(path, timeout=timeout)
+    video_start = _video_start(data)
     with tempfile.TemporaryDirectory(dir=dest_dir) as scratch:
         partial = Path(scratch) / target.name
         command = ["ffmpeg", "-v", "error", "-nostdin", "-copyts"]
@@ -98,11 +102,11 @@ def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: f
     return target
 
 
-def _probe_json(path: Path, *, timeout: float) -> dict[str, Any]:
+def _probe_json(path: Path, *, timeout: float) -> tuple[dict[str, Any], str]:
     command = ["ffprobe", "-v", "error", "-format_whitelist", _CONTAINERS]
     command += ["-of", "json", "-show_streams", "-show_format", _url(path)]
     with tempfile.TemporaryFile() as output:
-        _run(command, timeout=timeout, stdout=output, strict=False)
+        problems = _run(command, timeout=timeout, stdout=output, strict=False)
         output.seek(0)
         try:
             data: dict[str, Any] = json.load(output)
@@ -110,7 +114,7 @@ def _probe_json(path: Path, *, timeout: float) -> dict[str, Any]:
             raise MediaError("ffprobe returned invalid JSON") from None
     if not data.get("streams"):
         raise MediaError("no streams found")
-    return data
+    return data, problems
 
 
 def _video_start(data: dict[str, Any]) -> float:
@@ -122,9 +126,9 @@ def _url(path: Path) -> str:
     return f"file:{path.absolute()}"
 
 
-def _run(command: list[str], *, timeout: float, stdout: IO[bytes] | None = None, strict: bool = True) -> None:
+def _run(command: list[str], *, timeout: float, stdout: IO[bytes] | None = None, strict: bool = True) -> str:
     try:
-        run_tool(command, timeout=timeout, stdout=stdout, warnings_are_errors=strict)
+        return run_tool(command, timeout=timeout, stdout=stdout, warnings_are_errors=strict)
     except ToolError as error:
         raise MediaError(str(error)) from None
 

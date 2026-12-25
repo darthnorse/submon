@@ -56,11 +56,21 @@ then; its states and tests stay.
 | --- | --- |
 | Region cannot be read from text | Show "Spanish, region unknown" unless a tag or file name states one |
 | Short files are often "unknown" | "Too short" is a normal status, not an error |
-| Detection takes about 45 ms and 200 MB, so about 40 minutes for 50,000 subtitles | Run it in one worker process, and store the result with the detector version |
+| Detecting a film-length file takes about 0.27 s and 200 MB, so 50,000 take about 3.5 to 4 hours one at a time | Run it in the background, store the result with the detector version, and make it faster as described below |
 | FFmpeg can lose data and report success | Store the message, show the file as "could not be read fully", and allow a retry |
 | A provider file had the wrong film's name | Never trust a file name alone; show disagreement for review |
 | Interrupted changes need proof of the outcome | Use the same "unavailable, not deleted" rule for scans |
 | Writes are not yet proven on unRAID | Rename suggestions are shown but cannot be applied |
+
+## Faster language detection
+
+The faster the first scan the better. Aim for under an hour for 50,000 subtitles with four workers, and measure it.
+
+1. Detect from a sample spread over the whole file instead of every line. Keep this only if the language benchmark still
+   gives no wrong label, and add cases where a second language fills only one part of a file.
+2. Run several workers, with a number the owner can set. Each needs about 200 MB.
+3. Do recently added files and opened titles first.
+4. Measure disk reading separately, because it may become the limit.
 
 ## Decisions the plan must make
 

@@ -47,6 +47,8 @@ def damaged(error: str, truth: list[Cue], seed: int) -> list[Cue]:
             return truth
         case "short":
             return shift(truth[:40], (-20, 5, 20)[seed % 3])
+        case "wrong_short_reference":
+            return shift(truth, 10)
         case "wrong_short":
             return make_cues("en", count=40, seed=seed + 50_000, start=(60, 300)[seed % 2])
         case "wrong_barely_overlapping":
@@ -118,7 +120,7 @@ def summary(kind: ReferenceKind, error: str, rows: list[dict], minimum: float) -
     cell["residual_worst_file"] = round(max(row["residual"] for row in accepted), 3)
     cell["most_cues_over_half_a_second"] = max(row["far_off"] for row in accepted)
     cell["files_over_limit"] = sum(row["residual"] > limit for row in accepted)
-    passed = not cell["files_over_limit"]
+    passed = not cell["files_over_limit"] and not cell["refused"]
     if error == "none":
         cell["moved"] = sum(row["verdict"] == Verdict.CORRECTED for row in accepted)
         passed = passed and not cell["moved"]

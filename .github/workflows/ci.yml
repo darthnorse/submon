@@ -25,3 +25,5 @@ jobs:
       - run: uv run ruff format --check . ../spike
       - run: uv run mypy
       - run: uv run pytest
+      - run: uv export --quiet --locked --no-emit-project --output-file "$RUNNER_TEMP/requirements.txt"
+      - run: uvx pip-audit@2.10.1 --disable-pip --requirement "$RUNNER_TEMP/requirements.txt"

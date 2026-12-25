@@ -23,7 +23,8 @@ def run_tool(
     timeout: float,
     stdout: IO[bytes] | None = None,
     warnings_are_errors: bool = True,
-) -> None:
+) -> str:
+    """Returns what the tool complained about, without the paths it was given."""
     with tempfile.TemporaryFile() as errors:
         limited = ["prlimit", f"--fsize={MAX_OUTPUT_BYTES}", *command]
         name = Path(command[0]).name
@@ -44,11 +45,13 @@ def run_tool(
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
         size = errors.seek(0, os.SEEK_END)
+        errors.seek(max(0, size - 64_000))
+        output = errors.read()
+        for part in command:
+            if part.startswith("file:"):
+                output = output.replace(os.fsencode(part.removeprefix("file:")), b"<file>")
+        detail = output.decode(errors="replace").strip()[-500:]
         # FFmpeg exits 0 after losing data to a truncated or damaged file; only stderr shows it.
         if status or (warnings_are_errors and size):
-            errors.seek(max(0, size - 64_000))
-            detail = errors.read().decode(errors="replace").strip()
-            for part in command:
-                if part.startswith("file:"):
-                    detail = detail.replace(part.removeprefix("file:"), "<file>")
-            raise ToolError(f"{name} failed: {detail[-500:]}")
+            raise ToolError(f"{name} failed: {detail}")
+        return detail

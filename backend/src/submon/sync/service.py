@@ -69,7 +69,7 @@ def check_sync(
         return SyncResult(Verdict.REFUSED, reference.kind, reason, confidence)
 
     try:
-        original = _read(subtitle)
+        original = _read(subtitle, exact=True)
         before = _usable_spans(original, "subtitle", limits)
         if reference.kind is ReferenceKind.SUBTITLE:
             spoken = _usable_spans(_read(reference.path), "reference", limits)
@@ -110,7 +110,7 @@ def check_sync(
     )
 
 
-def _read(path: Path) -> TimedText:
+def _read(path: Path, *, exact: bool = False) -> TimedText:
     try:
         with path.open("rb") as file:
             content = file.read(MAX_BYTES + 1)
@@ -119,6 +119,8 @@ def _read(path: Path) -> TimedText:
     text = decode(content)
     if text is None:
         raise SyncError(f"{path.name} is not a readable subtitle")
+    if exact and text.count("\ufffd") > content.count("\ufffd".encode()):
+        raise SyncError(f"{path.name} has damaged text, which a new copy would lose")
     try:
         return TimedText.parse(text)
     except CueError as error:

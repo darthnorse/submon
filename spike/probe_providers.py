@@ -147,7 +147,10 @@ def probe_opensubtitles(env: dict[str, str], *, spanish_regions: bool) -> None:
         return
     headers = {"Api-Key": env["OPENSUBTITLES_API_KEY"], "User-Agent": USER_AGENT}
     answer = requests.get(
-        "https://api.opensubtitles.com/api/v1/infos/languages", headers=headers, timeout=30
+        "https://api.opensubtitles.com/api/v1/infos/languages",
+        headers=headers,
+        timeout=30,
+        allow_redirects=False,
     ).json()
     wanted = ("es", "ea", "sp", "sv", "pt", "zh", "no", "nb", "nn")
     print([item for item in answer["data"] if item["language_code"].lower().startswith(wanted)])

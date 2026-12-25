@@ -48,8 +48,8 @@ _BOMS = (
 )
 _FORMATS = frozenset({"srt", "ass", "ssa", "vtt", "microdvd", "mpl2", "tmp"})
 
-# pysubs2 takes quadratic time on unclosed braces.
-_UNCLOSED_BRACE = re.compile(r"\{(?=[^{}]*(?:\{|\Z))")
+# pysubs2 takes quadratic time on unclosed braces and tags.
+_UNCLOSED = re.compile(r"\{(?=[^{}]*(?:\{|\Z))|<(?=[^<>]*(?:<|\Z))")
 _SOUND = re.compile(r"\[[^\[\]]{0,200}\]|\([^()]{0,200}\)|\{[^{}]{0,200}\}")
 _MUSIC = re.compile(r"[♪♫][^♪♫]*[♪♫]|[♪♫].*$|^[ \t]*#[ \t].*$", re.MULTILINE)
 _TAG = re.compile(r"<[^<>]{1,200}>")
@@ -83,7 +83,7 @@ def dialogue_text(content: bytes) -> list[str] | None:
     text = decode(content)
     if text is None:
         return None
-    text = _UNCLOSED_BRACE.sub("", text)
+    text = _UNCLOSED.sub("", text)
     try:
         kind = pysubs2.formats.autodetect_format(text)
         if kind not in _FORMATS:

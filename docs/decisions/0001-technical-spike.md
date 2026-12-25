@@ -55,7 +55,8 @@ Swedish, Danish, Norwegian Bokmål, Portuguese, Italian, French and German.
 | Two languages in one file | 2,400 | 2,400 | 0 | 0 |
 
 - Danish, Norwegian and Swedish were never confused with each other.
-- Median cost is 45 ms and 198 MB of memory at peak.
+- A film-length file (1,200 sentences) takes 0.24 to 0.29 s, so 50,000 of them take about 3.5 to 4 hours one at a time.
+  Memory peaks at 197 MB.
 - Text under 200 characters is reported as too short.
 - A second language scattered thinly through a file can be missed.
 - Region is always unknown. Text never decides between es-ES and es-419.
@@ -66,16 +67,19 @@ Source: [sync.json](../../spike/results/sync.json). Each subtitle cell has 40 fi
 
 | Case | Subtitle reference: median error (worst file) | Audio reference: median error (worst file) |
 | --- | --- | --- |
-| Constant offset | 0.000 s (0.010 s) | 0.000 s (0.010 s) |
-| Frame rate drift | 0.001 s (0.011 s) | 0.001 s (0.010 s) |
-| Cut in the middle | 0.010 s (0.020 s) | 0.010 s (0.010 s) |
-| Cut near the end | 0.030 s (0.070 s) | 0.010 s (0.010 s) |
-| Short file | 0.020 s (0.054 s) | 0.000 s (0.010 s) |
+| Constant offset | 0.000 s (0.010 s) | 0.000 s (0.060 s) |
+| Frame rate drift | 0.001 s (0.011 s) | 0.001 s (0.060 s) |
+| Cut in the middle | 0.010 s (0.020 s) | 0.010 s (0.060 s) |
+| Cut near the end | 0.030 s (0.070 s) | 0.010 s (0.060 s) |
+| Short file | 0.020 s (0.054 s) | 0.005 s (0.050 s) |
 | Already in sync | None moved | None moved |
 
-All 300 matching files were fixed or correctly left alone. All 190 distinct wrong ones were refused: wrong episode,
-short wrong file, barely overlapping, and reference too short.
+All 300 matching files were fixed or correctly left alone. All 190 others were refused: wrong episode, short wrong
+file, barely overlapping, and a matching file whose reference is too short to prove it.
 
+- Audio sync is not exactly repeatable. Between runs, a different file or two comes out 0.05 to 0.06 s off instead of
+  0.01 s. The cause was not traced.
+- A subtitle with damaged text is refused, because rewriting it would lose the damaged letters for good.
 - The lowest accepted confidence is 0.61 for a subtitle reference and 0.62 for audio. Real releases may agree less than
   generated ones, so these limits may refuse good matches.
 - ffsubsync decides the timing only. SubMon rewrites the times in the original text, because ffsubsync fails on some
@@ -94,14 +98,19 @@ Details: [what each provider can do](provider-capabilities.md).
 
 ### 5. File changes
 
-Source: [filesystems.json](../../spike/results/filesystems.json).
+Two sources: the test suite (`backend/tests/test_files.py` and `test_files_crash.py`), run on ZFS and tmpfs, and the
+standalone check that also runs on unRAID, with results in [filesystems.json](../../spike/results/filesystems.json).
 
-Create, rename, replace and undo were each killed at every step, with both ways of moving a file. Recovery always ended
-with the original files or the finished result, and killing recovery itself changed nothing. Sixteen processes racing to
-create the same file 50 times gave exactly one winner each time.
+- **Test suite:** create, rename, replace and undo were each killed at every step, with both ways of moving a file.
+  Recovery always ended with the original files or the finished result, also when recovery itself was killed. Sixteen
+  processes racing to create the same file 50 times gave exactly one winner each time.
+- **Standalone check:** the same kills for changes and undo, using the way of moving files that the filesystem supports,
+  and 8 processes racing 25 times.
 
 - A file others can reach is moved to a private name and checked there, so an edit saved meanwhile is kept.
-- Recovery finishes only when the files show the outcome. A library that is not mounted is left for later.
+- Recovery finishes only when the files show the outcome. An unmounted library that shows
+  an empty folder is left for later. One whose mount folder holds other files is not recognized yet; stage 1 gives each
+  library an identity for that.
 - After a replacement, the original stays beside the new file as `.submon-<id>.bak`. How long to keep it is undecided.
 
 ## What changes in the design

@@ -1,10 +1,11 @@
 import errno
 import fcntl
 import os
+import types
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -465,3 +466,13 @@ def test_unreadable_file_leaves_nothing_open(root: Path, monkeypatch: pytest.Mon
         with pytest.raises(OSError, match="error"):
             fingerprint(path)
     assert len(list(Path("/proc/self/fd").iterdir())) == before
+
+
+@pytest.mark.parametrize(("original", "expected"), [(0o640, 0o600), (0o664, 0o644), (0o604, 0o604)])
+def test_replacement_in_another_group_gives_that_group_no_extra_access(
+    root: Path, monkeypatch: pytest.MonkeyPatch, original: int, expected: int
+) -> None:
+    owner = types.SimpleNamespace(st_uid=os.getuid(), st_gid=os.getgid() + 1, st_mode=original)
+    monkeypatch.setattr(os, "fchown", refuse(errno.EPERM))
+    primitives.write_new(root / "film.srt", NEW, cast(os.stat_result, owner))
+    assert (root / "film.srt").stat().st_mode & 0o777 == expected

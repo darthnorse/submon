@@ -527,12 +527,14 @@ def test_norwegian_meets_the_contract(mock: responses.RequestsMock) -> None:
     contract_checks(opensubtitles(), FILM, frozenset({"nb"}))
 
 
-def test_slow_answer_stops_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("part", ["headers", "body"])
+def test_slow_answer_stops_at_the_deadline(monkeypatch: pytest.MonkeyPatch, part: str) -> None:
     def drip(server: socket.socket) -> None:
         connection, _ = server.accept()
         with connection, contextlib.suppress(OSError):
             connection.recv(65536)
-            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+            start = b"X-Slow: " if part == "headers" else b"Content-Length: 1000\r\n\r\n"
+            connection.sendall(b"HTTP/1.1 200 OK\r\n" + start)
             for _ in range(20):
                 connection.sendall(b" ")
                 time.sleep(0.25)
@@ -565,17 +567,29 @@ def test_calls_do_not_overlap(mock: responses.RequestsMock) -> None:
     assert overlaps == []
 
 
-def test_lost_connection_does_not_change_a_known_empty_quota(mock: responses.RequestsMock) -> None:
+def test_used_up_allowance_is_not_asked_for_again(mock: responses.RequestsMock) -> None:
     stub_opensubtitles(mock)
     reset = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
     adapter = opensubtitles()
     found = adapter.search(FILM, SPANISH, timeout=5)
     mock.replace("POST", f"{OPENSUBTITLES}/download", status=406, json={"reset_time_utc": reset})
     failure(lambda: adapter.fetch(found[0], timeout=5))
-    known = adapter.quota()
-    mock.replace("POST", f"{OPENSUBTITLES}/download", body=requests.ConnectionError("lost"))
-    failure(lambda: adapter.fetch(found[0], timeout=5))
+    known, requests_made = adapter.quota(), len(mock.calls)
+    again = failure(lambda: adapter.fetch(found[0], timeout=5))
+    assert again.kind is FailureKind.RATE_LIMIT
+    assert again.retry_after == pytest.approx(7200, abs=30)
+    assert len(mock.calls) == requests_made
     assert adapter.quota() == known
+
+
+def test_lost_connection_is_not_a_used_up_allowance(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    adapter = opensubtitles()
+    found = adapter.search(FILM, SPANISH, timeout=5)
+    mock.replace("POST", f"{OPENSUBTITLES}/download", status=406, json={})
+    failure(lambda: adapter.fetch(found[0], timeout=5))
+    mock.replace("POST", f"{OPENSUBTITLES}/download", body=requests.ConnectionError("lost"))
+    assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is FailureKind.TRANSIENT
 
 
 @pytest.mark.parametrize(("redirects", "works"), [(5, True), (6, False)])

@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 import platform
 import shutil
 import signal
@@ -13,96 +12,81 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
-from submon.files.journal import Journal, State
+from crash_child import (
+    KINDS,
+    OLD,
+    RESULT,
+    START,
+    assert_settled,
+    change,
+    files,
+    fresh,
+    run_until_killed,
+    service_for,
+    visible,
+)
 from submon.files.primitives import TargetExists, fingerprint, move_no_replace
-from submon.files.service import FileService
 
-OLD, NEW = b"old\r\n", b"new\n" * 1000
 RACERS, ROUNDS = 8, 25
 
 
-class Check:
-    def __init__(self, folder: Path) -> None:
-        self.library = folder / "library"
-        self.journal = folder / "journal"
-        self.library.mkdir(parents=True)
-        self.film = self.library / "film.srt"
-        self.film.write_bytes(OLD)
-
-    def service(self, on_step: Callable[[State], None] = lambda _: None) -> FileService:
-        return FileService(self.library, Journal(self.journal), on_step=on_step)
-
-    def expect(self, **files: bytes) -> None:
-        found = {path.stem: path.read_bytes() for path in self.library.glob("[!.]*")}
-        if found != files:
-            raise AssertionError(f"expected {sorted(files)}, found {sorted(found)}, or their contents differ")
-
-
-def change(service: FileService, film: Path, kind: str) -> str:
-    new = film.with_name("new.srt")
-    if kind == "create":
-        return service.create(new, NEW).id
-    if kind == "rename":
-        return service.rename(film, new, fingerprint(film)).id
-    return service.replace(film, NEW, fingerprint(film)).id
-
-
-RESULTS = {"create": {"film": OLD, "new": NEW}, "rename": {"new": OLD}, "replace": {"film": NEW}}
-
-
 def one_change(folder: Path, kind: str) -> None:
-    check = Check(folder)
-    change(check.service(), check.film, kind)
-    check.expect(**RESULTS[kind])
+    library = fresh(folder) / "library"
+    change(service_for(folder), library, kind)
+    if visible(folder) != RESULT[kind]:
+        raise AssertionError("the change was not made")
+    assert_settled(folder, kind)
     if kind != "replace":
-        source = check.library / "other.srt"
+        source = library / "other.srt"
         source.write_bytes(OLD)
-        before = {path.name: path.read_bytes() for path in check.library.iterdir()}
+        before = files(folder)
         try:
-            check.service().rename(source, check.library / "new.srt", fingerprint(source))
+            service_for(folder).rename(source, library / "new.srt", fingerprint(source))
         except TargetExists:
             pass
         else:
             raise AssertionError("an existing file was overwritten")
-        if before != {path.name: path.read_bytes() for path in check.library.iterdir()}:
+        if before != files(folder):
             raise AssertionError("a refused change still changed something")
 
 
 def rollback(folder: Path) -> None:
-    for kind in RESULTS:
-        check = Check(folder / kind)
-        check.service().rollback(change(check.service(), check.film, kind))
-        check.expect(film=OLD)
+    for kind in KINDS:
+        place = fresh(folder / kind)
+        service_for(place).rollback(change(service_for(place), place / "library", kind).id)
+        if files(place) != START:
+            raise AssertionError(f"undoing {kind} did not restore the files")
 
 
 def kill_and_recover(folder: Path) -> None:
-    for kind in RESULTS:
-        for steps in range(1, 40):
-            check = Check(folder / f"{kind}-{steps}")
-            with children() as start:
-                code = start(check.library.parent, kind, steps).wait(60)
-            if code not in (0, -signal.SIGKILL):
-                raise AssertionError(f"{kind} failed")
-            check.service().recover()
-            if Journal(check.journal).unfinished():
-                raise AssertionError("recovery did not finish")
-            if list(check.library.glob(".submon-*.tmp")):
-                raise AssertionError("a temporary file was left behind")
-            try:
-                check.expect(film=OLD)
-            except AssertionError:
-                check.expect(**RESULTS[kind])
-            if code == 0:
-                check.expect(**RESULTS[kind])
-                break
-        if steps < 4:
-            raise AssertionError("the program was never interrupted")
+    for kind in KINDS:
+        for undoing in (False, True):
+            interrupt(folder / f"{kind}-{undoing}", kind, undoing=undoing)
+
+
+def interrupt(folder: Path, kind: str, *, undoing: bool) -> None:
+    """Kills the change, or its undo, at every step in turn until it gets through."""
+    for steps in range(1, 40):
+        place = fresh(folder / str(steps))
+        action = change(service_for(place), place / "library", kind).id if undoing else kind
+        with children() as start:
+            code = start(place, action, steps).wait(60)
+        if code not in (0, -signal.SIGKILL):
+            raise AssertionError(f"{kind} failed")
+        service_for(place).recover()
+        assert_settled(place, kind)
+        expected = START if undoing else RESULT[kind]
+        if (undoing or not code) and visible(place) != expected:
+            raise AssertionError(f"{kind} did not reach its result")
+        if not code:
+            break
+    if code or steps < 4:
+        raise AssertionError("the program was not interrupted at every step")
 
 
 def race(folder: Path) -> None:
-    check = Check(folder)
+    fresh(folder)
     with children() as start:
         racers = [start(folder, "race", number) for number in range(RACERS)]
         (folder / "go").touch()
@@ -111,7 +95,9 @@ def race(folder: Path) -> None:
     wins = [line for number in range(RACERS) for line in (folder / f"wins-{number}").read_text().split()]
     if len(wins) != ROUNDS or len({win.split(":")[0] for win in wins}) != ROUNDS:
         raise AssertionError(f"{len(wins)} wins in {ROUNDS} rounds")
-    check.expect(film=OLD, **{win.split(":")[0]: win.split(":")[1].encode() * 500 for win in wins})
+    made = {f"{turn}.srt": number.encode() * 500 for turn, number in (win.split(":") for win in wins)}
+    if files(folder) != START | made:
+        raise AssertionError("a file does not match its winner")
 
 
 @contextmanager
@@ -133,30 +119,15 @@ def children() -> Iterator[Callable[[Path, str, int], subprocess.Popen[bytes]]]:
 
 
 def run_child(folder: Path, action: str, number: int) -> None:
-    library, journal = folder / "library", Journal(folder / "journal")
     if action != "race":
-        left = [number]
-
-        def burn(_: State | None = None) -> None:
-            left[0] -= 1
-            if left[0] == 0:
-                os.kill(os.getpid(), signal.SIGKILL)
-
-        link = os.link
-
-        def link_then_burn(*args: Any, **kwargs: Any) -> None:
-            link(*args, **kwargs)
-            burn()
-
-        os.link = link_then_burn
-        change(FileService(library, journal, on_step=burn), library / "film.srt", action)
+        run_until_killed(folder, action, number)
         return
     while not (folder / "go").exists():
         time.sleep(0.001)
     wins = []
     for turn in range(ROUNDS):
         try:
-            FileService(library, journal).create(library / f"r{turn}.srt", str(number).encode() * 500)
+            service_for(folder).create(folder / "library" / f"r{turn}.srt", str(number).encode() * 500)
             wins.append(f"r{turn}:{number}")
         except TargetExists:
             pass

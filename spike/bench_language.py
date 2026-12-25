@@ -10,6 +10,7 @@ from collections import Counter
 from datetime import date
 from functools import cache
 from pathlib import Path
+from statistics import median
 
 from gen.subtitles import BILINGUAL_LAYOUTS, to_srt, with_texts
 from submon import language
@@ -33,6 +34,8 @@ SIZES = {"full": 300, "short": 5, "forced": 15, "markup": 300}
 MIXES = [("en", "es"), ("en", "sv"), ("sv", "da"), ("sv", "nb")]
 SAMPLES = 200
 MIXED_SAMPLES = 100
+FILM_SENTENCES = 1200
+FILM_SAMPLES = 30
 MEMORY_PROBE = """
 import json, re, sys
 from pathlib import Path
@@ -106,6 +109,17 @@ def tally(cases: list[tuple[str, str, bytes]], limits: Thresholds | None) -> dic
     return table
 
 
+def median_ms(pool: list[str]) -> float:
+    rng = random.Random(3)
+    times = []
+    for _ in range(FILM_SAMPLES):
+        content = subtitle(rng.sample(pool, FILM_SENTENCES))
+        started = time.perf_counter()
+        detect_language(content)
+        times.append(1000 * (time.perf_counter() - started))
+    return round(median(times), 1)
+
+
 def score(table: dict[str, dict[str, Counter]]) -> tuple[int, int, int]:
     wrong_owner = sum(table["full"][code]["wrong"] for code in OWNER)
     wrong = sum(cell["wrong"] for kind in table.values() for cell in kind.values())
@@ -134,6 +148,7 @@ def main() -> None:
     started = time.perf_counter()
     table = tally(cases, best)
     elapsed = time.perf_counter() - started
+    film_length = {code: median_ms(evaluation[code]) for code in OWNER}
     wrong_owner, wrong, _ = score(table)
     passed = wrong_owner == 0
     print("wrong labels in total", wrong, "of", len(cases))
@@ -166,7 +181,8 @@ def main() -> None:
         "matches_defaults": best == Thresholds(),
         "criterion_zero_wrong_owner_languages_full": passed,
         "results": table,
-        "ms_per_file": round(1000 * elapsed / len(cases), 1),
+        "ms_mean_all_samples": round(1000 * elapsed / len(cases), 1),
+        "ms_median_film_length": {"sentences": FILM_SENTENCES, "files": FILM_SAMPLES} | film_length,
         "peak_memory_mb": int(peak),
     }
     (ROOT / "results" / "language.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")

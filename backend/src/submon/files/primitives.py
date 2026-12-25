@@ -139,12 +139,15 @@ def write_new(path: Path, content: bytes, like: os.stat_result | None = None) ->
 
 
 def _copy_ownership(handle: int, like: os.stat_result) -> None:
-    made = os.fstat(handle)
-    if (made.st_uid, made.st_gid) != (like.st_uid, like.st_gid):
+    # Two steps, because a user may often give a file to another of its groups but never to another user.
+    for owner, group in ((-1, like.st_gid), (like.st_uid, -1)):
         with contextlib.suppress(PermissionError):
-            os.fchown(handle, like.st_uid, like.st_gid)
+            os.fchown(handle, owner, group)
     # Never the setuid and setgid bits: the new file may belong to a different user.
-    os.fchmod(handle, stat.S_IMODE(like.st_mode) & 0o777)
+    mode = stat.S_IMODE(like.st_mode) & 0o777
+    if os.fstat(handle).st_gid != like.st_gid:
+        mode &= 0o707 | (mode & 0o007) << 3
+    os.fchmod(handle, mode)
 
 
 def _rename_no_replace(source: Path, target: Path) -> None:

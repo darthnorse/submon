@@ -9,32 +9,32 @@ from typing import Any
 
 import pytest
 
-from crash_child import KINDS, NEW, change, use_links
+from crash_child import (
+    KINDS,
+    NEW,
+    OLD,
+    START,
+    assert_settled,
+    change,
+    files,
+    fresh,
+    refuse_rename,
+    service_for,
+    states,
+)
 from submon.files import primitives
 from submon.files.journal import FINISHED, Journal, State
 from submon.files.primitives import FileOpError, TargetExists, fingerprint
 from submon.files.service import FileService
 
 CHILD = Path(__file__).with_name("crash_child.py")
-OLD, OTHER = b"old\r\n", b"someone else\n"
-RESULT = {
-    "create": {"film.srt": OLD, "new.srt": NEW},
-    "rename": {"new.srt": OLD},
-    "replace": {"film.srt": NEW},
-}
-START = {"film.srt": OLD}
+OTHER = b"someone else\n"
 both_methods = pytest.mark.parametrize("method", ["renameat2", "link"])
 
 
 @pytest.fixture(autouse=True)
 def _restore_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(primitives, "_rename_no_replace", primitives._rename_no_replace)
-
-
-def fresh(folder: Path) -> Path:
-    (folder / "library").mkdir(parents=True)
-    (folder / "library" / "film.srt").write_bytes(OLD)
-    return folder
 
 
 def run_child(folder: Path, action: str, method: str, steps: int) -> bool:
@@ -45,22 +45,8 @@ def run_child(folder: Path, action: str, method: str, steps: int) -> bool:
     return done.returncode != 0
 
 
-def files(folder: Path) -> dict[str, bytes]:
-    return {path.name: path.read_bytes() for path in (folder / "library").iterdir()}
-
-
-def visible(folder: Path) -> dict[str, bytes]:
-    return {name: content for name, content in files(folder).items() if not name.endswith(".bak")}
-
-
 def recover(folder: Path) -> list[State]:
-    service = FileService(folder / "library", Journal(folder / "journal"))
-    return [op.state for op in service.recover()]
-
-
-def states(folder: Path) -> list[State]:
-    journal = Journal(folder / "journal")
-    return [journal.get(path.stem).state for path in journal.directory.glob("*.json")]
+    return [op.state for op in service_for(folder).recover()]
 
 
 def each_crash(tmp_path: Path, start: Callable[[Path], str], method: str) -> list[Path]:
@@ -75,19 +61,9 @@ def each_crash(tmp_path: Path, start: Callable[[Path], str], method: str) -> lis
     raise AssertionError("the operation never finished")
 
 
-def assert_settled(folder: Path, kind: str) -> None:
-    assert visible(folder) in (START, RESULT[kind])
-    finished = visible(folder) == RESULT[kind]
-    # A crash can come before the first journal entry, so there may be none.
-    assert set(states(folder)) <= ({State.COMMITTED} if finished else {State.ROLLED_BACK})
-    backups = [content for name, content in files(folder).items() if name.endswith(".bak")]
-    assert backups == ([OLD] if kind == "replace" and visible(folder) == RESULT[kind] else [])
-
-
 def commit(kind: str) -> Callable[[Path], str]:
     def start(folder: Path) -> str:
-        service = FileService(folder / "library", Journal(folder / "journal"))
-        return change(service, folder / "library", kind).id
+        return change(service_for(folder), folder / "library", kind).id
 
     return start
 
@@ -158,7 +134,7 @@ def test_recovery_preserves_foreign_files(tmp_path: Path, kind: str, method: str
 
 def race_to_create(folder: str, number: int, barrier: Any, wins: Any) -> None:
     if number % 2:
-        use_links(None)
+        refuse_rename()
     service = FileService(Path(folder) / "library", Journal(Path(folder) / "journal"))
     for turn in range(50):
         barrier.wait()
@@ -204,7 +180,7 @@ def keep_editing(path: str, stop: float) -> None:
 def test_race_replace_against_editor(tmp_path: Path, method: str) -> None:
     folder = fresh(tmp_path / "race")
     if method == "link":
-        use_links(None)
+        refuse_rename()
     target = folder / "library" / "film.srt"
     service = FileService(folder / "library", Journal(folder / "journal"))
     context = multiprocessing.get_context("fork")
