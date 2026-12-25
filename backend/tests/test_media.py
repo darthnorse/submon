@@ -56,10 +56,10 @@ def test_probe_reports_tracks_and_flags(tmp_path: Path) -> None:
         AudioTrack(2, "aac", "swe", False, None),
     )
     assert info.subtitles == (
-        SubtitleTrack(3, "subrip", "spa", False, False, False, None, True),
-        SubtitleTrack(4, "subrip", "eng", False, True, False, None, True),
-        SubtitleTrack(5, "subrip", "eng", False, False, True, None, True),
-        SubtitleTrack(6, "ass", None, False, False, False, "Extra", True),
+        SubtitleTrack(3, "subrip", "spa", False, False, False, None),
+        SubtitleTrack(4, "subrip", "eng", False, True, False, None),
+        SubtitleTrack(5, "subrip", "eng", False, False, True, None),
+        SubtitleTrack(6, "ass", None, False, False, False, "Extra"),
     )
 
 

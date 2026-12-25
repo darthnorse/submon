@@ -38,7 +38,7 @@ ignore = ["S603", "S607", "RUF001", "RUF002", "RUF003"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S311"]
 "tests/gen/{dialogue,subtitles}.py" = ["E501"]
-"**/spike/**" = ["S101", "S311"]
+"../spike/**" = ["S101", "S311"]
 
 [tool.mypy]
 strict = true
