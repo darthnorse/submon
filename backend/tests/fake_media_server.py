@@ -88,6 +88,7 @@ class FakeMediaServer:
     """Given instead of the usual answer, by path."""
     asked: list[Asked] = field(default_factory=list)
     address: str = ""
+    id: str = SERVER_ID
 
     def answer(self, asked: Asked) -> Reply:
         path = asked.path.removeprefix(self.prefix)
@@ -107,7 +108,7 @@ class FakeMediaServer:
 
     def _plex(self, path: str, asked: Asked) -> Any:
         if path == "/identity":
-            return {"MediaContainer": {"size": 0, "machineIdentifier": SERVER_ID, "version": "1.43"}}
+            return {"MediaContainer": {"size": 0, "machineIdentifier": self.id, "version": "1.43"}}
         if asked.headers.get("x-plex-token") != TOKEN:
             return 401
         if path in self.images:
@@ -115,7 +116,7 @@ class FakeMediaServer:
         if asked.headers.get("accept") != "application/json" and not path.startswith("/photo/"):
             return 406
         if path == "/":
-            return {"MediaContainer": {"friendlyName": "Living room", "machineIdentifier": SERVER_ID}}
+            return {"MediaContainer": {"friendlyName": "Living room", "machineIdentifier": self.id}}
         if path == "/library/sections":
             return {"MediaContainer": {"size": len(self.libraries), "Directory": [
                 {"key": library.id, "title": library.name,
@@ -138,7 +139,7 @@ class FakeMediaServer:
         return 404
 
     def _emby(self, path: str, asked: Asked) -> Any:
-        info = {"ServerName": "Living room", "Id": SERVER_ID, "Version": "4.9"}
+        info = {"ServerName": "Living room", "Id": self.id, "Version": "4.9"}
         if self.kind == "jellyfin":
             info |= {"ProductName": "Jellyfin Server", "Version": "12.4.0"}
         if path == "/System/Info/Public":

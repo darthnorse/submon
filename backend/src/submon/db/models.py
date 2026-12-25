@@ -222,6 +222,8 @@ class Root(_HasPath, Base):
     health: Mapped[Health] = mapped_column(_one_of(Health), default=Health.OK)
     health_detail: Mapped[str | None]
     last_complete_scan: Mapped[datetime | None]
+    last_read: Mapped[datetime | None]
+    """When its videos were last compared with all the media server lists for it."""
 
 
 class MediaTitle(Base):
@@ -237,9 +239,15 @@ class MediaTitle(Base):
     tmdb_id: Mapped[str | None]
     tvdb_id: Mapped[str | None]
     summary: Mapped[str | None]
+    source: Mapped[str | None]
+    """The key of the server's title that gives the name, description and pictures, as several can be one."""
+    source_version: Mapped[str | None]
+    poster_ref: Mapped[str | None]
+    background_ref: Mapped[str | None]
     poster_file: Mapped[str | None]
     background_file: Mapped[str | None]
     artwork_version: Mapped[str | None]
+    """The source and its version for which every picture was fetched."""
     profile_id: Mapped[int | None] = _ref("profile.id", ondelete="RESTRICT", index=True)
     opened_at: Mapped[datetime | None]
 

@@ -24,14 +24,22 @@ def opened(config_folder: Path) -> Iterator[sessionmaker[Session]]:
         sessions.kw["bind"].dispose()
 
 
-def add_root(sessions: sessionmaker[Session], folder: Path, *, exclusions: tuple[str, ...] = ()) -> int:
+def add_root(
+    sessions: sessionmaker[Session],
+    folder: Path,
+    *,
+    exclusions: tuple[str, ...] = (),
+    kind: MediaKind = MediaKind.MOVIE,
+    library_id: str = "1",
+    server_folder: str = "/data/films",
+) -> int:
     with sessions.begin() as db:
         root = Root(
             raw_path=os.fsencode(folder),
             name="Films",
-            media_type=MediaKind.MOVIE,
-            library_id="1",
-            server_folder="/data/films",
+            media_type=kind,
+            library_id=library_id,
+            server_folder=server_folder,
             exclusions=list(exclusions),
         )
         db.add(root)
