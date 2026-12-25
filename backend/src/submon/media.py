@@ -1,12 +1,11 @@
 import json
 import os
-import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
-MAX_OUTPUT_BYTES = 20_000_000
+from submon.process import ToolError, run_tool
 
 # FFmpeg picks a demuxer by content, so a playlist named .mkv could open files outside the library.
 _CONTAINERS = "matroska,webm,mov,mp4,avi,mpegts,mpeg,asf,flv,ogg"
@@ -101,7 +100,7 @@ def _probe_json(path: Path, *, timeout: float) -> dict[str, Any]:
     command = ["ffprobe", "-v", "error", "-format_whitelist", _CONTAINERS]
     command += ["-of", "json", "-show_streams", "-show_format", _url(path)]
     with tempfile.TemporaryFile() as output:
-        _run(command, timeout=timeout, stdout=output, warnings_are_errors=False)
+        _run(command, timeout=timeout, stdout=output, strict=False)
         output.seek(0)
         try:
             data: dict[str, Any] = json.load(output)
@@ -121,32 +120,11 @@ def _url(path: Path) -> str:
     return f"file:{path.absolute()}"
 
 
-def _run(
-    command: list[str],
-    *,
-    timeout: float,
-    stdout: IO[bytes] | int = subprocess.DEVNULL,
-    warnings_are_errors: bool = True,
-) -> None:
-    with tempfile.TemporaryFile() as errors:
-        limited = ["prlimit", f"--fsize={MAX_OUTPUT_BYTES}", *command]
-        process = subprocess.Popen(limited, stdin=subprocess.DEVNULL, stdout=stdout, stderr=errors)
-        try:
-            status = process.wait(timeout)
-        except subprocess.TimeoutExpired:
-            raise MediaError(f"{command[0]} timed out after {timeout} s") from None
-        finally:
-            process.kill()
-            process.wait()
-        size = errors.seek(0, os.SEEK_END)
-        # FFmpeg exits 0 after losing data to a truncated or damaged file; only stderr shows it.
-        if status or (warnings_are_errors and size):
-            errors.seek(max(0, size - 64_000))
-            detail = errors.read().decode(errors="replace").strip()
-            for part in command:
-                if part.startswith("file:"):
-                    detail = detail.replace(part.removeprefix("file:"), "<file>")
-            raise MediaError(f"{command[0]} failed: {detail[-500:]}")
+def _run(command: list[str], *, timeout: float, stdout: IO[bytes] | None = None, strict: bool = True) -> None:
+    try:
+        run_tool(command, timeout=timeout, stdout=stdout, warnings_are_errors=strict)
+    except ToolError as error:
+        raise MediaError(str(error)) from None
 
 
 def _language(stream: dict[str, Any]) -> str | None:

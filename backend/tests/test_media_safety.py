@@ -6,7 +6,7 @@ import pytest
 
 from gen.media import AudioSpec, SubSpec, make_media
 from gen.subtitles import make_cues, to_srt
-from submon import media
+from submon import media, process
 from submon.media import MediaError, SubtitleTrack, extract_text, probe
 
 CUES = make_cues("en", count=60, seed=1)
@@ -64,7 +64,7 @@ def test_playlist_disguised_as_video_is_rejected(tmp_path: Path) -> None:
 
 def test_oversized_probe_output_is_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = make_video(tmp_path / "a.mkv")
-    monkeypatch.setattr(media, "MAX_OUTPUT_BYTES", 100)
+    monkeypatch.setattr(process, "MAX_OUTPUT_BYTES", 100)
     with pytest.raises(MediaError):
         probe(path)
 
@@ -72,7 +72,7 @@ def test_oversized_probe_output_is_stopped(tmp_path: Path, monkeypatch: pytest.M
 def test_oversized_subtitle_is_stopped(tmp_path: Path, dest: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     content = to_srt(make_cues("en", count=600, seed=1))
     path = make_media(tmp_path / "a.mkv", duration=5, audio=[], subtitles=[SubSpec(content, "srt", "eng")])
-    monkeypatch.setattr(media, "MAX_OUTPUT_BYTES", len(content) // 2)
+    monkeypatch.setattr(process, "MAX_OUTPUT_BYTES", len(content) // 2)
     track = probe(path).subtitles[0]
     with pytest.raises(MediaError, match="ffmpeg failed"):
         extract_text(path, track, dest)
