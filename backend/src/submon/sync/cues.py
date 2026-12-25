@@ -25,8 +25,11 @@ def _ass_clock(seconds: float) -> str:
 
 _TIME = r"((?:\d+:)?\d{1,2}:\d{1,2}[.,]\d{1,3})"
 _ARROW = re.compile(rf"^([ \t]*){_TIME}([ \t]*-->[ \t]*){_TIME}", re.MULTILINE)
-_ASS_TIME = r"[ \t]*(\d+:\d{1,2}:\d{1,2}[.:]\d{1,3})[ \t]*"
-_DIALOGUE = re.compile(rf"^(Dialogue:[^,\n]*,){_ASS_TIME}(,){_ASS_TIME}(?=,)", re.MULTILINE)
+_ASS_TIME = r"(\d+:\d{1,2}:\d{1,2}[.:]\d{1,3})"
+_DIALOGUE = re.compile(
+    rf"^(Dialogue:[^,\n]*,[ \t]*){_ASS_TIME}([ \t]*,[ \t]*){_ASS_TIME}(?=[ \t]*,)", re.MULTILINE
+)
+_WORD_TIME = re.compile(rf"<{_TIME}>")
 _FORMATS = {
     "srt": _Format(_ARROW, lambda seconds: _clock(seconds, ",")),
     "vtt": _Format(_ARROW, lambda seconds: _clock(seconds, ".")),
@@ -61,13 +64,20 @@ class TimedText:
 
     def with_spans(self, spans: list[Span]) -> str:
         layout = _FORMATS[self.kind]
-        remaining = iter(spans)
+        cues = list(layout.timing.finditer(self.text))
+        pieces = [self.text[: cues[0].start()]]
+        for n, (cue, new) in enumerate(zip(cues, spans, strict=True)):
+            pieces.append(f"{cue[1]}{layout.write(new[0])}{cue[3]}{layout.write(new[1])}")
+            body = self.text[cue.end() : cues[n + 1].start() if n + 1 < len(cues) else None]
+            if self.kind == "vtt":
+                body = _move_words(body, _seconds(cue[2]), _seconds(cue[4]), new, layout.write)
+            pieces.append(body)
+        return "".join(pieces)
 
-        def replace(match: re.Match[str]) -> str:
-            start, end = next(remaining)
-            return f"{match[1]}{layout.write(start)}{match[3]}{layout.write(end)}"
 
-        return layout.timing.sub(replace, self.text)
+def _move_words(body: str, start: float, end: float, new: Span, write: Callable[[float], str]) -> str:
+    stretch = (new[1] - new[0]) / (end - start) if end > start else 1.0
+    return _WORD_TIME.sub(lambda m: f"<{write(max(0.0, new[0] + (_seconds(m[1]) - start) * stretch))}>", body)
 
 
 def _seconds(stamp: str) -> float:

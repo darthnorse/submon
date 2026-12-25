@@ -1,5 +1,6 @@
-from bisect import bisect_left
 from dataclasses import replace
+
+import pysubs2
 
 from gen.subtitles import Cue
 
@@ -19,14 +20,6 @@ def cut(cues: list[Cue], at: float, seconds: float) -> list[Cue]:
     ]
 
 
-def residuals(actual: list[Cue], truth: list[Cue]) -> list[float]:
-    """Distance to the nearest true cue with the same text, so one dropped cue cannot offset the rest."""
-    starts: dict[str, list[float]] = {}
-    for cue in sorted(truth, key=lambda cue: cue.start):
-        starts.setdefault(cue.text, []).append(cue.start)
-    found = []
-    for cue in actual:
-        options = starts[cue.text]
-        near = bisect_left(options, cue.start)
-        found.append(min(abs(cue.start - start) for start in options[max(0, near - 1) : near + 1]))
-    return found
+def start_errors(content: bytes, truth: list[Cue]) -> list[float]:
+    starts = [event.start / 1000 for event in pysubs2.SSAFile.from_string(content.decode())]
+    return [abs(start - cue.start) for start, cue in zip(starts, truth, strict=True)]

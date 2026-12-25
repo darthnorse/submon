@@ -7,7 +7,7 @@ import numpy as np
 
 from submon.language import MAX_BYTES, decode
 from submon.media import MediaError, probe
-from submon.sync.confidence import Mask, agreement, delayed, speech_mask
+from submon.sync.confidence import RATE, Mask, agreement, delayed, shared_window, speech_mask
 from submon.sync.cues import CueError, Span, TimedText
 from submon.sync.engine import SyncError, align, hear
 
@@ -36,12 +36,14 @@ class SyncThresholds:
     min_confidence: float
     tolerance: float
     min_cues: int = 20
+    min_coverage: float = 0.5
     split_gain: float = 0.05
+    split_section_gain: float = 0.3
 
 
 DEFAULTS = {
     ReferenceKind.SUBTITLE: SyncThresholds(min_confidence=0.61, tolerance=0.1),
-    ReferenceKind.AUDIO: SyncThresholds(min_confidence=0.61, tolerance=0.3),
+    ReferenceKind.AUDIO: SyncThresholds(min_confidence=0.62, tolerance=0.3),
 }
 
 
@@ -71,23 +73,23 @@ def check_sync(
         before = _usable_spans(original, "subtitle", limits)
         if reference.kind is ReferenceKind.SUBTITLE:
             spoken = _usable_spans(_read(reference.path), "reference", limits)
-            speech = speech_mask(spoken, max(end for _, end in spoken))
+            speech = speech_mask(spoken)
         else:
-            speech = _listen(reference.path, timeout)
+            speech = _listen(reference.path, deadline)
 
-        def attempt(split: bool) -> tuple[list[Span], float]:
-            left = max(0.001, deadline - time.monotonic())
-            moved = align(before, speech, split=split, timeout=left)
-            return moved, agreement(speech_mask(moved, max(end for _, end in moved)), speech)
-
-        best, confidence = attempt(split=False)
-        pieces, pieces_confidence = attempt(split=True)
+        best = align(before, speech, split=False, timeout=_left(deadline))
+        pieces = align(before, speech, split=True, timeout=_left(deadline))
     except SyncError as error:
         return refuse(str(error))
 
-    split = pieces_confidence >= confidence + limits.split_gain
+    split = _split_is_better(best, pieces, speech, limits)
     if split:
-        best, confidence = pieces, pieces_confidence
+        best = pieces
+    window = shared_window(speech_mask(best), speech)
+    covered = sum(window[0] <= start and end <= window[1] for start, end in best)
+    if covered < max(limits.min_cues, limits.min_coverage * len(best)):
+        return refuse("the reference covers too little of the subtitle")
+    confidence = agreement(speech_mask(best), speech, window)
     if confidence < limits.min_confidence:
         return refuse("the match is too weak", confidence)
     if np.abs(np.array(best) - np.array(before)).max() <= limits.tolerance:
@@ -111,7 +113,7 @@ def _read(path: Path) -> TimedText:
             content = file.read(MAX_BYTES + 1)
     except OSError:
         raise SyncError(f"{path.name} cannot be read") from None
-    text = decode(content) if len(content) <= MAX_BYTES else None
+    text = decode(content)
     if text is None:
         raise SyncError(f"{path.name} is not a readable subtitle")
     try:
@@ -121,20 +123,49 @@ def _read(path: Path) -> TimedText:
 
 
 def _usable_spans(timed: TimedText, name: str, limits: SyncThresholds) -> list[Span]:
-    spans = timed.spans()
+    impossible = SyncError(f"the {name} has impossible timestamps")
+    try:
+        spans = timed.spans()
+    except ValueError, OverflowError:
+        raise impossible from None
     if len(spans) < limits.min_cues:
         raise SyncError(f"the {name} has too few cues")
-    if max(end for _, end in spans) > MAX_SECONDS or not any(end > start for start, end in spans):
-        raise SyncError(f"the {name} has impossible timestamps")
+    if max(map(max, spans)) > MAX_SECONDS or not any(end > start for start, end in spans):
+        raise impossible
     return spans
 
 
-def _listen(video: Path, timeout: float) -> Mask:
+def _listen(video: Path, deadline: float) -> Mask:
     try:
-        tracks = probe(video, timeout=timeout).audio
+        tracks = probe(video, timeout=_left(deadline)).audio
     except MediaError:
         raise SyncError(f"{video.name} cannot be read as a video") from None
     if not tracks:
         raise SyncError(f"{video.name} has no audio")
-    track = next((track for track in tracks if track.default), tracks[0])
-    return delayed(hear(video, track.index, timeout=timeout), track.delay)
+    chosen = next((n for n, track in enumerate(tracks) if track.default), 0)
+    delay = tracks[chosen].delay
+    if not abs(delay) <= MAX_SECONDS:
+        raise SyncError(f"{video.name} has impossible timestamps")
+    speech = delayed(hear(video, chosen, timeout=_left(deadline)), delay)
+    return speech[: MAX_SECONDS * RATE]
+
+
+def _left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise SyncError("the sync check timed out")
+    return remaining
+
+
+def _split_is_better(whole: list[Span], pieces: list[Span], speech: Mask, limits: SyncThresholds) -> bool:
+    """Also judge the moved part alone, because a cut near the end barely changes the whole-file agreement."""
+    pairs = zip(whole, pieces, strict=True)
+    moved = [pair for pair in pairs if abs(pair[0][0] - pair[1][0]) > limits.tolerance]
+    if not moved:
+        return False
+    before, after = speech_mask(whole), speech_mask(pieces)
+    section = min(start for pair in moved for start, _ in pair), max(end for pair in moved for _, end in pair)
+    gain = agreement(after, speech, section) - agreement(before, speech, section)
+    total = agreement(after, speech, shared_window(after, speech))
+    total -= agreement(before, speech, shared_window(before, speech))
+    return total >= limits.split_gain or (total > 0 and gain >= limits.split_section_gain)

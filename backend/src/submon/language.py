@@ -59,6 +59,13 @@ _DASH = re.compile(r"\s*[-–—]\s*")
 
 
 def decode(content: bytes) -> str | None:
+    if len(content) > MAX_BYTES:
+        return None
+    text = _decode_any(content)
+    return None if text is None or "\x00" in text else text
+
+
+def _decode_any(content: bytes) -> str | None:
     for bom, encoding in _BOMS:
         if content.startswith(bom):
             return _decode_as(content, encoding)
@@ -73,10 +80,8 @@ def decode(content: bytes) -> str | None:
 
 
 def dialogue_text(content: bytes) -> list[str] | None:
-    if len(content) > MAX_BYTES:
-        return None
     text = decode(content)
-    if text is None or "\x00" in text:
+    if text is None:
         return None
     text = _UNCLOSED_BRACE.sub("", text)
     try:

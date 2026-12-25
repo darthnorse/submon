@@ -190,14 +190,14 @@ ffsubsync reports no normalized confidence, and its own guard rejects only negat
 def shift(cues, seconds) -> list[Cue]
 def scale(cues, factor) -> list[Cue]
 def cut(cues, at: float, seconds: float) -> list[Cue]     # cues after `at` move by `seconds`
-def residuals(actual: list[Cue], truth: list[Cue]) -> list[float]
+def start_errors(content: bytes, truth: list[Cue]) -> list[float]
 # sync/service.py
 class ReferenceKind(StrEnum): SUBTITLE; AUDIO
 class Verdict(StrEnum): ALREADY_SYNCED; CORRECTED; REFUSED
 @dataclass(frozen=True)
 class Reference: path: Path; kind: ReferenceKind
 @dataclass(frozen=True)
-class SyncThresholds: min_confidence: float; tolerance: float; min_cues: int = 20; split_gain: float = 0.05
+class SyncThresholds: min_confidence: float; tolerance: float; min_cues: int = 20; min_coverage: float = 0.5; split_gain: float = 0.05; split_section_gain: float = 0.3
 DEFAULTS: dict[ReferenceKind, SyncThresholds]             # tolerance 0.1 subtitle, 0.3 audio
 @dataclass(frozen=True)
 class SyncResult: verdict: Verdict; reference: ReferenceKind; confidence: float | None; offset: float | None; scale: float | None; split: bool; content: bytes | None; reason: str

@@ -1,10 +1,10 @@
-import hashlib
 import random
 from pathlib import Path
 
 import pysubs2
 import pytest
 
+from gen.files import snapshot
 from gen.media import AudioSpec, SubSpec, make_media
 from gen.subtitles import Cue, make_cues, make_pgs, to_ass, to_srt
 from submon.media import (
@@ -23,10 +23,6 @@ SWEDISH = make_cues("sv", count=8, seed=3)
 
 def srt(cues: list[Cue], language: str | None, **flags: bool) -> SubSpec:
     return SubSpec(to_srt(cues), "srt", language, **flags)
-
-
-def snapshot(path: Path) -> tuple[str, int]:
-    return hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns
 
 
 def assert_same_cues(path: Path, expected: list[Cue], tolerance: float = 0.002) -> None:

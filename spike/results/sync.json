@@ -8,183 +8,294 @@
       "offset": {
         "samples": 40,
         "refused": 0,
+        "refused_without_score": 0,
         "confidence_range": [
           0.852,
           0.876
         ],
-        "seconds_median": 2.24,
+        "seconds_median": 1.83,
         "reference_megabytes": 0.03,
         "residual_median": 0.0,
         "residual_worst_file": 0.01,
-        "residual_worst_cue": 0.01,
-        "cues_over_half_a_second": [
-          0.0,
-          0
-        ],
-        "over_limit": 0,
+        "most_cues_over_half_a_second": 0,
+        "files_over_limit": 0,
         "verdict": "PASS"
       },
       "drift": {
         "samples": 40,
         "refused": 0,
+        "refused_without_score": 0,
         "confidence_range": [
           0.852,
           0.876
         ],
-        "seconds_median": 2.29,
+        "seconds_median": 1.85,
         "reference_megabytes": 0.03,
         "residual_median": 0.001,
         "residual_worst_file": 0.011,
-        "residual_worst_cue": 0.011,
-        "cues_over_half_a_second": [
-          0.0,
-          0
-        ],
-        "over_limit": 0,
+        "most_cues_over_half_a_second": 0,
+        "files_over_limit": 0,
         "verdict": "PASS"
       },
       "cut": {
         "samples": 40,
         "refused": 0,
+        "refused_without_score": 0,
         "confidence_range": [
           0.85,
           0.878
         ],
-        "seconds_median": 2.26,
+        "seconds_median": 1.87,
         "reference_megabytes": 0.03,
-        "residual_median": 0.005,
+        "residual_median": 0.01,
         "residual_worst_file": 0.02,
-        "residual_worst_cue": 30.01,
-        "cues_over_half_a_second": [
-          0.0,
-          3
+        "most_cues_over_half_a_second": 3,
+        "files_over_limit": 0,
+        "verdict": "PASS"
+      },
+      "late_cut": {
+        "samples": 40,
+        "refused": 0,
+        "refused_without_score": 0,
+        "confidence_range": [
+          0.852,
+          0.876
         ],
-        "over_limit": 0,
+        "seconds_median": 1.87,
+        "reference_megabytes": 0.03,
+        "residual_median": 0.03,
+        "residual_worst_file": 0.07,
+        "most_cues_over_half_a_second": 2,
+        "files_over_limit": 0,
         "verdict": "PASS"
       },
       "none": {
         "samples": 40,
         "refused": 0,
+        "refused_without_score": 0,
         "confidence_range": [
           0.852,
           0.876
         ],
-        "seconds_median": 2.19,
+        "seconds_median": 1.88,
         "reference_megabytes": 0.03,
         "residual_median": 0.0,
         "residual_worst_file": 0.0,
-        "residual_worst_cue": 0.0,
-        "cues_over_half_a_second": [
-          0.0,
-          0
-        ],
-        "over_limit": 0,
+        "most_cues_over_half_a_second": 0,
+        "files_over_limit": 0,
         "moved": 0,
+        "verdict": "PASS"
+      },
+      "short": {
+        "samples": 40,
+        "refused": 0,
+        "refused_without_score": 0,
+        "confidence_range": [
+          0.786,
+          0.929
+        ],
+        "seconds_median": 0.9,
+        "reference_megabytes": 0.03,
+        "residual_median": 0.02,
+        "residual_worst_file": 0.054,
+        "most_cues_over_half_a_second": 0,
+        "files_over_limit": 0,
         "verdict": "PASS"
       },
       "wrong_episode": {
         "samples": 40,
         "refused": 40,
+        "refused_without_score": 0,
         "confidence_range": [
           0.29,
           0.38
         ],
-        "seconds_median": 2.27,
+        "seconds_median": 1.94,
         "reference_megabytes": 0.03,
+        "false_fixes": 0,
+        "verdict": "PASS"
+      },
+      "wrong_short": {
+        "samples": 40,
+        "refused": 40,
+        "refused_without_score": 20,
+        "confidence_range": [
+          0.259,
+          0.529
+        ],
+        "seconds_median": 0.7,
+        "reference_megabytes": 0.0,
+        "false_fixes": 0,
+        "verdict": "PASS"
+      },
+      "wrong_barely_overlapping": {
+        "samples": 40,
+        "refused": 40,
+        "refused_without_score": 40,
+        "confidence_range": null,
+        "seconds_median": 2.48,
+        "reference_megabytes": 0.03,
+        "false_fixes": 0,
+        "verdict": "PASS"
+      },
+      "wrong_short_reference": {
+        "samples": 40,
+        "refused": 40,
+        "refused_without_score": 40,
+        "confidence_range": null,
+        "seconds_median": 1.51,
+        "reference_megabytes": 0.0,
         "false_fixes": 0,
         "verdict": "PASS"
       }
     }
   },
   "audio": {
-    "min_confidence": 0.61,
+    "min_confidence": 0.62,
     "matches_defaults": true,
     "cells": {
       "offset": {
         "samples": 10,
         "refused": 0,
+        "refused_without_score": 0,
         "confidence_range": [
           0.926,
           0.933
         ],
-        "seconds_median": 2.32,
+        "seconds_median": 2.51,
         "reference_megabytes": 8.97,
         "residual_median": 0.0,
         "residual_worst_file": 0.01,
-        "residual_worst_cue": 0.01,
-        "cues_over_half_a_second": [
-          0.0,
-          0
-        ],
-        "over_limit": 0,
+        "most_cues_over_half_a_second": 0,
+        "files_over_limit": 0,
         "verdict": "PASS"
       },
       "drift": {
         "samples": 10,
         "refused": 0,
+        "refused_without_score": 0,
         "confidence_range": [
           0.926,
           0.933
         ],
-        "seconds_median": 2.5,
+        "seconds_median": 2.7,
         "reference_megabytes": 8.97,
         "residual_median": 0.001,
         "residual_worst_file": 0.01,
-        "residual_worst_cue": 0.01,
-        "cues_over_half_a_second": [
-          0.0,
-          0
-        ],
-        "over_limit": 0,
+        "most_cues_over_half_a_second": 0,
+        "files_over_limit": 0,
         "verdict": "PASS"
       },
       "cut": {
         "samples": 10,
         "refused": 0,
+        "refused_without_score": 0,
         "confidence_range": [
           0.923,
           0.933
         ],
-        "seconds_median": 2.49,
+        "seconds_median": 2.51,
         "reference_megabytes": 8.97,
-        "residual_median": 0.005,
+        "residual_median": 0.01,
         "residual_worst_file": 0.01,
-        "residual_worst_cue": 8.0,
-        "cues_over_half_a_second": [
-          0.0,
-          1
+        "most_cues_over_half_a_second": 1,
+        "files_over_limit": 0,
+        "verdict": "PASS"
+      },
+      "late_cut": {
+        "samples": 10,
+        "refused": 0,
+        "refused_without_score": 0,
+        "confidence_range": [
+          0.926,
+          0.933
         ],
-        "over_limit": 0,
+        "seconds_median": 2.62,
+        "reference_megabytes": 8.97,
+        "residual_median": 0.01,
+        "residual_worst_file": 0.01,
+        "most_cues_over_half_a_second": 0,
+        "files_over_limit": 0,
         "verdict": "PASS"
       },
       "none": {
         "samples": 10,
         "refused": 0,
+        "refused_without_score": 0,
         "confidence_range": [
           0.926,
           0.933
         ],
-        "seconds_median": 2.45,
+        "seconds_median": 2.52,
         "reference_megabytes": 8.97,
         "residual_median": 0.0,
         "residual_worst_file": 0.0,
-        "residual_worst_cue": 0.0,
-        "cues_over_half_a_second": [
-          0.0,
-          0
-        ],
-        "over_limit": 0,
+        "most_cues_over_half_a_second": 0,
+        "files_over_limit": 0,
         "moved": 0,
+        "verdict": "PASS"
+      },
+      "short": {
+        "samples": 10,
+        "refused": 0,
+        "refused_without_score": 0,
+        "confidence_range": [
+          0.922,
+          0.944
+        ],
+        "seconds_median": 2.13,
+        "reference_megabytes": 8.97,
+        "residual_median": 0.0,
+        "residual_worst_file": 0.01,
+        "most_cues_over_half_a_second": 0,
+        "files_over_limit": 0,
         "verdict": "PASS"
       },
       "wrong_episode": {
         "samples": 10,
         "refused": 10,
+        "refused_without_score": 0,
         "confidence_range": [
           0.249,
           0.329
         ],
-        "seconds_median": 2.37,
+        "seconds_median": 2.47,
+        "reference_megabytes": 8.97,
+        "false_fixes": 0,
+        "verdict": "PASS"
+      },
+      "wrong_short": {
+        "samples": 10,
+        "refused": 10,
+        "refused_without_score": 0,
+        "confidence_range": [
+          0.151,
+          0.391
+        ],
+        "seconds_median": 2.23,
+        "reference_megabytes": 8.97,
+        "false_fixes": 0,
+        "verdict": "PASS"
+      },
+      "wrong_barely_overlapping": {
+        "samples": 10,
+        "refused": 10,
+        "refused_without_score": 10,
+        "confidence_range": null,
+        "seconds_median": 2.88,
+        "reference_megabytes": 8.97,
+        "false_fixes": 0,
+        "verdict": "PASS"
+      },
+      "wrong_short_reference": {
+        "samples": 10,
+        "refused": 10,
+        "refused_without_score": 0,
+        "confidence_range": [
+          0.249,
+          0.329
+        ],
+        "seconds_median": 2.43,
         "reference_megabytes": 8.97,
         "false_fixes": 0,
         "verdict": "PASS"

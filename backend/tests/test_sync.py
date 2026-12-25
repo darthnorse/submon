@@ -1,38 +1,44 @@
-import hashlib
 import re
 from dataclasses import replace
 from pathlib import Path
 from statistics import median
+from typing import Any
 
 import pysubs2
 import pytest
 
+from gen.files import snapshot_folder
 from gen.subtitles import Cue, make_cues, to_ass, to_srt, translate_cues
-from gen.timing import cut, scale, shift
-from submon.sync.service import Reference, ReferenceKind, SyncResult, Verdict, check_sync
+from gen.timing import cut, scale, shift, start_errors
+from submon.sync.service import Reference, ReferenceKind, SyncResult, SyncThresholds, Verdict, check_sync
 
 TRUTH = make_cues("en", count=400, seed=1, start=60)
 REFERENCE = translate_cues(TRUTH, "sv", seed=2)
 
 
-def sync(folder: Path, cues: list[Cue], reference: list[Cue] = REFERENCE, **options: float) -> SyncResult:
-    subtitle, other = folder / "film.en.srt", folder / "film.sv.srt"
-    subtitle.write_text(to_srt(cues))
+def check(
+    folder: Path, name: str, content: bytes, reference: list[Cue] = REFERENCE, **options: Any
+) -> SyncResult:
+    subtitle, other = folder / name, folder / "film.sv.srt"
+    subtitle.write_bytes(content)
     other.write_text(to_srt(reference))
     return check_sync(subtitle, Reference(other, ReferenceKind.SUBTITLE), **options)
 
 
-def errors(content: bytes | None, truth: list[Cue] = TRUTH) -> list[float]:
-    assert content is not None
-    starts = [event.start / 1000 for event in pysubs2.SSAFile.from_string(content.decode())]
-    return [abs(start - cue.start) for start, cue in zip(starts, truth, strict=True)]
+def sync(folder: Path, cues: list[Cue], reference: list[Cue] = REFERENCE, **options: Any) -> SyncResult:
+    return check(folder, "film.en.srt", to_srt(cues).encode(), reference, **options)
+
+
+def errors(result: SyncResult) -> list[float]:
+    assert result.content is not None
+    return start_errors(result.content, TRUTH)
 
 
 @pytest.mark.parametrize("seconds", [-45, -10, 2, 10, 45])
 def test_corrects_constant_offset(tmp_path: Path, seconds: float) -> None:
     result = sync(tmp_path, shift(TRUTH, seconds))
     assert result.verdict is Verdict.CORRECTED
-    assert median(errors(result.content)) <= 0.2
+    assert median(errors(result)) <= 0.2
     assert result.offset == pytest.approx(-seconds, abs=0.2)
 
 
@@ -40,7 +46,7 @@ def test_corrects_constant_offset(tmp_path: Path, seconds: float) -> None:
 def test_corrects_framerate_drift(tmp_path: Path, factor: float) -> None:
     result = sync(tmp_path, scale(TRUTH, factor))
     assert result.verdict is Verdict.CORRECTED
-    assert median(errors(result.content)) <= 0.2
+    assert median(errors(result)) <= 0.2
     assert result.scale == pytest.approx(1 / factor, abs=0.001)
 
 
@@ -48,7 +54,7 @@ def test_corrects_mid_file_cut(tmp_path: Path) -> None:
     result = sync(tmp_path, cut(TRUTH, TRUTH[200].start, 8))
     assert result.verdict is Verdict.CORRECTED
     assert result.split is True
-    found = errors(result.content)
+    found = errors(result)
     assert median(found[:200]) <= 0.5
     assert median(found[200:]) <= 0.5
 
@@ -73,10 +79,7 @@ def test_refuses_sparse_input(tmp_path: Path, sparse: str) -> None:
 
 
 def test_keeps_ass_styling(tmp_path: Path) -> None:
-    subtitle, reference = tmp_path / "film.en.ass", tmp_path / "film.sv.srt"
-    subtitle.write_text(to_ass(shift(TRUTH, 10)))
-    reference.write_text(to_srt(REFERENCE))
-    result = check_sync(subtitle, Reference(reference, ReferenceKind.SUBTITLE))
+    result = check(tmp_path, "film.en.ass", to_ass(shift(TRUTH, 10)).encode())
     assert result.content is not None
     corrected = pysubs2.SSAFile.from_string(result.content.decode())
     assert corrected.format == "ass"
@@ -86,17 +89,11 @@ def test_keeps_ass_styling(tmp_path: Path) -> None:
 
 
 def test_inputs_and_their_folder_are_untouched(tmp_path: Path) -> None:
-    def state() -> dict[str, tuple[str, int]]:
-        return {
-            file.name: (hashlib.sha256(file.read_bytes()).hexdigest(), file.stat().st_mtime_ns)
-            for file in tmp_path.iterdir()
-        }
-
     sync(tmp_path, shift(TRUTH, 10))
     subtitle, reference = tmp_path / "film.en.srt", tmp_path / "film.sv.srt"
-    before = state()
+    before = snapshot_folder(tmp_path)
     check_sync(subtitle, Reference(reference, ReferenceKind.SUBTITLE))
-    assert state() == before
+    assert snapshot_folder(tmp_path) == before
 
 
 def test_engine_timeout_is_a_refusal(tmp_path: Path) -> None:
@@ -106,15 +103,18 @@ def test_engine_timeout_is_a_refusal(tmp_path: Path) -> None:
 
 
 def test_unreadable_subtitle_is_refused(tmp_path: Path) -> None:
-    subtitle, reference = tmp_path / "film.en.srt", tmp_path / "film.sv.srt"
-    subtitle.write_bytes(b"\x00" * 500)
-    reference.write_text(to_srt(REFERENCE))
-    result = check_sync(subtitle, Reference(reference, ReferenceKind.SUBTITLE))
-    assert result.verdict is Verdict.REFUSED
+    assert check(tmp_path, "film.en.srt", b"\x00" * 500).verdict is Verdict.REFUSED
 
 
 @pytest.mark.parametrize(
-    "stamp", ["99999999:00:00,000 --> 99999999:00:02,000", "00:00:05,000 --> 00:00:05,000"]
+    "stamp",
+    [
+        "99999999:00:00,000 --> 99999999:00:02,000",
+        f"{'9' * 400}:00:00,000 --> 00:00:02,000",
+        f"{'9' * 5000}:00:00,000 --> 00:00:02,000",
+        "99:00:00,000 --> 00:00:02,000",
+        "00:00:05,000 --> 00:00:05,000",
+    ],
 )
 def test_impossible_timestamps_are_refused(tmp_path: Path, stamp: str) -> None:
     result = check(tmp_path, "film.en.srt", f"1\n{stamp}\nHello\n\n".encode() * 30)
@@ -134,13 +134,6 @@ def test_windows_1252_subtitle_keeps_its_letters(tmp_path: Path) -> None:
 
 def without_times(text: str) -> str:
     return re.sub(r"\d+:\d\d:\d\d[.,]\d+", "TIME", text)
-
-
-def check(folder: Path, name: str, content: bytes) -> SyncResult:
-    subtitle, reference = folder / name, folder / "film.sv.srt"
-    subtitle.write_bytes(content)
-    reference.write_text(to_srt(REFERENCE))
-    return check_sync(subtitle, Reference(reference, ReferenceKind.SUBTITLE))
 
 
 def test_only_timestamps_change_in_srt(tmp_path: Path) -> None:
@@ -176,3 +169,65 @@ def test_credit_line_pushed_before_the_start_is_kept_at_zero(tmp_path: Path) -> 
     events = pysubs2.SSAFile.from_string(result.content.decode())
     assert (len(events), events[0].start, events[0].text) == (401, 0, "Subtitles by someone")
     assert events[1].start / 1000 == pytest.approx(TRUTH[0].start, abs=0.2)
+
+
+@pytest.mark.parametrize("cue", [10, 370, 385])
+def test_corrects_cut_near_either_end(tmp_path: Path, cue: int) -> None:
+    result = sync(tmp_path, cut(TRUTH, TRUTH[cue].start, 8))
+    assert (result.verdict, result.split) == (Verdict.CORRECTED, True)
+    found = errors(result)
+    assert median(found[:cue]) <= 0.5
+    assert median(found[cue:]) <= 0.5
+
+
+@pytest.mark.parametrize("seed", [38, 69, 73])
+def test_refuses_wrong_subtitle_that_barely_overlaps(tmp_path: Path, seed: int) -> None:
+    wrong = make_cues("en", count=40, seed=seed, start=300)
+    trusting = SyncThresholds(min_confidence=0.61, tolerance=0.1, min_cues=1, min_coverage=0)
+    assert sync(tmp_path, wrong, REFERENCE[:40], thresholds=trusting).verdict is Verdict.CORRECTED
+    assert sync(tmp_path, wrong, REFERENCE[:40]).verdict is Verdict.REFUSED
+
+
+@pytest.mark.parametrize("seed", [1003, 1015])
+def test_corrects_small_mid_file_cut(tmp_path: Path, seed: int) -> None:
+    truth = make_cues("en", count=400, seed=seed, start=60)
+    result = sync(tmp_path, cut(truth, truth[133].start, -1.5), translate_cues(truth, "sv", seed=seed))
+    assert result.content is not None
+    found = start_errors(result.content, truth)
+    assert result.split is True
+    assert median(found[:133]) <= 0.2
+    assert median(found[133:]) <= 0.2
+
+
+def test_refuses_reference_that_covers_only_the_opening(tmp_path: Path) -> None:
+    result = sync(tmp_path, shift(TRUTH, 5), REFERENCE[:40])
+    assert result.verdict is Verdict.REFUSED
+    assert "too little" in result.reason
+
+
+def test_short_subtitle_against_a_full_reference(tmp_path: Path) -> None:
+    result = sync(tmp_path, shift(TRUTH[:40], 5))
+    assert result.verdict is Verdict.CORRECTED
+    assert result.offset == pytest.approx(-5, abs=0.2)
+
+
+def test_word_timings_inside_vtt_cues_move_too(tmp_path: Path) -> None:
+    def vtt(cues: list[Cue]) -> str:
+        blocks = [
+            re.sub(r"(--> (\S+)\n)", r"\1<\2>", block.replace(",", ".", 2))
+            for block in to_srt(cues).split("\n\n")
+        ]
+        return "WEBVTT\n\n" + "\n\n".join(blocks)
+
+    result = check(tmp_path, "film.en.vtt", vtt(shift(TRUTH, 10)).encode())
+    assert result.content is not None
+    ends = re.findall(r"--> (\S+)\n<(\S+)>", result.content.decode())
+    assert len(ends) == len(TRUTH)
+    assert all(end == word for end, word in ends)
+
+
+def test_spaces_around_ass_timestamps_are_kept(tmp_path: Path) -> None:
+    original = re.sub(r"(Dialogue: 0),([^,]+),([^,]+),", r"\1, \2 ,\t\3 ,", to_ass(shift(TRUTH, 10)))
+    result = check(tmp_path, "film.en.ass", original.encode())
+    assert result.content is not None
+    assert without_times(result.content.decode()) == without_times(original)

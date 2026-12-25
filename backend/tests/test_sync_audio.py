@@ -1,16 +1,19 @@
-import hashlib
 import subprocess
+import time
 from pathlib import Path
 from statistics import median
 
 import pytest
 
+from gen.files import snapshot_folder
 from gen.media import AudioSpec, make_media
 from gen.speech import speak
 from gen.subtitles import Cue, make_cues, to_srt
-from gen.timing import shift
+from gen.timing import shift, start_errors
+from submon.media import MediaInfo, probe
+from submon.sync import service
+from submon.sync.engine import SyncError
 from submon.sync.service import Reference, ReferenceKind, SyncResult, Verdict, check_sync
-from test_sync import errors
 
 
 @pytest.fixture(scope="module")
@@ -33,7 +36,8 @@ def test_corrects_offset(tmp_path: Path, film: tuple[Path, list[Cue]]) -> None:
     video, cues = film
     result = sync(tmp_path, video, shift(cues, 5))
     assert result.verdict is Verdict.CORRECTED
-    assert median(errors(result.content, cues)) <= 0.5
+    assert result.content is not None
+    assert median(start_errors(result.content, cues)) <= 0.5
 
 
 def test_leaves_synced_subtitle_alone(tmp_path: Path, film: tuple[Path, list[Cue]]) -> None:
@@ -63,22 +67,57 @@ def test_refuses_a_file_that_is_not_a_video(tmp_path: Path) -> None:
 
 def test_media_folder_is_untouched(tmp_path: Path, film: tuple[Path, list[Cue]]) -> None:
     video, cues = film
-
-    def state() -> dict[str, tuple[str, int]]:
-        return {
-            file.name: (hashlib.sha256(file.read_bytes()).hexdigest(), file.stat().st_mtime_ns)
-            for file in video.parent.iterdir()
-        }
-
-    before = state()
+    before = snapshot_folder(video.parent)
     sync(tmp_path, video, shift(cues, 5))
-    assert state() == before
+    assert snapshot_folder(video.parent) == before
+
+
+def delay_audio(video: Path, target: Path, seconds: float) -> Path:
+    command = ["ffmpeg", "-v", "error", "-i", str(video), "-itsoffset", str(seconds), "-i", str(video)]
+    command += ["-map", "0:v", "-map", "1:a", "-c", "copy", str(target)]
+    subprocess.run(command, check=True, timeout=60)
+    return target
 
 
 def test_audio_that_starts_after_the_video(tmp_path: Path, film: tuple[Path, list[Cue]]) -> None:
     video, cues = film
-    late = tmp_path / "late.mkv"
-    command = ["ffmpeg", "-v", "error", "-i", str(video), "-itsoffset", "3", "-i", str(video)]
-    command += ["-map", "0:v", "-map", "1:a", "-c", "copy", str(late)]
-    subprocess.run(command, check=True, timeout=60)
+    late = delay_audio(video, tmp_path / "late.mkv", 3)
     assert sync(tmp_path, late, shift(cues, 3)).verdict is Verdict.ALREADY_SYNCED
+
+
+def test_audio_with_an_impossible_start_is_refused(tmp_path: Path, film: tuple[Path, list[Cue]]) -> None:
+    video, cues = film
+    result = sync(tmp_path, delay_audio(video, tmp_path / "late.mp4", 200_000), cues)
+    assert result.verdict is Verdict.REFUSED
+    assert "impossible timestamps" in result.reason
+
+
+def test_listens_to_the_track_it_chose(tmp_path: Path, film: tuple[Path, list[Cue]]) -> None:
+    video, cues = film
+    both = tmp_path / "two.mkv"
+    command = ["ffmpeg", "-v", "error", "-i", str(video), "-f", "lavfi", "-i"]
+    command += ["anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "0", "-map", "1", "-shortest"]
+    command += ["-c:v", "copy", "-c:a", "aac", "-disposition:a", "0", str(both)]
+    subprocess.run(command, check=True, timeout=60)
+    assert sync(tmp_path, both, cues).verdict is Verdict.ALREADY_SYNCED
+
+
+def test_whole_check_respects_the_timeout(
+    tmp_path: Path, film: tuple[Path, list[Cue]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allowed: list[float] = []
+
+    def slow_probe(path: Path, *, timeout: float) -> MediaInfo:
+        time.sleep(1)
+        return probe(path, timeout=timeout)
+
+    def refuse(*_: object, timeout: float) -> None:
+        allowed.append(timeout)
+        raise SyncError("stopped")
+
+    monkeypatch.setattr(service, "probe", slow_probe)
+    monkeypatch.setattr(service, "hear", refuse)
+    subtitle = tmp_path / "film.srt"
+    subtitle.write_text(to_srt(film[1]))
+    check_sync(subtitle, Reference(film[0], ReferenceKind.AUDIO), timeout=30)
+    assert allowed[0] <= 29

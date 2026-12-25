@@ -1,5 +1,3 @@
-from collections.abc import Iterable
-
 import numpy as np
 from numpy.typing import NDArray
 
@@ -10,23 +8,26 @@ RATE = 100
 type Mask = NDArray[np.bool_]
 
 
-def speech_mask(cues: Iterable[Span], duration: float) -> Mask:
-    mask = np.zeros(max(0, round(duration * RATE)), dtype=np.bool_)
+def speech_mask(cues: list[Span]) -> Mask:
+    mask = np.zeros(max(0, round(max(end for _, end in cues) * RATE)), dtype=np.bool_)
     for start, end in cues:
         mask[max(0, round(start * RATE)) : max(0, round(end * RATE))] = True
     return mask
 
 
-def agreement(a: Mask, b: Mask) -> float:
-    """Pearson correlation where both have speech to compare, so a long intro or credits cannot inflate it."""
+def shared_window(a: Mask, b: Mask) -> Span:
+    """Where both have speech to compare, so a long intro or credits cannot change the agreement."""
     if not (a.any() and b.any()):
-        return 0.0
-    length = max(len(a), len(b))
-    a, b = np.pad(a, (0, length - len(a))), np.pad(b, (0, length - len(b)))
+        return 0.0, 0.0
     first = max(int(a.argmax()), int(b.argmax()))
     last = min(len(a) - int(a[::-1].argmax()), len(b) - int(b[::-1].argmax()))
-    a, b = a[first:last], b[first:last]
-    if not len(a) or a.all() or b.all() or not (a.any() and b.any()):
+    return first / RATE, max(first, last) / RATE
+
+
+def agreement(a: Mask, b: Mask, window: Span) -> float:
+    first, last = (round(edge * RATE) for edge in window)
+    a, b = (np.pad(mask[first:last], (0, last - first - len(mask[first:last]))) for mask in (a, b))
+    if a.all() or b.all() or not (a.any() and b.any()):
         return 0.0
     return float(np.corrcoef(a, b)[0, 1])
 

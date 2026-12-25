@@ -16,12 +16,12 @@ class SyncError(Exception):
     pass
 
 
-def hear(video: Path, stream: int, *, timeout: float) -> Mask:
+def hear(video: Path, audio_track: int, *, timeout: float) -> Mask:
     """Link the video into a private folder, because ffsubsync writes its result beside its reference."""
     with tempfile.TemporaryDirectory() as scratch:
         link = Path(scratch) / f"reference{video.suffix}"
         link.symlink_to(video.absolute())
-        options = ["--serialize-speech", "--vad", "webrtc", "--reference-stream", f"0:{stream}"]
+        options = ["--serialize-speech", "--vad", "webrtc", "--reference-stream", f"0:a:{audio_track}"]
         _run([str(link), *options], timeout=timeout)
         try:
             with np.load(link.with_suffix(".npz")) as saved:
@@ -37,7 +37,7 @@ def align(cues: list[Span], speech: Mask, *, split: bool, timeout: float) -> lis
         np.savez_compressed(reference, speech=speech.astype(float))
         numbered = pysubs2.SSAFile()
         numbered.events = [
-            pysubs2.SSAEvent(round(start * 1000), round(end * 1000), str(n))
+            pysubs2.SSAEvent(round(start * 1000), round(max(start, end) * 1000), str(n))
             for n, (start, end) in enumerate(cues)
         ]
         numbered.save(str(source), encoding="utf-8")

@@ -1,4 +1,6 @@
+import contextlib
 import os
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -26,14 +28,20 @@ def run_tool(
         limited = ["prlimit", f"--fsize={MAX_OUTPUT_BYTES}", *command]
         name = Path(command[0]).name
         process = subprocess.Popen(
-            limited, stdin=subprocess.DEVNULL, stdout=stdout or subprocess.DEVNULL, stderr=errors
+            limited,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout or subprocess.DEVNULL,
+            stderr=errors,
+            start_new_session=True,
         )
         try:
             status = process.wait(timeout)
         except subprocess.TimeoutExpired:
             raise ToolTimeout(f"{name} timed out after {timeout} s") from None
         finally:
-            process.kill()
+            # ffsubsync starts FFmpeg itself, so stop the whole group rather than only the tool.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
             process.wait()
         size = errors.seek(0, os.SEEK_END)
         # FFmpeg exits 0 after losing data to a truncated or damaged file; only stderr shows it.
