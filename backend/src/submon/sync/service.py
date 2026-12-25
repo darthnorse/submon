@@ -6,9 +6,10 @@ from pathlib import Path
 import numpy as np
 
 from submon.language import MAX_BYTES, decode
-from submon.sync.confidence import agreement, speech_mask
+from submon.media import MediaError, probe
+from submon.sync.confidence import Mask, agreement, delayed, speech_mask
 from submon.sync.cues import CueError, Span, TimedText
-from submon.sync.engine import SyncError, align
+from submon.sync.engine import SyncError, align, hear
 
 MAX_SECONDS = 24 * 3600
 
@@ -65,21 +66,19 @@ def check_sync(
     def refuse(reason: str, confidence: float | None = None) -> SyncResult:
         return SyncResult(Verdict.REFUSED, reference.kind, reason, confidence)
 
-    if reference.kind is ReferenceKind.AUDIO:
-        return refuse("audio references are not supported yet")
     try:
         original = _read(subtitle)
-        before, spoken = original.spans(), _read(reference.path).spans()
-        for name, spans in (("subtitle", before), ("reference", spoken)):
-            if len(spans) < limits.min_cues:
-                return refuse(f"the {name} has too few cues")
-            if max(end for _, end in spans) > MAX_SECONDS or not any(end > start for start, end in spans):
-                return refuse(f"the {name} has impossible timestamps")
+        before = _usable_spans(original, "subtitle", limits)
+        if reference.kind is ReferenceKind.SUBTITLE:
+            spoken = _usable_spans(_read(reference.path), "reference", limits)
+            speech = speech_mask(spoken, max(end for _, end in spoken))
+        else:
+            speech = _listen(reference.path, timeout)
 
         def attempt(split: bool) -> tuple[list[Span], float]:
             left = max(0.001, deadline - time.monotonic())
-            moved = align(before, spoken, split=split, timeout=left)
-            return moved, _agreement(moved, spoken)
+            moved = align(before, speech, split=split, timeout=left)
+            return moved, agreement(speech_mask(moved, max(end for _, end in moved)), speech)
 
         best, confidence = attempt(split=False)
         pieces, pieces_confidence = attempt(split=True)
@@ -121,6 +120,21 @@ def _read(path: Path) -> TimedText:
         raise SyncError(f"{path.name} {error}") from None
 
 
-def _agreement(a: list[Span], b: list[Span]) -> float:
-    duration = max(end for _, end in a + b)
-    return agreement(speech_mask(a, duration), speech_mask(b, duration))
+def _usable_spans(timed: TimedText, name: str, limits: SyncThresholds) -> list[Span]:
+    spans = timed.spans()
+    if len(spans) < limits.min_cues:
+        raise SyncError(f"the {name} has too few cues")
+    if max(end for _, end in spans) > MAX_SECONDS or not any(end > start for start, end in spans):
+        raise SyncError(f"the {name} has impossible timestamps")
+    return spans
+
+
+def _listen(video: Path, timeout: float) -> Mask:
+    try:
+        tracks = probe(video, timeout=timeout).audio
+    except MediaError:
+        raise SyncError(f"{video.name} cannot be read as a video") from None
+    if not tracks:
+        raise SyncError(f"{video.name} has no audio")
+    track = next((track for track in tracks if track.default), tracks[0])
+    return delayed(hear(video, track.index, timeout=timeout), track.delay)

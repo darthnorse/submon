@@ -52,8 +52,8 @@ def test_probe_reports_tracks_and_flags(tmp_path: Path) -> None:
     info = probe(path)
     assert info.duration == pytest.approx(60, abs=1.5)
     assert info.audio == (
-        AudioTrack(1, "aac", "eng", True, "Stereo"),
-        AudioTrack(2, "aac", "swe", False, None),
+        AudioTrack(1, "aac", "eng", True, "Stereo", delay=pytest.approx(0, abs=0.05)),
+        AudioTrack(2, "aac", "swe", False, None, delay=pytest.approx(0, abs=0.05)),
     )
     assert info.subtitles == (
         SubtitleTrack(3, "subrip", "spa", False, False, False, None),

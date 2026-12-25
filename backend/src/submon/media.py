@@ -28,6 +28,7 @@ class AudioTrack:
     language: str | None
     default: bool
     title: str | None
+    delay: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -66,9 +67,10 @@ def probe(path: Path, *, timeout: float = 30) -> MediaInfo:
     data = _probe_json(path, timeout=timeout)
     streams = data["streams"]
     duration = data.get("format", {}).get("duration")
+    video_start = _video_start(data)
     return MediaInfo(
         duration=float(duration) if duration else None,
-        audio=tuple(_audio(s) for s in streams if s.get("codec_type") == "audio"),
+        audio=tuple(_audio(s, video_start) for s in streams if s.get("codec_type") == "audio"),
         subtitles=tuple(_subtitle(s) for s in streams if s.get("codec_type") == "subtitle"),
     )
 
@@ -136,13 +138,14 @@ def _flag(stream: dict[str, Any], name: str) -> bool:
     return bool(stream.get("disposition", {}).get(name))
 
 
-def _audio(stream: dict[str, Any]) -> AudioTrack:
+def _audio(stream: dict[str, Any], video_start: float) -> AudioTrack:
     return AudioTrack(
         index=stream["index"],
         codec=stream.get("codec_name", "unknown"),
         language=_language(stream),
         default=_flag(stream, "default"),
         title=stream.get("tags", {}).get("title"),
+        delay=float(stream.get("start_time", video_start)) - video_start,
     )
 
 

@@ -22,10 +22,10 @@ def sync(folder: Path, cues: list[Cue], reference: list[Cue] = REFERENCE, **opti
     return check_sync(subtitle, Reference(other, ReferenceKind.SUBTITLE), **options)
 
 
-def errors(content: bytes | None) -> list[float]:
+def errors(content: bytes | None, truth: list[Cue] = TRUTH) -> list[float]:
     assert content is not None
     starts = [event.start / 1000 for event in pysubs2.SSAFile.from_string(content.decode())]
-    return [abs(start - cue.start) for start, cue in zip(starts, TRUTH, strict=True)]
+    return [abs(start - cue.start) for start, cue in zip(starts, truth, strict=True)]
 
 
 @pytest.mark.parametrize("seconds", [-45, -10, 2, 10, 45])
