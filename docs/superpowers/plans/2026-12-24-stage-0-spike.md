@@ -272,7 +272,7 @@ Two behaviors in Subliminal 2.8.0 break SubMon's rules and must be corrected her
 
 **Interfaces**
 - Consumes: Task 7.
-- Produces: `def subvault() -> ProviderAdapter`, `def subtis() -> ProviderAdapter`, `def opensubtitles_com(*, api_key: str, username: str, password: str) -> ProviderAdapter`, with ids `subvault`, `subtis`, `opensubtitlescom`.
+- Produces: `def subvault() -> ProviderAdapter`, `def subtis() -> ProviderAdapter`, `def opensubtitles_com(*, api_key: str, username: str, password: str, vip: bool = False) -> ProviderAdapter`, with ids `subvault`, `subtis`, `opensubtitlescom`.
 
 - [ ] **Step 1: Write failing tests** with HTTP stubbed by `responses` and hand-written payloads:
   - `test_subvault_uses_new_address`: requests go to `https://api.subvault.tv`.
@@ -283,6 +283,7 @@ Two behaviors in Subliminal 2.8.0 break SubMon's rules and must be corrected her
   - `test_regional_request_searches_generic_spanish`: `es-419` and `es-ES` each search Spanish once and return `es`.
   - `test_subtis_ignores_episodes` and `test_subvault_ignores_movies`: `[]` and zero HTTP calls.
   - `test_download_limit_is_rate_limit` for OpenSubtitles.com.
+  - `test_vip_uses_vip_address`: `vip=True` sends requests to `https://vip-api.opensubtitles.com`.
   - `test_secrets_do_not_leak`: API key and password appear in no log record, exception text or `repr`.
   - Task 7's `contract_checks` for each adapter.
 - [ ] **Step 2:** Run; expect import failure.
@@ -297,7 +298,7 @@ Two behaviors in Subliminal 2.8.0 break SubMon's rules and must be corrected her
 
 - [ ] **Step 1:** Write the script: `--provider NAME`, credentials from `backend/.env` only, and a request counter saved in `spike/cache/` that refuses to exceed the Global Constraints limits across runs. Print and save responses with credentials, tokens and account names removed.
 - [ ] **Step 2:** Run for `subvault` (Breaking Bad S01E01; `en`, `es`, `sv`) and `subtis` (The Matrix, 1999; `es`). If the renamed SubVault address fails, record that and try the old one within the same limit.
-- [ ] **Step 3:** If `.env` has keys, run OpenSubtitles.com: the languages endpoint, one search each for `es` and `sv`, one download, and quota. Record whether raw language codes separate Latin American from European Spanish, since Subliminal's own list does not.
+- [ ] **Step 3:** If `.env` has keys, run OpenSubtitles.com: the languages endpoint, one search each for `es` and `sv`, one download, and quota. The owner has a VIP account (1,000 downloads a day): use `vip=True` and confirm the reported limit. Record whether raw language codes separate Latin American from European Spanish, since Subliminal's own list does not.
 - [ ] **Step 4:** For SubDL, if a key exists, make plain documented requests for `es` and `sv` and record parameters, language codes, limits and archive format. The site refuses automated reads of its documentation, so ask the owner to paste the API page if it is needed. Do not work around the block.
 - [ ] **Step 5:** Write `provider-capabilities.md`, one table per provider: address, authentication, limits, media kinds, Swedish, Spanish variants, HI and forced flags, terms on third-party apps. Mark each cell **verified live**, **documented** or **unknown**, with the date. Without keys, those rows stay documented or unknown and the task still completes.
 - [ ] **Step 6:** Search the diff for secrets, then commit "Record provider capabilities".
