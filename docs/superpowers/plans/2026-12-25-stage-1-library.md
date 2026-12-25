@@ -187,7 +187,7 @@ def form_of(title: str | None, *, forced: bool, hearing_impaired: bool) -> Liter
 def display_name(tag: str) -> str                    # "es" -> "Spanish, region unknown"; "es-419" -> "Latin American Spanish"
 # names/subtitle.py
 @dataclass(frozen=True)
-class SubtitleName: match: Literal["exact", "possible", "none"]; video: str | None; language: str | None; form: str; unread: tuple[str, ...]
+class SubtitleName: match: Literal["exact", "possible", "none"]; videos: tuple[str, ...]; language: str | None; form: str; unread: tuple[str, ...]
 def parse_subtitle(name: str, videos: Sequence[str]) -> SubtitleName      # videos in the same folder
 def suggest_name(video: str, language: str, form: str, extension: str) -> str
 ```
