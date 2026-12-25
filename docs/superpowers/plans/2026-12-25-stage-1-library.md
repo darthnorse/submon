@@ -122,7 +122,7 @@ Tables, all with integer primary keys. Paths are stored as text with `surrogatee
 | `profile_assignment` | `root_id`, `folder`, `profile_id`; unique `root_id` + `folder` |
 | `coverage` | `media_file_id`, `rule_id`, `language`, `kind`, `profile_id`, `required`, `status`, `reason`; index `language, kind, profile_id, status` |
 | `coverage_day` | `day`, `kind`, `profile_id`, `language`, counts per status; unique together |
-| `scan` | `state` (`queued`, `running`, `done`, `stopped`, `failed`, `needs_confirmation`), `last_folder`, `files_seen`, `added`, `changed`, `missing`, `unreadable` JSON, `links_skipped` |
+| `scan` | `state` (`queued`, `running`, `done`, `stopped`, `failed`, `needs_confirmation`), `last_folder`, `files_seen`, `added`, `changed`, `missing`, `unreadable` JSON, `vanished` JSON, `links_skipped` |
 | `event` | `at`, `kind`, `actor`, `reason`, `title_id`, `episode_id`, `media_file_id`, `detail` JSON; index on `at` |
 | `setting`, `account`, `session` | name + JSON value; password hash; token hash + expiry |
 
