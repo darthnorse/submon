@@ -29,7 +29,7 @@
     "min_margin": 0.5,
     "mixed_share": 0.1
   },
-  "matches_defaults": false,
+  "matches_defaults": true,
   "criterion_zero_wrong_owner_languages_full": true,
   "results": {
     "full": {
@@ -226,6 +226,6 @@
       }
     }
   },
-  "ms_per_file": 38.9,
-  "peak_memory_mb": 1009
+  "ms_per_file": 36.8,
+  "peak_memory_mb": 1007
 }

@@ -24,7 +24,7 @@ class Reason(StrEnum):
 @dataclass(frozen=True)
 class Thresholds:
     min_chars: int = 200
-    min_confidence: float = 0.6
+    min_confidence: float = 0.9
     min_margin: float = 0.5
     mixed_share: float = 0.1
 
