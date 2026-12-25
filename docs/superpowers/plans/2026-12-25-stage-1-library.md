@@ -19,6 +19,7 @@
 - The database lives on local storage in WAL mode with foreign keys on. All schema changes go through Alembic.
 - External processes go through `submon.process.run_tool`: argument lists, always a timeout.
 - Any language works everywhere. English, Spanish and Swedish are the owner's profile, never a special case in code or screens.
+- Names SubMon suggests or writes must be read correctly by Plex, Jellyfin and Emby: `<video>.<language>[.forced|.sdh].<format>`, with the ISO 639-1 code (`sv` is Swedish; `se` is Northern Sami) or a region tag such as `es-419`. Confirmed on the owner's test servers before stage 2 writes anything.
 - Text never decides a regional variant. Only a tag, a track title or a file name does.
 - UI: Source Sans, square corners, divider lines, no floating cards, one meaning per color, light and dark from the same tokens. No control for a feature that does not exist yet. No explanatory sentence under a clear heading.
 - Latest dependency versions, checked live and locked, except TypeScript `5.x`: openapi-typescript does not accept newer ones. No GPL Python or npm dependency.
