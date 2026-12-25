@@ -1,6 +1,7 @@
 import errno
 import fcntl
 import os
+import subprocess
 import types
 import uuid
 from collections.abc import Callable, Iterator
@@ -9,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from crash_child import change
+from crash_child import KINDS, METHODS, allow_only, change
 from submon.files import primitives
 from submon.files.journal import Journal, State
 from submon.files.primitives import (
@@ -19,19 +20,20 @@ from submon.files.primitives import (
     RollbackConflict,
     TargetExists,
     UnsafeName,
-    UnsupportedFilesystem,
     fingerprint,
     move_no_replace,
+    take_aside,
 )
 from submon.files.service import FileService
 
 OLD, NEW, OTHER = b"old\r\n", b"new\n", b"someone else\n"
 
 
-@pytest.fixture(params=["renameat2", "link"])
+@pytest.fixture(params=METHODS)
 def method(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
-    if request.param == "link":
-        monkeypatch.setattr(primitives, "_rename_no_replace", refuse(errno.EINVAL))
+    monkeypatch.setattr(primitives, "_rename_no_replace", primitives._rename_no_replace)
+    monkeypatch.setattr(os, "link", os.link)
+    allow_only(request.param)
     return str(request.param)
 
 
@@ -124,7 +126,7 @@ def test_create_and_rename_refuse_existing_target(service: FileService, root: Pa
 
 def test_existing_link_to_the_same_file_is_not_a_finished_rename(service: FileService, root: Path) -> None:
     source = write(root / "film.srt", OLD)
-    os.link(source, root / "film.en.srt")
+    subprocess.run(["ln", str(source), str(root / "film.en.srt")], check=True)
     with pytest.raises(TargetExists):
         service.rename(source, root / "film.en.srt", fingerprint(source))
     assert files(root) == {"film.srt": OLD, "film.en.srt": OLD}
@@ -261,39 +263,21 @@ def test_disk_full_while_staging(
     assert journal.get(seen[0]).state is State.FAILED
 
 
-@pytest.mark.parametrize("code", [errno.EPERM, errno.EINVAL])
-def test_unsupported_filesystem(
-    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, code: int
-) -> None:
-    source = write(root / "film.srt", OLD)
-    monkeypatch.setattr(primitives, "_rename_no_replace", refuse(code))
-    monkeypatch.setattr(os, "link", refuse(code))
-    service = FileService(root, journal)
-    with pytest.raises(UnsupportedFilesystem):
-        service.create(root / "new.srt", NEW)
-    with pytest.raises(UnsupportedFilesystem):
-        service.rename(source, root / "film.en.srt", fingerprint(source))
-    with pytest.raises(UnsupportedFilesystem):
-        service.replace(source, NEW, fingerprint(source))
-    assert files(root) == {"film.srt": OLD}
-    assert journal.unfinished() == []
-
-
 def test_journal_ids_cannot_be_paths(journal: Journal) -> None:
     with pytest.raises(FileOpError):
         journal.get("../../etc/passwd")
 
 
-def after_link(monkeypatch: pytest.MonkeyPatch, action: Callable[[], None]) -> None:
-    link, left = os.link, [action]
+def before_fallback(monkeypatch: pytest.MonkeyPatch, action: Callable[[], None]) -> None:
+    """Acts once, between the refused move and the way that is tried next."""
+    left = [action]
 
-    def link_then_act(*args: Any, **kwargs: Any) -> None:
-        link(*args, **kwargs)
+    def act_then_refuse(*_: Any) -> None:
         while left:
             left.pop()()
+        raise OSError(errno.EINVAL, "refused")
 
-    monkeypatch.setattr(primitives, "_rename_no_replace", refuse(errno.EINVAL))
-    monkeypatch.setattr(os, "link", link_then_act)
+    monkeypatch.setattr(primitives, "_rename_no_replace", act_then_refuse)
 
 
 def save_over(path: Path, content: bytes) -> None:
@@ -301,28 +285,28 @@ def save_over(path: Path, content: bytes) -> None:
 
 
 @pytest.mark.parametrize("kind", ["rename", "replace"])
-def test_file_saved_during_a_link_move_survives(
+def test_file_saved_before_the_fallback_survives(
     root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     source = write(root / "film.srt", OLD)
     service = FileService(root, journal)
-    after_link(monkeypatch, lambda: save_over(source, OTHER))
+    before_fallback(monkeypatch, lambda: save_over(source, OTHER))
     with pytest.raises(FingerprintMismatch):
         change(service, root, kind)
     assert files(root) == {"film.srt": OTHER}
 
 
 @pytest.mark.parametrize("kind", ["create", "rename", "replace"])
-@pytest.mark.parametrize("by_link", [False, True])
+@pytest.mark.parametrize("fallback", [False, True])
 def test_file_saved_during_rollback_survives(
-    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str, by_link: bool
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str, fallback: bool
 ) -> None:
     write(root / "film.srt", OLD)
     target = root / ("film.srt" if kind == "replace" else "new.srt")
     service = FileService(root, journal)
     op = change(service, root, kind)
-    if by_link:
-        after_link(monkeypatch, lambda: save_over(target, OTHER))
+    if fallback:
+        before_fallback(monkeypatch, lambda: save_over(target, OTHER))
     else:
         move = primitives._rename_no_replace
 
@@ -346,7 +330,7 @@ def test_disk_error_after_the_last_move(
     root: Path, journal: Journal, method: str, monkeypatch: pytest.MonkeyPatch, kind: str, lasting: bool
 ) -> None:
     write(root / "film.srt", OLD)
-    sync, failing = primitives.sync_folder, []
+    sync, failing, once = primitives.sync_folder, [], [1]
 
     def fail(folder: Path) -> None:
         if failing and folder == root:
@@ -357,9 +341,12 @@ def test_disk_error_after_the_last_move(
 
     monkeypatch.setattr(primitives, "sync_folder", fail)
     monkeypatch.setattr("submon.files.service.sync_folder", fail)
-    service = FileService(
-        root, journal, on_step=lambda state: failing.append(1) if state is State.PUBLISHED else None
-    )
+
+    def break_disk(state: State) -> None:
+        if state is State.PUBLISHED and once:
+            failing.append(once.pop())
+
+    service = FileService(root, journal, on_step=break_disk)
     if lasting:
         with pytest.raises(OSError, match="broken"):
             change(service, root, kind)
@@ -476,3 +463,99 @@ def test_replacement_in_another_group_gives_that_group_no_extra_access(
     monkeypatch.setattr(os, "fchown", refuse(errno.EPERM))
     primitives.write_new(root / "film.srt", NEW, cast(os.stat_result, owner))
     assert (root / "film.srt").stat().st_mode & 0o777 == expected
+
+
+@pytest.fixture
+def copying(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(primitives, "_rename_no_replace", refuse(errno.EINVAL))
+    monkeypatch.setattr(os, "link", refuse(errno.EPERM))
+
+
+def during_copy(monkeypatch: pytest.MonkeyPatch, target: Path, action: Callable[[], None]) -> None:
+    """Acts once, when the target has its name but not yet its content."""
+    real, left = os.write, [action]
+
+    def act_then_write(handle: int, content: Any) -> int:
+        if left and target.exists() and os.path.samestat(os.fstat(handle), target.stat()):
+            left.pop()()
+        return real(handle, content)
+
+    monkeypatch.setattr(os, "write", act_then_write)
+
+
+@pytest.mark.usefixtures("copying")
+def test_copy_keeps_mode_and_time(root: Path) -> None:
+    source = write(root / "film.srt", OLD)
+    source.chmod(0o640)
+    os.utime(source, ns=(1_000_000_000, 2_000_000_000))
+    assert move_no_replace(source, root / "new.srt") == "copy"
+    assert files(root) == {"new.srt": OLD}
+    moved = (root / "new.srt").stat()
+    assert (moved.st_mode & 0o777, moved.st_mtime_ns) == (0o640, 2_000_000_000)
+
+
+@pytest.mark.usefixtures("copying")
+@pytest.mark.parametrize("in_place", [False, True])
+@pytest.mark.parametrize("kind", KINDS)
+def test_file_saved_during_a_copy_survives(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str, in_place: bool
+) -> None:
+    write(root / "film.srt", OLD)
+    target = root / ("film.srt" if kind == "replace" else "new.srt")
+    long = OTHER * 1000
+    during_copy(monkeypatch, target, lambda: (write if in_place else save_over)(target, long) and None)
+    with pytest.raises(TargetExists):
+        change(FileService(root, journal), root, kind)
+    # Both programs write to one file when the other one does not replace it, so only its tail is its own.
+    assert target.read_bytes()[-5000:] == long[-5000:]
+    originals = [path for path in root.iterdir() if path != target and path.read_bytes() == OLD]
+    assert len(originals) == 1
+    assert journal.unfinished() == []
+
+
+@pytest.mark.usefixtures("copying")
+@pytest.mark.parametrize("kind", KINDS)
+def test_disk_full_during_a_copy_leaves_no_partial_file(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    write(root / "film.srt", OLD)
+    target = root / ("film.srt" if kind == "replace" else "new.srt")
+    during_copy(monkeypatch, target, refuse(errno.ENOSPC))
+    with pytest.raises(OSError, match="No space"):
+        change(FileService(root, journal), root, kind)
+    assert files(root) == {"film.srt": OLD}
+    assert journal.unfinished() == []
+
+
+@pytest.mark.usefixtures("copying")
+@pytest.mark.parametrize("kind", KINDS)
+def test_interrupted_return_of_a_changed_file_is_finished(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    write(root / "film.srt", OLD)
+    target, changed = root / ("film.srt" if kind == "replace" else "new.srt"), OTHER * 1000
+    op = change(FileService(root, journal), root, kind)
+    before_fallback(monkeypatch, lambda: save_over(target, changed))
+    real, written = os.write, []
+
+    def write_a_part_then_stop(handle: int, content: Any) -> int:
+        if written:
+            raise KeyboardInterrupt
+        written.append(1)
+        return real(handle, content[:1500])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", write_a_part_then_stop)
+        with pytest.raises(KeyboardInterrupt):
+            FileService(root, journal).rollback(op.id)
+    assert target.read_bytes() == changed[:1500]
+    assert FileService(root, journal).recover()[0].state is State.FAILED
+    assert target.read_bytes() == changed
+    assert [path for path in root.glob(".submon-*") if path.read_bytes() == changed] == []
+
+
+def test_taking_aside_never_overwrites(root: Path, method: str) -> None:
+    source, private = write(root / "film.srt", OLD), write(root / ".submon-1.bak", OTHER)
+    with pytest.raises(TargetExists):
+        take_aside(source, private)
+    assert files(root) == {"film.srt": OLD, ".submon-1.bak": OTHER}

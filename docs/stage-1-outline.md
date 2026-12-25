@@ -56,7 +56,7 @@ then; its states and tests stay.
 | --- | --- |
 | Region cannot be read from text | Show "Spanish, region unknown" unless a tag or file name states one |
 | Short files are often "unknown" | "Too short" is a normal status, not an error |
-| Detecting a film-length file takes about 0.27 s and 200 MB, so 50,000 take about 3.5 to 4 hours one at a time | Run it in the background, store the result with the detector version, and make it faster as described below |
+| Detecting a film-length file takes about 0.25 s and 200 MB, so 50,000 take about 3 to 4 hours one at a time | Run it in the background, store the result with the detector version, and make it faster as described below |
 | FFmpeg can lose data and report success | Store the message, show the file as "could not be read fully", and allow a retry |
 | A provider file had the wrong film's name | Never trust a file name alone; show disagreement for review |
 | Interrupted changes need proof of the outcome | Use the same "unavailable, not deleted" rule for scans |

@@ -1,18 +1,18 @@
 # 0001: Technical spike
 
-Date: 2026-12-24. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
+Date: 2026-12-24, updated 2026-12-25 after the first check on unRAID. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
 
 ## Outcome
 
-SubMon can be built as planned. The five questions are answered, and no measured criterion was missed. Several
-answers rest on generated data, and some things were not tested at all.
+SubMon can be built as planned. One criterion was missed at first: the owner's unRAID share refused both ways SubMon
+moved files. A third way is built and tested, but has not run on unRAID yet. Several answers rest on generated data, and some things were not tested at all.
 
 ### Not proven yet
 
 1. **Sync on real films.** All sync tests used generated dialogue, and the audio was computer speech without music or
    effects. Real audio is harder.
-2. **unRAID.** File changes are tested on ZFS and tmpfs only. The [unRAID check](../unraid-filesystem-check.md) has not
-   been run there.
+2. **File changes on unRAID.** The first run of the [unRAID check](../unraid-filesystem-check.md) failed safely: nothing
+   was changed. It must pass with the new copy method before SubMon writes to that library.
 3. **SubDL downloads.** The daily limit was used up, so no SubDL file was opened.
 4. **SubVault downloads and Swedish.** The request budget ran out first.
 5. **Regional Spanish from OpenSubtitles.com.** The codes exist, but no result under them was seen.
@@ -29,7 +29,7 @@ answers rest on generated data, and some things were not tested at all.
 | 2 | Recognize subtitle language safely? | Yes, and it says "unknown" when unsure | Met |
 | 3 | Sync, and refuse when it should? | Yes, on generated data | Met |
 | 4 | Use the owner's providers? | Search works on all four; downloads work on two and are unproven on two | Recorded per provider |
-| 5 | Write without ever overwriting? | Yes, on ZFS and tmpfs | Met |
+| 5 | Write without ever overwriting? | Yes on ZFS and tmpfs; not yet shown on unRAID | Missed on unRAID, fix untested there |
 
 ### 1. Tracks and text
 
@@ -55,8 +55,8 @@ Swedish, Danish, Norwegian Bokmål, Portuguese, Italian, French and German.
 | Two languages in one file | 2,400 | 2,400 | 0 | 0 |
 
 - Danish, Norwegian and Swedish were never confused with each other.
-- A film-length file (1,200 sentences) takes 0.24 to 0.29 s, so 50,000 of them take about 3.5 to 4 hours one at a time.
-  Memory peaks at 197 MB.
+- A film-length file (1,200 sentences) takes 0.21 to 0.28 s, so 50,000 of them take about 3 to 4 hours one at a time.
+  Memory peaks at 199 MB.
 - Text under 200 characters is reported as too short.
 - A second language scattered thinly through a file can be missed.
 - Region is always unknown. Text never decides between es-ES and es-419.
@@ -67,18 +67,18 @@ Source: [sync.json](../../spike/results/sync.json). Each subtitle cell has 40 fi
 
 | Case | Subtitle reference: median error (worst file) | Audio reference: median error (worst file) |
 | --- | --- | --- |
-| Constant offset | 0.000 s (0.010 s) | 0.000 s (0.060 s) |
-| Frame rate drift | 0.001 s (0.011 s) | 0.001 s (0.060 s) |
-| Cut in the middle | 0.010 s (0.020 s) | 0.010 s (0.060 s) |
-| Cut near the end | 0.030 s (0.070 s) | 0.010 s (0.060 s) |
-| Short file | 0.020 s (0.054 s) | 0.005 s (0.050 s) |
+| Constant offset | 0.000 s (0.010 s) | 0.000 s (0.010 s) |
+| Frame rate drift | 0.001 s (0.011 s) | 0.001 s (0.010 s) |
+| Cut in the middle | 0.010 s (0.020 s) | 0.010 s (0.010 s) |
+| Cut near the end | 0.030 s (0.070 s) | 0.010 s (0.010 s) |
+| Short file | 0.020 s (0.054 s) | 0.000 s (0.010 s) |
 | Already in sync | None moved | None moved |
 
 All 300 matching files were fixed or correctly left alone. All 190 others were refused: wrong episode, short wrong
 file, barely overlapping, and a matching file whose reference is too short to prove it.
 
-- Audio sync is not exactly repeatable. Between runs, a different file or two comes out 0.05 to 0.06 s off instead of
-  0.01 s. The cause was not traced.
+- Audio sync is not exactly repeatable. In other runs a file or two came out 0.05 to 0.06 s off instead of 0.01 s. The
+  cause was not traced.
 - A subtitle with damaged text is refused, because rewriting it would lose the damaged letters for good.
 - The lowest accepted confidence is 0.61 for a subtitle reference and 0.62 for audio. Real releases may agree less than
   generated ones, so these limits may refuse good matches.
@@ -101,12 +101,20 @@ Details: [what each provider can do](provider-capabilities.md).
 Two sources: the test suite (`backend/tests/test_files.py` and `test_files_crash.py`), run on ZFS and tmpfs, and the
 standalone check that also runs on unRAID, with results in [filesystems.json](../../spike/results/filesystems.json).
 
-- **Test suite:** create, rename, replace and undo were each killed at every step, with both ways of moving a file.
+- **Test suite:** create, rename, replace and undo were each killed at every step, with all three ways of moving a file.
   Recovery always ended with the original files or the finished result, also when recovery itself was killed. Sixteen
   processes racing to create the same file 50 times gave exactly one winner each time.
 - **Standalone check:** the same kills for changes and undo, using the way of moving files that the filesystem supports,
   and 8 processes racing 25 times.
 
+- **unRAID** (`shfs`, hard links switched off, kernel 6.18): a rename that refuses to overwrite gives `EINVAL` and a hard
+  link gives `EPERM`. Creating a file only if its name is free works: 8 processes racing for 200 names gave one winner
+  each.
+- There SubMon claims the free name and copies the file into it. The complete private copy stays until the new file has
+  been compared, and recovery finishes a copy that was cut short. Until then the new file is readable by its owner
+  only, but another program running as the same user could see it half written.
+- If another program replaces the claimed file meanwhile, its file is kept. If it writes into the same file at the same
+  moment, the two texts can mix; SubMon then keeps the original and reports a failure.
 - A file others can reach is moved to a private name and checked there, so an edit saved meanwhile is kept.
 - Recovery finishes only when the files show the outcome. An unmounted library that shows
   an empty folder is left for later. One whose mount folder holds other files is not recognized yet; stage 1 gives each

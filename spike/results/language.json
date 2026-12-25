@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "corpus": {
     "name": "Tatoeba sentence exports",
     "url": "https://tatoeba.org/en/downloads",
@@ -303,13 +303,13 @@
       }
     }
   },
-  "ms_mean_all_samples": 40.2,
+  "ms_mean_all_samples": 40.9,
   "ms_median_film_length": {
     "sentences": 1200,
     "files": 30,
-    "en": 268.3,
-    "es": 290.7,
-    "sv": 237.8
+    "en": 250.1,
+    "es": 277.3,
+    "sv": 210.7
   },
-  "peak_memory_mb": 197
+  "peak_memory_mb": 199
 }

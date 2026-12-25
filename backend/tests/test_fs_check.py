@@ -28,7 +28,7 @@ def test_empty_folder_passes_and_stays_empty(program: Path, tmp_path: Path) -> N
     report = json.loads(done.stdout)
     assert done.returncode == 0, report
     assert report["filesystem"]
-    assert report["move_method"] in ("renameat2", "link")
+    assert report["move_method"] in ("renameat2", "link", "copy")
     assert report["checks"] == dict.fromkeys(CHECKS, "pass")
     assert list(tmp_path.iterdir()) == []
 
@@ -52,7 +52,7 @@ def test_published_program_matches_the_code(program: Path) -> None:
 
 
 REFUSE = "\ndef _refuse(*_, **__):\n    raise OSError(1, 'refused')\n\n_rename_no_replace = _refuse\n"
-NO_LINKS = REFUSE + "os.link = _refuse\n"
+COPY = REFUSE + "os.link = _refuse\n"
 HANG = """
 import sys, time
 if "race" in sys.argv:
@@ -70,16 +70,29 @@ def broken(program: Path, folder: Path, **additions: str) -> Path:
 
 
 @pytest.mark.parametrize(
-    "additions",
-    [{"primitives": NO_LINKS}, {"primitives": REFUSE, "service": "\n_twins = lambda *_: False\n"}],
-    ids=["moves-refused", "interrupted-link-not-recognised"],
+    ("check", "additions"),
+    [
+        ("race", {"primitives": COPY + "os.O_EXCL = 0\n", "service": "\n_require_absent = lambda _: None\n"}),
+        ("kill_and_recover", {"primitives": REFUSE, "service": "\n_twins = lambda *_: False\n"}),
+        ("kill_and_recover", {"primitives": COPY, "service": "\nfinish_copy = lambda *_: None\n"}),
+    ],
+    ids=["names-not-claimed", "interrupted-link-not-recognised", "interrupted-copy-not-finished"],
 )
-def test_broken_recovery_is_reported(program: Path, tmp_path: Path, additions: dict[str, str]) -> None:
+def test_broken_filesystem_or_recovery_is_reported(
+    program: Path, tmp_path: Path, check: str, additions: dict[str, str]
+) -> None:
     (tmp_path / "empty").mkdir()
     done = run(broken(program, tmp_path, **additions), tmp_path / "empty")
     assert done.returncode == 1
-    assert json.loads(done.stdout)["checks"]["kill_and_recover"].startswith("FAIL")
+    assert json.loads(done.stdout)["checks"][check].startswith("FAIL")
     assert list((tmp_path / "empty").iterdir()) == []
+
+
+def test_passes_where_files_can_only_be_copied(program: Path, tmp_path: Path) -> None:
+    (tmp_path / "empty").mkdir()
+    report = json.loads(run(broken(program, tmp_path, primitives=COPY), tmp_path / "empty").stdout)
+    assert report["move_method"] == "copy"
+    assert report["checks"] == dict.fromkeys(CHECKS, "pass")
 
 
 def test_no_process_is_left_running(program: Path, tmp_path: Path) -> None:

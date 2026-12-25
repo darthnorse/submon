@@ -41,10 +41,6 @@ class RollbackConflict(FileOpError):
     pass
 
 
-class UnsupportedFilesystem(FileOpError):
-    pass
-
-
 @dataclass(frozen=True)
 class Fingerprint:
     size: int
@@ -72,7 +68,7 @@ def fingerprint(path: Path) -> Fingerprint:
 def move_no_replace(source: Path, target: Path) -> str:
     """Returns the method used. Never falls back to a plain rename, which would overwrite the target.
 
-    The source must be a name only SubMon uses: the link method would delete a file saved there meanwhile.
+    The source must be a name only SubMon uses: a file saved there meanwhile would be deleted.
     """
     method = "renameat2"
     with _moving(source, target):
@@ -81,9 +77,8 @@ def move_no_replace(source: Path, target: Path) -> str:
         except OSError as error:
             if error.errno not in _UNSUPPORTED:
                 raise
-            os.link(source, target, follow_symlinks=False)
+            method = _link_or_copy(source, target)
             source.unlink()
-            method = "link"
     return method
 
 
@@ -95,10 +90,53 @@ def take_aside(source: Path, private: Path) -> None:
         except OSError as error:
             if error.errno not in _UNSUPPORTED:
                 raise
-            # Without hard links the file could be taken aside but never put back.
-            os.link(source, private, follow_symlinks=False)
-            private.unlink()
+            if os.path.lexists(private):
+                raise FileExistsError from None
             source.rename(private)
+
+
+def _link_or_copy(source: Path, target: Path) -> str:
+    try:
+        os.link(source, target, follow_symlinks=False)
+    except OSError as error:
+        if error.errno not in _UNSUPPORTED:
+            raise
+    else:
+        return "link"
+    if source.is_symlink():
+        target.symlink_to(source.readlink())
+        return "copy"
+    content = source.read_bytes()
+    write_new(target, content, source.stat(), keep_time=True)
+    # Another program may have saved its own file under the claimed name; then that one counts.
+    if target.is_symlink() or target.read_bytes() != content:
+        raise FileExistsError
+    return "copy"
+
+
+def finish_copy(source: Path, target: Path) -> None:
+    """Completes a target whose copy was interrupted. Any other file is left as it is."""
+    try:
+        if not stat.S_ISREG(os.lstat(source).st_mode):
+            return
+        handle = os.open(target, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return
+        raise
+    try:
+        content, like, found = source.read_bytes(), source.stat(), os.fstat(handle)
+        if not stat.S_ISREG(found.st_mode) or os.path.samestat(like, found) or found.st_size > len(content):
+            return
+        with os.fdopen(handle, "rb", closefd=False) as file:
+            begun = file.read()
+        if content.startswith(begun):
+            os.lseek(handle, len(begun), os.SEEK_SET)
+            _fill(handle, content[len(begun) :], like, keep_time=True)
+    finally:
+        os.close(handle)
 
 
 @contextlib.contextmanager
@@ -107,10 +145,6 @@ def _moving(source: Path, target: Path) -> Iterator[None]:
         yield
     except FileExistsError:
         raise TargetExists(f"{target.name} already exists") from None
-    except OSError as error:
-        if error.errno in _UNSUPPORTED:
-            raise UnsupportedFilesystem("this filesystem cannot move files without overwriting") from None
-        raise
     sync_folder(target.parent)
     if source.parent != target.parent:
         sync_folder(source.parent)
@@ -124,18 +158,31 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def write_new(path: Path, content: bytes, like: os.stat_result | None = None) -> None:
+def write_new(
+    path: Path, content: bytes, like: os.stat_result | None = None, *, keep_time: bool = False
+) -> None:
     handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600 if like else 0o666)
     try:
-        view = memoryview(content)
-        while view:
-            view = view[os.write(handle, view) :]
-        if like:
-            _copy_ownership(handle, like)
-        os.fsync(handle)
+        _fill(handle, content, like, keep_time=keep_time)
+    except OSError:
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.lstat(path), os.fstat(handle)):
+                path.unlink()
+        raise
     finally:
         os.close(handle)
     sync_folder(path.parent)
+
+
+def _fill(handle: int, content: bytes, like: os.stat_result | None, *, keep_time: bool) -> None:
+    view = memoryview(content)
+    while view:
+        view = view[os.write(handle, view) :]
+    if like:
+        _copy_ownership(handle, like)
+        if keep_time:
+            os.utime(handle, ns=(like.st_atime_ns, like.st_mtime_ns))
+    os.fsync(handle)
 
 
 def _copy_ownership(handle: int, like: os.stat_result) -> None:

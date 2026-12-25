@@ -1,4 +1,5 @@
 import multiprocessing
+import os
 import signal
 import subprocess
 import sys
@@ -10,15 +11,16 @@ import pytest
 
 from crash_child import (
     KINDS,
+    METHODS,
     NEW,
     OLD,
     START,
+    allow_only,
     assert_settled,
     change,
     each_run,
     files,
     fresh,
-    refuse_rename,
     service_for,
     states,
 )
@@ -29,12 +31,13 @@ from submon.files.service import FileService
 
 CHILD = Path(__file__).with_name("crash_child.py")
 OTHER = b"someone else\n"
-both_methods = pytest.mark.parametrize("method", ["renameat2", "link"])
+each_method = pytest.mark.parametrize("method", METHODS)
 
 
 @pytest.fixture(autouse=True)
 def _restore_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(primitives, "_rename_no_replace", primitives._rename_no_replace)
+    monkeypatch.setattr(os, "link", os.link)
 
 
 def run_child(folder: Path, action: str, method: str, steps: int) -> bool:
@@ -67,7 +70,7 @@ def test_shared_check_rejects_a_change_without_a_record(tmp_path: Path) -> None:
     assert "AssertionError: rename ended as []" in done.stderr
 
 
-@both_methods
+@each_method
 @pytest.mark.parametrize("kind", KINDS)
 def test_kill_at_every_step(tmp_path: Path, kind: str, method: str) -> None:
     for folder in each_crash(tmp_path, kind, method):
@@ -78,7 +81,7 @@ def test_kill_at_every_step(tmp_path: Path, kind: str, method: str) -> None:
         assert files(folder) == settled
 
 
-@both_methods
+@each_method
 @pytest.mark.parametrize("kind", KINDS)
 def test_kill_during_rollback(tmp_path: Path, kind: str, method: str) -> None:
     for folder in each_crash(tmp_path, kind, method, undoing=True):
@@ -86,13 +89,13 @@ def test_kill_during_rollback(tmp_path: Path, kind: str, method: str) -> None:
         assert_settled(folder, kind, undoing=True)
 
 
-@both_methods
+@each_method
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("undoing", [False, True])
 def test_kill_during_recovery(tmp_path: Path, kind: str, method: str, undoing: bool) -> None:
     (tmp_path / "second").mkdir()
     for number, folder in enumerate(each_crash(tmp_path / "first", kind, method, undoing=undoing)):
-        for steps in range(1, 20):
+        for steps in range(1, 80):
             copy = tmp_path / "second" / f"{number}-{steps}"
             subprocess.run(["cp", "-a", "--", str(folder), str(copy)], check=True)
             relocate(folder, copy)
@@ -108,7 +111,7 @@ def relocate(folder: Path, copy: Path) -> None:
         entry.write_text(entry.read_text().replace(f"{folder}/", f"{copy}/"))
 
 
-@both_methods
+@each_method
 @pytest.mark.parametrize("kind", KINDS)
 def test_recovery_preserves_foreign_files(tmp_path: Path, kind: str, method: str) -> None:
     name = "film.srt" if kind == "replace" else "new.srt"
@@ -128,8 +131,7 @@ def test_recovery_preserves_foreign_files(tmp_path: Path, kind: str, method: str
 
 
 def race_to_create(folder: str, number: int, barrier: Any, wins: Any) -> None:
-    if number % 2:
-        refuse_rename()
+    allow_only(METHODS[number % len(METHODS)])
     service = service_for(Path(folder))
     for turn in range(50):
         barrier.wait()
@@ -171,11 +173,10 @@ def keep_editing(path: str, stop: float) -> None:
         time.sleep(0.0005 if number % 20 else 0.2)
 
 
-@both_methods
+@each_method
 def test_race_replace_against_editor(tmp_path: Path, method: str) -> None:
     folder = fresh(tmp_path / "race")
-    if method == "link":
-        refuse_rename()
+    allow_only(method)
     target = folder / "library" / "film.srt"
     service = service_for(folder)
     context = multiprocessing.get_context("fork")
@@ -199,7 +200,7 @@ def test_race_replace_against_editor(tmp_path: Path, method: str) -> None:
     assert Journal(folder / "journal").unfinished() == []
 
 
-@both_methods
+@each_method
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("undoing", [False, True])
 def test_recovery_waits_for_a_missing_library(tmp_path: Path, kind: str, method: str, undoing: bool) -> None:

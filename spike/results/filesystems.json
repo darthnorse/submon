@@ -41,5 +41,26 @@
     "kernel": "7.0.14-28-pve",
     "python": "3.14.11"
   },
-  "unraid": "not run yet"
+  "unraid": {
+    "date": "2026-12-25",
+    "note": "before the copy method existed",
+    "filesystem": "fuse.shfs",
+    "move_method": "none: this filesystem cannot move files without overwriting",
+    "checks": {
+      "create": "FAIL: UnsupportedFilesystem: this filesystem cannot move files without overwriting",
+      "rename": "FAIL: UnsupportedFilesystem: this filesystem cannot move files without overwriting",
+      "replace": "FAIL: UnsupportedFilesystem: this filesystem cannot move files without overwriting",
+      "rollback": "FAIL: UnsupportedFilesystem: this filesystem cannot move files without overwriting",
+      "kill_and_recover": "FAIL: AssertionError: create ended as [<State.FAILED: 'failed'>]",
+      "race": "FAIL: AssertionError: a racer failed"
+    },
+    "probe": {
+      "rename_without_overwrite": "EINVAL",
+      "hard_link": "EPERM",
+      "symlink": "ok",
+      "exclusive_create_race": "200 winners for 200 names"
+    },
+    "kernel": "6.18.58-Unraid",
+    "python": "3.14.11"
+  }
 }

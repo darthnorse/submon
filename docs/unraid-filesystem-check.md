@@ -34,7 +34,7 @@ Open the unRAID terminal. Replace `media` with the name of the share that holds 
    ```json
    {
      "filesystem": "fuse.shfs",
-     "move_method": "link",
+     "move_method": "copy",
      "checks": {"create": "pass", "rename": "pass", "replace": "pass", "rollback": "pass", "kill_and_recover": "pass", "race": "pass"}
    }
    ```

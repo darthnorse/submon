@@ -1,5 +1,6 @@
 """Kills file operations at a chosen step and checks what is left. Also packed into spike/fs_check.pyz."""
 
+import errno
 import os
 import signal
 import sys
@@ -31,29 +32,41 @@ class Fuse:
             os.kill(os.getpid(), signal.SIGKILL)
 
 
-def refuse_rename() -> None:
-    """Leave only the move by hard link."""
-
-    def refuse(*_: object) -> None:
-        raise OSError(22, "refused")
-
-    primitives._rename_no_replace = refuse  # type: ignore[assignment]
+METHODS = ["renameat2", "link", "copy"]
 
 
-def burn_after_links(fuse: Fuse) -> None:
-    """Adds a chance to die while a file has both names."""
-    link = os.link
+def allow_only(method: str) -> None:
+    """Refuses the better ways to move a file, as some filesystems do."""
+
+    def refuse(*_: object, **__: object) -> None:
+        raise OSError(errno.EPERM, "refused")
+
+    if method != "renameat2":
+        primitives._rename_no_replace = refuse  # type: ignore[assignment]
+    if method == "copy":
+        os.link = refuse  # type: ignore[assignment]
+
+
+def burn_inside_moves(fuse: Fuse) -> None:
+    """Adds chances to die while a file has both names, and while it is partly written."""
+    link, write = os.link, os.write
 
     def link_then_burn(*args: object, **kwargs: object) -> None:
         link(*args, **kwargs)  # type: ignore[arg-type]
         fuse()
 
+    def burn_then_write_a_part(handle: int, content: memoryview) -> int:
+        fuse()
+        return write(handle, content[:1500])
+
     os.link = link_then_burn  # type: ignore[assignment]
+    os.write = burn_then_write_a_part  # type: ignore[assignment]
 
 
 def fresh(folder: Path) -> Path:
     (folder / "library").mkdir(parents=True)
     (folder / "library" / "film.srt").write_bytes(OLD)
+    (folder / "usual-access").touch()
     return folder
 
 
@@ -88,6 +101,9 @@ def assert_settled(folder: Path, kind: str, *, undoing: bool = False) -> None:
     unrecorded = found == [] and not finished and not undoing
     end = State.COMMITTED if finished else State.ROLLED_BACK
     require(unrecorded or found == [end], f"{kind} ended as {found}")
+    usual = (folder / "usual-access").stat().st_mode
+    modes = {path.stat().st_mode for path in (folder / "library").iterdir()}
+    require(modes == {usual}, f"{kind} changed who may read a file")
     backups = [content for name, content in files(folder).items() if name.endswith(".bak")]
     require(backups == ([OLD] if kind == "replace" and finished else []), f"{kind} has the wrong backup")
 
@@ -104,7 +120,7 @@ def change(service: FileService, library: Path, kind: str) -> Operation:
 def run_until_killed(folder: Path, action: str, steps: int) -> None:
     """The action is a kind of change, "recover", or the id of an operation to roll back."""
     fuse = Fuse(steps)
-    burn_after_links(fuse)
+    burn_inside_moves(fuse)
     service = service_for(folder, fuse)
     if action in KINDS:
         change(service, folder / "library", action)
@@ -118,7 +134,7 @@ def each_run(
     folder: Path, kind: str, undoing: bool, run: Callable[[Path, str, int], bool]
 ) -> Iterator[tuple[Path, bool]]:
     """Kills the change, or its undo, at every step until it finishes; yields whether it was killed."""
-    for steps in range(1, 40):
+    for steps in range(1, 80):
         place = fresh(folder / str(steps))
         action = change(service_for(place), place / "library", kind).id if undoing else kind
         killed = run(place, action, steps)
@@ -130,6 +146,5 @@ def each_run(
 
 
 if __name__ == "__main__":
-    if sys.argv[3] == "link":
-        refuse_rename()
+    allow_only(sys.argv[3])
     run_until_killed(Path(sys.argv[1]), sys.argv[2], int(sys.argv[4]))

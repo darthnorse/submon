@@ -18,6 +18,7 @@ from submon.files.primitives import (
     UnsafeName,
     Unsettled,
     fingerprint,
+    finish_copy,
     move_no_replace,
     sync_folder,
     take_aside,
@@ -155,6 +156,7 @@ class FileService:
         if op.state is State.ROLLING_BACK:
             return self._finish_rollback(op)
         if op.state is State.PUBLISHED:
+            finish_copy(Path(op.shelf), Path(op.target))
             sync_folder(Path(op.target).parent)
             if _twins(op.shelf, op.target):
                 self._remove(op, op.shelf)
@@ -200,7 +202,10 @@ class FileService:
 
     def _give_back(self, op: Operation) -> None:
         """The rollback cannot finish, so the file it took from the target goes back."""
-        if not _exists(op.target):
+        finish_copy(Path(op.shelf), Path(op.target))
+        if _twins(op.shelf, op.target):
+            self._remove(op, op.shelf)
+        elif not _exists(op.target):
             self._move(op, op.shelf, op.target)
 
     def _restore(self, op: Operation) -> bool:
@@ -209,6 +214,7 @@ class FileService:
             if not _exists(op.home):
                 raise Unsettled("neither the original nor its backup was found")
             return _is(op.home, op.before)
+        finish_copy(Path(op.backup), Path(op.home))
         if _twins(op.backup, op.home):
             self._remove(op, op.backup)
             return True

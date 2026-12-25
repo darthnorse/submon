@@ -13,7 +13,7 @@
           0.852,
           0.876
         ],
-        "seconds_median": 1.95,
+        "seconds_median": 2.42,
         "reference_megabytes": 0.03,
         "residual_median": 0.0,
         "residual_worst_file": 0.01,
@@ -29,7 +29,7 @@
           0.852,
           0.876
         ],
-        "seconds_median": 1.96,
+        "seconds_median": 2.38,
         "reference_megabytes": 0.03,
         "residual_median": 0.001,
         "residual_worst_file": 0.011,
@@ -45,7 +45,7 @@
           0.85,
           0.878
         ],
-        "seconds_median": 1.94,
+        "seconds_median": 2.38,
         "reference_megabytes": 0.03,
         "residual_median": 0.01,
         "residual_worst_file": 0.02,
@@ -61,7 +61,7 @@
           0.852,
           0.876
         ],
-        "seconds_median": 1.97,
+        "seconds_median": 2.37,
         "reference_megabytes": 0.03,
         "residual_median": 0.03,
         "residual_worst_file": 0.07,
@@ -77,7 +77,7 @@
           0.852,
           0.876
         ],
-        "seconds_median": 1.92,
+        "seconds_median": 2.34,
         "reference_megabytes": 0.03,
         "residual_median": 0.0,
         "residual_worst_file": 0.0,
@@ -94,7 +94,7 @@
           0.786,
           0.929
         ],
-        "seconds_median": 0.9,
+        "seconds_median": 1.0,
         "reference_megabytes": 0.03,
         "residual_median": 0.02,
         "residual_worst_file": 0.054,
@@ -110,7 +110,7 @@
           0.29,
           0.38
         ],
-        "seconds_median": 2.02,
+        "seconds_median": 2.42,
         "reference_megabytes": 0.03,
         "false_fixes": 0,
         "verdict": "PASS"
@@ -133,17 +133,17 @@
         "refused": 40,
         "refused_without_score": 40,
         "confidence_range": null,
-        "seconds_median": 2.94,
+        "seconds_median": 3.55,
         "reference_megabytes": 0.03,
         "false_fixes": 0,
         "verdict": "PASS"
       },
-      "wrong_short_reference": {
+      "short_reference": {
         "samples": 40,
         "refused": 40,
         "refused_without_score": 40,
         "confidence_range": null,
-        "seconds_median": 1.54,
+        "seconds_median": 1.81,
         "reference_megabytes": 0.0,
         "false_fixes": 0,
         "verdict": "PASS"
@@ -162,10 +162,10 @@
           0.926,
           0.933
         ],
-        "seconds_median": 2.42,
+        "seconds_median": 2.37,
         "reference_megabytes": 8.97,
         "residual_median": 0.0,
-        "residual_worst_file": 0.06,
+        "residual_worst_file": 0.01,
         "most_cues_over_half_a_second": 0,
         "files_over_limit": 0,
         "verdict": "PASS"
@@ -178,10 +178,10 @@
           0.926,
           0.933
         ],
-        "seconds_median": 2.32,
+        "seconds_median": 2.47,
         "reference_megabytes": 8.97,
         "residual_median": 0.001,
-        "residual_worst_file": 0.06,
+        "residual_worst_file": 0.01,
         "most_cues_over_half_a_second": 0,
         "files_over_limit": 0,
         "verdict": "PASS"
@@ -194,10 +194,10 @@
           0.923,
           0.933
         ],
-        "seconds_median": 2.44,
+        "seconds_median": 2.4,
         "reference_megabytes": 8.97,
         "residual_median": 0.01,
-        "residual_worst_file": 0.06,
+        "residual_worst_file": 0.01,
         "most_cues_over_half_a_second": 1,
         "files_over_limit": 0,
         "verdict": "PASS"
@@ -210,10 +210,10 @@
           0.926,
           0.933
         ],
-        "seconds_median": 2.41,
+        "seconds_median": 2.42,
         "reference_megabytes": 8.97,
         "residual_median": 0.01,
-        "residual_worst_file": 0.06,
+        "residual_worst_file": 0.01,
         "most_cues_over_half_a_second": 0,
         "files_over_limit": 0,
         "verdict": "PASS"
@@ -226,7 +226,7 @@
           0.926,
           0.933
         ],
-        "seconds_median": 2.5,
+        "seconds_median": 2.54,
         "reference_megabytes": 8.97,
         "residual_median": 0.0,
         "residual_worst_file": 0.0,
@@ -243,10 +243,10 @@
           0.922,
           0.944
         ],
-        "seconds_median": 2.09,
+        "seconds_median": 2.07,
         "reference_megabytes": 8.97,
-        "residual_median": 0.005,
-        "residual_worst_file": 0.05,
+        "residual_median": 0.0,
+        "residual_worst_file": 0.01,
         "most_cues_over_half_a_second": 0,
         "files_over_limit": 0,
         "verdict": "PASS"
@@ -259,7 +259,7 @@
           0.249,
           0.329
         ],
-        "seconds_median": 2.54,
+        "seconds_median": 2.47,
         "reference_megabytes": 8.97,
         "false_fixes": 0,
         "verdict": "PASS"
@@ -272,7 +272,7 @@
           0.151,
           0.391
         ],
-        "seconds_median": 2.16,
+        "seconds_median": 2.11,
         "reference_megabytes": 8.97,
         "false_fixes": 0,
         "verdict": "PASS"
