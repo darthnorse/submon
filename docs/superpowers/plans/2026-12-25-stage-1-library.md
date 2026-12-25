@@ -18,7 +18,8 @@
 - Unknown is stored as null with a reason, never as "no". Times are stored in UTC.
 - The database lives on local storage in WAL mode with foreign keys on. All schema changes go through Alembic.
 - External processes go through `submon.process.run_tool`: argument lists, always a timeout.
-- Text never decides a Spanish region. Only a tag, a track title or a file name does.
+- Any language works everywhere. English, Spanish and Swedish are the owner's profile, never a special case in code or screens.
+- Text never decides a regional variant. Only a tag, a track title or a file name does.
 - UI: Source Sans, square corners, divider lines, no floating cards, one meaning per color, light and dark from the same tokens. No control for a feature that does not exist yet. No explanatory sentence under a clear heading.
 - Latest dependency versions, checked live and locked, except TypeScript `5.x`: openapi-typescript does not accept newer ones. No GPL Python or npm dependency.
 - Comments only for what code cannot say. No TODOs, no commented-out code, no issue numbers.
@@ -190,10 +191,12 @@ def parse_subtitle(name: str, videos: Sequence[str]) -> SubtitleName      # vide
 def suggest_name(video: str, language: str, form: str, extension: str) -> str
 ```
 
+Variants are one table, not code for Spanish: `es` (`es-ES`, `es-419`), `pt` (`pt-PT`, `pt-BR`), `fr` (`fr-FR`, `fr-CA`), `zh` (`zh-Hans`, `zh-Hant`), each with the words that name it in tags, titles and file names, such as "Brazilian", "Canadien", "Simplified", `chs` and `cht`. `known_languages() -> list[str]` lists every language SubMon can name.
+
 Only the part after the longest matching video stem is read, so words in a title are never taken as languages. The stem must be followed by `.`, `-`, `_` or a space. One video in the folder with a subtitle that does not match it is `possible`: shown for review, not counted. Matching ignores upper and lower case.
 
 - [ ] **Step 1: Write failing tests**, tables for:
-  - languages: `.en`, `.eng`, `.English`, `.sv`, `.swe`, `.es`, `.es-419`, `.es_419`, `.es-ES`, `.spa.forced`, `.pt-BR`, `.nob`; `.srt` alone gives `None`; `.xx` gives `None` with `unread == ("xx",)`.
+  - languages: `.en`, `.eng`, `.English`, `.sv`, `.swe`, `.es`, `.es-419`, `.es_419`, `.es-ES`, `.spa.forced`, `.pt-BR`, `.pob`, `.nob`, `.zh-TW`, `.chs`, `.fr-CA`, `.ja`, `.ar`, `.sr-Latn`; `.srt` alone gives `None`; `.xx` gives `None` with `unread == ("xx",)`.
   - forms: `.en.sdh`, `.en.cc` and `.en.hi` are `sdh`; `.hi` is Hindi, `full`; `.en.forced` is `forced`; track title "Signs & Songs" is `forced`.
   - matching: `The English Patient.srt` beside its video has no language; with `Alien.mkv` and `Alien 3.mkv`, `Alien 3.en.srt` belongs to `Alien 3.mkv`; `Die.Hard.DVDRip.srt` beside one other video is `possible`, beside two is `none`.
   - `suggest_name("Die Hard (1988)", "es", "forced", ".srt") == "Die Hard (1988).es.forced.srt"`.
@@ -288,9 +291,10 @@ Rules the tests pin:
 
 Longer files are reduced to 20 evenly spaced runs of consecutive cues of about 600 characters, always including the first and last run. Whole cues are kept so that the check for two languages within a cue still works.
 
-- [ ] **Step 1:** Add benchmark cases of 1,200 sentences: one language; a second language filling one block of 15%, 25% and 50% of the file, placed at the start, middle and end; and every existing two-language layout at that length. Run with `sample=False` and with `sample=True`; save both.
+- [ ] **Step 1:** Add benchmark cases of 1,200 sentences: one language; a second language filling one block of 15%, 25% and 50% of the file, placed at the start, middle and end; and every existing two-language layout at that length. Also measure one language at a time for 30 common subtitle languages, including Arabic, Chinese, Czech, Slovak, Croatian, Serbian, Dutch, Finnish, Greek, Hebrew, Hindi, Indonesian, Japanese, Korean, Polish, Romanian, Russian, Thai, Turkish, Ukrainian and Vietnamese, where the corpus has enough sentences. Chinese and Japanese say more in fewer characters, so set the shortest accepted text per writing system if the results call for it. Run with `sample=False` and with `sample=True`; save both.
 - [ ] **Step 2: Write failing tests:** `test_sample_covers_start_middle_and_end`; `test_block_of_second_language_is_mixed` at 25% in each position; `test_long_file_reads_at_most_sample_chars` counting characters passed to `_rank`.
-- [ ] **Step 3:** Implement. **Gate:** no wrong label in any single-language or two-language case, and no block case that `sample=False` finds and `sample=True` misses at 25% or more. If it fails, double `SAMPLE_CHARS` and repeat up to 48,000; then keep `sample=False` as the default. Never loosen the gate.
+- [ ] **Step 3:** Implement. **Gate:** no wrong label in any single-language or two-language case, except within a group of close languages (below), and no block case that `sample=False` finds and `sample=True` misses at 25% or more. If it fails, double `SAMPLE_CHARS` and repeat up to 48,000; then keep `sample=False` as the default. Never loosen the gate.
+  Close languages found by the measurement, such as Croatian, Serbian and Bosnian or Indonesian and Malay, go into `CLOSE_LANGUAGES: tuple[frozenset[str], ...]`. Text alone never chooses within a group: it gives unknown with reason `close_languages`. Danish, Norwegian and Swedish are not such a group; stage 0 told them apart without error.
 - [ ] **Step 4:** Record the seconds per film-length file. Commit "Detect language from a sample of long files".
 
 ### Task 7: Background worker, tracks and languages
@@ -327,6 +331,7 @@ Settings read by the worker: `probe_workers` (default 4, 1 to 16), `language_wor
 | nothing | sv | sv, `text` |
 | es | en | unknown, review, `name_disagrees` |
 | en | mixed | unknown, review, `mixed` |
+| hr | `close_languages`, with hr in that group | hr, `name` |
 | sv | too short, or low confidence | sv, `name` |
 | nothing | too short | unknown, `too_short` |
 | nothing | mixed, low confidence, or cannot be read | unknown, review, with that reason |
@@ -473,7 +478,7 @@ const api: ReturnType<typeof createClient<paths>>                          // op
 
 `styles.css` starts from `docs/mockups/clickable/style.css` with the same tokens. The font and its licence move into `frontend/`. `npm run types` writes the types from the exported OpenAPI schema; CI fails when they are out of date.
 
-Setup has four steps: password; media server, with kind, address, token and a test; libraries, each with its suggested folder and how many sample videos were found there; wanted languages. Settings has Media server, Libraries, Reading (videos and subtitles at once, schedule) and Appearance. The mockup's Providers, Confidence and Connections sections are left out until they work.
+Setup has four steps: password; media server, with kind, address, token and a test; libraries, each with its suggested folder and how many sample videos were found there; wanted languages, from a searchable list of all languages with the ones already found in the library first. Settings has Media server, Libraries, Reading (videos and subtitles at once, schedule) and Appearance. The mockup's Providers, Confidence and Connections sections are left out until they work.
 
 - [ ] **Step 1: Write failing tests** (Vitest): `useFilters` round trip and page reset; the theme follows the device until chosen, then is remembered; an API error shows its message and a retry button; every `Mark` status has a distinct text and shape.
 - [ ] **Step 2:** Implement; run; expect pass.
@@ -512,6 +517,7 @@ Other differences from the mockup: no Find buttons; decision 5 for the lanes; a 
 Follow the mockup's functions of the same names. Differences: attention items only for things that exist in this stage (unavailable folder, unknown language, replaced videos of the last 7 days, videos the server does not know, a server that cannot be reached, unreadable videos, a scan waiting for confirmation); history says "Starts tomorrow" with fewer than two days; Activity has Scans and History; no Undo; profile preferences are the three stage 1 options. Load the dataviz skill before writing the chart.
 
 - [ ] **Step 1: Write failing Playwright tests:**
+  - a profile with eight languages, among them Arabic, Brazilian Portuguese and Simplified Chinese: overview, chart, atlas, show page tags and profile editor stay readable, also at 390 px.
   - each bar segment opens a list whose total equals the segment's number.
   - during a first scan the page says that counts are not complete yet.
   - an unavailable root is named and its titles are still in the library.
