@@ -220,9 +220,17 @@ def upgrade() -> None:
     with op.batch_alter_table("media_file", schema=None) as batch_op:
         batch_op.create_index(batch_op.f("ix_media_file_coverage_stale"), ["coverage_stale"], unique=False)
         batch_op.create_index(batch_op.f("ix_media_file_facts_id"), ["facts_id"], unique=False)
+        batch_op.create_index(
+            batch_op.f("ix_media_file_identity_version_changed_at"),
+            ["identity", "version_changed_at"],
+            unique=False,
+        )
         batch_op.create_index(batch_op.f("ix_media_file_last_seen_scan"), ["last_seen_scan"], unique=False)
         batch_op.create_index(
             batch_op.f("ix_media_file_pinned_profile_id"), ["pinned_profile_id"], unique=False
+        )
+        batch_op.create_index(
+            batch_op.f("ix_media_file_probe_state_mtime_ns"), ["probe_state", "mtime_ns"], unique=False
         )
         batch_op.create_index(batch_op.f("ix_media_file_profile_id"), ["profile_id"], unique=False)
 
@@ -257,6 +265,7 @@ def upgrade() -> None:
         batch_op.create_index(
             batch_op.f("ix_media_title_kind_name_year"), ["kind", "name", "year"], unique=False
         )
+        batch_op.create_index(batch_op.f("ix_media_title_opened_at"), ["opened_at"], unique=False)
 
     op.create_table(
         "profile_assignment",
@@ -314,6 +323,7 @@ def upgrade() -> None:
             sa.Enum("schedule", "owner", "server", name="actor", native_enum=False, create_constraint=True),
             nullable=False,
         ),
+        sa.Column("accept_changes", sa.Boolean(), nullable=False),
         sa.Column("started", sa.DateTime(), nullable=True),
         sa.Column("finished", sa.DateTime(), nullable=True),
         sa.Column("last_folder", sa.LargeBinary(), nullable=True),
@@ -332,6 +342,9 @@ def upgrade() -> None:
     )
     with op.batch_alter_table("scan", schema=None) as batch_op:
         batch_op.create_index(batch_op.f("ix_scan_root_id_started"), ["root_id", "started"], unique=False)
+        batch_op.create_index(
+            "uq_scan_running", ["root_id"], unique=True, sqlite_where=sa.text("state = 'running'")
+        )
 
     op.create_table(
         "coverage",
@@ -422,6 +435,7 @@ def upgrade() -> None:
             ),
             nullable=False,
         ),
+        sa.Column("detector_version", sa.Integer(), nullable=True),
         sa.Column("language", sa.String(), nullable=True),
         sa.Column(
             "language_from",
@@ -441,6 +455,14 @@ def upgrade() -> None:
         sqlite_autoincrement=True,
     )
     with op.batch_alter_table("subtitle_file", schema=None) as batch_op:
+        batch_op.create_index(
+            batch_op.f("ix_subtitle_file_check_state_detector_version"),
+            ["check_state", "detector_version"],
+            unique=False,
+        )
+        batch_op.create_index(
+            batch_op.f("ix_subtitle_file_check_state_mtime_ns"), ["check_state", "mtime_ns"], unique=False
+        )
         batch_op.create_index(batch_op.f("ix_subtitle_file_last_seen_scan"), ["last_seen_scan"], unique=False)
 
     op.create_table(
@@ -533,6 +555,7 @@ def upgrade() -> None:
         sa.Column("language", sa.String(), nullable=True),
         sa.Column("reason", sa.String(), nullable=False),
         sa.Column("confidence", sa.Double(), nullable=True),
+        sa.Column("runner_up", sa.String(), nullable=True),
         sa.Column("id", sa.Integer(), nullable=False),
         sa.ForeignKeyConstraint(
             ["subtitle_file_id"],

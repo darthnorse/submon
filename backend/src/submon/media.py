@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -65,8 +66,8 @@ class NotExtractable(MediaError):
     pass
 
 
-def probe(path: Path, *, timeout: float = 30) -> MediaInfo:
-    data, problems = _probe_json(path, timeout=timeout)
+def probe(path: Path, *, timeout: float = 30, cancel: threading.Event | None = None) -> MediaInfo:
+    data, problems = _probe_json(path, timeout=timeout, cancel=cancel)
     streams = data["streams"]
     duration = data.get("format", {}).get("duration")
     video_start = _video_start(data)
@@ -104,11 +105,13 @@ def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: f
     return target
 
 
-def _probe_json(path: Path, *, timeout: float) -> tuple[dict[str, Any], str]:
+def _probe_json(
+    path: Path, *, timeout: float, cancel: threading.Event | None = None
+) -> tuple[dict[str, Any], str]:
     command = ["ffprobe", "-v", "error", "-format_whitelist", _CONTAINERS]
     command += ["-of", "json", "-show_streams", "-show_format", _url(path)]
     with tempfile.TemporaryFile() as output:
-        problems = _run(command, timeout=timeout, stdout=output, strict=False)
+        problems = _run(command, timeout=timeout, stdout=output, strict=False, cancel=cancel)
         output.seek(0)
         try:
             data: dict[str, Any] = json.load(output)
@@ -128,9 +131,16 @@ def _url(path: Path) -> str:
     return f"file:{path.absolute()}"
 
 
-def _run(command: list[str], *, timeout: float, stdout: IO[bytes] | None = None, strict: bool = True) -> str:
+def _run(
+    command: list[str],
+    *,
+    timeout: float,
+    stdout: IO[bytes] | None = None,
+    strict: bool = True,
+    cancel: threading.Event | None = None,
+) -> str:
     try:
-        return run_tool(command, timeout=timeout, stdout=stdout, warnings_are_errors=strict)
+        return run_tool(command, timeout=timeout, stdout=stdout, warnings_are_errors=strict, cancel=cancel)
     except ToolError as error:
         raise MediaError(str(error)) from None
 

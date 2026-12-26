@@ -1,5 +1,5 @@
 import os
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -48,6 +48,39 @@ class Folder:
     """The error is that the folder is no longer where its parent listed it."""
     left_out: frozenset[str] = frozenset()
     """Files that are there but belong to a trailer or the like, which only the files beside them show."""
+
+
+class NotAsSeen(Exception):
+    """The file cannot be looked at, or is no longer the one a scan saw, so what was read does not count."""
+
+    def __init__(self, *, gone: bool) -> None:
+        super().__init__("gone" if gone else "changed")
+        self.gone = gone
+
+
+@dataclass(frozen=True)
+class Seen:
+    """A file as a scan saw it."""
+
+    path: Path
+    size: int
+    mtime_ns: int
+
+    def read[T](self, how: Callable[[Path], T]) -> T:
+        """Raises NotAsSeen, whatever `how` gave, when the file was not the same all the while."""
+        self._check()
+        try:
+            return how(self.path)
+        finally:
+            self._check()
+
+    def _check(self) -> None:
+        try:
+            now = _size_and_time(self.path.lstat())
+        except OSError:
+            raise NotAsSeen(gone=True) from None
+        if now != (self.size, self.mtime_ns):
+            raise NotAsSeen(gone=False)
 
 
 class Rules:
@@ -155,10 +188,8 @@ def _read(root: bytes, position: Position, rules: Rules, library: MediaKind) -> 
                             if (stem := same_name(_stem(name))).endswith(_EXTRA_ENDINGS):
                                 extras.add(stem)
                         elif entry.is_file(follow_symlinks=False):
-                            status = entry.stat(follow_symlinks=False)
-                            # Some filesystems keep times that a database column cannot.
-                            time = max(-_INT64, min(status.st_mtime_ns, _INT64))
-                            files.append(Found(name, status.st_size, time, kind))
+                            size, time = _size_and_time(entry.stat(follow_symlinks=False))
+                            files.append(Found(name, size, time, kind))
                 except FileNotFoundError:
                     continue
                 except OSError as error:
@@ -206,6 +237,11 @@ def _of_extras(files: Sequence[Found], extras: Collection[str]) -> frozenset[str
         if same_name(_stem(file.name)) in extras
         or (file.kind == "subtitle" and same_name(file.name).startswith(prefixes))
     )
+
+
+def _size_and_time(status: os.stat_result) -> tuple[int, int]:
+    # Some filesystems keep times that a database column cannot.
+    return status.st_size, max(-_INT64, min(status.st_mtime_ns, _INT64))
 
 
 def _kind(name: str) -> Literal["video", "subtitle"] | None:

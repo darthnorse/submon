@@ -1,0 +1,466 @@
+import logging
+import threading
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
+from time import monotonic
+from typing import Any, Protocol
+
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
+
+from submon.config import Config
+from submon.db.models import (
+    Actor,
+    Health,
+    Identity,
+    MediaFile,
+    MediaServer,
+    Root,
+    Scan,
+    ScanState,
+    SubtitleFile,
+)
+from submon.library.artwork import refresh_artwork
+from submon.library.catalog import read_catalog
+from submon.library.languages import (
+    CheckerFailed,
+    Checkers,
+    count_checks,
+    pending_checks,
+    save_check,
+)
+from submon.library.roots import check_health
+from submon.library.scan import RootBusy, run_scan
+from submon.library.tracks import ProbeTask, count_probes, pending_probes, save_probe
+from submon.library.walk import NotAsSeen
+from submon.media import MediaError, MediaInfo, probe
+from submon.process import Cancelled
+from submon.servers.base import ServerError, connect
+from submon.worker.schedule import end_scan, next_scan, queue_due, read_settings
+
+_log = logging.getLogger(__name__)
+
+_BATCH = 100
+_SAVE_EVERY = 1.0
+_IDLE_WAIT = 30.0
+_AFTER_ERROR = 10.0
+"""Seconds before anything is tried again that failed for a reason other than its file."""
+_ROOT_LOOK_EVERY = 60.0
+_SERVER_EVERY = timedelta(minutes=10)
+_RECENT = timedelta(hours=24)
+"""How long the media server gets to notice a new file. Jellyfin looks by itself every 12 hours."""
+
+
+@dataclass(frozen=True)
+class Progress:
+    """What is left to do. Files that cannot be tried before the next scan are not counted."""
+
+    scans: int
+    """Queued or running."""
+    waiting: int
+    """Videos the media server was not yet asked about, or did not answer for."""
+    probes: int
+    checks: int
+    evaluations: int
+
+
+class Worker:
+    """Keeps the library up to date in the background: scans, titles, tracks and languages.
+
+    All it needs to continue after a stop or a crash is in the database.
+    """
+
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        config: Config,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._sessions = sessions
+        self._artwork = config.folder / "artwork"
+        self._clock = clock
+        self._stopping = threading.Event()
+        self._wake = threading.Event()
+        # Threads of the standard library's pools would keep the process alive until they end.
+        self._thread = threading.Thread(target=self._run, name="worker", daemon=True)
+        self._checkers = Checkers(self._stopping)
+        self._probes = _Lane(pending_probes, self._reading(self._probe), save_probe, MediaFile, self._wake)
+        self._checks = _Lane(
+            pending_checks, self._reading(self._checkers.check), save_check, SubtitleFile, self._wake
+        )
+        self._scan: _Job[None] | None = None
+        self._scan_root = 0
+        self._no_scan_before = 0.0
+        self._paused = False
+        self._server: _Job[None] | None = None
+        self._server_due = False
+        self._server_asked: datetime | None = None
+        self._root_looks: dict[int, float] = {}
+        self._saved = monotonic()
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self, timeout: float = 20) -> None:
+        """Ends FFprobe and the language processes, and waits for everything but the media server.
+
+        A list that is being read from the server cannot be interrupted. It is not stored any more.
+        """
+        deadline = monotonic() + timeout
+        self._stopping.set()
+        self._wake.set()
+        self._thread.join(timeout)
+        if self._scan:
+            self._scan.join(max(0.0, deadline - monotonic()))
+
+    def wake(self) -> None:
+        """Tells it that there may be something new to do. Without this it looks every 30 seconds."""
+        self._wake.set()
+
+    def read_server(self) -> None:
+        """Asks the media server again, as after its address or token changed."""
+        self._server_due = True
+        self._wake.set()
+
+    def progress(self) -> Progress:
+        scans = select(func.count(Scan.id)).where(Scan.state.in_((ScanState.QUEUED, ScanState.RUNNING)))
+        videos = select(func.count(MediaFile.id))
+        waiting = videos.where(MediaFile.identity == Identity.PENDING, MediaFile.missing_since.is_(None))
+        with self._sessions() as db:
+            return Progress(
+                scans=db.scalar(scans) or 0,
+                waiting=db.scalar(waiting) or 0,
+                probes=count_probes(db, skip=self._probes.held),
+                checks=count_checks(db, skip=self._checks.held),
+                evaluations=db.scalar(videos.where(MediaFile.coverage_stale)) or 0,
+            )
+
+    def _run(self) -> None:
+        while not self._stopping.is_set():
+            self._wake.clear()
+            try:
+                wait = self._step()
+            except Exception as error:
+                _report("The background work", error)
+                self._stopping.wait(_AFTER_ERROR)
+            else:
+                self._wake.wait(wait)
+        self._finish()
+
+    def _step(self) -> float:
+        """Gives for how long nothing needs to be done, unless something wakes it."""
+        with self._sessions() as db:
+            settings = read_settings(db)
+        self._paused = settings.paused
+        with self._sessions.begin() as db:
+            queue_due(db, settings, self._clock())
+        self._follow_scan()
+        self._follow_server()
+        for lane, workers in (
+            (self._probes, settings.probe_workers),
+            (self._checks, settings.language_workers),
+        ):
+            lane.collect(self._sessions)
+            if not settings.paused:
+                lane.fill(self._sessions, workers)
+        if not self._checks.running:
+            self._checkers.close_idle()
+        return self._save_when_due()
+
+    def _finish(self) -> None:
+        for lane in (self._probes, self._checks):
+            lane.join()
+        self._checkers.close_idle()
+        try:
+            for lane in (self._probes, self._checks):
+                lane.collect(self._sessions)
+                lane.save(self._sessions)
+        except Exception as error:
+            _report("Saving the last results", error)
+
+    def _save_when_due(self) -> float:
+        lanes = (self._probes, self._checks)
+        found = sum(len(lane.finished) for lane in lanes)
+        if not found:
+            self._saved = monotonic()
+            return _SAVE_EVERY if self._scan else self._idle_wait()
+        busy = any(lane.running for lane in lanes)
+        left = self._saved + _SAVE_EVERY - monotonic()
+        if busy and found < _BATCH and left > 0:
+            return left
+        for lane in lanes:
+            lane.save(self._sessions)
+        self._saved = monotonic()
+        # What needed no reading left room for more.
+        return _SAVE_EVERY if busy and found < _BATCH else 0
+
+    def _idle_wait(self) -> float:
+        now = monotonic()
+        retries = (self._no_scan_before, self._probes.not_before, self._checks.not_before)
+        return min([_IDLE_WAIT, *(again - now for again in retries if again > now)])
+
+    def _follow_scan(self) -> None:
+        if self._scan and self._scan.done:
+            error, self._scan = self._scan.error, None
+            for lane in (self._probes, self._checks):
+                lane.release(self._scan_root)
+            self._root_looks.pop(self._scan_root, None)
+            if error is None:
+                self._server_due = True
+            elif not isinstance(error, _Interrupted):
+                _report("A scan", error)
+                self._no_scan_before = monotonic() + _AFTER_ERROR
+        if self._scan or monotonic() < self._no_scan_before:
+            return
+        with self._sessions() as db:
+            scan = next_scan(db, paused=self._paused)
+        if scan:
+            self._scan_root = scan.root_id
+            self._scan = _Job(lambda: self._run_scan(scan), self._wake)
+
+    def _run_scan(self, scan: Scan) -> None:
+        def stop() -> bool:
+            # Raising leaves the scan `running`, so it continues later. `stopped` is what the owner did.
+            if self._stopping.is_set() or (self._paused and scan.started_by is not Actor.OWNER):
+                raise _Interrupted
+            return False
+
+        try:
+            run_scan(self._sessions, scan.id, stop=stop, accept_changes=scan.accept_changes)
+        except _Interrupted, OperationalError, RootBusy:
+            raise
+        except Exception:
+            with self._sessions.begin() as db:
+                end_scan(db, scan.id, ScanState.FAILED, "The scan ended because of an unexpected error.")
+            raise
+
+    def _follow_server(self) -> None:
+        if self._server and self._server.done:
+            error, self._server = self._server.error, None
+            if error:
+                _report("Reading the media server", error)
+        if self._server:
+            return
+        now = self._clock()
+        if not self._server_due:
+            asked = self._server_asked
+            if asked and timedelta() <= now - asked < _SERVER_EVERY:
+                return
+            self._server_asked = now
+            with self._sessions() as db:
+                if not _server_may_know_more(db, now):
+                    return
+        self._server_due = False
+        self._server_asked = now
+        self._server = _Job(self._ask_server, self._wake)
+
+    def _ask_server(self) -> None:
+        with self._sessions() as db:
+            row = db.scalars(select(MediaServer).order_by(MediaServer.id).limit(1)).first()
+        if row is None:
+            return
+        problem: ServerError | None = None
+        try:
+            server = connect(row.kind, row.address, row.token)
+            read_catalog(self._sessions, server, stop=self._stopping.is_set)
+        except ServerError as error:
+            problem = error
+        if self._stopping.is_set():
+            return
+        with self._sessions.begin() as db:
+            # The owner may have entered another one meanwhile.
+            same = (MediaServer.id == row.id, MediaServer.address == row.address)
+            values: dict[str, Any] = {"problem": str(problem) if problem else None}
+            if not problem:
+                values["last_read"] = self._clock()
+            db.execute(update(MediaServer).where(*same, MediaServer.token == row.token).values(values))
+        if problem:
+            _log.warning("The media server could not be read: %s", problem)
+            if problem.code != "bad_answer":
+                return
+        try:
+            refresh_artwork(self._sessions, server, self._artwork, stop=self._stopping.is_set)
+        except (ServerError, OSError) as error:
+            _log.warning("Pictures could not be fetched: %s", error)
+
+    def _probe(self, task: ProbeTask) -> MediaInfo | MediaError:
+        def read(path: Path) -> MediaInfo | MediaError:
+            try:
+                return probe(path, cancel=self._stopping)
+            except MediaError as error:
+                return error
+
+        return task.file.read(read)
+
+    def _reading[Task: _Task, Outcome](self, read: Callable[[Task], Outcome]) -> Callable[[Task], Outcome]:
+        def reading(task: Task) -> Outcome:
+            try:
+                return read(task)
+            except NotAsSeen as error:
+                if error.gone:
+                    self._look_at_root(task.root_id)
+                raise
+
+        return reading
+
+    def _look_at_root(self, root_id: int) -> None:
+        """Stores it when the disk is gone, so that none of the other files there are tried."""
+        now = monotonic()
+        if now - self._root_looks.get(root_id, -_ROOT_LOOK_EVERY) < _ROOT_LOOK_EVERY:
+            return
+        self._root_looks[root_id] = now
+        with self._sessions.begin() as db:
+            root = db.get(Root, root_id)
+            if root and check_health(db, root) is not Health.OK:
+                _log.warning("Reading the files of root %d waits for its next scan", root_id)
+
+
+class _Interrupted(Exception):
+    pass
+
+
+class _Job[T]:
+    """Work in a thread that cannot keep the process alive."""
+
+    result: T
+
+    def __init__(self, work: Callable[[], T], wake: threading.Event) -> None:
+        self._work = work
+        self._wake = wake
+        self.done = False
+        self.error: Exception | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            self.result = self._work()
+        except Exception as error:
+            self.error = error
+        self.done = True
+        self._wake.set()
+
+    def join(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
+
+
+class _Task(Protocol):
+    @property
+    def id(self) -> int: ...
+    @property
+    def version(self) -> int: ...
+    @property
+    def root_id(self) -> int: ...
+    @property
+    def needs_reading(self) -> bool: ...
+
+
+class _Pending[Task](Protocol):
+    def __call__(self, db: Session, limit: int, *, skip: Collection[int]) -> list[Task]: ...
+
+
+class _Lane[Task: _Task, Outcome]:
+    """Files that are read several at a time, and what came of it until that is saved."""
+
+    def __init__(
+        self,
+        pending: _Pending[Task],
+        read: Callable[[Task], Outcome],
+        save: Callable[[Session, Task, Outcome], None],
+        model: type[MediaFile | SubtitleFile],
+        wake: threading.Event,
+    ) -> None:
+        self._pending = pending
+        self._read = read
+        self._save = save
+        self._model = model
+        self._wake = wake
+        self.not_before = 0.0
+        self.running: dict[int, tuple[Task, _Job[Outcome]]] = {}
+        self.finished: list[tuple[Task, Outcome]] = []
+        self.held: dict[int, int] = {}
+        """Files that gave no result, with their root. They are not tried before its next scan is over."""
+
+    def fill(self, sessions: sessionmaker[Session], workers: int) -> None:
+        free = workers - len(self.running)
+        if free <= 0 or monotonic() < self.not_before:
+            return
+        skip = {*self.running, *self.held, *(task.id for task, _ in self.finished)}
+        with sessions() as db:
+            tasks = self._pending(db, free + _BATCH, skip=skip)
+        for task in tasks:
+            if not task.needs_reading:
+                self.finished.append((task, self._read(task)))
+            elif len(self.running) < workers:
+                self.running[task.id] = task, _Job(partial(self._read, task), self._wake)
+
+    def collect(self, sessions: sessionmaker[Session]) -> None:
+        for task, job in [entry for entry in self.running.values() if entry[1].done]:
+            del self.running[task.id]
+            if job.error is None:
+                self.finished.append((task, job.result))
+            elif isinstance(job.error, CheckerFailed):
+                _report("Starting a process", job.error)
+                self.not_before = monotonic() + _AFTER_ERROR
+            elif not isinstance(job.error, Cancelled):
+                if not isinstance(job.error, NotAsSeen):
+                    _report("Reading a file", job.error)
+                self._hold(sessions, task)
+
+    def save(self, sessions: sessionmaker[Session]) -> None:
+        """Raises OperationalError when the database is busy, and keeps the results."""
+        try:
+            self._store(sessions, self.finished)
+        except OperationalError:
+            raise
+        except Exception:
+            for entry in list(self.finished):
+                try:
+                    self._store(sessions, [entry])
+                except OperationalError:
+                    raise
+                except Exception as error:
+                    _report("Saving a result", error)
+                    self._hold(sessions, entry[0])
+                self.finished.remove(entry)
+        self.finished.clear()
+
+    def release(self, root_id: int) -> None:
+        for file in [file for file, root in self.held.items() if root == root_id]:
+            del self.held[file]
+
+    def join(self) -> None:
+        for _, job in self.running.values():
+            job.join()
+
+    def _store(self, sessions: sessionmaker[Session], results: list[tuple[Task, Outcome]]) -> None:
+        if results:
+            with sessions.begin() as db:
+                for task, outcome in results:
+                    self._save(db, task, outcome)
+
+    def _hold(self, sessions: sessionmaker[Session], task: Task) -> None:
+        with sessions() as db:
+            version = db.scalar(select(self._model.version).where(self._model.id == task.id))
+        # When a scan has seen the change already, the new version can be read at once.
+        if version == task.version:
+            self.held[task.id] = task.root_id
+
+
+def _server_may_know_more(db: Session, now: datetime) -> bool:
+    recent = and_(MediaFile.identity == Identity.UNKNOWN, MediaFile.version_changed_at > now - _RECENT)
+    waiting = or_(MediaFile.identity == Identity.PENDING, recent)
+    file = select(MediaFile.id).where(MediaFile.missing_since.is_(None), waiting).limit(1)
+    return db.scalar(file) is not None
+
+
+def _report(what: str, error: Exception) -> None:
+    if isinstance(error, OperationalError | RootBusy | CheckerFailed):
+        _log.warning("%s failed and is tried again later: %s", what, error)
+    else:
+        _log.error("%s failed", what, exc_info=error)

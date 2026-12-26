@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import event, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from gen.files import snapshot
@@ -39,7 +40,7 @@ from submon.db.models import (
 )
 from submon.library import scan as scanning
 from submon.library.roots import check_new_root
-from submon.library.scan import run_scan
+from submon.library.scan import RootBusy, run_scan
 from submon.library.walk import Folder, walk
 
 type Sessions = sessionmaker[Session]
@@ -1227,12 +1228,14 @@ def test_overlapping_scans_of_one_root(
     (films / "Film 006/Film 006.mkv").write_bytes(b"longer")
     make_library(films, {"Film 002/Film 002.sv.srt": b"x", "Film 030/Film 030.mkv": b"x"})
     first, second = queue(sessions, root_id), queue(sessions, root_id)
-    started: list[Scan] = []
+    refused: list[bool] = []
 
     def overlap() -> None:
-        if not started:
-            started.append(Scan())
-            started[0] = finish(sessions, second)
+        if not refused:
+            before = everything_about(sessions)
+            with pytest.raises(RootBusy):
+                finish(sessions, second)
+            refused.append(everything_about(sessions) == before)
 
     if moment == "marking":
         real = scanning._Run._mark_missing
@@ -1245,9 +1248,8 @@ def test_overlapping_scans_of_one_root(
     else:
         on_folder(monkeypatch, lambda folder: overlap() if folder.path.name == moment else None)
     done = finish(sessions, first)
-    assert (started[0].state, done.state) == (ScanState.DONE, ScanState.DONE)
-    assert started[0].missing + done.missing == 1
-    assert started[0].added + done.added == 2
+    assert refused == [True]
+    assert (done.state, done.missing, done.added) == (ScanState.DONE, 1, 2)
     assert sorted(events(sessions)) == [
         ("added", "new_file", "subtitle", "Film 002/Film 002.sv.srt"),
         ("added", "new_file", "video", "Film 030/Film 030.mkv"),
@@ -1255,6 +1257,49 @@ def test_overlapping_scans_of_one_root(
         ("replaced", "size_or_time_changed", "video", "Film 006/Film 006.mkv"),
     ]
     assert paths(sessions, missing=True) == ["Film 004/Film 004.mkv"]
+    assert finish(sessions, second).state is ScanState.DONE
+
+
+@pytest.mark.parametrize("moment", ["", "Film 003", "Film 019", "marking"])
+@pytest.mark.parametrize("state", [ScanState.STOPPED, ScanState.QUEUED])
+def test_scan_that_is_no_longer_running_writes_nothing(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch, moment: str, state: ScanState
+) -> None:
+    make_library(films, many(20))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    (films / "Film 004/Film 004.mkv").unlink()
+    make_library(films, {"Film 030/Film 030.mkv": b"x"})
+    scan_id = queue(sessions, root_id)
+    after: list[dict[str, Any]] = []
+
+    def end() -> None:
+        if not after:
+            with sessions.begin() as db:
+                db.get_one(Scan, scan_id).state = state
+            after.append(everything_about(sessions))
+
+    if moment == "marking":
+        real = scanning._Run._mark_missing
+
+        def mark(*args: Any) -> None:
+            end()
+            real(*args)
+
+        monkeypatch.setattr(scanning._Run, "_mark_missing", mark)
+    else:
+        on_folder(monkeypatch, lambda folder: end() if folder.path.name == moment else None)
+    run_scan(sessions, scan_id, stop=never)
+    assert [everything_about(sessions)] == after
+
+
+def test_two_running_scans_of_one_root_are_impossible(films: Path, sessions: Sessions) -> None:
+    root_id = add_root(sessions, films)
+    first, second = queue(sessions, root_id), queue(sessions, root_id)
+    with sessions.begin() as db:
+        db.get_one(Scan, first).state = ScanState.RUNNING
+    with pytest.raises(IntegrityError), sessions.begin() as db:
+        db.get_one(Scan, second).state = ScanState.RUNNING
 
 
 def test_link_loop_and_link_out_of_root(films: Path, sessions: Sessions) -> None:
@@ -1467,10 +1512,11 @@ def test_database_is_free_while_folders_are_read(
 
 def test_no_file_changing_code_is_loaded() -> None:
     code = (
-        "import importlib, pkgutil, sys, submon.library as package\n"
-        "names = [m.name for m in pkgutil.walk_packages(package.__path__, 'submon.library.')]\n"
+        "import importlib, pkgutil, sys, submon.library, submon.worker\n"
+        "packages = (submon.library, submon.worker)\n"
+        "names = [m.name for p in packages for m in pkgutil.walk_packages(p.__path__, p.__name__ + '.')]\n"
         "for name in names: importlib.import_module(name)\n"
-        "assert 'submon.library.scan' in names\n"
+        "assert {'submon.library.scan', 'submon.worker.supervisor'} <= set(names)\n"
         "print([name for name in sys.modules if name.startswith('submon.files')])\n"
     )
     done = subprocess.run(

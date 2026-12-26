@@ -38,7 +38,11 @@ def add_root(
         server = db.scalars(select(MediaServer)).first()
         if server is None:
             server = MediaServer(
-                kind=ServerKind.PLEX, address="http://nas", token="token", name="Home", server_id="server-1"
+                kind=ServerKind.PLEX,
+                address="http://127.0.0.1:9",
+                token="token",
+                name="Home",
+                server_id="server-1",
             )
             db.add(server)
             db.flush()

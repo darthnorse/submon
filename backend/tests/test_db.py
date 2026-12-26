@@ -648,7 +648,8 @@ def test_upgrade_that_breaks_a_reference_is_undone(
     with_a_row(config)
     old = dump(config.database)
     orphan = (
-        "INSERT INTO scan VALUES (99, 'done', 'owner', NULL, NULL, NULL, 0, 0, 0, 0, '[]', '[]', 0, NULL, 1)"
+        "INSERT INTO scan VALUES "
+        "(99, 'done', 'owner', 0, NULL, NULL, NULL, 0, 0, 0, 0, '[]', '[]', 0, NULL, 1)"
     )
     with_next_revision(monkeypatch, tmp_path, f'op.execute("{orphan}")')
     assert "point at nothing" in fail_to_start(config)

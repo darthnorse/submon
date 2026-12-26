@@ -228,7 +228,7 @@ class MediaTitle(Base):
     background_file: Mapped[str | None]
     artwork_version: Mapped[str | None]
     """The source and its version for which every picture was fetched."""
-    opened_at: Mapped[datetime | None]
+    opened_at: Mapped[datetime | None] = mapped_column(index=True)
 
 
 class TitleKey(Base):
@@ -252,7 +252,12 @@ class Episode(Base):
 
 class MediaFile(_HasPath, Base):
     __tablename__ = "media_file"
-    __table_args__ = (UniqueConstraint("root_id", "raw_path"), _NEVER_REUSED)
+    __table_args__ = (
+        UniqueConstraint("root_id", "raw_path"),
+        Index(None, "probe_state", "mtime_ns"),
+        Index(None, "identity", "version_changed_at"),
+        _NEVER_REUSED,
+    )
 
     root_id: Mapped[int] = _ref("root.id")
     size: Mapped[int] = mapped_column(BigInteger)
@@ -322,7 +327,12 @@ class Track(Base):
 
 class SubtitleFile(_HasPath, Base):
     __tablename__ = "subtitle_file"
-    __table_args__ = (UniqueConstraint("root_id", "raw_path"), _NEVER_REUSED)
+    __table_args__ = (
+        UniqueConstraint("root_id", "raw_path"),
+        Index(None, "check_state", "mtime_ns"),
+        Index(None, "check_state", "detector_version"),
+        _NEVER_REUSED,
+    )
 
     root_id: Mapped[int] = _ref("root.id")
     size: Mapped[int] = mapped_column(BigInteger)
@@ -334,6 +344,8 @@ class SubtitleFile(_HasPath, Base):
     last_seen_scan: Mapped[int | None] = mapped_column(index=True)
     missing_since: Mapped[datetime | None]
     check_state: Mapped[CheckState] = mapped_column(_one_of(CheckState), default=CheckState.PENDING)
+    detector_version: Mapped[int | None]
+    """The detector that gave the language of a `done` file."""
     language: Mapped[str | None]
     language_from: Mapped[LanguageFrom | None] = mapped_column(_one_of(LanguageFrom))
     needs_review: Mapped[bool] = mapped_column(default=False)
@@ -360,6 +372,7 @@ class LanguageResult(Base):
     language: Mapped[str | None]
     reason: Mapped[str]
     confidence: Mapped[float | None]
+    runner_up: Mapped[str | None]
 
 
 class TrackFacts(Base):
@@ -441,11 +454,17 @@ class CoverageDay(Base):
 
 class Scan(Base):
     __tablename__ = "scan"
-    __table_args__ = (Index(None, "root_id", "started"), _NEVER_REUSED)
+    __table_args__ = (
+        Index(None, "root_id", "started"),
+        Index("uq_scan_running", "root_id", unique=True, sqlite_where=text("state = 'running'")),
+        _NEVER_REUSED,
+    )
 
     root_id: Mapped[int] = _ref("root.id")
     state: Mapped[ScanState] = mapped_column(_one_of(ScanState), default=ScanState.QUEUED)
     started_by: Mapped[Actor] = mapped_column(_one_of(Actor))
+    accept_changes: Mapped[bool] = mapped_column(default=False)
+    """The owner confirmed that the folder is the right one and that files are meant to be gone."""
     started: Mapped[datetime | None]
     finished: Mapped[datetime | None]
     last_folder: Mapped[str | None] = mapped_column(FileName)

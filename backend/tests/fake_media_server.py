@@ -334,6 +334,7 @@ def serving(server: FakeMediaServer) -> Iterator[FakeMediaServer]:
                 return
             for byte in body:
                 if stopping.wait(reply.pause):
+                    self.close_connection = True
                     return
                 self.wfile.write(bytes([byte]))
 

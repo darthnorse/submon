@@ -8,7 +8,8 @@ from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import ColumnElement, insert, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -45,8 +46,12 @@ class _File:
     raw_path: bytes
 
 
-class _Removed(Exception):
-    """The root, and this scan with it, was deleted while the scan ran."""
+class RootBusy(Exception):
+    """Another scan of the same root is running."""
+
+
+class _Ended(Exception):
+    """Somebody else ended this scan: it was stopped, or deleted together with its root."""
 
 
 @dataclass(frozen=True)
@@ -64,29 +69,24 @@ def run_scan(
 
     A scan that was stopped or killed continues after its last folder; any other starts from the beginning.
     `accept_changes` is the owner's word that the folder is the right one and that files are meant to be gone.
-    When the root is removed meanwhile, the scan ends there.
+    When the root is removed or the scan is no longer `running` in the database, it ends there. When `stop`
+    raises, the scan stays `running`, to be continued. Raises RootBusy, changing nothing.
     """
     try:
         _Run(sessions, scan_id).run(stop, accept_changes)
-    except _Removed:
-        _log.info("Scan %d ended because its folder was removed", scan_id)
+    except _Ended:
+        _log.info("Scan %d ended because it was stopped or its folder was removed", scan_id)
 
 
 class _Run:
     def __init__(self, sessions: sessionmaker[Session], scan_id: int) -> None:
         self._sessions = sessions
         self._id = scan_id
-        with sessions.begin() as db:
-            scan = self._own_scan(db)
-            root = db.get_one(Root, scan.root_id)
-            self._root_id = root.id
-            self._folder = root.raw_path
-            self._kind = root.media_type
-            self._exclusions = tuple(root.exclusions)
-            self._rules = Rules(self._exclusions)
-            self._actor = scan.started_by
-            self._first = root.last_complete_scan is None
-            self._after = _begin(db, scan)
+        try:
+            with sessions.begin() as db:
+                self._claim(db)
+        except IntegrityError:
+            raise RootBusy from None
 
     def run(self, stop: Callable[[], bool], accept_changes: bool) -> None:
         with self._sessions() as db:
@@ -135,18 +135,25 @@ class _Run:
                 self._mark_missing(path, marked)
         self._end(ScanState.DONE)
 
+    def _claim(self, db: Session) -> None:
+        scan = _locked(db, Scan.id == self._id)
+        root = db.get_one(Root, scan.root_id)
+        self._root_id = root.id
+        self._folder = root.raw_path
+        self._kind = root.media_type
+        self._exclusions = tuple(root.exclusions)
+        self._rules = Rules(self._exclusions)
+        self._actor = scan.started_by
+        self._first = root.last_complete_scan is None
+        self._after = _begin(db, scan)
+
     def _own_scan(self, db: Session) -> Scan:
-        """Gives this scan's row for writing. The write lock this takes keeps its root from being removed."""
-        own = update(Scan).where(Scan.id == self._id).values(root_id=Scan.root_id).returning(Scan)
-        scan = db.scalars(own).one_or_none()
-        if scan is None:
-            raise _Removed
-        return scan
+        return _locked(db, Scan.id == self._id, Scan.state == ScanState.RUNNING)
 
     def _root(self, db: Session) -> Root:
         root = db.get(Root, self._root_id)
         if root is None:
-            raise _Removed
+            raise _Ended
         return root
 
     def _health(self) -> tuple[Health, str | None]:
@@ -159,7 +166,7 @@ class _Run:
                     self._own_scan(db)
                 db.commit()
             except StaleDataError:
-                raise _Removed from None
+                raise _Ended from None
         return health, problem
 
     def _lost(self, before: Health) -> str | None:
@@ -290,7 +297,7 @@ class _Run:
         with self._sessions() as db:
             scan = db.get(Scan, self._id)
             if scan is None:
-                raise _Removed
+                raise _Ended
             unread = {PurePosixPath(folder) for folder in (*scan.unreadable, *scan.vanished)}
             known = -scan.added
             for model in (MediaFile, SubtitleFile):
@@ -366,6 +373,15 @@ class _Run:
                 "Scan %d is %s: %d files, %d added, %d changed, %d missing",
                 *(self._id, state, scan.files_seen, scan.added, scan.changed, scan.missing),
             )
+
+
+def _locked(db: Session, *where: ColumnElement[bool]) -> Scan:
+    """Gives a scan's row for writing. The write lock this takes keeps its root from being removed."""
+    own = update(Scan).where(*where).values(root_id=Scan.root_id).returning(Scan)
+    scan = db.scalars(own).one_or_none()
+    if scan is None:
+        raise _Ended
+    return scan
 
 
 def _is_sharp_drop(lost: int, known: int) -> bool:

@@ -1,9 +1,11 @@
 import contextlib
+import json
 import os
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import URL, create_engine, event
+from sqlalchemy import URL, ColumnElement, create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 _PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=30000", "synchronous=NORMAL")
@@ -32,3 +34,10 @@ def open_database(path: Path) -> sessionmaker[Session]:
             connection.execute(f"PRAGMA {pragma}")
 
     return sessionmaker(engine)
+
+
+def not_among(column: Any, ids: Collection[int]) -> ColumnElement[bool]:
+    """As one value, because SQLite limits how many a statement may have."""
+    listed = func.json_each(json.dumps(list(ids))).table_valued("value")
+    condition: ColumnElement[bool] = column.not_in(select(listed.c.value))
+    return condition

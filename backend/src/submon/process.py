@@ -3,10 +3,13 @@ import os
 import signal
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
+from time import monotonic
 from typing import IO
 
 MAX_OUTPUT_BYTES = 20_000_000
+_CANCEL_CHECK = 0.1
 
 
 class ToolError(Exception):
@@ -17,12 +20,17 @@ class ToolTimeout(ToolError):
     pass
 
 
+class Cancelled(Exception):
+    """Not a ToolError: work that was called off says nothing about its file."""
+
+
 def run_tool(
     command: list[str],
     *,
     timeout: float,
     stdout: IO[bytes] | None = None,
     warnings_are_errors: bool = True,
+    cancel: threading.Event | None = None,
 ) -> str:
     """Returns what the tool complained about, without the paths it was given."""
     with tempfile.TemporaryFile() as errors:
@@ -36,7 +44,7 @@ def run_tool(
             start_new_session=True,
         )
         try:
-            status = process.wait(timeout)
+            status = _wait(process, timeout, cancel)
         except subprocess.TimeoutExpired:
             raise ToolTimeout(f"{name} timed out after {timeout} s") from None
         finally:
@@ -55,3 +63,17 @@ def run_tool(
         if status or (warnings_are_errors and size):
             raise ToolError(f"{name} failed: {detail}")
         return detail
+
+
+def _wait(process: subprocess.Popen[bytes], timeout: float, cancel: threading.Event | None) -> int:
+    if cancel is None:
+        return process.wait(timeout)
+    deadline = monotonic() + timeout
+    while True:
+        try:
+            return process.wait(max(0, min(_CANCEL_CHECK, deadline - monotonic())))
+        except subprocess.TimeoutExpired:
+            if cancel.is_set():
+                raise Cancelled from None
+            if monotonic() >= deadline:
+                raise
