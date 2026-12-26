@@ -1197,7 +1197,6 @@ def test_root_removed_during_a_health_check(
     def check(db: Session, root: Root) -> Health:
         with sessions.begin() as other:
             other.delete(other.get_one(Root, root_id))
-        root.health = Health.EMPTY
         return real(db, root)
 
     films.rename(films.parent / "away")

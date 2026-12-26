@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from submon.db.engine import lock_writes
 from submon.db.models import Actor, Root, Scan, ScanState, Setting
 
 SCHEDULES = ("nightly", "six_hours", "manual")
@@ -72,8 +73,10 @@ def request_scan(db: Session, root_id: int, actor: Actor, *, accept_changes: boo
     `accept_changes` is the owner's answer to a scan that ended `needs_confirmation`, or `failed` because the
     folder was not recognized. A scan that is running then finishes first.
     """
+    # Before the look, or the worker could start a queued scan in between, without the owner's answer.
+    lock_writes(db)
     scans = select(Scan).where(Scan.root_id == root_id, Scan.state.in_(_ACTIVE)).order_by(Scan.id)
-    active = db.scalars(scans).all()
+    active = db.scalars(scans, execution_options={"populate_existing": True}).all()
     if actor is Actor.OWNER:
         for scan in active:
             # Pausing holds back only what the schedule started.

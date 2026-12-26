@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import os
 import signal
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
@@ -20,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from fake_media_server import JPEG, TOKEN, Asked, FakeLibrary, FakeMediaServer, FakeTitle, Reply, serving
 from gen.library import die_hard, make_library
 from gen.subtitles import make_cues, to_srt
-from library_db import add_root, opened
+from library_db import add_root, before_statement, opened
 from submon.config import Config
 from submon.db import models
 from submon.db.models import (
@@ -743,6 +745,41 @@ def test_files_that_become_due_while_pictures_are_fetched(
     assert len(readings) == 2
 
 
+def test_new_address_is_not_forgotten(
+    sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is entered while the worker looks whether the server may know more."""
+    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=Clock())
+    asked: list[bool] = []
+
+    def look(*args: object) -> bool:
+        worker.read_server()
+        return False
+
+    monkeypatch.setattr(supervisor, "_server_may_know_more", look)
+    monkeypatch.setattr(Worker, "_ask_server", lambda self: asked.append(True))
+    worker._follow_server()
+    if worker._server:
+        worker._server.join()
+    assert asked == [True]
+
+
+def test_log_names_no_path_when_pictures_cannot_be_stored(
+    films: Path, sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    def fail(*args: object, **how: object) -> None:
+        raise PermissionError(13, "Permission denied", "/config/artwork/1.jpg")
+
+    add_root(sessions, films)
+    monkeypatch.setattr(supervisor, "read_catalog", lambda *args, **how: None)
+    monkeypatch.setattr(supervisor, "refresh_artwork", fail)
+    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=Clock())
+    worker._ask_server()
+    [message] = [record.getMessage() for record in caplog.records if "ictures" in record.getMessage()]
+    assert "Permission denied" in message
+    assert "/config" not in message
+
+
 def test_slow_reading_of_the_server_is_not_followed_by_another(
     films: Path, sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1221,6 +1258,58 @@ def test_requests_for_a_busy_root(films: Path, sessions: Sessions) -> None:
         waiting = next_scan(db, paused=False)
         assert waiting
         assert waiting.id == first
+
+
+@pytest.mark.parametrize("meanwhile", ["claimed", "requested"])
+def test_request_while_another_thread_writes(
+    films: Path, sessions: Sessions, tmp_path: Path, meanwhile: str
+) -> None:
+    """Whatever comes in between, the owner's answer waits in a scan, and no second one is queued."""
+    root_id = add_root(sessions, films)
+    database = tmp_path / "config/submon.db"
+
+    def act() -> None:
+        statement = (
+            "UPDATE scan SET state = 'running'"
+            if meanwhile == "claimed"
+            else "INSERT INTO scan SELECT * FROM template"
+        )
+        # Refused where nobody else can write any more.
+        with (
+            contextlib.closing(sqlite3.connect(database, timeout=0)) as other,
+            suppress(sqlite3.OperationalError),
+            other,
+        ):
+            other.execute(statement)
+
+    if meanwhile == "requested":
+        ask(sessions, None, root_id, Actor.SCHEDULE)
+        with sessions.begin() as db:
+            db.execute(sa.text("CREATE TABLE template AS SELECT * FROM scan"))
+    for number in range(1, 20):
+        with sessions.begin() as db:
+            db.execute(delete(Scan))
+        if meanwhile == "claimed":
+            ask(sessions, None, root_id, Actor.SCHEDULE)
+        with before_statement(sessions, number, act) as seen:
+            ask(sessions, None, root_id, accept_changes=True)
+        with sessions() as db:
+            queued = db.scalars(select(Scan).where(Scan.state == ScanState.QUEUED)).all()
+            assert [scan.accept_changes for scan in queued] == [True], seen
+        if len(seen) < number:
+            break
+    assert 2 < number < 19
+
+
+def test_request_does_not_trust_a_scan_that_was_loaded_before(films: Path, sessions: Sessions) -> None:
+    root_id = add_root(sessions, films)
+    scan_id = ask(sessions, None, root_id)
+    with sessions() as db:
+        loaded = db.get_one(Scan, scan_id)
+        assert loaded.state is ScanState.QUEUED
+        with sessions.begin() as other:
+            other.get_one(Scan, scan_id).state = ScanState.RUNNING
+        assert request_scan(db, root_id, Actor.OWNER, accept_changes=True).id != scan_id
 
 
 def test_settings_that_make_no_sense(sessions: Sessions) -> None:

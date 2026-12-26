@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from sqlalchemy import ColumnElement, delete, func, insert, select, update
+from sqlalchemy import ColumnElement, Select, and_, delete, func, insert, select, update
 from sqlalchemy.orm import Session
 
 from submon.db.engine import not_among
@@ -15,6 +15,7 @@ from submon.db.models import (
     MediaTitle,
     ProbeState,
     Root,
+    SubtitleFile,
     Track,
     TrackKind,
 )
@@ -24,6 +25,7 @@ from submon.names.tags import form_of, normalize, region_from_title
 
 _OPENED_LAST = 20
 """How many opened titles are read before the others."""
+_PENDING = MediaFile.probe_state == ProbeState.PENDING
 
 
 @dataclass(frozen=True)
@@ -37,30 +39,41 @@ class ProbeTask:
 
 def pending_probes(db: Session, limit: int, *, skip: Collection[int] = ()) -> list[ProbeTask]:
     """Videos to read: first those of the titles the owner opened last, then the newest files."""
-    waiting = (
-        select(
-            *(MediaFile.id, MediaFile.version, MediaFile.root_id, MediaFile.raw_path),
-            *(MediaFile.size, MediaFile.mtime_ns, Root.raw_path.label("root")),
-        )
-        .join(Root, Root.id == MediaFile.root_id)
-        .where(*_waiting(skip))
+    titles = (
+        select(MediaTitle.id, MediaTitle.opened_at)
+        .where(MediaTitle.opened_at.is_not(None))
+        .order_by(MediaTitle.opened_at.desc())
+        .limit(_OPENED_LAST)
+        .subquery()
     )
-    # Asked for first: in one statement, SQLite would go through all waiting files to find these.
-    opened = {file: place for place, file in enumerate(dict.fromkeys(_opened_last(db)))}
-    first = db.execute(waiting.where(MediaFile.id.in_(opened))).all() if opened else []
-    newest = db.execute(waiting.order_by(MediaFile.mtime_ns.desc(), MediaFile.id).limit(limit))
-    rows = sorted(first, key=lambda row: opened[row.id]) + [row for row in newest if row.id not in opened]
+    opened = (
+        select(MediaFileTitle.media_file_id, func.max(titles.c.opened_at).label("at"))
+        .join(titles, titles.c.id == MediaFileTitle.title_id)
+        .group_by(MediaFileTitle.media_file_id)
+        .subquery()
+    )
+    # Asked for first: in one statement, SQLite would go through all waiting files to find these. It would
+    # here too with the index of the state, which it cannot use for an expression.
+    waiting = MediaFile.probe_state.concat("") == ProbeState.PENDING
+    first = db.execute(
+        _tasks(waiting, skip)
+        .join(opened, opened.c.media_file_id == MediaFile.id)
+        .order_by(opened.c.at.desc(), MediaFile.id)
+        .limit(limit)
+    ).all()
+    others = _tasks(_PENDING, [*skip, *(row.id for row in first)])
+    newest = others.order_by(MediaFile.mtime_ns.desc(), MediaFile.id).limit(limit - len(first))
     return [
         ProbeTask(
             row.id, row.version, row.root_id, Seen(path_in(row.root, row.raw_path), row.size, row.mtime_ns)
         )
-        for row in rows[:limit]
+        for row in (*first, *db.execute(newest))
     ]
 
 
 def count_probes(db: Session, *, skip: Collection[int] = ()) -> int:
     files = select(func.count(MediaFile.id)).join(Root, Root.id == MediaFile.root_id)
-    return db.scalar(files.where(*_waiting(skip))) or 0
+    return db.scalar(files.where(_PENDING, can_be_read(MediaFile, skip))) or 0
 
 
 @dataclass(frozen=True)
@@ -109,26 +122,20 @@ def path_in(root: bytes, raw_path: bytes) -> Path:
     return Path(os.fsdecode(root), os.fsdecode(raw_path))
 
 
-def _opened_last(db: Session) -> list[int]:
-    """The files of the titles the owner opened last."""
-    titles = (
-        select(MediaTitle.id, MediaTitle.opened_at)
-        .where(MediaTitle.opened_at.is_not(None))
-        .order_by(MediaTitle.opened_at.desc())
-        .limit(_OPENED_LAST)
-        .subquery()
-    )
-    files = select(MediaFileTitle.media_file_id).join(titles, titles.c.id == MediaFileTitle.title_id)
-    return list(db.scalars(files.order_by(titles.c.opened_at.desc(), MediaFileTitle.media_file_id)))
-
-
-def _waiting(skip: Collection[int]) -> tuple[ColumnElement[bool], ...]:
+def _tasks(waiting: ColumnElement[bool], skip: Collection[int]) -> Select[*tuple[Any, ...]]:
     return (
-        MediaFile.probe_state == ProbeState.PENDING,
-        MediaFile.missing_since.is_(None),
-        Root.health == Health.OK,
-        not_among(MediaFile.id, skip),
+        select(
+            *(MediaFile.id, MediaFile.version, MediaFile.root_id, MediaFile.raw_path),
+            *(MediaFile.size, MediaFile.mtime_ns, Root.raw_path.label("root")),
+        )
+        .join(Root, Root.id == MediaFile.root_id)
+        .where(waiting, can_be_read(MediaFile, skip))
     )
+
+
+def can_be_read(model: type[MediaFile | SubtitleFile], skip: Collection[int]) -> ColumnElement[bool]:
+    """Files that are there, except those to `skip`. The statement must join Root."""
+    return and_(model.missing_since.is_(None), Root.health == Health.OK, not_among(model.id, skip))
 
 
 def _audio(track: AudioTrack) -> dict[str, Any]:

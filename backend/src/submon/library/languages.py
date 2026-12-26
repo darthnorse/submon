@@ -7,8 +7,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, select, update
 from sqlalchemy.orm import Session
 
 from submon.db import models
-from submon.db.engine import not_among
-from submon.db.models import CheckState, Health, LanguageFrom, Root, SubtitleFile
+from submon.db.models import CheckState, LanguageFrom, Root, SubtitleFile
 from submon.language import (
     CLOSE_LANGUAGES,
     DETECTOR_VERSION,
@@ -17,7 +16,7 @@ from submon.language import (
     detectable_languages,
 )
 from submon.library.sidecars import links_of, mark_stale
-from submon.library.tracks import path_in
+from submon.library.tracks import can_be_read, path_in
 from submon.library.walk import Seen
 
 _PICTURES = frozenset({".idx", ".sup"})
@@ -171,21 +170,13 @@ def is_picture(path: PurePath) -> bool:
     return path.suffix.lower() in _PICTURES
 
 
-def _there(skip: Collection[int]) -> ColumnElement[bool]:
-    return and_(
-        SubtitleFile.missing_since.is_(None),
-        Root.health == Health.OK,
-        not_among(SubtitleFile.id, skip),
-    )
-
-
 def _unchecked(skip: Collection[int]) -> tuple[ColumnElement[bool], ...]:
-    return SubtitleFile.check_state == CheckState.PENDING, _there(skip)
+    return SubtitleFile.check_state == CheckState.PENDING, can_be_read(SubtitleFile, skip)
 
 
 def _outdated(skip: Collection[int]) -> tuple[ColumnElement[bool], ...]:
     done = SubtitleFile.check_state == CheckState.DONE
-    return done, SubtitleFile.detector_version < DETECTOR_VERSION, _there(skip)
+    return done, SubtitleFile.detector_version < DETECTOR_VERSION, can_be_read(SubtitleFile, skip)
 
 
 def _fits() -> ColumnElement[bool]:

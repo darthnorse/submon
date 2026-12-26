@@ -314,7 +314,9 @@ class Worker:
         if long_ago and not self._server_due and (not self._server or self._in_pictures):
             self._server_asked = now
             with self._sessions() as db:
-                self._server_due = _server_may_know_more(db, now)
+                # Never lowered here: `read_server` can raise it at the same time.
+                if _server_may_know_more(db, now):
+                    self._server_due = True
         if self._server or not self._server_due:
             return
         self._server_due = self._in_pictures = False
@@ -355,8 +357,11 @@ class Worker:
 
         try:
             refresh_artwork(self._sessions, server, self._artwork, stop=stop)
-        except (ServerError, OSError) as error:
+        except ServerError as error:
             _log.warning("Pictures could not be fetched: %s", error)
+        except OSError as error:
+            # The error itself names the path.
+            _log.warning("Pictures could not be stored: %s", error.strerror)
 
     def _probe(self, task: ProbeTask) -> Reading | MediaError:
         def read(path: Path) -> Reading | MediaError:

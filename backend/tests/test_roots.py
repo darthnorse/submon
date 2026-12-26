@@ -5,11 +5,13 @@ from itertools import pairwise
 from pathlib import Path, PurePosixPath
 
 import pytest
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from gen.library import make_library
 from library_db import add_root, opened
 from submon.db.models import Health, MediaFile, Root, shown
+from submon.library import roots
 from submon.library.folders import suggest_folder, to_relative
 from submon.library.roots import check_health, check_new_root
 
@@ -253,3 +255,36 @@ def test_shown_paths_are_valid_utf8(tmp_path: Path) -> None:
     root = make_library(tmp_path / "films", {"A.mkv": b"x"})
     check = check_new_root(root, [], SERVER, on_server([os.fsdecode(b"caf\xe9.mkv")]))
     assert check.examples == ("caf\ufffd.mkv",)
+
+
+@pytest.mark.parametrize("before", [Health.OK, Health.UNAVAILABLE])
+@pytest.mark.parametrize("meanwhile", [Health.OK, Health.UNAVAILABLE])
+@pytest.mark.parametrize("found", [Health.OK, Health.UNAVAILABLE])
+def test_health_that_changed_while_the_disk_was_looked_at(
+    tmp_path: Path,
+    sessions: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    before: Health,
+    meanwhile: Health,
+    found: Health,
+) -> None:
+    root_id = add_root(sessions, tmp_path)
+    remember(sessions, root_id, films(1))
+    with sessions.begin() as db:
+        db.get_one(Root, root_id).health = before
+    real = roots._health
+
+    def look(db: Session, root: Root) -> tuple[Health, str | None]:
+        real(db, root)
+        with sessions.begin() as other:
+            row = other.get_one(Root, root_id)
+            row.health, row.health_detail = meanwhile, "of the other"
+            # As if the coverage was calculated for this health already.
+            other.execute(update(MediaFile).values(coverage_stale=False))
+        return found, "of this one"
+
+    monkeypatch.setattr(roots, "_health", look)
+    assert health(sessions, root_id) == (found, "of this one")
+    with sessions() as db:
+        assert db.scalar(select(Root.health)) is found
+        assert db.scalar(select(MediaFile.coverage_stale)) is (found is not meanwhile)

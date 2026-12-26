@@ -1,5 +1,6 @@
 import os
 import shutil
+import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -345,6 +346,36 @@ def test_opened_title_goes_first(films: Path, sessions: Sessions) -> None:
         assert names(pending_probes(db, 4)) == ["Film 2.mkv", "Film 1.mkv", "Film 5.mkv", "Film 4.mkv"]
         assert names(pending_probes(db, 1)) == ["Film 2.mkv"]
         assert names(pending_probes(db, 2, skip=[skipped])) == ["Film 1.mkv", "Film 5.mkv"]
+
+
+def test_opened_series_with_more_files_than_a_statement_may_name(films: Path, sessions: Sessions) -> None:
+    make_library(films, {f"Show/{n:02}.mkv": b"x" for n in range(60)} | {"New/New.mkv": b"x"})
+    os.utime(films / "New/New.mkv", (4 * 10**9, 4 * 10**9))
+    scan(sessions, add_root(sessions, films))
+    with sessions.begin() as db:
+        connection = db.connection().connection.driver_connection
+        assert isinstance(connection, sqlite3.Connection)
+        title = MediaTitle(
+            kind=MediaKind.SERIES,
+            name="S",
+            search_name="s",
+            sort_name="s",
+            opened_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        db.add(title)
+        db.flush()
+        files = db.scalars(select(MediaFile).where(MediaFile.path.startswith("Show/"))).all()
+        for file in files:
+            db.add(MediaFileTitle(media_file_id=file.id, title_id=title.id))
+            if file.path < "Show/50.mkv":
+                file.probe_state = ProbeState.OK
+        db.flush()
+        before = connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 40)
+        try:
+            found = names(pending_probes(db, 30))
+        finally:
+            connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, before)
+    assert found == [*(f"{n}.mkv" for n in range(50, 60)), "New.mkv"]
 
 
 def test_check_settles_the_language(films: Path, sessions: Sessions) -> None:

@@ -3,7 +3,7 @@ import random
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
@@ -14,7 +14,7 @@ from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from library_db import add_root, opened
+from library_db import add_root, before_statement, opened
 from submon.db.models import (
     CheckState,
     Coverage,
@@ -457,29 +457,6 @@ def everything(sessions: Sessions) -> list[str]:
         connection = db.connection().connection.driver_connection
         assert isinstance(connection, sqlite3.Connection)
         return list(connection.iterdump())
-
-
-@contextlib.contextmanager
-def before_statement(sessions: Sessions, number: int, act: Callable[[], None]) -> Iterator[list[str]]:
-    """Runs `act` once in the middle, and gives all statements of others."""
-    seen: list[str] = []
-    acting = False
-
-    def listen(connection: Any, cursor: Any, statement: str, *_: object) -> None:
-        nonlocal acting
-        if not acting:
-            seen.append(statement)
-            if len(seen) == number:
-                acting = True
-                act()
-                acting = False
-
-    engine = sessions.kw["bind"]
-    event.listen(engine, "before_cursor_execute", listen)
-    try:
-        yield seen
-    finally:
-        event.remove(engine, "before_cursor_execute", listen)
 
 
 @pytest.mark.parametrize("change", ["refresh", "new language"])

@@ -6,6 +6,7 @@ from pathlib import Path
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from submon.db.engine import lock_writes
 from submon.db.models import Health, MediaFile, Root, SubtitleFile, shown
 from submon.library.folders import enough, exists, is_empty, sample, to_relative
 
@@ -47,15 +48,20 @@ def check_new_root(
 
 def check_health(db: Session, root: Root) -> Health:
     """Looks whether the root is still the folder it was, and stores the answer on it. The caller commits."""
-    set_health(db, root, *_health(db, root))
-    return root.health
+    health, detail = _health(db, root)
+    set_health(db, root, health, detail)
+    return health
 
 
 def set_health(db: Session, root: Root, health: Health, detail: str | None) -> None:
     """The one place that changes it, because only the files of a healthy root count in the coverage."""
-    if (root.health is Health.OK) is not (health is Health.OK):
+    # Somebody else may have changed it since `root` was loaded, as a look at the disk takes a while.
+    lock_writes(db)
+    before = db.scalar(select(Root.health).where(Root.id == root.id))
+    if (before is Health.OK) is not (health is Health.OK):
         db.execute(update(MediaFile).where(MediaFile.root_id == root.id).values(coverage_stale=True))
-    root.health, root.health_detail = health, detail
+    # Not through `root`, which would leave out what it takes for unchanged.
+    db.execute(update(Root).where(Root.id == root.id).values(health=health, health_detail=detail))
 
 
 def known_files(db: Session, root: Root) -> list[bytes]:

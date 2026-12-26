@@ -1,11 +1,12 @@
 """A database with one root, for tests of what is stored about a library."""
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.config import Config
@@ -23,6 +24,31 @@ def opened(config_folder: Path) -> Iterator[sessionmaker[Session]]:
         yield sessions
     finally:
         sessions.kw["bind"].dispose()
+
+
+@contextmanager
+def before_statement(
+    sessions: sessionmaker[Session], number: int, act: Callable[[], None]
+) -> Iterator[list[str]]:
+    """Runs `act` once in the middle, and gives all statements of others."""
+    seen: list[str] = []
+    acting = False
+
+    def listen(connection: Any, cursor: Any, statement: str, *_: object) -> None:
+        nonlocal acting
+        if not acting:
+            seen.append(statement)
+            if len(seen) == number:
+                acting = True
+                act()
+                acting = False
+
+    engine = sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", listen)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", listen)
 
 
 def add_root(

@@ -11,7 +11,6 @@ from typing import Any
 from sqlalchemy import ColumnElement, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.orm.exc import StaleDataError
 
 from submon.db.models import (
     CheckState,
@@ -160,12 +159,8 @@ class _Run:
             root = self._root(db)
             health = check_health(db, root)
             problem = root.health_detail
-            try:
-                with db.no_autoflush:
-                    self._own_scan(db)
-                db.commit()
-            except StaleDataError:
-                raise _Ended from None
+            self._own_scan(db)
+            db.commit()
         return health, problem
 
     def _lost(self, before: Health) -> str | None:

@@ -5,7 +5,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import URL, ColumnElement, create_engine, event, func, select
+from sqlalchemy import URL, ColumnElement, create_engine, event, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 _PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=30000", "synchronous=NORMAL")
@@ -34,6 +34,12 @@ def open_database(path: Path) -> sessionmaker[Session]:
             connection.execute(f"PRAGMA {pragma}")
 
     return sessionmaker(engine)
+
+
+def lock_writes(db: Session) -> None:
+    """Until the transaction ends nobody else can write, so what is read from here on stays true."""
+    # Changes no row. BEGIN IMMEDIATE would fail in a transaction that has begun already.
+    db.execute(text("UPDATE root SET id = id WHERE 0"))
 
 
 def among(column: Any, values: Collection[int] | Collection[str]) -> ColumnElement[bool]:
