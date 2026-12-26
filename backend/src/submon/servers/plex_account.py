@@ -216,30 +216,32 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
         if best is not None:
             waits_for_encryption = _is_plain(addresses[best]) and not all(map(_is_plain, better))
             until = min(end, begin + _PATIENCE) if waits_for_encryption else moment
-        if best is not None and (not better or monotonic() >= until):
-            right.remove(best)
-            share = (end - monotonic()) / (1 + len(right) + bool(asked))
-            try:
-                server = connect(ServerKind.PLEX, addresses[best], choice.token, within=share)
-                return addresses[best], _must_be(choice, addresses[best], server.check())
-            except ServerError as error:
-                failed.append(error)
-                if error.code == "refused":
-                    break
-                continue
+            if not better:
+                until = monotonic()
         try:
+            # Also when the time is over: a better one may have answered while another was checked.
             rank, problem = answers.get(timeout=max(0.0, until - monotonic()))
         except Empty:
             if best is None:
                 break
-            continue
-        asked.remove(rank)
-        if problem:
-            others.append(problem)
         else:
-            if not right:
-                moment = min(end, monotonic() + _MOMENT)
-            right.add(rank)
+            asked.remove(rank)
+            if problem:
+                others.append(problem)
+            else:
+                if not right:
+                    moment = min(end, monotonic() + _MOMENT)
+                right.add(rank)
+            continue
+        right.remove(best)
+        share = (end - monotonic()) / (1 + len(right) + bool(asked))
+        try:
+            server = connect(ServerKind.PLEX, addresses[best], choice.token, within=share)
+            return addresses[best], _must_be(choice, addresses[best], server.check())
+        except ServerError as error:
+            failed.append(error)
+            if error.code == "refused":
+                break
     # What other machines answer at the addresses that Plex lists tells the owner nothing.
     if problems := failed or (others if typed else []):
         raise most_telling(problems)

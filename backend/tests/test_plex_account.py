@@ -745,7 +745,9 @@ LOCAL, LOCAL_2, PLAIN, FAR = "https://a.test", "https://b.test", "http://a.test"
 def tried(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[tuple[str, float]]]:
     """Which addresses got the token, and the seconds each had for it."""
 
-    def run(answers: Mapping[str, float | None], *failing: str) -> list[tuple[str, float]]:
+    def run(
+        answers: Mapping[str, float | None], *failing: str, hanging: bool = False
+    ) -> list[tuple[str, float]]:
         """`answers` has the seconds until each says who it is. None never does."""
         given = []
 
@@ -758,11 +760,12 @@ def tried(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[tuple[str, floa
 
         class Server:
             def __init__(self, kind: Any, address: str, token: str, *, within: float) -> None:
-                self.address = address
+                self.address, self.within = address, within
                 given.append((address, within))
 
             def check(self) -> ServerInfo:
                 if self.address in failing:
+                    time.sleep(self.within if hanging else 0)
                     raise ServerError("busy", "")
                 return ServerInfo("", "server-1")
 
@@ -799,6 +802,12 @@ def test_encrypted_addresses_wait_only_a_moment_for_each_other(tried: Tried) -> 
     began = time.monotonic()
     assert [each for each, _ in tried({LOCAL: None, LOCAL_2: 0, PLAIN: 0})] == [LOCAL_2]
     assert time.monotonic() - began < 0.4
+
+
+def test_answers_that_came_during_a_check_count_before_a_plain_address(tried: Tried) -> None:
+    given = tried({LOCAL: 0.1, LOCAL_2: 0.3, PLAIN: 0}, LOCAL, hanging=True)
+    assert given[0][1] > 0.5, "the check must outlast the patience for encrypted addresses"
+    assert [each for each, _ in given] == [LOCAL, LOCAL_2]
 
 
 def test_an_address_that_hangs_later_leaves_time_for_the_others(tried: Tried) -> None:
