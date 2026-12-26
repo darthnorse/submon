@@ -27,7 +27,8 @@
   "thresholds": {
     "min_chars": 200,
     "min_confidence": 0.8,
-    "mixed_share": 0.1
+    "mixed_share": 0.1,
+    "min_chars_dense": 100
   },
   "matches_defaults": true,
   "criterion_zero_wrong_owner_languages_full": true,
@@ -303,13 +304,3172 @@
       }
     }
   },
-  "ms_mean_all_samples": 40.9,
+  "ms_mean_all_samples": 40.7,
   "ms_median_film_length": {
     "sentences": 1200,
     "files": 30,
-    "en": 250.1,
-    "es": 277.3,
-    "sv": 210.7
+    "en": 244.7,
+    "es": 304.7,
+    "sv": 242.2
   },
-  "peak_memory_mb": 199
+  "ms_median_film_length_sampled": {
+    "sentences": 1200,
+    "files": 30,
+    "en": 127.8,
+    "es": 145.2,
+    "sv": 142.9
+  },
+  "peak_memory_mb": 195,
+  "sampling": {
+    "sample_chars": 24000,
+    "runs": 20,
+    "sentences": {
+      "ar": 69020,
+      "bs": 1759,
+      "cs": 90381,
+      "el": 43344,
+      "fi": 155036,
+      "he": 213083,
+      "hi": 16479,
+      "hr": 6617,
+      "id": 28540,
+      "ja": 249026,
+      "ko": 15981,
+      "ms": 7791,
+      "nl": 201882,
+      "pl": 137224,
+      "ro": 42547,
+      "ru": 1246798,
+      "sk": 33486,
+      "sr": 52120,
+      "th": 6865,
+      "tr": 750623,
+      "uk": 188981,
+      "vi": 33328,
+      "zh": 89484
+    },
+    "notes": {
+      "bs": "Too few sentences for halves at film length: those files draw on all of them.",
+      "sr": "Split by script at film length and in the windows.",
+      "blocks": "The share is of the characters in the file."
+    },
+    "samples_per_cell": 200,
+    "samples_per_film_cell": 100,
+    "samples_per_film_mixed_cell": 40,
+    "sentences_per_film": 1200,
+    "gate": {
+      "one_language_shorter_cases": 25600,
+      "one_language_shorter_wrong_whole": 1,
+      "one_language_shorter_wrong_sampled": 1,
+      "two_languages_shorter_cases": 2400,
+      "two_languages_shorter_wrong_whole": 0,
+      "two_languages_shorter_wrong_sampled": 0,
+      "one_language_film_cases": 3300,
+      "one_language_film_wrong_whole": 0,
+      "one_language_film_wrong_sampled": 0,
+      "two_languages_film_cases": 10560,
+      "two_languages_film_wrong_whole": 0,
+      "two_languages_film_wrong_sampled": 0,
+      "blocks_from_25%_cases": 5280,
+      "blocks_from_25%_found_whole_missed_sampled": 0,
+      "within_close_group_cases": 960,
+      "within_close_group_wrong_whole": 0,
+      "within_close_group_wrong_sampled": 0
+    },
+    "close_languages": [
+      [
+        "bs",
+        "hr",
+        "sr"
+      ],
+      [
+        "id",
+        "ms"
+      ]
+    ],
+    "answers_per_window_before_grouping": {
+      "en": {
+        "en": 400
+      },
+      "es": {
+        "es": 400
+      },
+      "sv": {
+        "sv": 400
+      },
+      "da": {
+        "da": 400
+      },
+      "nb": {
+        "nb": 398,
+        "unsure": 2
+      },
+      "pt": {
+        "pt": 400
+      },
+      "it": {
+        "it": 400
+      },
+      "fr": {
+        "fr": 400
+      },
+      "de": {
+        "de": 400
+      },
+      "ar": {
+        "ar": 400
+      },
+      "bs": {
+        "hr": 49,
+        "unsure": 12,
+        "bs": 14
+      },
+      "cs": {
+        "cs": 400
+      },
+      "el": {
+        "el": 400
+      },
+      "fi": {
+        "fi": 400
+      },
+      "he": {
+        "he": 400
+      },
+      "hi": {
+        "hi": 400
+      },
+      "hr": {
+        "hr": 239,
+        "unsure": 52,
+        "bs": 13
+      },
+      "id": {
+        "id": 286,
+        "unsure": 55,
+        "ms": 59
+      },
+      "ja": {
+        "ja": 400
+      },
+      "ko": {
+        "ko": 400
+      },
+      "ms": {
+        "ms": 337,
+        "id": 20,
+        "unsure": 43
+      },
+      "nl": {
+        "nl": 400
+      },
+      "pl": {
+        "pl": 400
+      },
+      "ro": {
+        "ro": 399,
+        "unsure": 1
+      },
+      "ru": {
+        "ru": 400
+      },
+      "sk": {
+        "sk": 400
+      },
+      "th": {
+        "th": 239
+      },
+      "tr": {
+        "tr": 400
+      },
+      "uk": {
+        "uk": 400
+      },
+      "vi": {
+        "vi": 400
+      },
+      "zh": {
+        "zh": 399,
+        "ja": 1
+      },
+      "sr-Cyrl": {
+        "sr": 400
+      },
+      "sr-Latn": {
+        "unsure": 83,
+        "hr": 120,
+        "bs": 197
+      }
+    },
+    "answers": {
+      "whole": {
+        "full": {
+          "en": {
+            "en": 200
+          },
+          "es": {
+            "es": 200
+          },
+          "sv": {
+            "sv": 200
+          },
+          "da": {
+            "da": 200
+          },
+          "nb": {
+            "nb": 200
+          },
+          "pt": {
+            "pt": 200
+          },
+          "it": {
+            "it": 200
+          },
+          "fr": {
+            "fr": 200
+          },
+          "de": {
+            "de": 200
+          },
+          "ar": {
+            "ar": 200
+          },
+          "bs": {
+            "close_languages": 200
+          },
+          "cs": {
+            "cs": 200
+          },
+          "el": {
+            "el": 200
+          },
+          "fi": {
+            "fi": 200
+          },
+          "he": {
+            "he": 200
+          },
+          "hi": {
+            "hi": 200
+          },
+          "hr": {
+            "close_languages": 200
+          },
+          "id": {
+            "close_languages": 200
+          },
+          "ja": {
+            "ja": 200
+          },
+          "ko": {
+            "ko": 200
+          },
+          "ms": {
+            "close_languages": 200
+          },
+          "nl": {
+            "nl": 200
+          },
+          "pl": {
+            "pl": 200
+          },
+          "ro": {
+            "ro": 200
+          },
+          "ru": {
+            "ru": 200
+          },
+          "sk": {
+            "sk": 200
+          },
+          "sr": {
+            "close_languages": 200
+          },
+          "th": {
+            "th": 200
+          },
+          "tr": {
+            "tr": 200
+          },
+          "uk": {
+            "uk": 200
+          },
+          "vi": {
+            "vi": 200
+          },
+          "zh": {
+            "zh": 198,
+            "mixed": 2
+          }
+        },
+        "short": {
+          "en": {
+            "en": 86,
+            "too_short": 114
+          },
+          "es": {
+            "too_short": 123,
+            "es": 77
+          },
+          "sv": {
+            "too_short": 187,
+            "sv": 13
+          },
+          "da": {
+            "too_short": 172,
+            "da": 28
+          },
+          "nb": {
+            "too_short": 157,
+            "nb": 43
+          },
+          "pt": {
+            "pt": 62,
+            "too_short": 138
+          },
+          "it": {
+            "it": 34,
+            "too_short": 166
+          },
+          "fr": {
+            "fr": 85,
+            "too_short": 115
+          },
+          "de": {
+            "de": 137,
+            "too_short": 63
+          },
+          "ar": {
+            "too_short": 195,
+            "ar": 5
+          },
+          "bs": {
+            "too_short": 197,
+            "close_languages": 3
+          },
+          "cs": {
+            "too_short": 193,
+            "cs": 7
+          },
+          "el": {
+            "too_short": 160,
+            "el": 40
+          },
+          "fi": {
+            "fi": 43,
+            "too_short": 157
+          },
+          "he": {
+            "too_short": 194,
+            "he": 6
+          },
+          "hi": {
+            "too_short": 197,
+            "hi": 3
+          },
+          "hr": {
+            "close_languages": 15,
+            "too_short": 185
+          },
+          "id": {
+            "too_short": 153,
+            "close_languages": 47
+          },
+          "ja": {
+            "too_short": 158,
+            "ja": 42
+          },
+          "ko": {
+            "too_short": 200
+          },
+          "ms": {
+            "close_languages": 125,
+            "too_short": 73,
+            "mixed": 1,
+            "ar": 1
+          },
+          "nl": {
+            "too_short": 160,
+            "nl": 40
+          },
+          "pl": {
+            "too_short": 175,
+            "pl": 25
+          },
+          "ro": {
+            "too_short": 147,
+            "ro": 53
+          },
+          "ru": {
+            "too_short": 163,
+            "ru": 37
+          },
+          "sk": {
+            "too_short": 190,
+            "sk": 10
+          },
+          "sr": {
+            "too_short": 167,
+            "close_languages": 33
+          },
+          "th": {
+            "too_short": 199,
+            "th": 1
+          },
+          "tr": {
+            "tr": 35,
+            "too_short": 165
+          },
+          "uk": {
+            "too_short": 193,
+            "uk": 7
+          },
+          "vi": {
+            "too_short": 151,
+            "vi": 49
+          },
+          "zh": {
+            "too_short": 198,
+            "zh": 2
+          }
+        },
+        "forced": {
+          "en": {
+            "en": 200
+          },
+          "es": {
+            "es": 200
+          },
+          "sv": {
+            "sv": 200
+          },
+          "da": {
+            "da": 200
+          },
+          "nb": {
+            "nb": 196,
+            "mixed": 4
+          },
+          "pt": {
+            "pt": 200
+          },
+          "it": {
+            "it": 200
+          },
+          "fr": {
+            "fr": 200
+          },
+          "de": {
+            "de": 200
+          },
+          "ar": {
+            "ar": 200
+          },
+          "bs": {
+            "close_languages": 200
+          },
+          "cs": {
+            "cs": 200
+          },
+          "el": {
+            "el": 200
+          },
+          "fi": {
+            "fi": 200
+          },
+          "he": {
+            "he": 200
+          },
+          "hi": {
+            "hi": 199,
+            "mixed": 1
+          },
+          "hr": {
+            "close_languages": 200
+          },
+          "id": {
+            "close_languages": 200
+          },
+          "ja": {
+            "ja": 200
+          },
+          "ko": {
+            "ko": 189,
+            "too_short": 11
+          },
+          "ms": {
+            "close_languages": 200
+          },
+          "nl": {
+            "nl": 200
+          },
+          "pl": {
+            "pl": 200
+          },
+          "ro": {
+            "ro": 195,
+            "mixed": 5
+          },
+          "ru": {
+            "ru": 200
+          },
+          "sk": {
+            "sk": 200
+          },
+          "sr": {
+            "close_languages": 194,
+            "mixed": 5,
+            "low_confidence": 1
+          },
+          "th": {
+            "th": 200
+          },
+          "tr": {
+            "tr": 200
+          },
+          "uk": {
+            "uk": 199,
+            "mixed": 1
+          },
+          "vi": {
+            "vi": 200
+          },
+          "zh": {
+            "zh": 200
+          }
+        },
+        "markup": {
+          "en": {
+            "en": 200
+          },
+          "es": {
+            "es": 200
+          },
+          "sv": {
+            "sv": 200
+          },
+          "da": {
+            "da": 200
+          },
+          "nb": {
+            "nb": 200
+          },
+          "pt": {
+            "pt": 200
+          },
+          "it": {
+            "it": 200
+          },
+          "fr": {
+            "fr": 200
+          },
+          "de": {
+            "de": 200
+          },
+          "ar": {
+            "ar": 200
+          },
+          "bs": {
+            "close_languages": 200
+          },
+          "cs": {
+            "cs": 200
+          },
+          "el": {
+            "el": 200
+          },
+          "fi": {
+            "fi": 200
+          },
+          "he": {
+            "he": 200
+          },
+          "hi": {
+            "hi": 200
+          },
+          "hr": {
+            "close_languages": 200
+          },
+          "id": {
+            "close_languages": 200
+          },
+          "ja": {
+            "ja": 200
+          },
+          "ko": {
+            "ko": 200
+          },
+          "ms": {
+            "close_languages": 200
+          },
+          "nl": {
+            "nl": 200
+          },
+          "pl": {
+            "pl": 200
+          },
+          "ro": {
+            "ro": 200
+          },
+          "ru": {
+            "ru": 200
+          },
+          "sk": {
+            "sk": 200
+          },
+          "sr": {
+            "close_languages": 200
+          },
+          "th": {
+            "th": 200
+          },
+          "tr": {
+            "tr": 200
+          },
+          "uk": {
+            "uk": 200
+          },
+          "vi": {
+            "vi": 200
+          },
+          "zh": {
+            "zh": 198,
+            "mixed": 2
+          }
+        },
+        "mixed": {
+          "en+es one_after_the_other": {
+            "mixed": 100
+          },
+          "en+es alternating": {
+            "mixed": 100
+          },
+          "en+es alternating_pairs": {
+            "mixed": 100
+          },
+          "en+es two_and_one": {
+            "mixed": 100
+          },
+          "en+es one_and_two": {
+            "mixed": 100
+          },
+          "en+es two_and_two": {
+            "mixed": 100
+          },
+          "en+sv one_after_the_other": {
+            "mixed": 100
+          },
+          "en+sv alternating": {
+            "mixed": 100
+          },
+          "en+sv alternating_pairs": {
+            "mixed": 100
+          },
+          "en+sv two_and_one": {
+            "mixed": 100
+          },
+          "en+sv one_and_two": {
+            "mixed": 100
+          },
+          "en+sv two_and_two": {
+            "mixed": 100
+          },
+          "sv+da one_after_the_other": {
+            "mixed": 100
+          },
+          "sv+da alternating": {
+            "mixed": 100
+          },
+          "sv+da alternating_pairs": {
+            "mixed": 100
+          },
+          "sv+da two_and_one": {
+            "mixed": 100
+          },
+          "sv+da one_and_two": {
+            "mixed": 100
+          },
+          "sv+da two_and_two": {
+            "mixed": 100
+          },
+          "sv+nb one_after_the_other": {
+            "mixed": 100
+          },
+          "sv+nb alternating": {
+            "mixed": 100
+          },
+          "sv+nb alternating_pairs": {
+            "mixed": 100
+          },
+          "sv+nb two_and_one": {
+            "mixed": 100
+          },
+          "sv+nb one_and_two": {
+            "mixed": 100
+          },
+          "sv+nb two_and_two": {
+            "mixed": 100
+          }
+        },
+        "film": {
+          "en": {
+            "en": 100
+          },
+          "es": {
+            "es": 100
+          },
+          "sv": {
+            "sv": 100
+          },
+          "da": {
+            "da": 100
+          },
+          "nb": {
+            "nb": 100
+          },
+          "pt": {
+            "pt": 100
+          },
+          "it": {
+            "it": 100
+          },
+          "fr": {
+            "fr": 100
+          },
+          "de": {
+            "de": 100
+          },
+          "ar": {
+            "ar": 100
+          },
+          "bs": {
+            "close_languages": 100
+          },
+          "cs": {
+            "cs": 100
+          },
+          "el": {
+            "el": 100
+          },
+          "fi": {
+            "fi": 100
+          },
+          "he": {
+            "he": 100
+          },
+          "hi": {
+            "hi": 100
+          },
+          "hr": {
+            "close_languages": 100
+          },
+          "id": {
+            "close_languages": 100
+          },
+          "ja": {
+            "ja": 100
+          },
+          "ko": {
+            "ko": 100
+          },
+          "ms": {
+            "close_languages": 100
+          },
+          "nl": {
+            "nl": 100
+          },
+          "pl": {
+            "pl": 100
+          },
+          "ro": {
+            "ro": 100
+          },
+          "ru": {
+            "ru": 100
+          },
+          "sk": {
+            "sk": 100
+          },
+          "th": {
+            "th": 100
+          },
+          "tr": {
+            "tr": 100
+          },
+          "uk": {
+            "uk": 100
+          },
+          "vi": {
+            "vi": 100
+          },
+          "zh": {
+            "zh": 96,
+            "mixed": 4
+          },
+          "sr-Cyrl": {
+            "close_languages": 100
+          },
+          "sr-Latn": {
+            "close_languages": 100
+          }
+        },
+        "film_layout": {
+          "en+es one_after_the_other": {
+            "mixed": 40
+          },
+          "en+es alternating": {
+            "mixed": 40
+          },
+          "en+es alternating_pairs": {
+            "mixed": 40
+          },
+          "en+es two_and_one": {
+            "mixed": 40
+          },
+          "en+es one_and_two": {
+            "mixed": 40
+          },
+          "en+es two_and_two": {
+            "mixed": 40
+          },
+          "en+sv one_after_the_other": {
+            "mixed": 40
+          },
+          "en+sv alternating": {
+            "mixed": 40
+          },
+          "en+sv alternating_pairs": {
+            "mixed": 40
+          },
+          "en+sv two_and_one": {
+            "mixed": 40
+          },
+          "en+sv one_and_two": {
+            "mixed": 40
+          },
+          "en+sv two_and_two": {
+            "mixed": 40
+          },
+          "sv+da one_after_the_other": {
+            "mixed": 40
+          },
+          "sv+da alternating": {
+            "mixed": 40
+          },
+          "sv+da alternating_pairs": {
+            "mixed": 40
+          },
+          "sv+da two_and_one": {
+            "mixed": 40
+          },
+          "sv+da one_and_two": {
+            "mixed": 40
+          },
+          "sv+da two_and_two": {
+            "mixed": 40
+          },
+          "sv+nb one_after_the_other": {
+            "mixed": 40
+          },
+          "sv+nb alternating": {
+            "mixed": 40
+          },
+          "sv+nb alternating_pairs": {
+            "mixed": 40
+          },
+          "sv+nb two_and_one": {
+            "mixed": 40
+          },
+          "sv+nb one_and_two": {
+            "mixed": 40
+          },
+          "sv+nb two_and_two": {
+            "mixed": 40
+          },
+          "cs+sk one_after_the_other": {
+            "mixed": 40
+          },
+          "cs+sk alternating": {
+            "mixed": 40
+          },
+          "cs+sk alternating_pairs": {
+            "mixed": 40
+          },
+          "cs+sk two_and_one": {
+            "mixed": 40
+          },
+          "cs+sk one_and_two": {
+            "mixed": 40
+          },
+          "cs+sk two_and_two": {
+            "mixed": 40
+          },
+          "ru+uk one_after_the_other": {
+            "mixed": 40
+          },
+          "ru+uk alternating": {
+            "mixed": 40
+          },
+          "ru+uk alternating_pairs": {
+            "mixed": 40
+          },
+          "ru+uk two_and_one": {
+            "mixed": 40
+          },
+          "ru+uk one_and_two": {
+            "mixed": 40
+          },
+          "ru+uk two_and_two": {
+            "mixed": 40
+          },
+          "en+zh one_after_the_other": {
+            "mixed": 40
+          },
+          "en+zh alternating": {
+            "mixed": 40
+          },
+          "en+zh alternating_pairs": {
+            "mixed": 40
+          },
+          "en+zh two_and_one": {
+            "mixed": 40
+          },
+          "en+zh one_and_two": {
+            "mixed": 40
+          },
+          "en+zh two_and_two": {
+            "mixed": 40
+          },
+          "en+ja one_after_the_other": {
+            "mixed": 40
+          },
+          "en+ja alternating": {
+            "mixed": 40
+          },
+          "en+ja alternating_pairs": {
+            "mixed": 40
+          },
+          "en+ja two_and_one": {
+            "mixed": 40
+          },
+          "en+ja one_and_two": {
+            "mixed": 40
+          },
+          "en+ja two_and_two": {
+            "mixed": 40
+          },
+          "en+ar one_after_the_other": {
+            "mixed": 40
+          },
+          "en+ar alternating": {
+            "mixed": 40
+          },
+          "en+ar alternating_pairs": {
+            "mixed": 40
+          },
+          "en+ar two_and_one": {
+            "mixed": 40
+          },
+          "en+ar one_and_two": {
+            "mixed": 40
+          },
+          "en+ar two_and_two": {
+            "mixed": 40
+          },
+          "hr+en one_after_the_other": {
+            "mixed": 40
+          },
+          "hr+en alternating": {
+            "mixed": 40
+          },
+          "hr+en alternating_pairs": {
+            "mixed": 40
+          },
+          "hr+en two_and_one": {
+            "mixed": 40
+          },
+          "hr+en one_and_two": {
+            "mixed": 40
+          },
+          "hr+en two_and_two": {
+            "mixed": 40
+          },
+          "hr+sr-Latn one_after_the_other": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn alternating": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn alternating_pairs": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn two_and_one": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn one_and_two": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn two_and_two": {
+            "close_languages": 40
+          },
+          "id+en one_after_the_other": {
+            "mixed": 40
+          },
+          "id+en alternating": {
+            "mixed": 40
+          },
+          "id+en alternating_pairs": {
+            "mixed": 40
+          },
+          "id+en two_and_one": {
+            "mixed": 40
+          },
+          "id+en one_and_two": {
+            "mixed": 40
+          },
+          "id+en two_and_two": {
+            "mixed": 40
+          }
+        },
+        "film_block_15%": {
+          "en with es start": {
+            "mixed": 40
+          },
+          "en with es middle": {
+            "mixed": 40
+          },
+          "en with es end": {
+            "mixed": 40
+          },
+          "es with en start": {
+            "mixed": 40
+          },
+          "es with en middle": {
+            "mixed": 40
+          },
+          "es with en end": {
+            "mixed": 40
+          },
+          "en with sv start": {
+            "mixed": 40
+          },
+          "en with sv middle": {
+            "mixed": 40
+          },
+          "en with sv end": {
+            "mixed": 40
+          },
+          "sv with en start": {
+            "mixed": 40
+          },
+          "sv with en middle": {
+            "mixed": 40
+          },
+          "sv with en end": {
+            "mixed": 40
+          },
+          "sv with da start": {
+            "mixed": 40
+          },
+          "sv with da middle": {
+            "mixed": 40
+          },
+          "sv with da end": {
+            "mixed": 40
+          },
+          "da with sv start": {
+            "mixed": 40
+          },
+          "da with sv middle": {
+            "mixed": 40
+          },
+          "da with sv end": {
+            "mixed": 40
+          },
+          "sv with nb start": {
+            "mixed": 40
+          },
+          "sv with nb middle": {
+            "mixed": 40
+          },
+          "sv with nb end": {
+            "mixed": 40
+          },
+          "nb with sv start": {
+            "mixed": 40
+          },
+          "nb with sv middle": {
+            "mixed": 40
+          },
+          "nb with sv end": {
+            "mixed": 40
+          },
+          "cs with sk start": {
+            "mixed": 40
+          },
+          "cs with sk middle": {
+            "mixed": 40
+          },
+          "cs with sk end": {
+            "mixed": 40
+          },
+          "sk with cs start": {
+            "mixed": 40
+          },
+          "sk with cs middle": {
+            "mixed": 40
+          },
+          "sk with cs end": {
+            "mixed": 40
+          },
+          "ru with uk start": {
+            "mixed": 40
+          },
+          "ru with uk middle": {
+            "mixed": 40
+          },
+          "ru with uk end": {
+            "mixed": 40
+          },
+          "uk with ru start": {
+            "mixed": 40
+          },
+          "uk with ru middle": {
+            "mixed": 40
+          },
+          "uk with ru end": {
+            "mixed": 40
+          },
+          "en with zh start": {
+            "mixed": 40
+          },
+          "en with zh middle": {
+            "mixed": 40
+          },
+          "en with zh end": {
+            "mixed": 40
+          },
+          "zh with en start": {
+            "mixed": 40
+          },
+          "zh with en middle": {
+            "mixed": 40
+          },
+          "zh with en end": {
+            "mixed": 40
+          },
+          "en with ja start": {
+            "mixed": 40
+          },
+          "en with ja middle": {
+            "mixed": 40
+          },
+          "en with ja end": {
+            "mixed": 40
+          },
+          "ja with en start": {
+            "mixed": 40
+          },
+          "ja with en middle": {
+            "mixed": 40
+          },
+          "ja with en end": {
+            "mixed": 40
+          },
+          "en with ar start": {
+            "mixed": 40
+          },
+          "en with ar middle": {
+            "mixed": 40
+          },
+          "en with ar end": {
+            "mixed": 40
+          },
+          "ar with en start": {
+            "mixed": 40
+          },
+          "ar with en middle": {
+            "mixed": 40
+          },
+          "ar with en end": {
+            "mixed": 40
+          },
+          "hr with en start": {
+            "mixed": 40
+          },
+          "hr with en middle": {
+            "mixed": 40
+          },
+          "hr with en end": {
+            "mixed": 40
+          },
+          "en with hr start": {
+            "mixed": 40
+          },
+          "en with hr middle": {
+            "mixed": 40
+          },
+          "en with hr end": {
+            "mixed": 40
+          },
+          "hr with sr-Latn start": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn middle": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn end": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr start": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr middle": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr end": {
+            "close_languages": 40
+          },
+          "id with en start": {
+            "mixed": 40
+          },
+          "id with en middle": {
+            "mixed": 40
+          },
+          "id with en end": {
+            "mixed": 40
+          },
+          "en with id start": {
+            "mixed": 40
+          },
+          "en with id middle": {
+            "mixed": 40
+          },
+          "en with id end": {
+            "mixed": 40
+          }
+        },
+        "film_block_25%": {
+          "en with es start": {
+            "mixed": 40
+          },
+          "en with es middle": {
+            "mixed": 40
+          },
+          "en with es end": {
+            "mixed": 40
+          },
+          "es with en start": {
+            "mixed": 40
+          },
+          "es with en middle": {
+            "mixed": 40
+          },
+          "es with en end": {
+            "mixed": 40
+          },
+          "en with sv start": {
+            "mixed": 40
+          },
+          "en with sv middle": {
+            "mixed": 40
+          },
+          "en with sv end": {
+            "mixed": 40
+          },
+          "sv with en start": {
+            "mixed": 40
+          },
+          "sv with en middle": {
+            "mixed": 40
+          },
+          "sv with en end": {
+            "mixed": 40
+          },
+          "sv with da start": {
+            "mixed": 40
+          },
+          "sv with da middle": {
+            "mixed": 40
+          },
+          "sv with da end": {
+            "mixed": 40
+          },
+          "da with sv start": {
+            "mixed": 40
+          },
+          "da with sv middle": {
+            "mixed": 40
+          },
+          "da with sv end": {
+            "mixed": 40
+          },
+          "sv with nb start": {
+            "mixed": 40
+          },
+          "sv with nb middle": {
+            "mixed": 40
+          },
+          "sv with nb end": {
+            "mixed": 40
+          },
+          "nb with sv start": {
+            "mixed": 40
+          },
+          "nb with sv middle": {
+            "mixed": 40
+          },
+          "nb with sv end": {
+            "mixed": 40
+          },
+          "cs with sk start": {
+            "mixed": 40
+          },
+          "cs with sk middle": {
+            "mixed": 40
+          },
+          "cs with sk end": {
+            "mixed": 40
+          },
+          "sk with cs start": {
+            "mixed": 40
+          },
+          "sk with cs middle": {
+            "mixed": 40
+          },
+          "sk with cs end": {
+            "mixed": 40
+          },
+          "ru with uk start": {
+            "mixed": 40
+          },
+          "ru with uk middle": {
+            "mixed": 40
+          },
+          "ru with uk end": {
+            "mixed": 40
+          },
+          "uk with ru start": {
+            "mixed": 40
+          },
+          "uk with ru middle": {
+            "mixed": 40
+          },
+          "uk with ru end": {
+            "mixed": 40
+          },
+          "en with zh start": {
+            "mixed": 40
+          },
+          "en with zh middle": {
+            "mixed": 40
+          },
+          "en with zh end": {
+            "mixed": 40
+          },
+          "zh with en start": {
+            "mixed": 40
+          },
+          "zh with en middle": {
+            "mixed": 40
+          },
+          "zh with en end": {
+            "mixed": 40
+          },
+          "en with ja start": {
+            "mixed": 40
+          },
+          "en with ja middle": {
+            "mixed": 40
+          },
+          "en with ja end": {
+            "mixed": 40
+          },
+          "ja with en start": {
+            "mixed": 40
+          },
+          "ja with en middle": {
+            "mixed": 40
+          },
+          "ja with en end": {
+            "mixed": 40
+          },
+          "en with ar start": {
+            "mixed": 40
+          },
+          "en with ar middle": {
+            "mixed": 40
+          },
+          "en with ar end": {
+            "mixed": 40
+          },
+          "ar with en start": {
+            "mixed": 40
+          },
+          "ar with en middle": {
+            "mixed": 40
+          },
+          "ar with en end": {
+            "mixed": 40
+          },
+          "hr with en start": {
+            "mixed": 40
+          },
+          "hr with en middle": {
+            "mixed": 40
+          },
+          "hr with en end": {
+            "mixed": 40
+          },
+          "en with hr start": {
+            "mixed": 40
+          },
+          "en with hr middle": {
+            "mixed": 40
+          },
+          "en with hr end": {
+            "mixed": 40
+          },
+          "hr with sr-Latn start": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn middle": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn end": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr start": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr middle": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr end": {
+            "close_languages": 40
+          },
+          "id with en start": {
+            "mixed": 40
+          },
+          "id with en middle": {
+            "mixed": 40
+          },
+          "id with en end": {
+            "mixed": 40
+          },
+          "en with id start": {
+            "mixed": 40
+          },
+          "en with id middle": {
+            "mixed": 40
+          },
+          "en with id end": {
+            "mixed": 40
+          }
+        },
+        "film_block_50%": {
+          "en with es start": {
+            "mixed": 40
+          },
+          "en with es middle": {
+            "mixed": 40
+          },
+          "en with es end": {
+            "mixed": 40
+          },
+          "es with en start": {
+            "mixed": 40
+          },
+          "es with en middle": {
+            "mixed": 40
+          },
+          "es with en end": {
+            "mixed": 40
+          },
+          "en with sv start": {
+            "mixed": 40
+          },
+          "en with sv middle": {
+            "mixed": 40
+          },
+          "en with sv end": {
+            "mixed": 40
+          },
+          "sv with en start": {
+            "mixed": 40
+          },
+          "sv with en middle": {
+            "mixed": 40
+          },
+          "sv with en end": {
+            "mixed": 40
+          },
+          "sv with da start": {
+            "mixed": 40
+          },
+          "sv with da middle": {
+            "mixed": 40
+          },
+          "sv with da end": {
+            "mixed": 40
+          },
+          "da with sv start": {
+            "mixed": 40
+          },
+          "da with sv middle": {
+            "mixed": 40
+          },
+          "da with sv end": {
+            "mixed": 40
+          },
+          "sv with nb start": {
+            "mixed": 40
+          },
+          "sv with nb middle": {
+            "mixed": 40
+          },
+          "sv with nb end": {
+            "mixed": 40
+          },
+          "nb with sv start": {
+            "mixed": 40
+          },
+          "nb with sv middle": {
+            "mixed": 40
+          },
+          "nb with sv end": {
+            "mixed": 40
+          },
+          "cs with sk start": {
+            "mixed": 40
+          },
+          "cs with sk middle": {
+            "mixed": 40
+          },
+          "cs with sk end": {
+            "mixed": 40
+          },
+          "sk with cs start": {
+            "mixed": 40
+          },
+          "sk with cs middle": {
+            "mixed": 40
+          },
+          "sk with cs end": {
+            "mixed": 40
+          },
+          "ru with uk start": {
+            "mixed": 40
+          },
+          "ru with uk middle": {
+            "mixed": 40
+          },
+          "ru with uk end": {
+            "mixed": 40
+          },
+          "uk with ru start": {
+            "mixed": 40
+          },
+          "uk with ru middle": {
+            "mixed": 40
+          },
+          "uk with ru end": {
+            "mixed": 40
+          },
+          "en with zh start": {
+            "mixed": 40
+          },
+          "en with zh middle": {
+            "mixed": 40
+          },
+          "en with zh end": {
+            "mixed": 40
+          },
+          "zh with en start": {
+            "mixed": 40
+          },
+          "zh with en middle": {
+            "mixed": 40
+          },
+          "zh with en end": {
+            "mixed": 40
+          },
+          "en with ja start": {
+            "mixed": 40
+          },
+          "en with ja middle": {
+            "mixed": 40
+          },
+          "en with ja end": {
+            "mixed": 40
+          },
+          "ja with en start": {
+            "mixed": 40
+          },
+          "ja with en middle": {
+            "mixed": 40
+          },
+          "ja with en end": {
+            "mixed": 40
+          },
+          "en with ar start": {
+            "mixed": 40
+          },
+          "en with ar middle": {
+            "mixed": 40
+          },
+          "en with ar end": {
+            "mixed": 40
+          },
+          "ar with en start": {
+            "mixed": 40
+          },
+          "ar with en middle": {
+            "mixed": 40
+          },
+          "ar with en end": {
+            "mixed": 40
+          },
+          "hr with en start": {
+            "mixed": 40
+          },
+          "hr with en middle": {
+            "mixed": 40
+          },
+          "hr with en end": {
+            "mixed": 40
+          },
+          "en with hr start": {
+            "mixed": 40
+          },
+          "en with hr middle": {
+            "mixed": 40
+          },
+          "en with hr end": {
+            "mixed": 40
+          },
+          "hr with sr-Latn start": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn middle": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn end": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr start": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr middle": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr end": {
+            "close_languages": 40
+          },
+          "id with en start": {
+            "mixed": 40
+          },
+          "id with en middle": {
+            "mixed": 40
+          },
+          "id with en end": {
+            "mixed": 40
+          },
+          "en with id start": {
+            "mixed": 40
+          },
+          "en with id middle": {
+            "mixed": 40
+          },
+          "en with id end": {
+            "mixed": 40
+          }
+        }
+      },
+      "sampled": {
+        "full": {
+          "en": {
+            "en": 200
+          },
+          "es": {
+            "es": 200
+          },
+          "sv": {
+            "sv": 200
+          },
+          "da": {
+            "da": 200
+          },
+          "nb": {
+            "nb": 200
+          },
+          "pt": {
+            "pt": 200
+          },
+          "it": {
+            "it": 200
+          },
+          "fr": {
+            "fr": 200
+          },
+          "de": {
+            "de": 200
+          },
+          "ar": {
+            "ar": 200
+          },
+          "bs": {
+            "close_languages": 200
+          },
+          "cs": {
+            "cs": 200
+          },
+          "el": {
+            "el": 200
+          },
+          "fi": {
+            "fi": 200
+          },
+          "he": {
+            "he": 200
+          },
+          "hi": {
+            "hi": 200
+          },
+          "hr": {
+            "close_languages": 200
+          },
+          "id": {
+            "close_languages": 200
+          },
+          "ja": {
+            "ja": 200
+          },
+          "ko": {
+            "ko": 200
+          },
+          "ms": {
+            "close_languages": 200
+          },
+          "nl": {
+            "nl": 200
+          },
+          "pl": {
+            "pl": 200
+          },
+          "ro": {
+            "ro": 200
+          },
+          "ru": {
+            "ru": 200
+          },
+          "sk": {
+            "sk": 200
+          },
+          "sr": {
+            "close_languages": 200
+          },
+          "th": {
+            "th": 200
+          },
+          "tr": {
+            "tr": 200
+          },
+          "uk": {
+            "uk": 200
+          },
+          "vi": {
+            "vi": 200
+          },
+          "zh": {
+            "zh": 198,
+            "mixed": 2
+          }
+        },
+        "short": {
+          "en": {
+            "en": 86,
+            "too_short": 114
+          },
+          "es": {
+            "too_short": 123,
+            "es": 77
+          },
+          "sv": {
+            "too_short": 187,
+            "sv": 13
+          },
+          "da": {
+            "too_short": 172,
+            "da": 28
+          },
+          "nb": {
+            "too_short": 157,
+            "nb": 43
+          },
+          "pt": {
+            "pt": 62,
+            "too_short": 138
+          },
+          "it": {
+            "it": 34,
+            "too_short": 166
+          },
+          "fr": {
+            "fr": 85,
+            "too_short": 115
+          },
+          "de": {
+            "de": 137,
+            "too_short": 63
+          },
+          "ar": {
+            "too_short": 195,
+            "ar": 5
+          },
+          "bs": {
+            "too_short": 197,
+            "close_languages": 3
+          },
+          "cs": {
+            "too_short": 193,
+            "cs": 7
+          },
+          "el": {
+            "too_short": 160,
+            "el": 40
+          },
+          "fi": {
+            "fi": 43,
+            "too_short": 157
+          },
+          "he": {
+            "too_short": 194,
+            "he": 6
+          },
+          "hi": {
+            "too_short": 197,
+            "hi": 3
+          },
+          "hr": {
+            "close_languages": 15,
+            "too_short": 185
+          },
+          "id": {
+            "too_short": 153,
+            "close_languages": 47
+          },
+          "ja": {
+            "too_short": 158,
+            "ja": 42
+          },
+          "ko": {
+            "too_short": 200
+          },
+          "ms": {
+            "close_languages": 125,
+            "too_short": 73,
+            "mixed": 1,
+            "ar": 1
+          },
+          "nl": {
+            "too_short": 160,
+            "nl": 40
+          },
+          "pl": {
+            "too_short": 175,
+            "pl": 25
+          },
+          "ro": {
+            "too_short": 147,
+            "ro": 53
+          },
+          "ru": {
+            "too_short": 163,
+            "ru": 37
+          },
+          "sk": {
+            "too_short": 190,
+            "sk": 10
+          },
+          "sr": {
+            "too_short": 167,
+            "close_languages": 33
+          },
+          "th": {
+            "too_short": 199,
+            "th": 1
+          },
+          "tr": {
+            "tr": 35,
+            "too_short": 165
+          },
+          "uk": {
+            "too_short": 193,
+            "uk": 7
+          },
+          "vi": {
+            "too_short": 151,
+            "vi": 49
+          },
+          "zh": {
+            "too_short": 198,
+            "zh": 2
+          }
+        },
+        "forced": {
+          "en": {
+            "en": 200
+          },
+          "es": {
+            "es": 200
+          },
+          "sv": {
+            "sv": 200
+          },
+          "da": {
+            "da": 200
+          },
+          "nb": {
+            "nb": 196,
+            "mixed": 4
+          },
+          "pt": {
+            "pt": 200
+          },
+          "it": {
+            "it": 200
+          },
+          "fr": {
+            "fr": 200
+          },
+          "de": {
+            "de": 200
+          },
+          "ar": {
+            "ar": 200
+          },
+          "bs": {
+            "close_languages": 200
+          },
+          "cs": {
+            "cs": 200
+          },
+          "el": {
+            "el": 200
+          },
+          "fi": {
+            "fi": 200
+          },
+          "he": {
+            "he": 200
+          },
+          "hi": {
+            "hi": 199,
+            "mixed": 1
+          },
+          "hr": {
+            "close_languages": 200
+          },
+          "id": {
+            "close_languages": 200
+          },
+          "ja": {
+            "ja": 200
+          },
+          "ko": {
+            "ko": 189,
+            "too_short": 11
+          },
+          "ms": {
+            "close_languages": 200
+          },
+          "nl": {
+            "nl": 200
+          },
+          "pl": {
+            "pl": 200
+          },
+          "ro": {
+            "ro": 195,
+            "mixed": 5
+          },
+          "ru": {
+            "ru": 200
+          },
+          "sk": {
+            "sk": 200
+          },
+          "sr": {
+            "close_languages": 194,
+            "mixed": 5,
+            "low_confidence": 1
+          },
+          "th": {
+            "th": 200
+          },
+          "tr": {
+            "tr": 200
+          },
+          "uk": {
+            "uk": 199,
+            "mixed": 1
+          },
+          "vi": {
+            "vi": 200
+          },
+          "zh": {
+            "zh": 200
+          }
+        },
+        "markup": {
+          "en": {
+            "en": 200
+          },
+          "es": {
+            "es": 200
+          },
+          "sv": {
+            "sv": 200
+          },
+          "da": {
+            "da": 200
+          },
+          "nb": {
+            "nb": 200
+          },
+          "pt": {
+            "pt": 200
+          },
+          "it": {
+            "it": 200
+          },
+          "fr": {
+            "fr": 200
+          },
+          "de": {
+            "de": 200
+          },
+          "ar": {
+            "ar": 200
+          },
+          "bs": {
+            "close_languages": 200
+          },
+          "cs": {
+            "cs": 200
+          },
+          "el": {
+            "el": 200
+          },
+          "fi": {
+            "fi": 200
+          },
+          "he": {
+            "he": 200
+          },
+          "hi": {
+            "hi": 200
+          },
+          "hr": {
+            "close_languages": 200
+          },
+          "id": {
+            "close_languages": 200
+          },
+          "ja": {
+            "ja": 200
+          },
+          "ko": {
+            "ko": 200
+          },
+          "ms": {
+            "close_languages": 200
+          },
+          "nl": {
+            "nl": 200
+          },
+          "pl": {
+            "pl": 200
+          },
+          "ro": {
+            "ro": 200
+          },
+          "ru": {
+            "ru": 200
+          },
+          "sk": {
+            "sk": 200
+          },
+          "sr": {
+            "close_languages": 200
+          },
+          "th": {
+            "th": 200
+          },
+          "tr": {
+            "tr": 200
+          },
+          "uk": {
+            "uk": 200
+          },
+          "vi": {
+            "vi": 200
+          },
+          "zh": {
+            "zh": 198,
+            "mixed": 2
+          }
+        },
+        "mixed": {
+          "en+es one_after_the_other": {
+            "mixed": 100
+          },
+          "en+es alternating": {
+            "mixed": 100
+          },
+          "en+es alternating_pairs": {
+            "mixed": 100
+          },
+          "en+es two_and_one": {
+            "mixed": 100
+          },
+          "en+es one_and_two": {
+            "mixed": 100
+          },
+          "en+es two_and_two": {
+            "mixed": 100
+          },
+          "en+sv one_after_the_other": {
+            "mixed": 100
+          },
+          "en+sv alternating": {
+            "mixed": 100
+          },
+          "en+sv alternating_pairs": {
+            "mixed": 100
+          },
+          "en+sv two_and_one": {
+            "mixed": 100
+          },
+          "en+sv one_and_two": {
+            "mixed": 100
+          },
+          "en+sv two_and_two": {
+            "mixed": 100
+          },
+          "sv+da one_after_the_other": {
+            "mixed": 100
+          },
+          "sv+da alternating": {
+            "mixed": 100
+          },
+          "sv+da alternating_pairs": {
+            "mixed": 100
+          },
+          "sv+da two_and_one": {
+            "mixed": 100
+          },
+          "sv+da one_and_two": {
+            "mixed": 100
+          },
+          "sv+da two_and_two": {
+            "mixed": 100
+          },
+          "sv+nb one_after_the_other": {
+            "mixed": 100
+          },
+          "sv+nb alternating": {
+            "mixed": 100
+          },
+          "sv+nb alternating_pairs": {
+            "mixed": 100
+          },
+          "sv+nb two_and_one": {
+            "mixed": 100
+          },
+          "sv+nb one_and_two": {
+            "mixed": 100
+          },
+          "sv+nb two_and_two": {
+            "mixed": 100
+          }
+        },
+        "film": {
+          "en": {
+            "en": 100
+          },
+          "es": {
+            "es": 100
+          },
+          "sv": {
+            "sv": 100
+          },
+          "da": {
+            "da": 100
+          },
+          "nb": {
+            "nb": 100
+          },
+          "pt": {
+            "pt": 100
+          },
+          "it": {
+            "it": 100
+          },
+          "fr": {
+            "fr": 100
+          },
+          "de": {
+            "de": 100
+          },
+          "ar": {
+            "ar": 100
+          },
+          "bs": {
+            "close_languages": 100
+          },
+          "cs": {
+            "cs": 100
+          },
+          "el": {
+            "el": 100
+          },
+          "fi": {
+            "fi": 100
+          },
+          "he": {
+            "he": 100
+          },
+          "hi": {
+            "hi": 100
+          },
+          "hr": {
+            "close_languages": 100
+          },
+          "id": {
+            "close_languages": 100
+          },
+          "ja": {
+            "ja": 100
+          },
+          "ko": {
+            "ko": 100
+          },
+          "ms": {
+            "close_languages": 100
+          },
+          "nl": {
+            "nl": 100
+          },
+          "pl": {
+            "pl": 100
+          },
+          "ro": {
+            "ro": 100
+          },
+          "ru": {
+            "ru": 100
+          },
+          "sk": {
+            "sk": 100
+          },
+          "th": {
+            "th": 100
+          },
+          "tr": {
+            "tr": 100
+          },
+          "uk": {
+            "uk": 100
+          },
+          "vi": {
+            "vi": 100
+          },
+          "zh": {
+            "zh": 96,
+            "mixed": 4
+          },
+          "sr-Cyrl": {
+            "close_languages": 100
+          },
+          "sr-Latn": {
+            "close_languages": 100
+          }
+        },
+        "film_layout": {
+          "en+es one_after_the_other": {
+            "mixed": 40
+          },
+          "en+es alternating": {
+            "mixed": 40
+          },
+          "en+es alternating_pairs": {
+            "mixed": 40
+          },
+          "en+es two_and_one": {
+            "mixed": 40
+          },
+          "en+es one_and_two": {
+            "mixed": 40
+          },
+          "en+es two_and_two": {
+            "mixed": 40
+          },
+          "en+sv one_after_the_other": {
+            "mixed": 40
+          },
+          "en+sv alternating": {
+            "mixed": 40
+          },
+          "en+sv alternating_pairs": {
+            "mixed": 40
+          },
+          "en+sv two_and_one": {
+            "mixed": 40
+          },
+          "en+sv one_and_two": {
+            "mixed": 40
+          },
+          "en+sv two_and_two": {
+            "mixed": 40
+          },
+          "sv+da one_after_the_other": {
+            "mixed": 40
+          },
+          "sv+da alternating": {
+            "mixed": 40
+          },
+          "sv+da alternating_pairs": {
+            "mixed": 40
+          },
+          "sv+da two_and_one": {
+            "mixed": 40
+          },
+          "sv+da one_and_two": {
+            "mixed": 40
+          },
+          "sv+da two_and_two": {
+            "mixed": 40
+          },
+          "sv+nb one_after_the_other": {
+            "mixed": 40
+          },
+          "sv+nb alternating": {
+            "mixed": 40
+          },
+          "sv+nb alternating_pairs": {
+            "mixed": 40
+          },
+          "sv+nb two_and_one": {
+            "mixed": 40
+          },
+          "sv+nb one_and_two": {
+            "mixed": 40
+          },
+          "sv+nb two_and_two": {
+            "mixed": 40
+          },
+          "cs+sk one_after_the_other": {
+            "mixed": 40
+          },
+          "cs+sk alternating": {
+            "mixed": 40
+          },
+          "cs+sk alternating_pairs": {
+            "mixed": 40
+          },
+          "cs+sk two_and_one": {
+            "mixed": 40
+          },
+          "cs+sk one_and_two": {
+            "mixed": 40
+          },
+          "cs+sk two_and_two": {
+            "mixed": 40
+          },
+          "ru+uk one_after_the_other": {
+            "mixed": 40
+          },
+          "ru+uk alternating": {
+            "mixed": 40
+          },
+          "ru+uk alternating_pairs": {
+            "mixed": 40
+          },
+          "ru+uk two_and_one": {
+            "mixed": 40
+          },
+          "ru+uk one_and_two": {
+            "mixed": 40
+          },
+          "ru+uk two_and_two": {
+            "mixed": 40
+          },
+          "en+zh one_after_the_other": {
+            "mixed": 40
+          },
+          "en+zh alternating": {
+            "mixed": 40
+          },
+          "en+zh alternating_pairs": {
+            "mixed": 40
+          },
+          "en+zh two_and_one": {
+            "mixed": 40
+          },
+          "en+zh one_and_two": {
+            "mixed": 40
+          },
+          "en+zh two_and_two": {
+            "mixed": 40
+          },
+          "en+ja one_after_the_other": {
+            "mixed": 40
+          },
+          "en+ja alternating": {
+            "mixed": 40
+          },
+          "en+ja alternating_pairs": {
+            "mixed": 40
+          },
+          "en+ja two_and_one": {
+            "mixed": 40
+          },
+          "en+ja one_and_two": {
+            "mixed": 40
+          },
+          "en+ja two_and_two": {
+            "mixed": 40
+          },
+          "en+ar one_after_the_other": {
+            "mixed": 40
+          },
+          "en+ar alternating": {
+            "mixed": 40
+          },
+          "en+ar alternating_pairs": {
+            "mixed": 40
+          },
+          "en+ar two_and_one": {
+            "mixed": 40
+          },
+          "en+ar one_and_two": {
+            "mixed": 40
+          },
+          "en+ar two_and_two": {
+            "mixed": 40
+          },
+          "hr+en one_after_the_other": {
+            "mixed": 40
+          },
+          "hr+en alternating": {
+            "mixed": 40
+          },
+          "hr+en alternating_pairs": {
+            "mixed": 40
+          },
+          "hr+en two_and_one": {
+            "mixed": 40
+          },
+          "hr+en one_and_two": {
+            "mixed": 40
+          },
+          "hr+en two_and_two": {
+            "mixed": 40
+          },
+          "hr+sr-Latn one_after_the_other": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn alternating": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn alternating_pairs": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn two_and_one": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn one_and_two": {
+            "close_languages": 40
+          },
+          "hr+sr-Latn two_and_two": {
+            "close_languages": 40
+          },
+          "id+en one_after_the_other": {
+            "mixed": 40
+          },
+          "id+en alternating": {
+            "mixed": 40
+          },
+          "id+en alternating_pairs": {
+            "mixed": 40
+          },
+          "id+en two_and_one": {
+            "mixed": 40
+          },
+          "id+en one_and_two": {
+            "mixed": 40
+          },
+          "id+en two_and_two": {
+            "mixed": 40
+          }
+        },
+        "film_block_15%": {
+          "en with es start": {
+            "mixed": 40
+          },
+          "en with es middle": {
+            "mixed": 40
+          },
+          "en with es end": {
+            "mixed": 40
+          },
+          "es with en start": {
+            "mixed": 40
+          },
+          "es with en middle": {
+            "mixed": 40
+          },
+          "es with en end": {
+            "mixed": 40
+          },
+          "en with sv start": {
+            "mixed": 40
+          },
+          "en with sv middle": {
+            "mixed": 40
+          },
+          "en with sv end": {
+            "mixed": 40
+          },
+          "sv with en start": {
+            "mixed": 40
+          },
+          "sv with en middle": {
+            "mixed": 40
+          },
+          "sv with en end": {
+            "mixed": 40
+          },
+          "sv with da start": {
+            "mixed": 40
+          },
+          "sv with da middle": {
+            "mixed": 40
+          },
+          "sv with da end": {
+            "mixed": 40
+          },
+          "da with sv start": {
+            "mixed": 40
+          },
+          "da with sv middle": {
+            "mixed": 40
+          },
+          "da with sv end": {
+            "mixed": 40
+          },
+          "sv with nb start": {
+            "mixed": 40
+          },
+          "sv with nb middle": {
+            "mixed": 40
+          },
+          "sv with nb end": {
+            "mixed": 40
+          },
+          "nb with sv start": {
+            "mixed": 40
+          },
+          "nb with sv middle": {
+            "mixed": 40
+          },
+          "nb with sv end": {
+            "mixed": 40
+          },
+          "cs with sk start": {
+            "mixed": 40
+          },
+          "cs with sk middle": {
+            "mixed": 40
+          },
+          "cs with sk end": {
+            "mixed": 40
+          },
+          "sk with cs start": {
+            "mixed": 40
+          },
+          "sk with cs middle": {
+            "mixed": 40
+          },
+          "sk with cs end": {
+            "mixed": 40
+          },
+          "ru with uk start": {
+            "mixed": 40
+          },
+          "ru with uk middle": {
+            "mixed": 40
+          },
+          "ru with uk end": {
+            "mixed": 40
+          },
+          "uk with ru start": {
+            "mixed": 40
+          },
+          "uk with ru middle": {
+            "mixed": 40
+          },
+          "uk with ru end": {
+            "mixed": 40
+          },
+          "en with zh start": {
+            "mixed": 40
+          },
+          "en with zh middle": {
+            "mixed": 40
+          },
+          "en with zh end": {
+            "mixed": 40
+          },
+          "zh with en start": {
+            "mixed": 40
+          },
+          "zh with en middle": {
+            "mixed": 40
+          },
+          "zh with en end": {
+            "mixed": 40
+          },
+          "en with ja start": {
+            "mixed": 40
+          },
+          "en with ja middle": {
+            "mixed": 40
+          },
+          "en with ja end": {
+            "mixed": 40
+          },
+          "ja with en start": {
+            "mixed": 40
+          },
+          "ja with en middle": {
+            "mixed": 40
+          },
+          "ja with en end": {
+            "mixed": 40
+          },
+          "en with ar start": {
+            "mixed": 40
+          },
+          "en with ar middle": {
+            "mixed": 40
+          },
+          "en with ar end": {
+            "mixed": 40
+          },
+          "ar with en start": {
+            "mixed": 40
+          },
+          "ar with en middle": {
+            "mixed": 40
+          },
+          "ar with en end": {
+            "mixed": 40
+          },
+          "hr with en start": {
+            "mixed": 40
+          },
+          "hr with en middle": {
+            "mixed": 40
+          },
+          "hr with en end": {
+            "mixed": 40
+          },
+          "en with hr start": {
+            "mixed": 40
+          },
+          "en with hr middle": {
+            "mixed": 40
+          },
+          "en with hr end": {
+            "mixed": 40
+          },
+          "hr with sr-Latn start": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn middle": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn end": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr start": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr middle": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr end": {
+            "close_languages": 40
+          },
+          "id with en start": {
+            "mixed": 40
+          },
+          "id with en middle": {
+            "mixed": 40
+          },
+          "id with en end": {
+            "mixed": 40
+          },
+          "en with id start": {
+            "mixed": 40
+          },
+          "en with id middle": {
+            "mixed": 40
+          },
+          "en with id end": {
+            "mixed": 40
+          }
+        },
+        "film_block_25%": {
+          "en with es start": {
+            "mixed": 40
+          },
+          "en with es middle": {
+            "mixed": 40
+          },
+          "en with es end": {
+            "mixed": 40
+          },
+          "es with en start": {
+            "mixed": 40
+          },
+          "es with en middle": {
+            "mixed": 40
+          },
+          "es with en end": {
+            "mixed": 40
+          },
+          "en with sv start": {
+            "mixed": 40
+          },
+          "en with sv middle": {
+            "mixed": 40
+          },
+          "en with sv end": {
+            "mixed": 40
+          },
+          "sv with en start": {
+            "mixed": 40
+          },
+          "sv with en middle": {
+            "mixed": 40
+          },
+          "sv with en end": {
+            "mixed": 40
+          },
+          "sv with da start": {
+            "mixed": 40
+          },
+          "sv with da middle": {
+            "mixed": 40
+          },
+          "sv with da end": {
+            "mixed": 40
+          },
+          "da with sv start": {
+            "mixed": 40
+          },
+          "da with sv middle": {
+            "mixed": 40
+          },
+          "da with sv end": {
+            "mixed": 40
+          },
+          "sv with nb start": {
+            "mixed": 40
+          },
+          "sv with nb middle": {
+            "mixed": 40
+          },
+          "sv with nb end": {
+            "mixed": 40
+          },
+          "nb with sv start": {
+            "mixed": 40
+          },
+          "nb with sv middle": {
+            "mixed": 40
+          },
+          "nb with sv end": {
+            "mixed": 40
+          },
+          "cs with sk start": {
+            "mixed": 40
+          },
+          "cs with sk middle": {
+            "mixed": 40
+          },
+          "cs with sk end": {
+            "mixed": 40
+          },
+          "sk with cs start": {
+            "mixed": 40
+          },
+          "sk with cs middle": {
+            "mixed": 40
+          },
+          "sk with cs end": {
+            "mixed": 40
+          },
+          "ru with uk start": {
+            "mixed": 40
+          },
+          "ru with uk middle": {
+            "mixed": 40
+          },
+          "ru with uk end": {
+            "mixed": 40
+          },
+          "uk with ru start": {
+            "mixed": 40
+          },
+          "uk with ru middle": {
+            "mixed": 40
+          },
+          "uk with ru end": {
+            "mixed": 40
+          },
+          "en with zh start": {
+            "mixed": 40
+          },
+          "en with zh middle": {
+            "mixed": 40
+          },
+          "en with zh end": {
+            "mixed": 40
+          },
+          "zh with en start": {
+            "mixed": 40
+          },
+          "zh with en middle": {
+            "mixed": 40
+          },
+          "zh with en end": {
+            "mixed": 40
+          },
+          "en with ja start": {
+            "mixed": 40
+          },
+          "en with ja middle": {
+            "mixed": 40
+          },
+          "en with ja end": {
+            "mixed": 40
+          },
+          "ja with en start": {
+            "mixed": 40
+          },
+          "ja with en middle": {
+            "mixed": 40
+          },
+          "ja with en end": {
+            "mixed": 40
+          },
+          "en with ar start": {
+            "mixed": 40
+          },
+          "en with ar middle": {
+            "mixed": 40
+          },
+          "en with ar end": {
+            "mixed": 40
+          },
+          "ar with en start": {
+            "mixed": 40
+          },
+          "ar with en middle": {
+            "mixed": 40
+          },
+          "ar with en end": {
+            "mixed": 40
+          },
+          "hr with en start": {
+            "mixed": 40
+          },
+          "hr with en middle": {
+            "mixed": 40
+          },
+          "hr with en end": {
+            "mixed": 40
+          },
+          "en with hr start": {
+            "mixed": 40
+          },
+          "en with hr middle": {
+            "mixed": 40
+          },
+          "en with hr end": {
+            "mixed": 40
+          },
+          "hr with sr-Latn start": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn middle": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn end": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr start": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr middle": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr end": {
+            "close_languages": 40
+          },
+          "id with en start": {
+            "mixed": 40
+          },
+          "id with en middle": {
+            "mixed": 40
+          },
+          "id with en end": {
+            "mixed": 40
+          },
+          "en with id start": {
+            "mixed": 40
+          },
+          "en with id middle": {
+            "mixed": 40
+          },
+          "en with id end": {
+            "mixed": 40
+          }
+        },
+        "film_block_50%": {
+          "en with es start": {
+            "mixed": 40
+          },
+          "en with es middle": {
+            "mixed": 40
+          },
+          "en with es end": {
+            "mixed": 40
+          },
+          "es with en start": {
+            "mixed": 40
+          },
+          "es with en middle": {
+            "mixed": 40
+          },
+          "es with en end": {
+            "mixed": 40
+          },
+          "en with sv start": {
+            "mixed": 40
+          },
+          "en with sv middle": {
+            "mixed": 40
+          },
+          "en with sv end": {
+            "mixed": 40
+          },
+          "sv with en start": {
+            "mixed": 40
+          },
+          "sv with en middle": {
+            "mixed": 40
+          },
+          "sv with en end": {
+            "mixed": 40
+          },
+          "sv with da start": {
+            "mixed": 40
+          },
+          "sv with da middle": {
+            "mixed": 40
+          },
+          "sv with da end": {
+            "mixed": 40
+          },
+          "da with sv start": {
+            "mixed": 40
+          },
+          "da with sv middle": {
+            "mixed": 40
+          },
+          "da with sv end": {
+            "mixed": 40
+          },
+          "sv with nb start": {
+            "mixed": 40
+          },
+          "sv with nb middle": {
+            "mixed": 40
+          },
+          "sv with nb end": {
+            "mixed": 40
+          },
+          "nb with sv start": {
+            "mixed": 40
+          },
+          "nb with sv middle": {
+            "mixed": 40
+          },
+          "nb with sv end": {
+            "mixed": 40
+          },
+          "cs with sk start": {
+            "mixed": 40
+          },
+          "cs with sk middle": {
+            "mixed": 40
+          },
+          "cs with sk end": {
+            "mixed": 40
+          },
+          "sk with cs start": {
+            "mixed": 40
+          },
+          "sk with cs middle": {
+            "mixed": 40
+          },
+          "sk with cs end": {
+            "mixed": 40
+          },
+          "ru with uk start": {
+            "mixed": 40
+          },
+          "ru with uk middle": {
+            "mixed": 40
+          },
+          "ru with uk end": {
+            "mixed": 40
+          },
+          "uk with ru start": {
+            "mixed": 40
+          },
+          "uk with ru middle": {
+            "mixed": 40
+          },
+          "uk with ru end": {
+            "mixed": 40
+          },
+          "en with zh start": {
+            "mixed": 40
+          },
+          "en with zh middle": {
+            "mixed": 40
+          },
+          "en with zh end": {
+            "mixed": 40
+          },
+          "zh with en start": {
+            "mixed": 40
+          },
+          "zh with en middle": {
+            "mixed": 40
+          },
+          "zh with en end": {
+            "mixed": 40
+          },
+          "en with ja start": {
+            "mixed": 40
+          },
+          "en with ja middle": {
+            "mixed": 40
+          },
+          "en with ja end": {
+            "mixed": 40
+          },
+          "ja with en start": {
+            "mixed": 40
+          },
+          "ja with en middle": {
+            "mixed": 40
+          },
+          "ja with en end": {
+            "mixed": 40
+          },
+          "en with ar start": {
+            "mixed": 40
+          },
+          "en with ar middle": {
+            "mixed": 40
+          },
+          "en with ar end": {
+            "mixed": 40
+          },
+          "ar with en start": {
+            "mixed": 40
+          },
+          "ar with en middle": {
+            "mixed": 40
+          },
+          "ar with en end": {
+            "mixed": 40
+          },
+          "hr with en start": {
+            "mixed": 40
+          },
+          "hr with en middle": {
+            "mixed": 40
+          },
+          "hr with en end": {
+            "mixed": 40
+          },
+          "en with hr start": {
+            "mixed": 40
+          },
+          "en with hr middle": {
+            "mixed": 40
+          },
+          "en with hr end": {
+            "mixed": 40
+          },
+          "hr with sr-Latn start": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn middle": {
+            "close_languages": 40
+          },
+          "hr with sr-Latn end": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr start": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr middle": {
+            "close_languages": 40
+          },
+          "sr-Latn with hr end": {
+            "close_languages": 40
+          },
+          "id with en start": {
+            "mixed": 40
+          },
+          "id with en middle": {
+            "mixed": 40
+          },
+          "id with en end": {
+            "mixed": 40
+          },
+          "en with id start": {
+            "mixed": 40
+          },
+          "en with id middle": {
+            "mixed": 40
+          },
+          "en with id end": {
+            "mixed": 40
+          }
+        }
+      }
+    }
+  }
 }

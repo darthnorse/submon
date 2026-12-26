@@ -5,7 +5,19 @@ import time
 import pytest
 
 from gen.subtitles import BILINGUAL_LAYOUTS, Cue, make_cues, to_ass, to_srt, with_texts
-from submon.language import MAX_BYTES, Reason, Thresholds, _rank, decode, detect_language, dialogue_text
+from submon.language import (
+    CLOSE_LANGUAGES,
+    MAX_BYTES,
+    SAMPLE_CHARS,
+    SAMPLE_RUNS,
+    Ranking,
+    Reason,
+    Thresholds,
+    _rank,
+    decode,
+    detect_language,
+    dialogue_text,
+)
 
 
 def srt(language: str, count: int, seed: int = 1) -> bytes:
@@ -200,3 +212,160 @@ def test_single_line_files_are_compared_once(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr("submon.language._rank", lambda text: ranked.append(text) or _rank(text))
     detect_language(to_srt(make_cues("en", count=200, seed=1)).encode())
     assert len(ranked) == len(set(ranked))
+
+
+def numbered(texts: list[str]) -> list[str]:
+    return [f"{text} {n}" for n, text in enumerate(texts)]
+
+
+def ranked_lines(monkeypatch: pytest.MonkeyPatch, texts: list[str]) -> set[str]:
+    ranked: list[str] = []
+    monkeypatch.setattr("submon.language._rank", lambda text: ranked.append(text) or _rank(text))
+    detect_language(to_srt(with_texts(texts)).encode())
+    return {line for text in ranked for line in text.split("\n")}
+
+
+def test_sample_covers_start_middle_and_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    texts = numbered(lines("en", 1200, seed=1))
+    sampled = ranked_lines(monkeypatch, texts)
+    assert texts[0] in sampled
+    assert texts[-1] in sampled
+    assert all(sampled & set(texts[start : start + 120]) for start in range(0, 1200, 120))
+
+
+def test_long_file_reads_at_most_sample_chars(monkeypatch: pytest.MonkeyPatch) -> None:
+    texts = numbered(lines("en", 1200, seed=1))
+    sampled = ranked_lines(monkeypatch, texts)
+    assert sampled <= set(texts)
+    assert SAMPLE_CHARS * 0.9 < sum(map(len, sampled)) <= SAMPLE_CHARS
+
+
+def test_file_just_over_the_sample_size_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    texts = [f"{n:03} {'word ' * 23}end" for n in range(SAMPLE_CHARS // 122 + 2)]
+    sampled = ranked_lines(monkeypatch, texts)
+    assert {texts[0], texts[-1]} <= sampled <= set(texts)
+    assert sum(map(len, sampled)) <= SAMPLE_CHARS
+
+
+def test_long_cues_are_not_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    texts = numbered([" ".join(lines("en", 60, seed=n)) for n in range(30)])
+    assert ranked_lines(monkeypatch, texts) <= set(texts)
+    ending = [*numbered(lines("en", 400, seed=1)), " ".join(lines("en", 600, seed=2))]
+    assert ending[-1] in ranked_lines(monkeypatch, ending)
+
+
+def test_sample_can_be_turned_off() -> None:
+    content = srt("en", 1200)
+    whole = detect_language(content, sample=False)
+    sampled = detect_language(content)
+    assert whole.language == sampled.language == "en"
+    assert whole.chars == sampled.chars > SAMPLE_CHARS
+
+
+@pytest.mark.parametrize("position", ["start", "middle", "end"])
+@pytest.mark.parametrize(("first", "second"), [("en", "es"), ("sv", "en")])
+def test_block_of_second_language_is_mixed(first: str, second: str, position: str) -> None:
+    main, block = lines(first, 900, seed=1), lines(second, 300, seed=2)
+    at = {"start": 0, "middle": 450, "end": 900}[position]
+    content = to_srt(with_texts(main[:at] + block + main[at:])).encode()
+    assert detect_language(content).reason is Reason.MIXED
+
+
+@pytest.mark.parametrize("layout", BILINGUAL_LAYOUTS)
+def test_two_languages_are_mixed_in_every_layout_of_a_long_file(layout: str) -> None:
+    a, b = lines("en", 600, seed=1), lines("sv", 600, seed=2)
+    content = to_srt(with_texts(BILINGUAL_LAYOUTS[layout](a, b))).encode()
+    assert detect_language(content).reason is Reason.MIXED
+
+
+CROATIAN = [
+    "Gdje si ostavio ključeve?",
+    "Stavio sam ih na kuhinjski stol.",
+    "Moramo otići prije nego što počne oluja.",
+    "Htio bih se vratiti kući sljedeći tjedan.",
+    "Vlak stiže za dvadeset minuta.",
+]
+
+
+def in_turns(rankings: list[Ranking], monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Ranking] = {}
+    monkeypatch.setattr(
+        "submon.language._rank", lambda text: seen.setdefault(text, rankings[len(seen) % len(rankings)])
+    )
+
+
+def test_close_languages_are_not_chosen_between() -> None:
+    result = detect_language(to_srt(with_texts(CROATIAN * 40)).encode())
+    assert (result.language, result.reason) == (None, Reason.CLOSE_LANGUAGES)
+    assert result.runner_up in {"hr", "bs", "sr"}
+
+
+@pytest.mark.parametrize("group", CLOSE_LANGUAGES, ids=lambda group: "+".join(sorted(group)))
+def test_close_languages_are_judged_as_one(group: frozenset[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second, *_ = sorted(group)
+    in_turns([[(first, 0.95), ("en", 0.05)], [(second, 0.5), (first, 0.45), ("en", 0.05)]], monkeypatch)
+    result = detect_language(srt("en", 200))
+    assert (result.language, result.reason) == (None, Reason.CLOSE_LANGUAGES)
+    assert result.confidence == pytest.approx(0.95)
+    assert result.runner_up in group
+
+
+def test_unsure_about_the_whole_group_is_low_confidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    in_turns([[("hr", 0.4), ("bs", 0.3), ("sl", 0.3)]], monkeypatch)
+    assert detect_language(srt("en", 200)).reason is Reason.LOW_CONFIDENCE
+
+
+@pytest.mark.parametrize("layout", BILINGUAL_LAYOUTS)
+def test_close_language_with_another_language_is_mixed(layout: str) -> None:
+    texts = BILINGUAL_LAYOUTS[layout](CROATIAN * 40, lines("en", 200, seed=1))
+    assert detect_language(to_srt(with_texts(texts)).encode()).reason is Reason.MIXED
+
+
+JAPANESE = [
+    "鍵をどこに置いたの？",
+    "台所のテーブルの上に置きました。",
+    "嵐が来る前に出発しなければならない。",
+]
+CHINESE = ["你把钥匙放在哪里了？", "我把它们放在厨房的桌子上。", "我们必须在暴风雨来临之前离开。"]
+
+
+@pytest.mark.parametrize(("language", "texts"), [("ja", JAPANESE), ("zh", CHINESE)])
+def test_dense_scripts_need_fewer_characters(language: str, texts: list[str]) -> None:
+    result = detect_language(to_srt(with_texts(texts * 3)).encode())
+    assert result.chars < Thresholds().min_chars
+    assert result.language == language
+    assert detect_language(to_srt(with_texts(texts)).encode()).reason is Reason.TOO_SHORT
+
+
+def test_short_chinese_with_english_is_too_short() -> None:
+    english = "Where did you leave the keys?"
+    result = detect_language(to_srt(with_texts([*CHINESE * 3, english])).encode())
+    assert Thresholds().min_chars_dense < result.chars < Thresholds().min_chars
+    assert result.reason is Reason.TOO_SHORT
+
+
+def test_text_without_letters_is_too_short() -> None:
+    assert detect_language(to_srt(with_texts(["1984"] * 30)).encode()).reason is Reason.TOO_SHORT
+
+
+def rank_by_letter(text: str) -> Ranking:
+    lines = text.split("\n")
+    share = sum(line.startswith("a") for line in lines) / len(lines)
+    return sorted([("en", share), ("sv", 1 - share)], key=lambda item: -item[1])
+
+
+def test_sample_keeps_the_turns_of_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("submon.language._rank", rank_by_letter)
+    # Runs of 15 cues that all start on an even one: counting within the sample would swap every other run.
+    size = SAMPLE_CHARS // SAMPLE_RUNS // 15
+    turns = ["a" * size, "b" * size] * 578
+    assert detect_language(to_srt(with_texts(turns[:-1])).encode()).reason is Reason.MIXED
+
+
+@pytest.mark.parametrize("middle", [["www.example.com", "b" * 40], ["[DOOR SLAMS]"]])
+def test_a_cue_without_dialogue_does_not_hide_turns(
+    middle: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("submon.language._rank", rank_by_letter)
+    turns = ["a" * 40, "b" * 40] * 60
+    assert detect_language(to_srt(with_texts(turns + middle + turns)).encode()).reason is Reason.MIXED

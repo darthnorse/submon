@@ -1,19 +1,32 @@
 import codecs
 import re
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
+from itertools import accumulate
+from typing import NamedTuple
 
 import chardet
 import pysubs2
 from lingua import LanguageDetector, LanguageDetectorBuilder
 
+DETECTOR_VERSION = 2
 WINDOW_CHARS = 300
+# 12,000 missed second languages that fill 15% of a file.
+SAMPLE_CHARS = 24_000
+SAMPLE_RUNS = 20
 MAX_BYTES = 5_000_000
 
+# spike/results/language.json holds the measured confusion behind these groups. Danish, Norwegian and Swedish
+# were told apart, so they are not one.
+CLOSE_LANGUAGES: tuple[frozenset[str], ...] = (frozenset({"bs", "hr", "sr"}), frozenset({"id", "ms"}))
+_GROUP_OF = {language: group for group in CLOSE_LANGUAGES for language in group}
+
 type Ranking = list[tuple[str, float]]
+type GroupRanking = list[tuple[frozenset[str], float]]
 
 
 class Reason(StrEnum):
@@ -21,6 +34,7 @@ class Reason(StrEnum):
     TOO_SHORT = "too_short"
     LOW_CONFIDENCE = "low_confidence"
     MIXED = "mixed"
+    CLOSE_LANGUAGES = "close_languages"
     UNREADABLE = "unreadable"
 
 
@@ -29,6 +43,7 @@ class Thresholds:
     min_chars: int = 200
     min_confidence: float = 0.8
     mixed_share: float = 0.1
+    min_chars_dense: int = 100
 
 
 @dataclass(frozen=True)
@@ -38,6 +53,13 @@ class LanguageResult:
     confidence: float | None
     runner_up: str | None
     chars: int
+
+
+class _Cue(NamedTuple):
+    event: int
+    number: int
+    first_line: int
+    lines: list[str]
 
 
 _BOMS = (
@@ -56,6 +78,8 @@ _TAG = re.compile(r"<[^<>]{1,200}>")
 _LINK = re.compile(r"https?://|www\.|[\w-]\.(?:com|net|org|tv|io)\b", re.IGNORECASE)
 _SPEAKER = re.compile(r"\s*([^\W\d_][\w .'-]{0,40}):\s*")
 _DASH = re.compile(r"\s*[-–—]\s*")
+# Chinese and Japanese say in one character what alphabets need several for.
+_DENSE = re.compile(r"[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
 
 
 def decode(content: bytes) -> str | None:
@@ -80,6 +104,11 @@ def _decode_any(content: bytes) -> str | None:
 
 
 def dialogue_text(content: bytes) -> list[str] | None:
+    cues = _cues(content)
+    return None if cues is None else ["\n".join(cue.lines) for cue in cues]
+
+
+def _cues(content: bytes) -> list[_Cue] | None:
     text = decode(content)
     if text is None:
         return None
@@ -93,37 +122,51 @@ def dialogue_text(content: bytes) -> list[str] | None:
         return None
     if not len(events):
         return None
-    cleaned = (_clean(event.plaintext) for event in events if not (event.is_comment or event.is_drawing))
-    return [cue for cue in cleaned if cue]
+    spoken = (event for event in events if not (event.is_comment or event.is_drawing))
+    cues: list[_Cue] = []
+    first_line = 0
+    for position, event in enumerate(spoken):
+        if cleaned := _clean(event.plaintext):
+            lines = cleaned.split("\n")
+            cues.append(_Cue(position, len(cues), first_line, lines))
+            first_line += len(lines)
+    return cues
 
 
-def detect_language(content: bytes, thresholds: Thresholds | None = None) -> LanguageResult:
+def detect_language(
+    content: bytes, thresholds: Thresholds | None = None, *, sample: bool = True
+) -> LanguageResult:
     limits = thresholds or Thresholds()
-    cues = dialogue_text(content)
+    cues = _cues(content)
     if cues is None:
         return LanguageResult(None, Reason.UNREADABLE, None, None, 0)
-    lines = [line for cue in cues for line in cue.split("\n")]
-    chars = sum(map(len, lines))
-    if not chars or chars < limits.min_chars:
+    chars = sum(map(_size, cues))
+    shortest = _shortest(cues, chars, limits)
+    if not chars or chars < shortest:
         return LanguageResult(None, Reason.TOO_SHORT, None, None, chars)
+    if sample:
+        cues = _sample(cues)
 
-    windows = [(_rank(window), len(window)) for window in _windows(lines)]
+    windows = [
+        (_rank(window), len(window)) for window in _windows(line for cue in cues for line in cue.lines)
+    ]
     size = sum(length for _, length in windows)
     totals: defaultdict[str, float] = defaultdict(float)
     for ranking, length in windows:
         for language, share in ranking:
             totals[language] += share * length / size
     ranked = sorted(totals.items(), key=lambda item: item[1], reverse=True)
-    (best, confidence), (runner_up, _) = ranked[:2]
+    best, confidence = _by_group(ranked)[0]
+    leader = next(language for language, _ in ranked if language in best)
+    other = next((language for language, _ in ranked if language not in best), None)
 
-    def result(language: str | None, reason: Reason) -> LanguageResult:
-        return LanguageResult(language, reason, confidence, runner_up, chars)
-
-    if _has_second_language(windows, best, limits) or _has_parallel_languages(cues, limits):
-        return result(None, Reason.MIXED)
+    if _has_second_language(windows, best, limits) or _has_parallel_languages(cues, shortest / 2, limits):
+        return LanguageResult(None, Reason.MIXED, confidence, other, chars)
     if confidence < limits.min_confidence:
-        return result(None, Reason.LOW_CONFIDENCE)
-    return result(best, Reason.DETECTED)
+        return LanguageResult(None, Reason.LOW_CONFIDENCE, confidence, other, chars)
+    if len(best) > 1:
+        return LanguageResult(None, Reason.CLOSE_LANGUAGES, confidence, leader, chars)
+    return LanguageResult(leader, Reason.DETECTED, confidence, other, chars)
 
 
 def _decode_as(content: bytes, encoding: str) -> str | None:
@@ -163,6 +206,46 @@ def _rank(text: str) -> Ranking:
     return [(value.language.iso_code_639_1.name.lower(), value.value) for value in values[:5]]
 
 
+def _group(language: str) -> frozenset[str]:
+    return _GROUP_OF.get(language, frozenset({language}))
+
+
+def _by_group(ranking: Ranking) -> GroupRanking:
+    totals: defaultdict[frozenset[str], float] = defaultdict(float)
+    for language, share in ranking:
+        totals[_group(language)] += share
+    return sorted(totals.items(), key=lambda item: item[1], reverse=True)
+
+
+def _size(cue: _Cue) -> int:
+    return sum(map(len, cue.lines))
+
+
+def _shortest(cues: list[_Cue], chars: int, limits: Thresholds) -> int:
+    if chars >= limits.min_chars:
+        return limits.min_chars
+    text = "".join(line for cue in cues for line in cue.lines)
+    letters = sum(map(str.isalpha, text))
+    # Some Latin text among Chinese is ranked as Chinese, so only text in one script may be shorter.
+    all_dense = len(_DENSE.findall(text)) > (1 - limits.mixed_share) * letters
+    return limits.min_chars_dense if all_dense else limits.min_chars
+
+
+def _sample(cues: list[_Cue]) -> list[_Cue]:
+    starts = list(accumulate(map(_size, cues), initial=0))
+    if starts[-1] <= SAMPLE_CHARS:
+        return cues
+    run = SAMPLE_CHARS // SAMPLE_RUNS
+    last = starts[-1] - run
+    picked: list[_Cue] = []
+    end = 0
+    for number in range(SAMPLE_RUNS - 1):
+        begin = max(end, bisect_right(starts, number * last / (SAMPLE_RUNS - 1)) - 1)
+        end = min(len(cues), max(begin + 1, bisect_right(starts, starts[begin] + run) - 1))
+        picked += cues[begin:end]
+    return picked + cues[max(end, min(len(cues) - 1, bisect_left(starts, last))) :]
+
+
 def _windows(lines: Iterable[str]) -> list[str]:
     windows = []
     current: list[str] = []
@@ -178,34 +261,46 @@ def _windows(lines: Iterable[str]) -> list[str]:
     return windows
 
 
-def _confident(ranking: Ranking, limits: Thresholds) -> str | None:
-    language, confidence = ranking[0]
-    return language if confidence >= limits.min_confidence else None
+def _confident(ranking: Ranking, limits: Thresholds) -> frozenset[str] | None:
+    group, confidence = _by_group(ranking)[0]
+    return group if confidence >= limits.min_confidence else None
 
 
-def _has_second_language(windows: list[tuple[Ranking, int]], best: str, limits: Thresholds) -> bool:
-    sizes: Counter[str] = Counter()
+def _has_second_language(
+    windows: list[tuple[Ranking, int]], best: frozenset[str], limits: Thresholds
+) -> bool:
+    sizes: Counter[frozenset[str]] = Counter()
     for ranking, length in windows:
         sizes[_confident(ranking, limits) or best] += length
     total = sizes.total()
-    return any(size / total >= limits.mixed_share for language, size in sizes.items() if language != best)
+    return any(size / total >= limits.mixed_share for group, size in sizes.items() if group != best)
 
 
-def _has_parallel_languages(cues: list[str], limits: Thresholds) -> bool:
+def _has_parallel_languages(cues: list[_Cue], shortest: float, limits: Thresholds) -> bool:
     # Languages that take turns look the same in every window, so compare the parts they turn between.
-    split = [cue.split("\n") for cue in cues]
-    lines = [line for cue in split for line in cue]
-    stacked = [cue for cue in split if len(cue) > 1]
-    views = [(cues[::2], cues[1::2])]
+    # Turns follow the numbers in the whole file: a sample skips cues, which would swap the two sides.
+    lines = [(cue.first_line + n, line) for cue in cues for n, line in enumerate(cue.lines)]
+    stacked = [cue.lines for cue in cues if len(cue.lines) > 1]
+    views = [_turns((cue.number, "\n".join(cue.lines)) for cue in cues)]
+    if cues[-1].event != cues[-1].number:
+        # A removed credit held a place in the turns; a removed sound description did not.
+        views.append(_turns((cue.event, "\n".join(cue.lines)) for cue in cues))
     if stacked:
-        views.append((lines[::2], lines[1::2]))
-        views.append(([cue[0] for cue in stacked], [cue[-1] for cue in stacked]))
-    needed = max(limits.min_chars / 2, limits.mixed_share * sum(map(len, lines)))
-    return any(_differ("\n".join(first), "\n".join(second), needed, limits) for first, second in views)
+        views.append(_turns(lines))
+        views.append(("\n".join(cue[0] for cue in stacked), "\n".join(cue[-1] for cue in stacked)))
+    needed = max(shortest, limits.mixed_share * sum(len(line) for _, line in lines))
+    return any(_differ(first, second, needed, limits) for first, second in views)
+
+
+def _turns(numbered: Iterable[tuple[int, str]]) -> tuple[str, str]:
+    sides: tuple[list[str], list[str]] = ([], [])
+    for number, text in numbered:
+        sides[number % 2].append(text)
+    return "\n".join(sides[0]), "\n".join(sides[1])
 
 
 def _differ(first: str, second: str, needed: float, limits: Thresholds) -> bool:
     if min(len(first), len(second)) < needed:
         return False
-    languages = {_confident(_rank(first), limits), _confident(_rank(second), limits)}
-    return len(languages - {None}) > 1
+    groups = {_confident(_rank(first), limits), _confident(_rank(second), limits)}
+    return len(groups - {None}) > 1
