@@ -314,7 +314,7 @@ def read_tracks(info: MediaInfo) -> Reading
 def save_probe(db: Session, task: ProbeTask, outcome: Reading | MediaError) -> None
 # library/languages.py
 @dataclass(frozen=True)
-class Resolved: language: str | None; source: Literal["name", "text", "both"] | None; needs_review: bool; reason: str | None
+class Resolved: language: str | None; source: LanguageFrom | None; needs_review: bool; reason: str | None
 def resolve_language(name: str | None, detected: LanguageResult | None) -> Resolved
 def pending_checks(db: Session, limit: int) -> list[CheckTask]
 def save_check(db: Session, task: CheckTask, result: LanguageResult) -> None

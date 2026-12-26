@@ -111,11 +111,6 @@ def _decode_any(content: bytes) -> str | None:
     return text
 
 
-def dialogue_text(content: bytes) -> list[str] | None:
-    cues = _cues(content)
-    return None if cues is None else ["\n".join(cue.lines) for cue in cues]
-
-
 def _cues(content: bytes) -> list[_Cue] | None:
     text = decode(content)
     if text is None:

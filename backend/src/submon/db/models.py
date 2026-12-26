@@ -74,6 +74,9 @@ class ScanState(StrEnum):
     NEEDS_CONFIRMATION = "needs_confirmation"
 
 
+ACTIVE_SCANS = (ScanState.QUEUED, ScanState.RUNNING)
+
+
 class Actor(StrEnum):
     """Who started something."""
 

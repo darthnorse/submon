@@ -1,11 +1,11 @@
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from enum import StrEnum
 from typing import Literal
 
 from submon.kinds import CoverageStatus, HearingImpaired
-from submon.names.tags import VARIANTS, known_languages
+from submon.names.tags import VARIANTS, base_of, known_languages
 
 Status = CoverageStatus
 
@@ -121,9 +121,5 @@ def all_choices(language: str) -> tuple[str, ...]:
     return language, *VARIANTS.get(language, {})
 
 
-def base_of(language: str) -> str:
-    return language.partition("-")[0]
-
-
 def _as_text(sub: Sub) -> str:
-    return json.dumps([sub.language, sub.form, sub.is_text, sub.external, sub.reason])
+    return json.dumps(astuple(sub))

@@ -16,11 +16,16 @@ from submon.language import (
     Ranking,
     Reason,
     Thresholds,
+    _cues,
     _rank,
     decode,
     detect_language,
-    dialogue_text,
 )
+
+
+def dialogue_text(content: bytes) -> list[str] | None:
+    cues = _cues(content)
+    return None if cues is None else ["\n".join(cue.lines) for cue in cues]
 
 
 def srt(language: str, count: int, seed: int = 1) -> bytes:

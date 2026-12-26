@@ -196,6 +196,10 @@ _ENGLISH = {
 }
 
 
+def base_of(tag: str) -> str:
+    return tag.partition("-")[0]
+
+
 def known_languages() -> list[str]:
     return sorted(_KNOWN)
 
@@ -225,7 +229,7 @@ def normalize(tag: str) -> str | None:
 
 
 def display_name(tag: str) -> str:
-    base = tag.partition("-")[0]
+    base = base_of(tag)
     if tag in VARIANTS.get(base, {}):
         return VARIANTS[base][tag].name
     if tag not in _ENGLISH:
@@ -394,7 +398,7 @@ def _read_at(parts: Sequence[str], folded: list[str], joiners: list[str], start:
     code = parts[start].lower()
     if _is_count(code):
         return Word(Kind.NOISE, ()), start + 1
-    base = _ANY_CODE.get(code, "").partition("-")[0]
+    base = base_of(_ANY_CODE.get(code, ""))
     if base in _KNOWN:
         end = start + 1
         while end < min(len(parts), start + 1 + _MOST_SUBTAGS) and _is_subtag(
@@ -412,7 +416,7 @@ def _read_at(parts: Sequence[str], folded: list[str], joiners: list[str], start:
     if code == "hi":
         return Word(Kind.HI, (), "hi", code=code), start + 1
     if tag := _CODE_ALIASES.get(code) or _ANY_CODE.get(code):
-        base = tag.partition("-")[0]
+        base = base_of(tag)
         if base in _KNOWN:
             if code in COUNTRY_CODES:
                 kind = Kind.COUNTRY

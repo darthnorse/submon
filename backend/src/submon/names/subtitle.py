@@ -6,7 +6,16 @@ from babelfish import Language
 from submon.extensions import VIDEOS
 from submon.kinds import Form, Match
 from submon.names.fold import same_name
-from submon.names.tags import COUNTRY_CODES, RELEASE_CODES, VARIANTS, Kind, Word, form_from, read_words
+from submon.names.tags import (
+    COUNTRY_CODES,
+    RELEASE_CODES,
+    VARIANTS,
+    Kind,
+    Word,
+    base_of,
+    form_from,
+    read_words,
+)
 
 _AFTER_STEM = ".-_ "
 
@@ -142,7 +151,7 @@ def _read(words: Sequence[Word], start: int = 0) -> tuple[str | None, Form, tupl
     variants = {tag for i in languages for tag in words[i].variants}
     for index in qualifiers:
         word = words[index]
-        described = {tag for tag in word.variants if tag.partition("-")[0] in stated}
+        described = {tag for tag in word.variants if base_of(tag) in stated}
         if described:
             variants |= described
         elif word.language and index in closing:

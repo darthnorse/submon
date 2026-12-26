@@ -6,14 +6,13 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from submon.db.engine import lock_writes
-from submon.db.models import Actor, Root, Scan, ScanState, Setting
+from submon.db.models import ACTIVE_SCANS, Actor, Root, Scan, ScanState, Setting
 
 SCHEDULES = ("nightly", "six_hours", "manual")
 MOST_PROBE_WORKERS = 16
 MOST_LANGUAGE_WORKERS = 8
 _NIGHTLY = time(4)
 _SIX_HOURS = timedelta(hours=6)
-_ACTIVE = (ScanState.QUEUED, ScanState.RUNNING)
 
 
 @dataclass(frozen=True)
@@ -62,7 +61,7 @@ def queue_due(db: Session, settings: Settings, now: datetime) -> None:
         return
     # One in the future, from before a clock was put right, says nothing.
     since = and_(Scan.started >= due, Scan.started <= now)
-    recent = select(Scan.id).where(Scan.root_id == Root.id, or_(Scan.state.in_(_ACTIVE), since))
+    recent = select(Scan.id).where(Scan.root_id == Root.id, or_(Scan.state.in_(ACTIVE_SCANS), since))
     for root_id in db.scalars(select(Root.id).where(~recent.exists())).all():
         request_scan(db, root_id, Actor.SCHEDULE)
 
@@ -75,7 +74,7 @@ def request_scan(db: Session, root_id: int, actor: Actor, *, accept_changes: boo
     """
     # Before the look, or the worker could start a queued scan in between, without the owner's answer.
     lock_writes(db)
-    scans = select(Scan).where(Scan.root_id == root_id, Scan.state.in_(_ACTIVE)).order_by(Scan.id)
+    scans = select(Scan).where(Scan.root_id == root_id, Scan.state.in_(ACTIVE_SCANS)).order_by(Scan.id)
     active = db.scalars(scans, execution_options={"populate_existing": True}).all()
     if actor is Actor.OWNER:
         for scan in active:
@@ -100,7 +99,7 @@ def end_scan(db: Session, scan_id: int, state: ScanState, problem: str | None = 
     now = datetime.now(UTC)
     db.execute(
         update(Scan)
-        .where(Scan.id == scan_id, Scan.state.in_(_ACTIVE))
+        .where(Scan.id == scan_id, Scan.state.in_(ACTIVE_SCANS))
         # Without a start, the schedule would take it for a scan that never was.
         .values(state=state, error=problem, finished=now, started=func.coalesce(Scan.started, now))
     )
@@ -108,7 +107,7 @@ def end_scan(db: Session, scan_id: int, state: ScanState, problem: str | None = 
 
 def next_scan(db: Session, *, paused: bool) -> Scan | None:
     """The one that was running goes first, as after a crash, then what the owner asked for."""
-    waiting = select(Scan).where(Scan.state.in_(_ACTIVE))
+    waiting = select(Scan).where(Scan.state.in_(ACTIVE_SCANS))
     if paused:
         waiting = waiting.where(Scan.started_by == Actor.OWNER)
     first = (Scan.state != ScanState.RUNNING, Scan.started_by != Actor.OWNER, Scan.id)

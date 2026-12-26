@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import (
+    ACTIVE_SCANS,
     CheckState,
     Event,
     Health,
@@ -133,7 +134,7 @@ class _Run:
         self._end(ScanState.DONE)
 
     def _claim(self, db: Session) -> None:
-        scan = _locked(db, Scan.id == self._id, Scan.state.in_((ScanState.QUEUED, ScanState.RUNNING)))
+        scan = _locked(db, Scan.id == self._id, Scan.state.in_(ACTIVE_SCANS))
         root = db.get_one(Root, scan.root_id)
         self._root_id = root.id
         self._folder = root.raw_path

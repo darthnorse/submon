@@ -1,6 +1,7 @@
 from submon.kinds import Form, HearingImpaired
 from submon.language import Reason as LanguageReason
-from submon.profiles.model import Facts, Outcome, Policy, Reason, Rule, Status, Sub, base_of
+from submon.names.tags import base_of
+from submon.profiles.model import Facts, Outcome, Policy, Reason, Rule, Status, Sub
 
 _FORMS = {
     HearingImpaired.ACCEPT: (Form.FULL, Form.SDH),

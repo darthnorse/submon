@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from gen.files import later
 from gen.library import MediaSpec, die_hard, make_library
 from gen.media import AudioSpec, SubSpec
 from gen.subtitles import make_cues, to_srt
@@ -102,11 +103,6 @@ def settle_coverage(sessions: Sessions) -> None:
         db.execute(update(MediaFile).values(coverage_stale=False))
 
 
-def later(path: Path) -> None:
-    status = path.stat()
-    os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns + 10**9))
-
-
 def found(
     language: str | None, reason: Reason = Reason.DETECTED, runner_up: str | None = None
 ) -> LanguageResult:
@@ -121,26 +117,26 @@ SOUTH_SLAVIC = found(None, Reason.CLOSE_LANGUAGES, "sr")
 @pytest.mark.parametrize(
     ("name", "detected", "expected"),
     [
-        ("es-419", found("es"), Resolved("es-419", "both", False, None)),
-        ("en", found("en"), Resolved("en", "both", False, None)),
-        (None, found("sv"), Resolved("sv", "text", False, None)),
+        ("es-419", found("es"), Resolved("es-419", LanguageFrom.BOTH, False, None)),
+        ("en", found("en"), Resolved("en", LanguageFrom.BOTH, False, None)),
+        (None, found("sv"), Resolved("sv", LanguageFrom.TEXT, False, None)),
         ("es", found("en"), Resolved(None, None, True, "name_disagrees")),
         ("en", MIXED, Resolved(None, None, True, "mixed")),
-        ("hr", SOUTH_SLAVIC, Resolved("hr", "name", False, None)),
+        ("hr", SOUTH_SLAVIC, Resolved("hr", LanguageFrom.NAME, False, None)),
         ("sv", SOUTH_SLAVIC, Resolved(None, None, True, "name_disagrees")),
         (None, SOUTH_SLAVIC, Resolved(None, None, True, "close_languages")),
-        ("sv", SHORT, Resolved("sv", "name", False, None)),
-        ("sv", UNSURE, Resolved("sv", "name", False, None)),
+        ("sv", SHORT, Resolved("sv", LanguageFrom.NAME, False, None)),
+        ("sv", UNSURE, Resolved("sv", LanguageFrom.NAME, False, None)),
         (None, SHORT, Resolved(None, None, False, "too_short")),
         (None, MIXED, Resolved(None, None, True, "mixed")),
         (None, UNSURE, Resolved(None, None, True, "low_confidence")),
         (None, UNREADABLE, Resolved(None, None, True, "unreadable")),
         ("en", UNREADABLE, Resolved(None, None, True, "unreadable")),
-        ("en", None, Resolved("en", "name", False, None)),
-        ("gl", found("pt"), Resolved("gl", "name", False, None)),
-        ("gl", MIXED, Resolved("gl", "name", False, None)),
-        ("gl", SOUTH_SLAVIC, Resolved("gl", "name", False, None)),
-        ("gl", SHORT, Resolved("gl", "name", False, None)),
+        ("en", None, Resolved("en", LanguageFrom.NAME, False, None)),
+        ("gl", found("pt"), Resolved("gl", LanguageFrom.NAME, False, None)),
+        ("gl", MIXED, Resolved("gl", LanguageFrom.NAME, False, None)),
+        ("gl", SOUTH_SLAVIC, Resolved("gl", LanguageFrom.NAME, False, None)),
+        ("gl", SHORT, Resolved("gl", LanguageFrom.NAME, False, None)),
         ("gl", UNREADABLE, Resolved(None, None, True, "unreadable")),
         (None, None, Resolved(None, None, False, "not_text")),
     ],

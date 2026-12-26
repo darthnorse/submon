@@ -20,6 +20,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from fake_media_server import JPEG, TOKEN, Asked, FakeLibrary, FakeMediaServer, FakeTitle, Reply, serving
+from gen.files import later
 from gen.library import die_hard, make_library
 from gen.subtitles import make_cues, to_srt
 from library_db import add_root, before_statement, opened
@@ -125,6 +126,12 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     assert children() <= before
 
 
+def make_worker(sessions: Sessions, tmp_path: Path, clock: Callable[[], datetime] | None = None) -> Worker:
+    """Without its thread, until it is started."""
+    config = Config(folder=tmp_path / "config", port=8383, web=None)
+    return Worker(sessions, config, clock=clock or Clock())
+
+
 @contextmanager
 def working(
     sessions: Sessions,
@@ -134,8 +141,7 @@ def working(
     schedule: str = "manual",
 ) -> Iterator[Worker]:
     set_to(sessions, schedule=schedule)
-    config = Config(folder=tmp_path / "config", port=8383, web=None)
-    worker = Worker(sessions, config, clock=clock or Clock())
+    worker = make_worker(sessions, tmp_path, clock)
     worker.start()
     try:
         yield worker
@@ -209,11 +215,6 @@ def probe_states(sessions: Sessions) -> dict[str, ProbeState]:
 
 def many(count: int) -> dict[str, bytes]:
     return {f"Film {n:03}/Film {n:03}.mkv": b"video" for n in range(count)}
-
-
-def later(path: Path) -> None:
-    status = path.stat()
-    os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns + 10**9))
 
 
 def test_die_hard(films: Path, sessions: Sessions, tmp_path: Path) -> None:
@@ -404,8 +405,7 @@ def test_language_processes_stay_for_a_while(
     scan_before(sessions, add_root(sessions, films))
     set_to(sessions, schedule="manual")
     clock = Clock()
-    config = Config(folder=tmp_path / "config", port=8383, web=None)
-    worker = Worker(sessions, config, clock=clock)
+    worker = make_worker(sessions, tmp_path, clock)
 
     def step() -> list[Any]:
         worker._step()
@@ -521,7 +521,7 @@ def test_stop_while_the_database_is_locked(
 
 
 def test_stop_between_two_rounds_is_noticed(sessions: Sessions, tmp_path: Path) -> None:
-    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None))
+    worker = make_worker(sessions, tmp_path)
     steps: list[None] = []
 
     class Wake(threading.Event):
@@ -639,7 +639,7 @@ def test_pictures_are_finished_though_readings_are_always_due(
         for title in server.libraries[0].titles:
             title.poster = "p"
             server.images[f"/library/metadata/{title.id}/thumb/p"] = JPEG
-        worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None))
+        worker = make_worker(sessions, tmp_path)
         worker._server_due = True
         worker._ask_server()
     assert pictures(sessions) == 3
@@ -693,7 +693,7 @@ def test_when_the_server_is_asked_again(
         db.execute(update(MediaFile).values(identity=identity, version_changed_at=changed))
     asked: list[datetime] = []
     monkeypatch.setattr(Worker, "_ask_server", lambda self: asked.append(clock.now))
-    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=clock)
+    worker = make_worker(sessions, tmp_path, clock)
 
     def follow() -> int:
         worker._follow_server()
@@ -718,7 +718,7 @@ def test_files_that_become_due_while_pictures_are_fetched(
     clock = Clock()
     with sessions.begin() as db:
         db.execute(update(MediaFile).values(version_changed_at=clock.now))
-    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=clock)
+    worker = make_worker(sessions, tmp_path, clock)
     readings: list[datetime] = []
     in_pictures, stopped = threading.Event(), threading.Event()
 
@@ -749,7 +749,7 @@ def test_new_address_is_not_forgotten(
     sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It is entered while the worker looks whether the server may know more."""
-    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=Clock())
+    worker = make_worker(sessions, tmp_path)
     asked: list[bool] = []
 
     def look(*args: object) -> bool:
@@ -773,7 +773,7 @@ def test_log_names_no_path_when_pictures_cannot_be_stored(
     add_root(sessions, films)
     monkeypatch.setattr(supervisor, "read_catalog", lambda *args, **how: None)
     monkeypatch.setattr(supervisor, "refresh_artwork", fail)
-    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=Clock())
+    worker = make_worker(sessions, tmp_path)
     worker._ask_server()
     [message] = [record.getMessage() for record in caplog.records if "ictures" in record.getMessage()]
     assert "Permission denied" in message
@@ -786,7 +786,7 @@ def test_slow_reading_of_the_server_is_not_followed_by_another(
     make_library(films, many(1))
     scan_before(sessions, add_root(sessions, films))
     clock = Clock()
-    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=clock)
+    worker = make_worker(sessions, tmp_path, clock)
     reading, go_on = threading.Event(), threading.Event()
 
     def read(*args: object, **how: object) -> None:
@@ -811,7 +811,7 @@ def stepping(sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(supervisor, "_SAVE_EVERY", 0.0)
     set_to(sessions, schedule="manual")
     clock = Clock()
-    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=clock)
+    worker = make_worker(sessions, tmp_path, clock)
 
     def work() -> None:
         until(lambda: worker._step() and not worker.progress().evaluations and not worker._server)

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from submon.config import Config
 from submon.db.models import (
+    ACTIVE_SCANS,
     Actor,
     Event,
     Health,
@@ -145,7 +146,7 @@ class Worker:
         self._wake.set()
 
     def progress(self) -> Progress:
-        scans = select(func.count(Scan.id)).where(Scan.state.in_((ScanState.QUEUED, ScanState.RUNNING)))
+        scans = select(func.count(Scan.id)).where(Scan.state.in_(ACTIVE_SCANS))
         videos = select(func.count(MediaFile.id))
         waiting = videos.where(MediaFile.identity == Identity.PENDING, MediaFile.missing_since.is_(None))
         with self._sessions() as db:
@@ -192,7 +193,7 @@ class Worker:
         now = self._clock()
         if checking or self._checks.running:
             self._checked = now
-        elif not timedelta() <= now - self._checked < _CHECKERS_STAY:
+        elif not _is_within(_CHECKERS_STAY, self._checked, now):
             self._checkers.close_idle()
         wait = min(self._save_when_due(), self._refresh_when_due())
         self._record_when_idle()
@@ -251,8 +252,7 @@ class Worker:
         # In the zone of this machine (`TZ`).
         today = now.astimezone().date()
         new_day = last is None or last.astimezone().date() != today
-        recent = last is not None and timedelta() <= now - last < _RECORD_EVERY
-        if not new_day and (recent or not self._unrecorded):
+        if not new_day and (_is_within(_RECORD_EVERY, last, now) or not self._unrecorded):
             return
         if self._has_stale():
             return
@@ -309,8 +309,7 @@ class Worker:
             if error:
                 _report("Reading the media server", error)
         now = self._clock()
-        asked = self._server_asked
-        long_ago = asked is None or not timedelta() <= now - asked < _SERVER_EVERY
+        long_ago = not _is_within(_SERVER_EVERY, self._server_asked, now)
         if long_ago and not self._server_due and (not self._server or self._in_pictures):
             self._server_asked = now
             with self._sessions() as db:
@@ -528,6 +527,11 @@ class _Lane[Task: _Task, Outcome]:
         # When a scan has seen the change already, the new version can be read at once.
         if version == task.version:
             self.held[task.id] = task.root_id
+
+
+def _is_within(span: timedelta, then: datetime | None, now: datetime) -> bool:
+    """Whether it is less than `span` ago. A time in the future, from before a clock was put right, is not."""
+    return then is not None and timedelta() <= now - then < span
 
 
 def _server_may_know_more(db: Session, now: datetime) -> bool:
