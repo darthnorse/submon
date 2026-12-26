@@ -120,8 +120,10 @@ class _Answer:
 
 
 def _read(server: MediaServer, wanted: set[str], stop: Callable[[], bool]) -> _Answer:
-    answer = _Answer()
-    for library in server.libraries():
+    libraries = server.libraries()
+    # One that is not on this server any more says nothing about its videos either.
+    answer = _Answer(complete=wanted <= {library.id for library in libraries})
+    for library in libraries:
         if library.id not in wanted:
             continue
         if stop():
@@ -295,7 +297,7 @@ class _Update:
 
     def _store_titles(self, groups: Sequence[Group], db: Session, roots: list[int]) -> None:
         # First, so that the history names the film as it was.
-        self._release_files(db, {title.id for group in groups for title in group.corrected})
+        self._release_files({title.id for group in groups for title in group.corrected}, db, roots)
         ids = [title.id for group in groups for title in group.homes]
         titles: dict[int, MediaTitle] = {}
         for some in batched(ids, _FILES_AT_ONCE, strict=False):
@@ -329,8 +331,10 @@ class _Update:
         _store_keys(db, groups)
         self._store_episodes(db, groups)
 
-    def _release_files(self, db: Session, titles: set[int]) -> None:
-        """Files the server does not list lose these titles, also those that are missing now."""
+    def _release_files(self, titles: set[int], db: Session, roots: list[int]) -> None:
+        """Files the server does not list lose these titles, also those that are missing now.
+
+        Of a root that was not compared, nobody knows what the server lists."""
         files: set[int] = set()
         for some in batched(titles, _FILES_AT_ONCE, strict=False):
             files |= set(
@@ -340,7 +344,10 @@ class _Update:
         for ids in batched(unlisted, _FILES_AT_ONCE, strict=False):
             links = _links(db, ids)
             news: list[_News] = []
-            for id, path in db.execute(select(MediaFile.id, MediaFile.path).where(MediaFile.id.in_(ids))):
+            files_of_roots = select(MediaFile.id, MediaFile.path).where(
+                MediaFile.id.in_(ids), MediaFile.root_id.in_(roots)
+            )
+            for id, path in db.execute(files_of_roots):
                 before = set(links[id])
                 news.append((id, path, before, {link for link in before if link[0] not in titles}))
             for id, _, before, after in news:
@@ -350,7 +357,8 @@ class _Update:
                 {"id": id, "identity": Identity.KNOWN if after else Identity.UNKNOWN, "coverage_stale": True}
                 for id, _, _, after in news
             ]
-            db.execute(update(MediaFile), changes)
+            if changes:
+                db.execute(update(MediaFile), changes)
             _record(db, news, corrected=True)
 
     def _store_episodes(self, db: Session, groups: Sequence[Group]) -> None:

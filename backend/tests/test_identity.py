@@ -3,7 +3,7 @@
 import random
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,6 +19,7 @@ from submon.db.models import (
     Identity,
     MediaFile,
     MediaFileTitle,
+    MediaKind,
     MediaTitle,
     Profile,
     Root,
@@ -585,6 +586,7 @@ class Item:
     listed: bool = True
     on_disk: bool = True
     added_again: bool = False
+    last_given: dict[str, str] = field(default_factory=dict)
     last_right: bool = False
     """Whether the server was right when it last listed the file while that was on the disk."""
 
@@ -622,14 +624,14 @@ class World:
         self.pinned: dict[str, str] = {}
         self.items: list[Item] = []
         self.mixed = False
-        """Whether a film ever had ids of its own and of another one together. When only the other's go,
-        unlisted files stay, and one of them may be of the other film."""
+        """Whether an item's ids ever changed without contradicting the ones before. Then its unlisted files
+        stay, and one of them may be of another film."""
         for n in range(self.chance.randint(2, 4)):
             ids = {"imdb": f"tt{n}", "tmdb": str(n), "tvdb": str(n)}
             true = {kind: ids[kind] for kind in self.chance.sample(sorted(ids), self.chance.randint(1, 3))}
             for version in range(self.chance.choice([1, 1, 2])):
                 name = f"f{n}v{version}"
-                self.items.append(Item(name, f"f{n}", true, name, dict(true), f"f{n}"))
+                self.items.append(Item(name, f"f{n}", true, name, dict(true), f"f{n}", last_given=true))
         for item in self.items:
             item.listed = item.on_disk = self.chance.random() < 0.8
         with sessions.begin() as db:
@@ -693,8 +695,8 @@ class World:
                 item.ref, item.added_again = f"{item.ref}+", False
         listed = [item for item in self.items if item.listed]
         for item in listed:
-            others = {id for other in self.items_of_others(item) for id in other.true.items()}
-            self.mixed |= bool(item.given.items() & others and item.given.items() & item.true.items())
+            self.mixed |= item.given != item.last_given and not contradict(item.last_given, item.given)
+            item.last_given = dict(item.given)
             if item.on_disk:
                 item.last_right = item.right
         self.shuffler.shuffle(listed)
@@ -768,12 +770,390 @@ def many_mistakes(sessions: Sessions, seed: int, order: int) -> object:
     return world.end()
 
 
-@pytest.mark.parametrize("play", [one_mistake_at_a_time, many_mistakes])
+@dataclass
+class Show:
+    """What the server says of it at the moment. All of it is true."""
+
+    name: str
+    ids: dict[str, str]
+    refs: dict[str, str]
+    """One in each library that has files of it."""
+    files: dict[str, str]
+    """The library of each."""
+    listed: set[str]
+    bare: bool = False
+    """The server has found no ids for it yet."""
+    stored: dict[str, str] = field(default_factory=dict)
+    """The ids SubMon should have."""
+
+
+class ShowServer(Server):
+    def __init__(self) -> None:
+        super().__init__()
+        self.shows: list[Show] = []
+        self.kinds = ["tvdb"]
+        self.connected = ["1", "2"]
+
+    def libraries(self) -> list[Library]:
+        return [Library(id, "Shows", "series", (f"/data/{id}",)) for id in self.connected]
+
+    def ids(self, show: Show) -> dict[str, str]:
+        return {} if show.bare else {kind: show.ids[kind] for kind in self.kinds}
+
+    def in_library(self, show: Show, library: str) -> list[str]:
+        return sorted(file for file in show.listed if show.files[file] == library)
+
+    def titles(self, library: Library) -> Iterator[Title]:
+        for show in self.shows:
+            if self.in_library(show, library.id):
+                ids = self.ids(show)
+                yield make_title(
+                    ref=show.refs[library.id],
+                    kind="series",
+                    name=show.name,
+                    year=None,
+                    ids=ids,
+                    summary=None,
+                    poster=None,
+                    background=None,
+                )
+
+    def entries(self, library: Library) -> Iterator[Entry]:
+        for show in self.shows:
+            for file in self.in_library(show, library.id):
+                number = int(file.partition("e")[2])
+                yield Entry(f"/data/{library.id}/{file}.mkv", show.refs[library.id], 1, number, None)
+
+
+def add_show_roots(sessions: Sessions, tmp_path: Path) -> None:
+    for library in "12":
+        add_root(
+            *(sessions, tmp_path / library),
+            kind=MediaKind.SERIES,
+            library_id=library,
+            server_folder=f"/data/{library}",
+        )
+
+
+def add_show_files(db: Session, files: dict[str, str]) -> None:
+    roots = dict(db.execute(select(Root.library_id, Root.id)).all())
+    rows = [
+        {"root_id": roots[library], "raw_path": f"{file}.mkv".encode(), "path": f"{file}.mkv", "size": 1}
+        for file, library in files.items()
+    ]
+    db.execute(insert(MediaFile), [row | {"mtime_ns": 1} for row in rows])
+
+
+class Shows:
+    """Shows of several files in two roots. The server is replaced, corrects ids and lists only a part."""
+
+    def __init__(self, sessions: Sessions, seed: int, order: int) -> None:
+        self.sessions = sessions
+        self.chance = random.Random(seed)
+        self.shuffler = random.Random(order)
+        self.server = ShowServer()
+        self.pinned: dict[str, str] = {}
+        self.known_as: dict[str, Show | None] = {}
+        self.next_id = 100
+        self.last_ref = 0
+        self.elsewhere = False
+        """Whether the folder of the second root is none that the server lists."""
+        self.folder_changes = ""
+        """The library whose root the owner changes between comparing and writing."""
+        with sessions.begin() as db:
+            for model in (Event, MediaFileTitle, TitleKey, MediaFile, MediaTitle, Profile):
+                db.execute(delete(model))
+            for n in range(self.chance.randint(2, 3)):
+                files = {f"s{n}e{k}": self.chance.choice("112") for k in range(self.chance.randint(2, 5))}
+                show = Show(f"s{n}", {}, {}, files, set(files))
+                self.server.shows.append(show)
+                self.new_ids(show)
+                add_show_files(db, files)
+                self.known_as |= dict.fromkeys(files)
+        for library in "12":
+            self.map_root(library, f"/data/{library}")
+        self.new_refs()
+
+    def new_ids(self, show: Show) -> None:
+        self.next_id += 1
+        show.ids = {"tvdb": str(self.next_id), "tmdb": str(self.next_id), "imdb": f"tt{self.next_id}"}
+
+    def new_refs(self) -> None:
+        """All different from any before."""
+        self.last_ref += 10
+        refs = iter(self.chance.sample(range(self.last_ref - 9, self.last_ref + 1), 6))
+        for show in sorted(self.server.shows, key=lambda show: show.name):
+            show.refs = {library: str(next(refs)) for library in "12"}
+
+    def recognizable(self, show: Show) -> bool:
+        """Without a known id, only a file tells which show it is."""
+        return any(self.known_as[file] is show for file in self.compared(show))
+
+    def compared(self, show: Show) -> list[str]:
+        return [file for file in show.listed if self.is_compared(file)]
+
+    def is_compared(self, file: str) -> bool:
+        library = next(show.files[file] for show in self.server.shows if file in show.files)
+        skipped = {self.folder_changes, "2" if self.elsewhere else ""}
+        return library in self.server.connected and library not in skipped
+
+    def change(self) -> None:
+        shows = sorted(self.server.shows, key=lambda show: show.name)
+        show = self.chance.choice(shows)
+        self.folder_changes = ""
+        match self.chance.choice(["part", "part", "all", "refs", "server", "bare", "ids", "away", "stray"]):
+            case "part":
+                show.listed = set(
+                    self.chance.sample(sorted(show.files), self.chance.randint(1, len(show.files)))
+                )
+            case "all":
+                show.listed, show.bare = set(show.files), False
+            case "refs" if all(self.recognizable(show) for show in shows if show.bare):
+                if not any(show.bare for show in shows) and self.chance.random() < 0.5:
+                    self.stray(show)
+                # A show with nothing but new files gets a second title until a known one is listed.
+                if all(self.recognizable(show) or not self.compared(show) for show in shows):
+                    self.new_refs()
+            case "server" if all(self.recognizable(show) for show in shows):
+                kinds = self.server.kinds
+                self.server.kinds = ["tmdb", "imdb"] if kinds == ["tvdb"] else ["tvdb"]
+                # An id left from a reading that was not certain may be older than a correction.
+                if any(contradict(show.stored, self.server.ids(show)) for show in shows):
+                    self.server.kinds = kinds
+                else:
+                    self.server.id += "+"
+                    self.new_refs()
+            case "bare" if self.recognizable(show) and len(set(show.files.values())) == 1:
+                show.bare = not show.bare
+            case "ids" if self.recognizable(show):
+                self.new_ids(show)
+                self.folder_changes = self.chance.choice(["", "", "1", "2"])
+            case "away":
+                self.server.connected = self.chance.choice([["1"], ["1", "2"]])
+                self.elsewhere = self.chance.random() < 0.3
+                self.map_root("2", "/elsewhere" if self.elsewhere else "/data/2")
+            case "stray":
+                self.stray(show)
+
+    def stray(self, show: Show) -> None:
+        """The server has sorted a file into another show of the same library."""
+        shows = sorted(self.server.shows, key=lambda show: show.name)
+        other = self.chance.choice([other for other in shows if other is not show])
+        file = self.chance.choice(sorted(show.files))
+        if len(show.files) > 1 and show.files[file] in other.files.values() and self.recognizable(other):
+            other.files[file] = show.files.pop(file)
+            show.listed.discard(file)
+            other.listed.add(file)
+            show.listed = show.listed or set(show.files)
+
+    def read(self) -> None:
+        self.shuffler.shuffle(self.server.shows)
+        # Asked for each library, then before comparing, then before each step of writing.
+        before_writing = len(self.server.connected) + 2
+        calls = iter(range(1, 1000))
+
+        def stop() -> bool:
+            if next(calls) == before_writing and self.folder_changes:
+                self.map_root(self.folder_changes, "/changed")
+            return False
+
+        read_catalog(self.sessions, self.server, stop=stop)
+        self.expect()
+        self.check()
+        if self.folder_changes:
+            elsewhere = self.folder_changes == "2" and self.elsewhere
+            self.map_root(self.folder_changes, "/elsewhere" if elsewhere else f"/data/{self.folder_changes}")
+            self.folder_changes = ""
+
+    def map_root(self, library: str, folder: str) -> None:
+        with self.sessions.begin() as db:
+            db.execute(update(Root).where(Root.library_id == library).values(server_folder=folder))
+
+    def expect(self) -> None:
+        shows = self.server.shows
+        lists = {library for show in shows for library in self.libraries_of(show)}
+        if not lists:
+            return
+        certain = lists == {"1", "2"}
+        for show in shows:
+            if not self.libraries_of(show):
+                continue
+            given = self.server.ids(show)
+            if certain and contradict(show.stored, given):
+                for file in self.known_as:
+                    if self.known_as[file] is show and self.is_compared(file):
+                        self.known_as[file] = None
+            show.stored = given if certain else show.stored | given
+        for show in shows:
+            self.known_as |= {file: show for file in show.listed if self.is_compared(file)}
+
+    def libraries_of(self, show: Show) -> set[str]:
+        return {show.files[file] for file in show.listed} & set(self.server.connected)
+
+    def check(self) -> None:
+        known = {file: show.name for file, show in self.known_as.items() if show}
+        assert named(self.sessions) == known
+        found = titles(self.sessions)
+        assert len(set(found.values())) == len(set(known.values()))
+        assert pins(self.sessions) == {
+            file: self.pinned.get(show.name) for file, show in self.known_as.items() if show
+        }
+
+    def maybe_pin(self) -> None:
+        file, show = self.chance.choice(sorted(self.known_as.items(), key=lambda known: known[0]))
+        if show and self.chance.random() < 0.5:
+            self.pinned[show.name] = f"{show.name} {self.chance.random()}"
+            pin(self.sessions, titles(self.sessions)[file], self.pinned[show.name])
+
+
+def contradict(some: dict[str, str], others: dict[str, str]) -> bool:
+    return not some.items() & others.items() and bool(some.keys() & others.keys())
+
+
+def changing_shows(sessions: Sessions, seed: int, order: int) -> object:
+    """The server is never wrong about an id, so every file and pin must stay with the show it was last in."""
+    world = Shows(sessions, seed, order)
+    world.read()
+    for _ in range(world.chance.randint(3, 8)):
+        world.maybe_pin()
+        world.change()
+        world.read()
+    before = stored(sessions)
+    world.read()
+    assert stored(sessions) == before
+    return named(sessions), pins(sessions)
+
+
+def show_library(sessions: Sessions, tmp_path: Path) -> tuple[Shows, Show, Show]:
+    """A pinned show of 20 files, the last five in the second root, and another show."""
+    add_show_roots(sessions, tmp_path)
+    world = Shows(sessions, 0, 0)
+    files = {f"s0e{n}": "1" if n < 15 else "2" for n in range(20)}
+    show = Show("Show", {"tvdb": "1", "tmdb": "1", "imdb": "tt1"}, {"1": "50", "2": "51"}, files, set(files))
+    others = {"s1e0": "1", "s1e1": "2"}
+    other = Show(
+        "Other", {"tvdb": "2", "tmdb": "2", "imdb": "tt2"}, {"1": "60", "2": "61"}, others, set(others)
+    )
+    world.server.shows = [show, other]
+    with sessions.begin() as db:
+        db.execute(delete(MediaFile))
+        add_show_files(db, files | others)
+    read_catalog(sessions, world.server, stop=never)
+    pin(sessions, titles(sessions)["s0e0"], "pinned")
+    return world, show, other
+
+
+@pytest.mark.parametrize("listed", [0, 4, 19])
+def test_one_file_does_not_take_the_title_of_a_show(sessions: Sessions, tmp_path: Path, listed: int) -> None:
+    """The server was set up again and has sorted one episode into another show."""
+    world, show, other = show_library(sessions, tmp_path)
+    before = titles(sessions)
+    del show.files["s0e0"]
+    show.listed = set(sorted(show.files)[:listed])
+    other.files["s0e0"] = "1"
+    other.listed.add("s0e0")
+    show.refs, other.refs = {"1": "80", "2": "81"}, {"1": "7", "2": "8"}
+    read_catalog(sessions, world.server, stop=never)
+    after = titles(sessions)
+    assert {file: after[file] for file in show.files} == {file: before[file] for file in show.files}
+    assert after["s0e0"] == before["s1e0"]
+    assert {file for file, profile in pins(sessions).items() if profile} == set(show.files)
+    assert named(sessions)["s0e1"] == "Show"
+
+
+@pytest.mark.parametrize("ids", ["of another kind", "missing for the other show"])
+def test_title_of_a_show_goes_to_its_id_and_then_to_most_files(
+    sessions: Sessions, tmp_path: Path, ids: str
+) -> None:
+    """The other show also has files of it, a lower reference, and no id that contradicts."""
+    world, show, other = show_library(sessions, tmp_path)
+    before = titles(sessions)["s0e0"]
+    if ids == "of another kind":
+        world.server.kinds = ["tmdb", "imdb"]
+        strays = ["s0e0"]
+    else:
+        other.bare = True
+        strays = ["s0e0", "s0e1", "s0e2"]
+        show.listed = {"s0e5"}
+    for file in strays:
+        other.files[file] = show.files.pop(file)
+        show.listed.discard(file)
+        other.listed.add(file)
+    show.refs, other.refs = {"1": "80", "2": "81"}, {"1": "7", "2": "8"}
+    read_catalog(sessions, world.server, stop=never)
+    assert titles(sessions)["s0e5"] == before
+    assert (pins(sessions)["s0e5"], pins(sessions)["s0e0"]) == ("pinned", None)
+
+
+def test_film_added_again_with_a_corrected_id(sessions: Sessions, tmp_path: Path) -> None:
+    server = library(sessions, tmp_path, "a")
+    read(sessions, server, ("a", {"imdb": "tt1"}))
+    pin(sessions, titles(sessions)["a"], "a")
+    server.found = [(title("9", "a", {"imdb": "tt2"}), "a.mkv")]
+    read(sessions, server)
+    assert pins(sessions) == {"a": "a"}
+
+
+@pytest.mark.parametrize("change", ["no ids", "other kinds"])
+def test_ids_that_are_absent_or_of_other_kinds_release_nothing(
+    sessions: Sessions, tmp_path: Path, change: str
+) -> None:
+    world, show, _ = show_library(sessions, tmp_path)
+    before = titles(sessions)
+    show.listed = {"s0e0"}
+    show.bare = change == "no ids"
+    if change == "other kinds":
+        world.server.id = "two"
+        world.server.kinds = ["tmdb", "imdb"]
+    read_catalog(sessions, world.server, stop=never)
+    assert titles(sessions) == before
+    assert pins(sessions)["s0e19"] == "pinned"
+
+
+@pytest.mark.parametrize("why", ["not on this server", "folder not listed", "folder changed meanwhile"])
+def test_files_of_a_root_that_was_not_compared_are_not_released(
+    sessions: Sessions, tmp_path: Path, why: str
+) -> None:
+    world, show, _ = show_library(sessions, tmp_path)
+    show.ids["tvdb"] = "9"
+    show.listed = {"s0e0"}
+    calls = iter(range(1, 1000))
+
+    def stop() -> bool:
+        # Asked for both libraries, then before comparing.
+        if why == "folder changed meanwhile" and next(calls) == 4:
+            world.map_root("2", "/changed")
+        return False
+
+    if why == "not on this server":
+        world.server.connected = ["1"]
+    elif why == "folder not listed":
+        world.map_root("2", "/elsewhere")
+    read_catalog(sessions, world.server, stop=stop)
+    second = {file for file, library in show.files.items() if library == "2"}
+    # Without the second library it is not certain what the server has.
+    kept = set(show.files) if why == "not on this server" else second | {"s0e0"}
+    assert set(titles(sessions)) & set(show.files) == kept
+
+
+def test_stored_ids_wait_for_a_library_that_is_not_on_the_server(sessions: Sessions, tmp_path: Path) -> None:
+    world, show, _ = show_library(sessions, tmp_path)
+    show.bare = True
+    world.server.connected = ["1"]
+    read_catalog(sessions, world.server, stop=never)
+    with sessions() as db:
+        assert db.get_one(MediaTitle, titles(sessions)["s0e0"]).tvdb_id == "1"
+
+
+@pytest.mark.parametrize("play", [one_mistake_at_a_time, many_mistakes, changing_shows])
 @pytest.mark.parametrize("block", range(5))
 def test_random_worlds(
     sessions: Sessions, tmp_path: Path, block: int, play: Callable[[Sessions, int, int], object]
 ) -> None:
-    add_root(sessions, tmp_path / "films")
+    if play is changing_shows:
+        add_show_roots(sessions, tmp_path)
+    else:
+        add_root(sessions, tmp_path / "films")
     for seed in range(block * 40, block * 40 + 40):
         try:
             assert play(sessions, seed, 1) == play(sessions, seed, 2)

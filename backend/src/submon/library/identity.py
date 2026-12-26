@@ -1,6 +1,6 @@
 """Decides which of the server's titles are one, and which title of the database that is. Reads nothing."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -181,16 +181,25 @@ class _Claims:
 
     def by_files(self) -> None:
         """For an item the server lists under a new reference, or a new server. What is in a file does not
-        change with the server's opinion, so its ids need not agree."""
+        change with the server's opinion, so with all files its ids need not agree."""
         by_file: defaultdict[int, list[Group]] = defaultdict(list)
         for group in self._groups:
             if not group.homes:
                 for file in group.files:
                     by_file[file].append(group)
         for title in self._known:
-            shared = [group for file in title.files for group in by_file[file]]
-            if shared and title not in self._holder:
-                self._give(title, min(shared, key=lambda group: group.rank))
+            if title in self._holder:
+                continue
+            # The server may have sorted one file of a show into another show, which must not take the title.
+            shared = Counter(
+                group
+                for file in title.files
+                for group in by_file[file]
+                if title.files <= group.files or not _contradict(title.ids, group.ids)
+            )
+            if shared:
+                order = {group: (not _share_id(title.ids, group.ids), -shared[group]) for group in shared}
+                self._give(title, min(shared, key=lambda group: (order[group], group.rank)))
 
     def by_id(self) -> None:
         homeless: defaultdict[tuple[str, str], list[Group]] = defaultdict(list)
@@ -229,9 +238,9 @@ class _Claims:
     def find_corrected(self) -> None:
         for title in self._known:
             held = next((other for other in (title, *title.above()) if other in self._holder), None)
-            if held and held.ids:
+            if held:
                 group = self._holder[held]
-                if not _share_id(held.ids, group.ids) and not _share_id(title.ids, group.ids):
+                if _contradict(held.ids, group.ids) and not _share_id(title.ids, group.ids):
                     group.corrected.append(title)
 
     def _give(self, title: Known, group: Group) -> None:
@@ -268,6 +277,11 @@ def _source(group: Group, listed: set[str], certain: bool, prefix: str) -> Offer
 
 def _share_id(some: Mapping[str, str], others: Mapping[str, str]) -> bool:
     return not some.items().isdisjoint(others.items())
+
+
+def _contradict(some: Mapping[str, str], others: Mapping[str, str]) -> bool:
+    """Ids that are absent, or only of other kinds, say nothing."""
+    return not _share_id(some, others) and not _agree(some, others)
 
 
 def _agree(some: Mapping[str, str], others: Mapping[str, str]) -> bool:
