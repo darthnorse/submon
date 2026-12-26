@@ -257,11 +257,11 @@ class Worker:
         if self._has_stale():
             return
         with self._sessions.begin() as db:
-            record_day(db, today)
+            recorded = record_day(db, today)
             if new_day:
                 db.execute(delete(Event).where(Event.at < now - _EVENTS_STAY))
                 forget_unused_facts(db)
-        self._recorded, self._unrecorded = now, False
+        self._recorded, self._unrecorded = now, not recorded
 
     def _idle_wait(self) -> float:
         now = monotonic()

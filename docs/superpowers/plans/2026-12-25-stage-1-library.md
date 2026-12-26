@@ -401,7 +401,7 @@ def effective_profile(db: Session, file: MediaFile) -> tuple[int | None, Literal
 def refresh(db: Session, *, limit: int = 2000) -> int          # handles coverage_stale files, returns how many are left
 def mark_stale(db: Session, *, profile_id: int | None = None, title_id: int | None = None, root_id: int | None = None) -> None
 def preview(db: Session, profile_id: int, policy: Policy) -> Impact    # counts per language and status, now and after
-def record_day(db: Session, today: date) -> None               # replaces the same day
+def record_day(db: Session, today: date) -> bool               # replaces the same day; False, changing nothing, while a root is not ok
 ```
 
 A profile the owner picked wins, then the longest matching folder, then the default. Picking a profile for a title stores it on all its files, present and missing (`media_file.pinned_profile_id`), so a changed match on the media server cannot move or lose it. A file that newly joins a title takes what most of the title's other files have. A title shows one pick when its present files agree, otherwise that they differ. Files with equal facts share a `track_facts` row, so preview evaluates each distinct combination once and multiplies. The first start creates one default profile, "Default", with English required; the setup page replaces its languages.

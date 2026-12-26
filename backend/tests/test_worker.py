@@ -43,6 +43,7 @@ from submon.db.models import (
     SubtitleFile,
     TrackFacts,
 )
+from submon.kinds import MediaKind
 from submon.language import Reason
 from submon.library import scan as scanning
 from submon.library import tracks
@@ -886,6 +887,30 @@ def test_nothing_is_recorded_while_there_is_work(
         until(lambda: recorded)
         until(idle(worker))
     assert recorded == [3]
+
+
+def test_day_without_a_root_is_recorded_once_all_are_there(
+    films: Path, sessions: Sessions, stepping: Stepping
+) -> None:
+    """A root without files marks nothing when it returns or is removed."""
+    _, clock, work = stepping
+    root_id = add_root(sessions, films)
+    with sessions.begin() as db:
+        db.get_one(Root, root_id).health = Health.EMPTY
+        today = datetime(2026, 6, 10, tzinfo=UTC).date()
+        db.add(CoverageDay(day=today, kind=MediaKind.MOVIE, language="en", missing=1))
+
+    def rows() -> int:
+        with sessions() as db:
+            return db.scalar(select(func.count(CoverageDay.id))) or 0
+
+    work()
+    assert rows() == 1
+    with sessions.begin() as db:
+        db.execute(delete(Root))
+    clock.now += timedelta(minutes=6)
+    work()
+    assert rows() == 0
 
 
 def test_old_events_and_unused_facts_are_deleted_once_a_day(sessions: Sessions, stepping: Stepping) -> None:

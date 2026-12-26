@@ -184,6 +184,13 @@ def per_video(
 
 def preview(db: Session, profile_id: int, policy: Policy) -> Impact:
     """What saving the policy would change, for the files as they were last calculated. Writes nothing."""
+    # SQLite's driver opens no transaction for reading, so each statement would see what was committed
+    # until then. A savepoint opens one, or stays inside the caller's, and takes no write lock.
+    with db.begin_nested():
+        return _preview(db, profile_id, policy)
+
+
+def _preview(db: Session, profile_id: int, policy: Policy) -> Impact:
     used = select(MediaFile.facts_id).where(MediaFile.profile_id == profile_id)
     # Each different combination of tracks is evaluated once, for all files that have it.
     outcomes = [
@@ -230,17 +237,22 @@ def left_out(db: Session, kind: MediaKind | None = None) -> LeftOut:
     return LeftOut(**db.execute(files.where(MediaFile.missing_since.is_(None))).mappings().one())
 
 
-def record_day(db: Session, today: date) -> None:
-    """Keeps the counts of the required languages, in place of what this day had."""
-    # Rows of deleted profiles cannot be calculated again.
-    replaced = and_(CoverageDay.day == today, CoverageDay.profile_id.is_not(None))
-    db.execute(delete(CoverageDay).where(replaced))
+def record_day(db: Session, today: date) -> bool:
+    """Keeps the counts of the required languages, in place of what this day had.
+
+    While a root is away its videos are not counted, and the day would seem to have lost them. Nothing is
+    changed then, and False given.
+    """
+    if db.scalar(select(Root.id).where(Root.health != Health.OK).limit(1)) is not None:
+        return False
+    db.execute(delete(CoverageDay).where(CoverageDay.day == today))
     videos = per_video(Coverage.required, by_profile=True).subquery()
     combination = (videos.c.kind, videos.c.profile_id, videos.c.language)
     counts = [func.count(case((videos.c.status == status, 1))).label(status.value) for status in Status]
     rows = db.execute(select(*combination, *counts).group_by(*combination)).mappings().all()
     if rows:
         db.execute(insert(CoverageDay), [{"day": today, **row} for row in rows])
+    return True
 
 
 def forget_unused_facts(db: Session) -> None:

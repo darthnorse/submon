@@ -3,7 +3,7 @@ import random
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
@@ -459,6 +459,125 @@ def everything(sessions: Sessions) -> list[str]:
         return list(connection.iterdump())
 
 
+@contextlib.contextmanager
+def before_statement(sessions: Sessions, number: int, act: Callable[[], None]) -> Iterator[list[str]]:
+    """Runs `act` once in the middle, and gives all statements of others."""
+    seen: list[str] = []
+    acting = False
+
+    def listen(connection: Any, cursor: Any, statement: str, *_: object) -> None:
+        nonlocal acting
+        if not acting:
+            seen.append(statement)
+            if len(seen) == number:
+                acting = True
+                act()
+                acting = False
+
+    engine = sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", listen)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", listen)
+
+
+@pytest.mark.parametrize("change", ["refresh", "new language"])
+@pytest.mark.parametrize("busy", [False, True])
+def test_preview_sees_one_moment(world: World, change: str, busy: bool) -> None:
+    world.root()
+    profile = world.profile(Policy((ENGLISH,)), default=True)
+    film = world.film(inside=[("en", Form.FULL, True)])
+    world.film(beside=[Beside("en")])
+    world.refresh()
+    policy = Policy((SWEDISH, ENGLISH))
+
+    def act() -> None:
+        if change == "refresh":
+            world.change(film, missing_since=NOW)
+        else:
+            with world.sessions.begin() as db:
+                version = db.get_one(Profile, profile).version
+                save_policy(db, profile, Policy((ENGLISH, Rule("de", ("de",)))), version=version)
+        world.refresh()
+
+    for number in range(1, 30):
+        with world.sessions() as db:
+            expected = preview(db, profile, policy)
+        with world.sessions() as db, before_statement(world.sessions, number, act) as seen:
+            if busy:
+                db.connection().exec_driver_sql("BEGIN")
+                db.scalar(select(func.count(Profile.id)))
+            found = preview(db, profile, policy)
+            assert in_transaction(db) is busy
+        # The first statement can be before the moment that is seen.
+        if number > 2:
+            assert found == expected, seen[number - 1]
+        if len(seen) < number:
+            break
+        with world.sessions.begin() as db:
+            version = db.get_one(Profile, profile).version
+            save_policy(db, profile, Policy((ENGLISH,)), version=version)
+        world.change(film, missing_since=None)
+        world.refresh()
+    assert 5 < number < 29
+
+
+def in_transaction(db: Session) -> bool:
+    connection = db.connection().connection.driver_connection
+    assert isinstance(connection, sqlite3.Connection)
+    return connection.in_transaction
+
+
+def test_preview_does_not_wait_for_a_writer(world: World, tmp_path: Path) -> None:
+    world.root()
+    profile = world.profile(FAMILY, default=True)
+    world.film()
+    world.refresh()
+    with contextlib.closing(sqlite3.connect(tmp_path / "config/submon.db")) as other:
+        other.execute("BEGIN IMMEDIATE")
+        with world.sessions() as db:
+            db.connection().exec_driver_sql("PRAGMA busy_timeout = 0")
+            assert preview(db, profile, FAMILY).now["en"][Status.MISSING] == 1
+            db.connection().exec_driver_sql("PRAGMA busy_timeout = 30000")
+
+
+def test_preview_in_a_session_that_has_written(world: World) -> None:
+    world.root()
+    profile = world.profile(FAMILY, default=True)
+    world.film()
+    world.refresh()
+    with world.sessions.begin() as db:
+        db.get_one(Profile, profile).name = "Renamed"
+        assert preview(db, profile, FAMILY).now["en"][Status.MISSING] == 1
+    with world.sessions() as db:
+        assert db.get_one(Profile, profile).name == "Renamed"
+
+
+def test_preview_finds_files_by_their_facts(world: World) -> None:
+    """Through the index of the profile it reads all outcomes for each file, which takes half a minute."""
+    world.root()
+    profile = world.profile(FAMILY, default=True)
+    world.film()
+    world.refresh()
+    asked: list[tuple[str, Any]] = []
+
+    def listen(connection: Any, cursor: Any, statement: str, parameters: Any, *_: object) -> None:
+        asked.append((statement, parameters))
+
+    with world.sessions() as db:
+        engine = db.get_bind()
+        event.listen(engine, "before_cursor_execute", listen)
+        try:
+            preview(db, profile, OTHER)
+        finally:
+            event.remove(engine, "before_cursor_execute", listen)
+        [(statement, parameters)] = [entry for entry in asked if "json_each" in entry[0]]
+        plan = db.connection().exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)
+        steps = [row[3] for row in plan if "media_file " in row[3]]
+    assert steps == ["SEARCH media_file USING INDEX ix_media_file_facts_id (facts_id=?)"]
+
+
 def test_preview_of_a_profile_that_is_not_used(world: World) -> None:
     world.root()
     world.profile(FAMILY, default=True)
@@ -687,8 +806,9 @@ def test_record_day_twice(world: World) -> None:
     yesterday = date(2026, 6, 9)
     with world.sessions.begin() as db:
         record_day(db, yesterday)
-        db.add(CoverageDay(day=TODAY, kind=MediaKind.MOVIE, profile_id=None, language="en", missing=7))
-        record_day(db, TODAY)
+        for day in (yesterday, TODAY):
+            db.add(CoverageDay(day=day, kind=MediaKind.MOVIE, profile_id=None, language="en", missing=7))
+        assert record_day(db, TODAY)
     world.add_beside(film, Beside("en"))
     world.refresh()
     with world.sessions.begin() as db:
@@ -697,12 +817,51 @@ def test_record_day_twice(world: World) -> None:
         order = (CoverageDay.day, CoverageDay.profile_id, CoverageDay.language)
         rows = db.scalars(select(CoverageDay).order_by(*order)).all()
     assert [(row.day, row.profile_id, row.language, row.missing, row.external) for row in rows] == [
+        (yesterday, None, "en", 7, 0),
         (yesterday, profile, "en", 1, 0),
         (yesterday, profile, "es", 1, 0),
-        (TODAY, None, "en", 7, 0),
         (TODAY, profile, "en", 0, 1),
         (TODAY, profile, "es", 1, 0),
     ]
+
+
+def test_videos_of_a_deleted_profile_are_recorded_once(world: World) -> None:
+    world.root()
+    deleted, other = world.profile(Policy((ENGLISH,)), default=True), world.profile(Policy((ENGLISH,)))
+    world.film()
+    world.refresh()
+    with world.sessions.begin() as db:
+        record_day(db, TODAY)
+        mark_stale(db, profile_id=deleted)
+        db.execute(delete(Profile).where(Profile.id == deleted))
+        db.get_one(Profile, other).is_default = True
+        refresh(db)
+        record_day(db, TODAY)
+        rows = db.execute(select(CoverageDay.profile_id, CoverageDay.missing)).all()
+    assert rows == [(other, 1)]
+
+
+def test_nothing_is_recorded_while_a_root_is_away(world: World) -> None:
+    root, other = world.root(), world.root()
+    world.profile(Policy((ENGLISH,)), default=True)
+    world.film(root=root)
+    world.film(root=other)
+    world.refresh()
+
+    def record(health: Health, day: date) -> bool:
+        with world.sessions.begin() as db:
+            set_health(db, db.get_one(Root, root), health, None)
+        world.refresh()
+        with world.sessions.begin() as db:
+            return record_day(db, day)
+
+    tomorrow = date(2026, 6, 11)
+    assert record(Health.OK, TODAY)
+    for day in (TODAY, tomorrow):
+        assert not record(Health.UNAVAILABLE, day)
+    with world.sessions() as db:
+        assert db.execute(select(CoverageDay.day, CoverageDay.missing)).all() == [(TODAY, 2)]
+    assert record(Health.OK, tomorrow)
 
 
 def test_change_during_a_refresh_is_not_lost(world: World) -> None:
