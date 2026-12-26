@@ -111,7 +111,19 @@ def _decode_any(content: bytes) -> str | None:
     return text
 
 
-def _cues(content: bytes) -> list[_Cue] | None:
+def cue_times(content: bytes) -> list[tuple[float, float]] | None:
+    """From when to when each line is shown, in seconds. None when this is not a subtitle SubMon can read.
+
+    Empty when the file counts in frames and does not say how many there are in a second.
+    """
+    try:
+        spoken = _spoken(content, fps=None)
+    except pysubs2.exceptions.UnknownFPSError:
+        return []
+    return None if spoken is None else [(event.start / 1000, event.end / 1000) for event in spoken]
+
+
+def _spoken(content: bytes, *, fps: float | None) -> list[pysubs2.SSAEvent] | None:
     text = decode(content)
     if text is None:
         return None
@@ -120,12 +132,20 @@ def _cues(content: bytes) -> list[_Cue] | None:
         kind = pysubs2.formats.autodetect_format(text)
         if kind not in _FORMATS:
             return None
-        events = pysubs2.SSAFile.from_string(text, format_=kind, fps=25)
+        events = pysubs2.SSAFile.from_string(text, format_=kind, fps=fps)
+    except pysubs2.exceptions.UnknownFPSError:
+        raise
     except Exception:
         return None
     if not len(events):
         return None
-    spoken = (event for event in events if not (event.is_comment or event.is_drawing))
+    return [event for event in events if not (event.is_comment or event.is_drawing)]
+
+
+def _cues(content: bytes) -> list[_Cue] | None:
+    spoken = _spoken(content, fps=25)
+    if spoken is None:
+        return None
     cues: list[_Cue] = []
     first_line = 0
     for position, event in enumerate(spoken):

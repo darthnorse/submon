@@ -17,6 +17,8 @@ from submon.worker.supervisor import Worker
 
 _log = logging.getLogger(__name__)
 
+API = "/api/v1"
+
 _STOP_LIMIT = 20.0
 
 MOST_SESSIONS = 10

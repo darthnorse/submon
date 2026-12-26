@@ -76,7 +76,7 @@ class Seen:
 
     def _check(self) -> None:
         try:
-            now = _size_and_time(self.path.lstat())
+            now = size_and_time(self.path.lstat())
         except OSError:
             raise NotAsSeen(gone=True) from None
         if now != (self.size, self.mtime_ns):
@@ -188,7 +188,7 @@ def _read(root: bytes, position: Position, rules: Rules, library: MediaKind) -> 
                             if (stem := same_name(_stem(name))).endswith(_EXTRA_ENDINGS):
                                 extras.add(stem)
                         elif entry.is_file(follow_symlinks=False):
-                            size, time = _size_and_time(entry.stat(follow_symlinks=False))
+                            size, time = size_and_time(entry.stat(follow_symlinks=False))
                             files.append(Found(name, size, time, kind))
                 except FileNotFoundError:
                     continue
@@ -239,7 +239,7 @@ def _of_extras(files: Sequence[Found], extras: Collection[str]) -> frozenset[str
     )
 
 
-def _size_and_time(status: os.stat_result) -> tuple[int, int]:
+def size_and_time(status: os.stat_result) -> tuple[int, int]:
     # Some filesystems keep times that a database column cannot.
     return status.st_size, max(-_INT64, min(status.st_mtime_ns, _INT64))
 

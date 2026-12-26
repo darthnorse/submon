@@ -1,0 +1,293 @@
+import errno
+import os
+import stat
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from sqlalchemy import (
+    ColumnElement,
+    Subquery,
+    and_,
+    func,
+    literal,
+    or_,
+    select,
+    type_coerce,
+)
+from sqlalchemy.orm import Session
+
+from submon.db.models import (
+    Coverage,
+    Episode,
+    MediaFile,
+    MediaFileTitle,
+    MediaTitle,
+    ProbeState,
+    Root,
+)
+from submon.kinds import CoverageStatus, MediaKind
+from submon.language import MAX_BYTES, cue_times
+from submon.library.walk import size_and_time
+from submon.names.fold import fold
+from submon.profiles.coverage import SEGMENTS, Segment, in_scope, per_video
+
+type Show = Literal["all", "missing", "unknown", "embedded", "external", "unreadable"]
+type Sort = Literal["name", "year", "added"]
+type LaneProblem = Literal["gone", "changed", "link", "too_large", "unreadable", "no_times"]
+
+MOST_STRETCHES = 5000
+
+_SEGMENTS: Mapping[Show, Segment] = {
+    "missing": "missing", "unknown": "unknown", "embedded": "embedded", "external": "external",
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Filters:
+    show: Show = "all"
+    """`unreadable`: a file that could not be read, or only in part. The others are about the subtitles."""
+    language: str | None = None
+    """Only videos that need it."""
+    profile_id: int | None = None
+    query: str = ""
+
+
+@dataclass(frozen=True)
+class Place:
+    """What a video is. `season` and `episode` are empty for a movie and when the server gives none."""
+
+    title_id: int
+    kind: MediaKind
+    name: str
+    year: int | None
+    season: int | None
+    episode: int | None
+    episode_name: str | None
+
+
+@dataclass(frozen=True)
+class Lane:
+    problem: LaneProblem | None = None
+    lines: int = 0
+    stretches: tuple[tuple[float, float], ...] = ()
+    """From when to when there is any text, in seconds."""
+    complete: bool = True
+    """Whether `stretches` has all of them."""
+
+
+def count_titles(db: Session, filters: Filters) -> dict[MediaKind, tuple[int, int]]:
+    """For each kind, how many titles fit and how many of their videos do."""
+    fit = _fitting(filters, None)
+    counts = (
+        select(MediaTitle.kind, func.count(), func.sum(fit.c.videos))
+        .join(fit, fit.c.title_id == MediaTitle.id)
+        .where(*_searched(filters.query))
+        .group_by(MediaTitle.kind)
+    )
+    found = {kind: (titles, videos) for kind, titles, videos in db.execute(counts)}
+    return {kind: found.get(kind, (0, 0)) for kind in MediaKind}
+
+
+def find_titles(
+    db: Session, filters: Filters, *, kind: MediaKind | None, sort: Sort, skip: int, limit: int
+) -> dict[int, int]:
+    """Titles in order, with how many of their videos fit."""
+    fit = _fitting(filters, kind)
+    found = (
+        select(MediaTitle.id, fit.c.videos)
+        .join(fit, fit.c.title_id == MediaTitle.id)
+        .where(*_searched(filters.query))
+    )
+    if sort == "year":
+        found = found.order_by(MediaTitle.year.desc().nulls_last())
+    elif sort == "added":
+        newest = (
+            select(MediaFileTitle.title_id, func.max(MediaFile.id).label("file"))
+            .join(MediaFile, MediaFile.id == MediaFileTitle.media_file_id)
+            .where(MediaFile.missing_since.is_(None))
+            .group_by(MediaFileTitle.title_id)
+            .subquery()
+        )
+        found = found.join(newest, newest.c.title_id == MediaTitle.id).order_by(newest.c.file.desc())
+    in_order = found.order_by(MediaTitle.sort_name, MediaTitle.year, MediaTitle.id)
+    return dict(db.execute(in_order.offset(skip).limit(limit)).all())
+
+
+def present_files(*where: ColumnElement[bool]) -> Subquery:
+    """For `per_video`, to count videos whether or not they are in the coverage."""
+    return (
+        select(
+            MediaFile.id.label("media_file_id"),
+            Root.media_type.label("kind"),
+            literal("").label("language"),
+            type_coerce(literal(str(CoverageStatus.UNKNOWN)), Coverage.status.type).label("status"),
+        )
+        .join(Root, Root.id == MediaFile.root_id)
+        .where(MediaFile.missing_since.is_(None), *where)
+        .subquery()
+    )
+
+
+def search(query: str) -> ColumnElement[bool]:
+    """Titles by their name, their IMDb id or a part of a path below or, with a slash, from the root on."""
+    folded = fold(query)
+    has_words = any(character.isalnum() for character in folded)
+    name = MediaTitle.search_name if has_words else MediaTitle.name
+    path = MediaFile.path if "/" not in query else Root.path.concat("/").concat(MediaFile.path)
+    files = (
+        select(MediaFileTitle.title_id)
+        .join(MediaFile, MediaFile.id == MediaFileTitle.media_file_id)
+        .join(Root, Root.id == MediaFile.root_id)
+        .where(MediaFile.missing_since.is_(None), path.contains(query, autoescape=True))
+    )
+    return or_(
+        name.contains(folded if has_words else query, autoescape=True),
+        MediaTitle.imdb_id == query.lower(),
+        MediaTitle.id.in_(files),
+    )
+
+
+def places_of(db: Session, files: Collection[int]) -> dict[int, list[Place]]:
+    found: defaultdict[int, list[Place]] = defaultdict(list)
+    links = (
+        select(
+            *(MediaFileTitle.media_file_id, MediaTitle.id, MediaTitle.kind, MediaTitle.name, MediaTitle.year),
+            *(Episode.season, Episode.number, Episode.name),
+        )
+        .join(MediaTitle, MediaTitle.id == MediaFileTitle.title_id)
+        .outerjoin(Episode, Episode.id == MediaFileTitle.episode_id)
+        .where(MediaFileTitle.media_file_id.in_(files))
+        .order_by(MediaTitle.id, Episode.season, Episode.number)
+    )
+    for file, title, kind, name, year, season, number, episode_name in db.execute(links):
+        found[file].append(Place(title, kind, name, year, season, number, episode_name))
+    return found
+
+
+def read_lane(root: bytes, raw_path: bytes, size: int, mtime_ns: int) -> Lane:
+    """When a text subtitle has lines, if it is still the file that a scan saw."""
+    try:
+        content = _read_below(root, raw_path, size, mtime_ns)
+    except _NotRead as error:
+        return Lane(error.problem)
+    times = cue_times(content)
+    if times is None:
+        return Lane("unreadable")
+    if not times:
+        return Lane("no_times")
+    stretches = _joined(times)
+    kept = tuple(stretches[:MOST_STRETCHES])
+    return Lane(None, len(times), kept, complete=len(kept) == len(stretches))
+
+
+class _NotRead(Exception):
+    def __init__(self, problem: LaneProblem) -> None:
+        super().__init__(problem)
+        self.problem = problem
+
+
+def _read_below(root: bytes, raw_path: bytes, size: int, mtime_ns: int) -> bytes:
+    """Opens each folder from the one above it, because any of them could have become a link elsewhere."""
+    if size > MAX_BYTES:
+        raise _NotRead("too_large")
+    try:
+        opened = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for name in raw_path.split(b"/"):
+                # A pipe would otherwise wait for somebody who writes to it.
+                inside = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened)
+                os.close(opened)
+                opened = inside
+            _check(opened, size, mtime_ns)
+            with os.fdopen(os.dup(opened), "rb") as file:
+                content = file.read(size + 1)
+            _check(opened, size, mtime_ns)
+            return content
+        finally:
+            os.close(opened)
+    except OSError as error:
+        problems: dict[int | None, LaneProblem] = {
+            errno.ENOENT: "gone",
+            errno.ENOTDIR: "gone",
+            errno.ELOOP: "link",
+        }
+        raise _NotRead(problems.get(error.errno, "unreadable")) from None
+
+
+def _check(file: int, size: int, mtime_ns: int) -> None:
+    status = os.fstat(file)
+    if not stat.S_ISREG(status.st_mode) or size_and_time(status) != (size, mtime_ns):
+        raise _NotRead("changed")
+
+
+def _joined(times: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
+    joined: list[tuple[float, float]] = []
+    for start, end in sorted(times):
+        if joined and start <= joined[-1][1]:
+            joined[-1] = joined[-1][0], max(end, joined[-1][1])
+        else:
+            joined.append((start, end))
+    return joined
+
+
+def _fitting(filters: Filters, kind: MediaKind | None) -> Subquery:
+    """The titles with a video that fits, and how many do."""
+    scope = in_scope(kind, filters.language, filters.profile_id)
+    segment = _SEGMENTS.get(filters.show)
+    fits: list[ColumnElement[bool]] = []
+    if segment or (filters.show == "all" and filters.language):
+        of = per_video(*scope).subquery().c
+        if segment:
+            fits.append(of.status.in_(SEGMENTS[segment]))
+    else:
+        where: list[ColumnElement[bool]] = []
+        if filters.show == "unreadable":
+            where.append(MediaFile.probe_state.in_((ProbeState.FAILED, ProbeState.PARTIAL)))
+        if filters.profile_id is not None:
+            where.append(MediaFile.profile_id == filters.profile_id)
+        if kind is not None:
+            where.append(Root.media_type == kind)
+        of = per_video(files=present_files(*where)).subquery().c
+        if filters.language:
+            fits.append(of.title_id.in_(select(per_video(*scope).subquery().c.title_id)))
+    # Without a language, a video has a row for each.
+    videos = select(of.title_id, of.episode_id, of.file_id).where(and_(True, *fits)).distinct().subquery()
+    return select(videos.c.title_id, func.count().label("videos")).group_by(videos.c.title_id).subquery()
+
+
+def _searched(query: str) -> list[ColumnElement[bool]]:
+    query = query.strip()
+    return [search(query)] if query else []
+
+
+def common_folders(files: Iterable[tuple[str, str]]) -> list[str]:
+    """For each root, given with a path below it, the lowest folder that has all of its files."""
+    folders: defaultdict[str, set[str]] = defaultdict(set)
+    for root, path in files:
+        folders[root].add(path.rpartition("/")[0])
+    return [
+        f"{root}/{common}" if (common := os.path.commonpath(below)) else root
+        for root, below in sorted(folders.items())
+    ]
+
+
+def places_of_events(db: Session, events: Collection[Any]) -> dict[int, Place]:
+    """By event: the title it names, else that of its file."""
+    ids = {event.title_id for event in events if event.title_id}
+    titles = {title.id: title for title in db.scalars(select(MediaTitle).where(MediaTitle.id.in_(ids)))}
+    wanted = {event.episode_id for event in events if event.episode_id}
+    episodes = {row.id: row for row in db.scalars(select(Episode).where(Episode.id.in_(wanted)))}
+    files = places_of(db, {event.media_file_id for event in events if event.media_file_id})
+    found = {}
+    for event in events:
+        if title := titles.get(event.title_id):
+            episode = episodes.get(event.episode_id)
+            found[event.id] = Place(
+                *(title.id, title.kind, title.name, title.year),
+                *((episode.season, episode.number, episode.name) if episode else (None, None, None)),
+            )
+        elif places := files.get(event.media_file_id):
+            found[event.id] = places[0]
+    return found

@@ -196,10 +196,10 @@ def remove_root(id: Id, db: Database, worker: Background) -> None:
 def accept_root(id: Id, db: Database, worker: Background) -> RootItem:
     lock_writes(db)
     root = _get(db, id)
-    scan = _latest_scans(db, [id]).get(id)
+    scan = latest_scans(db, [id]).get(id)
     # A second click must not accept what a later scan finds.
     if not (scan and scan.state in ACTIVE_SCANS and scan.accept_changes):
-        if not _needs_accept(root, scan):
+        if not needs_accept(root, scan):
             raise ApiError(409, "nothing_to_accept", "There is nothing to confirm for this folder.")
         request_scan(db, id, Actor.OWNER, accept_changes=True)
     [item] = _items(db, [root])
@@ -290,12 +290,12 @@ def _patterns(given: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(pattern for each in given if (pattern := each.strip())))
 
 
-def _latest_scans(db: Session, roots: Iterable[int]) -> dict[int, Scan]:
+def latest_scans(db: Session, roots: Iterable[int]) -> dict[int, Scan]:
     latest = select(func.max(Scan.id)).where(Scan.root_id.in_(roots)).group_by(Scan.root_id)
     return {scan.root_id: scan for scan in db.scalars(select(Scan).where(Scan.id.in_(latest)))}
 
 
-def _needs_accept(root: Root, latest: Scan | None) -> bool:
+def needs_accept(root: Root, latest: Scan | None) -> bool:
     if latest and latest.state in ACTIVE_SCANS:
         return False
     dropped = latest is not None and latest.state is ScanState.NEEDS_CONFIRMATION
@@ -308,7 +308,7 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
         MediaFile.root_id.in_(ids), MediaFile.missing_since.is_(None)
     )
     videos = dict(db.execute(present.group_by(MediaFile.root_id)).all())
-    scans = _latest_scans(db, ids)
+    scans = latest_scans(db, ids)
     return [
         RootItem(
             id=root.id,
@@ -324,7 +324,7 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
             health_message=root.health_detail,
             last_complete_scan=root.last_complete_scan,
             videos=videos.get(root.id, 0),
-            needs_accept=_needs_accept(root, scans.get(root.id)),
+            needs_accept=needs_accept(root, scans.get(root.id)),
             scan=scan_item(scan, root.name) if (scan := scans.get(root.id)) else None,
         )
         for root in roots

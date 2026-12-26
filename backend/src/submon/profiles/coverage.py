@@ -1,15 +1,16 @@
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import astuple, dataclass
 from datetime import date
 from pathlib import PurePath
-from typing import Any
+from typing import Any, Literal, Self
 
 from sqlalchemy import (
     ColumnElement,
     ColumnExpressionArgument,
     FromClause,
+    Row,
     Select,
     and_,
     case,
@@ -59,6 +60,16 @@ _WORST_FIRST = (
 """Of a video with several files the first in this order counts, so `both` needs both in each of them."""
 
 type Counts = dict[Status, int]
+type Segment = Literal["embedded", "external", "missing", "unknown", "not_needed"]
+
+SEGMENTS: Mapping[Segment, tuple[Status, ...]] = {
+    "embedded": (Status.EMBEDDED, Status.BOTH),
+    "external": (Status.EXTERNAL,),
+    "missing": (Status.MISSING,),
+    "unknown": (Status.UNKNOWN,),
+    "not_needed": (Status.NOT_NEEDED,),
+}
+"""How the owner sees the statuses in counts, bars and filters. Each belongs to one."""
 
 
 class ProfileChanged(Exception):
@@ -71,6 +82,28 @@ class Impact:
 
     now: Mapping[str, Counts]
     after: Mapping[str, Counts]
+
+
+@dataclass(frozen=True)
+class Tally:
+    """How many videos are in each segment."""
+
+    embedded: int = 0
+    external: int = 0
+    missing: int = 0
+    unknown: int = 0
+    not_needed: int = 0
+
+    @classmethod
+    def of(cls, counts: Mapping[Status, int]) -> Self:
+        return cls(**{name: sum(counts.get(each, 0) for each in SEGMENTS[name]) for name in SEGMENTS})
+
+    @property
+    def percent(self) -> int | None:
+        """Rounded down, so that 100 means all. None when no video needs the language."""
+        present = self.embedded + self.external
+        needed = present + self.missing + self.unknown
+        return present * 100 // needed if needed else None
 
 
 @dataclass(frozen=True)
@@ -183,6 +216,42 @@ def per_video(
     )
 
 
+def in_scope(
+    kind: MediaKind | None = None, language: str | None = None, profile_id: int | None = None
+) -> list[ColumnElement[bool]]:
+    """For `per_video`: what the overview counts, and the lists behind its numbers show."""
+    where: list[ColumnElement[bool]] = [Coverage.required.is_(True)]
+    if kind is not None:
+        where.append(Coverage.kind == kind)
+    if language is not None:
+        where.append(Coverage.language == language)
+    if profile_id is not None:
+        where.append(Coverage.profile_id == profile_id)
+    return where
+
+
+def count_statuses(db: Session, videos: Select[Any], *by: str) -> defaultdict[tuple[Any, ...], Counts]:
+    """Counts the rows of `per_video` for each combination of the columns named in `by`."""
+    of = videos.subquery().c
+    columns = [of[name] for name in by]
+    found: defaultdict[tuple[Any, ...], Counts] = defaultdict(Counter)
+    for *key, status, count in db.execute(
+        select(*columns, of.status, func.count()).group_by(*columns, of.status)
+    ):
+        found[tuple(key)][status] = count
+    return found
+
+
+def rule_languages(db: Session) -> Sequence[Row[int, str, bool]]:
+    """`profile_id`, `language` and `required` of all rules in the order of their profile. The default
+    profile comes first."""
+    return db.execute(
+        select(ProfileRule.profile_id, ProfileRule.language, ProfileRule.required)
+        .join(Profile, Profile.id == ProfileRule.profile_id)
+        .order_by(Profile.is_default.desc(), Profile.id, ProfileRule.position)
+    ).all()
+
+
 def preview(db: Session, profile_id: int, policy: Policy) -> Impact:
     """What saving the policy would change, for the files as they were last calculated. Writes nothing."""
     # SQLite's driver opens no transaction for reading, so each statement would see what was committed
@@ -261,6 +330,24 @@ def record_day(db: Session, today: date) -> bool:
     if rows:
         db.execute(insert(CoverageDay), [{"day": today, **row} for row in rows])
     return True
+
+
+def has_tracks(file: Any) -> bool:
+    """Whether the stored tracks are those of the file as it is now. There may be more in a `partial` one."""
+    read = file.probe_state in (ProbeState.OK, ProbeState.PARTIAL)
+    return read and file.tracks_version == file.version
+
+
+def is_commentary(title: str | None) -> bool:
+    return "commentary" in (title or "").casefold()
+
+
+def language_of(sub: Any) -> tuple[str | None, str | None]:
+    """The language of a subtitle file, or None and why it is not known."""
+    if sub.check_state is CheckState.PENDING:
+        # Until it is checked it may still show the language it had before.
+        return None, "pending"
+    return sub.language, None if sub.language else sub.review_reason
 
 
 def forget_unused_facts(db: Session) -> None:
@@ -353,11 +440,7 @@ def _calculate(db: Session, files: Sequence[Any]) -> None:
 
 def _facts(db: Session, files: Sequence[Any]) -> dict[int, Facts]:
     """What is known of each file now. Tracks of another version of it are left out."""
-    read = {
-        file.id: file.probe_state is ProbeState.OK
-        for file in files
-        if file.tracks_version == file.version and file.probe_state in (ProbeState.OK, ProbeState.PARTIAL)
-    }
+    read = {file.id: file.probe_state is ProbeState.OK for file in files if has_tracks(file)}
     audio: defaultdict[int, list[str | None]] = defaultdict(list)
     subs: defaultdict[int, list[Sub]] = defaultdict(list)
     columns = (Track.media_file_id, Track.kind, Track.language, Track.title, Track.form, Track.is_text)
@@ -367,7 +450,7 @@ def _facts(db: Session, files: Sequence[Any]) -> dict[int, Facts]:
             subs[track.media_file_id].append(
                 Sub(track.language, track.form, track.is_text, external=False, reason=reason)
             )
-        elif "commentary" not in (track.title or "").casefold():
+        elif not is_commentary(track.title):
             audio[track.media_file_id].append(track.language)
 
     beside = (
@@ -383,17 +466,14 @@ def _facts(db: Session, files: Sequence[Any]) -> dict[int, Facts]:
         )
     )
     for sub in db.execute(beside):
-        # Until it is checked it may still show the language it had before.
-        waiting = sub.check_state is CheckState.PENDING
-        language = None if waiting else sub.language
-        reason = "pending" if waiting else sub.review_reason
+        language, reason = language_of(sub)
         subs[sub.media_file_id].append(
             Sub(
                 language,
                 sub.form,
                 not is_picture(PurePath(sub.path)),
                 external=True,
-                reason=None if language else reason,
+                reason=reason,
             )
         )
     return {
@@ -421,10 +501,8 @@ def _from_json(stored: Mapping[str, Any]) -> Facts:
 
 
 def _counts(db: Session, policy: Policy, videos: Select[Any]) -> dict[str, Counts]:
-    of = videos.subquery().c
-    counts = {rule.language: dict.fromkeys(Status, 0) for rule in policy.rules}
-    for language, status, count in db.execute(
-        select(of.language, of.status, func.count()).group_by(of.language, of.status)
-    ):
-        counts[language][status] = count
-    return counts
+    found = count_statuses(db, videos, "language")
+    return {
+        rule.language: {status: found[rule.language,].get(status, 0) for status in Status}
+        for rule in policy.rules
+    }

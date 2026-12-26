@@ -1,0 +1,826 @@
+"""Titles, their pictures, files and lanes, and what is to review, as the web pages get them."""
+
+import hashlib
+import os
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import func, insert, select, update
+
+from api import config_in, service_of, sessions_of, signed_in
+from fake_media_server import FakeLibrary, FakeTitle
+from gen.files import later
+from gen.library import die_hard, make_library
+from gen.subtitles import make_cues, to_srt
+from home import Home, Owner, at_home, read_server
+from submon.db.models import (
+    CheckState,
+    Episode,
+    Health,
+    Identity,
+    LanguageFrom,
+    LanguageResult,
+    MediaFile,
+    MediaTitle,
+    ProbeState,
+    Profile,
+    Root,
+    Scan,
+    ScanState,
+    SubtitleFile,
+    SubtitleVideo,
+)
+from submon.kinds import Form, Match, MediaKind
+from submon.language import MAX_BYTES
+from submon.library.folders import Looks
+from submon.library.roots import set_health
+from submon.profiles.coverage import save_policy
+from submon.profiles.model import Policy, Rule
+from world import ENGLISH, FAMILY, NOW, OTHER, SWEDISH, Beside, Video, World
+
+ENGLISH_INSIDE = ("en", Form.FULL, True)
+
+
+@pytest.fixture
+def owner(tmp_path: Path) -> Iterator[Owner]:
+    with signed_in(config_in(tmp_path)) as client:
+        yield Owner(client)
+
+
+@pytest.fixture
+def world(owner: Owner, tmp_path: Path) -> World:
+    world = World(sessions_of(owner.client), tmp_path)
+    with world.sessions.begin() as db:
+        db.execute(update(Profile).values(is_default=False))
+    world.root()
+    world.profile(Policy((ENGLISH, SWEDISH)), default=True)
+    return world
+
+
+def names(answer: dict[str, Any]) -> list[str]:
+    return [item["name"] for item in answer["items"]]
+
+
+def by_language(item: dict[str, Any]) -> dict[str, str]:
+    return {each["language"]: each["status"] for each in item["languages"]}
+
+
+def test_die_hard_end_to_end(tmp_path: Path) -> None:
+    name = "Die Hard (1988)/Die Hard (1988).mkv"
+    title = FakeTitle(
+        "7", "Die Hard", 1988, {"imdb": "tt0095016"}, "A tower.", files=(f"/data/films/{name}",)
+    )
+    libraries = [FakeLibrary("1", "Films", "movie", ("/data/films",), [title])]
+    die_hard(tmp_path / "media" / "films")
+    with at_home(tmp_path, libraries=libraries) as home:
+        home.connect()
+        home.add(confirm=True)
+        wanted = Policy((Rule("en", ("en",)), Rule("es", ("es-419",)), Rule("da", ("da",))))
+        with sessions_of(home.client).begin() as db:
+            save_policy(db, db.scalars(select(Profile.id)).one(), wanted, version=1)
+        worker = service_of(home.client).worker
+        worker.start()
+        try:
+            deadline = time.monotonic() + 90
+            while (
+                any(home.get("/progress")[work] for work in ("scans", "waiting", "probes", "checks"))
+                or (home.get("/progress")["evaluations"])
+            ):
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+        finally:
+            worker.stop()
+
+        [found] = home.get("/titles", q="die hard")["items"]
+        assert by_language(found) == {"en": "embedded", "es": "embedded", "da": "missing"}
+        shown = home.get(f"/titles/{found['id']}")
+    assert (shown["name"], shown["year"], shown["summary"]) == ("Die Hard", 1988, "A tower.")
+    assert shown["imdb_id"] == "tt0095016"
+    [file] = shown["files"]
+    assert file["state"] == "ok"
+    assert [track["language"] for track in file["tracks"] if track["kind"] == "audio"] == ["en"]
+    inside = [track for track in file["tracks"] if track["kind"] == "subtitle"]
+    assert [(track["language"], track["is_text"]) for track in inside] == [("en", True), ("es-419", False)]
+    [beside] = file["subtitles"]
+    assert (beside["language"], beside["format"], beside["language_from"]) == ("sv", "srt", "both")
+    assert beside["detected"]["reason"] == "detected"
+    assert [(each["language"], each["status"], each["reason"]) for each in file["languages"]] == [
+        ("en", "embedded", "present"),
+        ("es", "embedded", "present"),
+        ("da", "missing", "none"),
+    ]
+    assert shown["other_languages"] == ["sv"]
+
+
+def test_search(owner: Owner, world: World) -> None:
+    world.film(name="Amélie", year=2001)
+    world.film(name="Die Hard", imdb_id="tt0095016", path="Die Hard (1988)/Die.Hard.1988.BluRay.mkv")
+    world.film(name="100% Wolf")
+    world.film(name="Snake_Eyes")
+    world.film(name="千と千尋の神隠し")
+
+    def found(query: str) -> list[str]:
+        return names(owner.get("/titles", q=query))
+
+    assert found("amelie") == found("AMÉLIE") == found(" ame\u0301lie ") == ["Amélie"]
+    assert found("%") == ["100% Wolf"]
+    assert found("_") == ["Snake_Eyes"]
+    assert found("千尋") == ["千と千尋の神隠し"]
+    assert found("die.hard.1988.bluray") == found("tt0095016") == found("TT0095016") == ["Die Hard"]
+    root = world.folder / "root0"
+    assert found(f"{root}/Die Hard (1988)/") == found("(1988)/Die") == ["Die Hard"]
+    assert found("root0") == found("tt009501") == found("\\") == []
+    assert len(found("")) == len(found("  ")) == 5
+
+
+def test_only_titles_with_a_present_file(owner: Owner, world: World) -> None:
+    film = world.film(name="Here")
+    world.film(name="Gone", gone=True)
+    world.title(name="Never had one")
+    assert names(owner.get("/titles")) == ["Here"]
+    world.change(film, missing_since=NOW)
+    assert owner.get("/titles") == {
+        "items": [], "total": 0, "page": 1, "pages": 1, "videos": 0,
+        "kinds": {"movie": {"titles": 0, "videos": 0}, "series": {"titles": 0, "videos": 0}},
+    }  # fmt: skip
+
+
+def test_pages_are_stable(owner: Owner, world: World) -> None:
+    for _ in range(60):
+        world.film()
+    for sort in ("name", "year", "added"):
+        pages = [owner.get("/titles", page=page, sort=sort) for page in (1, 2, 3)]
+        assert [(page["total"], page["page"], page["pages"]) for page in pages] == [
+            (60, 1, 3), (60, 2, 3), (60, 3, 3),
+        ]  # fmt: skip
+        ids = [item["id"] for page in pages for item in page["items"]]
+        assert len(ids) == len(set(ids)) == 60
+        assert owner.get("/titles", page=99, sort=sort) == pages[2]
+        assert owner.get("/titles", page=10**30, sort=sort) == pages[2]
+
+
+def test_order(owner: Owner, world: World) -> None:
+    for name, year in (("beta", 1990), ("Älpha", None), ("Gamma", 2020)):
+        world.film(name=name, year=year)
+    assert names(owner.get("/titles")) == ["Älpha", "beta", "Gamma"]
+    assert names(owner.get("/titles", sort="year")) == ["Gamma", "beta", "Älpha"]
+    assert names(owner.get("/titles", sort="added")) == ["Gamma", "Älpha", "beta"]
+
+
+def test_filters(owner: Owner, world: World) -> None:
+    other = world.profile(OTHER)
+    world.film(name="Both missing")
+    world.film(name="English inside", inside=[ENGLISH_INSIDE])
+    world.film(name="English twice", inside=[ENGLISH_INSIDE], beside=[Beside("en")])
+    world.film(name="Swedish beside", beside=[Beside("sv")])
+    world.film(name="Not read", read="failed")
+    world.film(name="Read in part", read="partial", inside=[ENGLISH_INSIDE])
+    world.film(name="Other profile", picked=other)
+    world.refresh()
+
+    def found(**filters: object) -> set[str]:
+        return set(names(owner.get("/titles", **filters)))
+
+    everything = found()
+    assert len(everything) == 7
+    # Embedded includes those that have it in both places.
+    assert found(show="embedded", lang="en") == {"English inside", "English twice", "Read in part"}
+    assert found(show="external") == {"Swedish beside"}
+    assert found(show="missing", lang="en") == {"Both missing", "Swedish beside", "Other profile"}
+    # A video that lacks two languages is one video.
+    assert owner.get("/titles", show="missing")["videos"] == len(found(show="missing")) == 5
+    assert found(show="unknown", lang="sv") == {"Not read", "Read in part"}
+    assert found(show="unreadable") == {"Not read", "Read in part"}
+    assert found(profile=other) == found(profile=other, show="missing") == {"Other profile"}
+    assert found(lang="es") == found(show="missing", lang="es") == set()
+    assert found(lang="en") == everything
+    assert found(kind="series") == set()
+    assert owner.get("/titles", kind="series")["kinds"]["movie"] == {"titles": 7, "videos": 7}
+
+
+def test_titles_of_an_unavailable_folder_are_still_listed(owner: Owner, world: World) -> None:
+    film = world.film(name="Away")
+    world.refresh()
+    with world.sessions.begin() as db:
+        set_health(db, db.get_one(Root, film.root), Health.UNAVAILABLE, "It is empty.")
+    world.refresh()
+    [item] = owner.get("/titles", profile=world.default)["items"]
+    assert (item["name"], item["languages"]) == ("Away", [])
+    assert owner.get(f"/titles/{item['id']}")["files"][0]["root_health"] == "unavailable"
+
+
+def test_a_title_in_the_list(owner: Owner, world: World) -> None:
+    title, [first, second] = world.title(MediaKind.SERIES, 2, name="A Show", year=2020)
+    shows = world.root(MediaKind.SERIES)
+    world.add(
+        Video("A Show/Season 1/1.mkv", shows, [(title, first)], inside=[ENGLISH_INSIDE]),
+        Video("A Show/Season 1/1 again.mkv", shows, [(title, first)]),
+        Video("A Show/Specials/2.mkv", shows, [(title, second)], audio=[("ja", None), ("en", "Commentary")]),
+        Video("A Show/Season 1/x.mkv", shows, [(title, None)], beside=[Beside("en")]),
+    )
+    world.refresh()
+    [item] = owner.get("/titles", kind="series")["items"]
+    assert (item["videos"], item["file_count"], item["matching"]) == (3, 4, 3)
+    assert item["folders"] == [f"{world.folder}/root1/A Show"]
+    assert item["audio"] == ["en", "ja"]
+    assert [profile["name"] for profile in item["profiles"]] == ["Profile 0"]
+    assert item["languages"] == [
+        {
+            "language": "en", "required": True, "status": None, "percent": 33,
+            "embedded": 0, "external": 1, "missing": 2, "unknown": 0, "not_needed": 0,
+        },
+        {
+            "language": "sv", "required": True, "status": None, "percent": 0,
+            "embedded": 0, "external": 0, "missing": 3, "unknown": 0, "not_needed": 0,
+        },
+    ]  # fmt: skip
+    [item] = owner.get("/titles", kind="series", show="external")["items"]
+    assert item["matching"] == 1
+
+
+def test_optional_languages_are_told_apart(owner: Owner, world: World) -> None:
+    family = world.profile(FAMILY)
+    film = world.film(picked=family)
+    world.refresh()
+    [item] = owner.get("/titles")["items"]
+    assert [(each["language"], each["required"], each["status"]) for each in item["languages"]] == [
+        ("en", True, "missing"), ("es", True, "missing"), ("sv", False, "missing"),
+    ]  # fmt: skip
+    assert owner.get("/titles", show="missing", lang="sv")["total"] == 0
+    [(title, _)] = film.places
+    assert owner.get(f"/titles/{title}")["languages"] == item["languages"]
+
+
+def test_a_show_with_its_seasons(owner: Owner, world: World) -> None:
+    shows = world.root(MediaKind.SERIES)
+    title, episodes = world.title(MediaKind.SERIES, 3, name="A Show")
+    with world.sessions.begin() as db:
+        db.execute(update(Episode).where(Episode.id == episodes[0]).values(season=0, name="Special"))
+    double = world.add(
+        Video("A/2-3.mkv", shows, [(title, episodes[1]), (title, episodes[2])], inside=[ENGLISH_INSIDE])
+    )
+    special = world.add(
+        Video(
+            "A/special.mkv",
+            shows,
+            [(title, episodes[0])],
+            audio=[("sv", None), (None, None)],
+            inside=[("de", Form.FULL, True), ("fr", Form.FORCED, True)],
+            beside=[Beside("en"), Beside("pt-BR")],
+        )
+    )
+    loose = world.add(Video("A/x.mkv", shows, [(title, None)], read="pending"))
+    world.refresh()
+
+    shown = owner.get(f"/titles/{title}")
+    assert [season["season"] for season in shown["seasons"]] == [0, 1]
+    specials, first = shown["seasons"]
+    [episode] = specials["episodes"]
+    assert (episode["number"], episode["name"], episode["file_ids"]) == (1, "Special", [special.id])
+    assert by_language(episode) == {"en": "external", "sv": "missing"}
+    assert (episode["audio"], episode["other_languages"]) == (["sv", None], ["de", "pt-BR"])
+    assert [(each["number"], each["name"], each["file_ids"]) for each in first["episodes"]] == [
+        (2, None, [double.id]),
+        (3, None, [double.id]),
+    ]
+    assert [(each["language"], each["embedded"], each["missing"]) for each in first["languages"]] == [
+        ("en", 2, 0),
+        ("sv", 0, 2),
+    ]
+    [other] = shown["unnumbered"]
+    assert (other["number"], other["file_ids"], by_language(other)) == (
+        None, [loose.id], {"en": "unknown", "sv": "unknown"},
+    )  # fmt: skip
+    assert len(shown["files"]) == 3
+    [item] = owner.get("/titles", kind="series")["items"]
+    assert shown["languages"] == item["languages"]
+    assert (shown["videos"], shown["folders"]) == (item["videos"], item["folders"]) == (4, item["folders"])
+
+
+@pytest.mark.parametrize(
+    ("read", "state", "read_before", "tracks"),
+    [
+        ("ok", "ok", True, 2),
+        ("partial", "partial", True, 2),
+        ("failed", "failed", False, 0),
+        ("pending", "pending", False, 0),
+        ("older", "ok", True, 0),
+    ],
+)
+def test_tracks_count_only_for_the_current_version(
+    owner: Owner, world: World, read: str, state: str, read_before: bool, tracks: int
+) -> None:
+    [(title, _)] = world.film(read=read, inside=[ENGLISH_INSIDE]).places
+    world.refresh()
+    [file] = owner.get(f"/titles/{title}")["files"]
+    assert (file["state"], file["read_before"], len(file["tracks"])) == (state, read_before, tracks)
+    assert file["languages"][0]["reason"] == ("present" if tracks else "not_read")
+
+
+def test_a_file_that_is_read_again_or_gone(owner: Owner, world: World) -> None:
+    film = world.film(beside=[Beside("sv", state=CheckState.PENDING), Beside("en", gone=True)])
+    [(title, _)] = film.places
+    world.change(film, version=3, probe_state=ProbeState.PENDING)
+    world.refresh()
+    [file] = owner.get(f"/titles/{title}")["files"]
+    assert (file["state"], file["read_before"], file["tracks"]) == ("pending", True, [])
+    # It may still have the language of what it held before.
+    [beside] = file["subtitles"]
+    assert (beside["state"], beside["language"], beside["reason"]) == ("pending", None, "pending")
+
+    world.change(film, missing_since=NOW)
+    world.refresh()
+    [file] = owner.get(f"/titles/{title}")["files"]
+    assert datetime.fromisoformat(file["missing_since"]) == NOW
+    assert file["languages"] == []
+
+
+def test_versions_and_evidence(owner: Owner, world: World) -> None:
+    film = world.film(beside=[Beside(None, reason="name_disagrees")])
+    [(title, _)] = film.places
+    world.add(Video("Film/other version.mkv", film.root, film.places, inside=[ENGLISH_INSIDE]))
+    world.film(name="Gone version", gone=True)
+    with world.sessions.begin() as db:
+        subtitle = db.scalars(select(SubtitleFile)).one()
+        subtitle.name_language, subtitle.needs_review = "sv", True
+        db.add(
+            LanguageResult(
+                subtitle_file_id=subtitle.id, version=1, detector_version=1, language="en",
+                reason="detected", confidence=0.97, runner_up="de",
+            )
+        )  # fmt: skip
+    world.refresh()
+    shown = owner.get(f"/titles/{title}")
+    # In each language the worst version counts: only the second was found to have no Swedish.
+    assert by_language(shown) == {"en": "unknown", "sv": "missing"}
+    first = next(file for file in shown["files"] if file["subtitles"])
+    assert len(shown["files"]) == 2
+    [beside] = first["subtitles"]
+    assert beside["detected"] == {
+        "language": "en", "reason": "detected", "confidence": 0.97, "runner_up": "de",
+    }  # fmt: skip
+    assert (beside["name_language"], beside["reason"], beside["match"]) == ("sv", "name_disagrees", "exact")
+
+
+def test_a_title_that_was_opened_is_read_first(owner: Owner, world: World) -> None:
+    [(title, _)] = world.film(read="pending").places
+    worker = service_of(owner.client).worker
+    worker._wake.clear()
+    before = datetime.now(UTC)
+    owner.get(f"/titles/{title}")
+    assert worker._wake.is_set()
+    with world.sessions() as db:
+        opened = db.get_one(MediaTitle, title).opened_at
+    assert opened is not None
+    assert before <= opened <= datetime.now(UTC)
+
+
+def test_a_title_opens_while_somebody_else_writes(owner: Owner, world: World, tmp_path: Path) -> None:
+    [(title, _)] = world.film().places
+    with closing(sqlite3.connect(config_in(tmp_path).database, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert owner.get(f"/titles/{title}")["name"] == "Title"
+        other.execute("ROLLBACK")
+    with world.sessions() as db:
+        assert db.get_one(MediaTitle, title).opened_at is None
+
+
+def test_pick_a_profile(owner: Owner, world: World) -> None:
+    other = world.profile(OTHER)
+    film = world.film()
+    [(title, _)] = film.places
+    world.refresh()
+    assert owner.get(f"/titles/{title}")["pick"] == {"profile_id": None, "differs": False}
+    worker = service_of(owner.client).worker
+    worker._wake.clear()
+    picked = {"profile_id": other, "differs": False}
+    assert owner.ask("PATCH", f"/titles/{title}", {"profile_id": other}) == picked
+    assert worker._wake.is_set()
+    world.refresh()
+    shown = owner.get(f"/titles/{title}")
+    assert shown["pick"] == picked
+    assert (shown["files"][0]["profile"]["id"], shown["files"][0]["profile_source"]) == (other, "title")
+
+    world.add(Video("Film/new.mkv", film.root, film.places))
+    assert owner.get(f"/titles/{title}")["pick"] == {"profile_id": None, "differs": True}
+    owner.ask("PATCH", f"/titles/{title}", {"profile_id": None})
+    assert owner.get(f"/titles/{title}")["pick"] == {"profile_id": None, "differs": False}
+
+    owner.refused("PATCH", f"/titles/{title}", {"profile_id": 99}, 404, "not_found")
+    owner.refused("PATCH", "/titles/99", {"profile_id": other}, 404, "not_found")
+    # Leaving it out must not clear the pick.
+    owner.refused("PATCH", f"/titles/{title}", {}, 422, "invalid_request")
+
+
+def test_pictures(owner: Owner, world: World, tmp_path: Path) -> None:
+    [(title, _)] = world.film().places
+    owner.refused("GET", f"/titles/{title}/poster", None, 404, "no_picture")
+    owner.refused("GET", "/titles/99/poster", None, 404, "not_found")
+    folder = config_in(tmp_path).folder / "artwork"
+    folder.mkdir()
+    (folder / "1-poster-a.jpg").write_bytes(b"poster")
+    (folder / "1-background-a.png").write_bytes(b"background")
+
+    def store(**files: str | None) -> dict[str, Any]:
+        with world.sessions.begin() as db:
+            db.execute(update(MediaTitle).values(**files))
+        [item] = owner.get("/titles")["items"]
+        return {**item, **owner.get(f"/titles/{title}")}
+
+    item = store(poster_file="1-poster-a.jpg", background_file="1-background-a.png")
+    for address, content, kind in (
+        (item["poster"], b"poster", "image/jpeg"),
+        (item["background"], b"background", "image/png"),
+    ):
+        answer = owner.client.get(address)
+        assert (answer.content, answer.headers["content-type"]) == (content, kind)
+        assert answer.headers["cache-control"] == "private, max-age=31536000, immutable"
+    # Without the name of the picture, the next one would have the same address.
+    for query in ({}, {"v": "1-poster-old.jpg"}):
+        answer = owner.client.get(f"/api/v1/titles/{title}/poster", params=query)
+        assert (answer.content, answer.headers["cache-control"]) == (b"poster", "no-cache")
+
+    (folder / "link.jpg").symlink_to(folder / "1-poster-a.jpg")
+    (tmp_path / "config" / "secret.jpg").write_bytes(b"secret")
+    for name in (
+        "gone.jpg",
+        "../secret.jpg",
+        str(tmp_path / "config" / "secret.jpg"),
+        "link.jpg",
+        "a.txt",
+        "",
+    ):
+        store(poster_file=name)
+        owner.refused("GET", f"/titles/{title}/poster", None, 404, "no_picture")
+
+
+LONG = to_srt(make_cues("sv", count=40, seed=1))
+FILM = "Film/Film.mkv"
+
+
+@pytest.fixture
+def house(tmp_path: Path) -> Iterator[Home]:
+    """One film with subtitles beside it, scanned and known to the server, but not read."""
+    titles = [FakeTitle("7", "Film", files=(f"/data/films/{FILM}",))]
+    libraries = [FakeLibrary("1", "Films", "movie", ("/data/films",), titles)]
+    make_library(
+        tmp_path / "media" / "films",
+        {
+            FILM: b"film",
+            "Film/Film.sv.srt": LONG.encode(),
+            "Film/Film.en.srt": b"1\n00:00:05,000 --> 00:00:07,000\nHi\n\n"
+            b"2\n00:00:06,000 --> 00:00:08,500\nThere\n\n3\n00:01:00,000 --> 00:01:01,000\nHi\n",
+            "Film/Film.es.sup": b"PG",
+        },
+    )
+    with at_home(tmp_path, libraries=libraries) as home:
+        home.connect()
+        home.add(confirm=True)
+        home.scan()
+        read_server(home)
+        yield home
+
+
+def lanes(home: Home, **query: object) -> dict[str, dict[str, Any]]:
+    [title] = home.get("/titles")["items"]
+    [file] = home.get(f"/titles/{title['id']}")["files"]
+    paths = {subtitle["id"]: subtitle["path"].rpartition("/")[2] for subtitle in file["subtitles"]}
+    found = home.get(f"/titles/{title['id']}/lanes", **query)
+    return {paths[lane["subtitle_id"]]: lane for lane in found["items"]}
+
+
+def test_lanes(house: Home) -> None:
+    found = lanes(house)
+    assert found.keys() == {"Film.en.srt", "Film.sv.srt"}
+    english = found["Film.en.srt"]
+    # Lines that overlap are one stretch.
+    assert (english["lines"], english["cues"]) == (3, [[5.0, 8.5], [60.0, 61.0]])
+    assert (english["problem"], english["complete"], english["file_ids"]) == (None, True, [1])
+    assert found["Film.sv.srt"]["lines"] == 40
+    house.refused("GET", "/titles/99/lanes", None, 404, "not_found")
+    house.refused("GET", "/titles/1/lanes", None, 404, "not_found", file=99)
+    assert lanes(house, file=1) == found
+
+
+def test_lanes_file_gone_or_replaced_by_link(house: Home, tmp_path: Path) -> None:
+    folder = house.media / "films" / "Film"
+    secret = tmp_path / "elsewhere" / "Film.sv.srt"
+    secret.parent.mkdir()
+    secret.write_text(LONG)
+    swedish = folder / "Film.sv.srt"
+    times = swedish.stat()
+    os.utime(secret, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+    def problem() -> str:
+        found = lanes(house)
+        assert found["Film.en.srt"]["problem"] is None
+        assert (found["Film.sv.srt"]["cues"], found["Film.sv.srt"]["lines"]) == ([], 0)
+        code: str = found["Film.sv.srt"]["problem"]
+        return code
+
+    swedish.rename(folder / "kept")
+    assert problem() == "gone"
+    swedish.symlink_to(secret)
+    assert problem() == "link"
+    swedish.unlink()
+    os.mkfifo(swedish)
+    assert problem() == "changed"
+    swedish.unlink()
+    swedish.write_text(LONG + "\n")
+    assert problem() == "changed"
+
+    # The whole folder is a link to one with a file that looks the same.
+    folder.rename(folder.with_name("moved"))
+    folder.symlink_to(secret.parent)
+    assert {lane["problem"] for lane in lanes(house).values()} == {"link"}
+
+
+def test_lanes_that_cannot_be_drawn(house: Home) -> None:
+    folder = house.media / "films" / "Film"
+    frames = b"{0}{50}Hello\n{60}{90}You\n"
+    (folder / "Film.de.srt").write_bytes(b"\x00\x01 no subtitle")
+    (folder / "Film.fr.srt").write_bytes(b"x" * (MAX_BYTES + 1))
+    (folder / "Film.it.sub").write_bytes(frames)
+    (folder / "Film.pt.sub").write_bytes(b"{1}{1}25\n" + frames)
+    house.ask("POST", "/scans", {"root_id": 1})
+    house.scan()
+    found = lanes(house)
+    problems = {name: lane["problem"] for name, lane in found.items() if lane["problem"]}
+    # Frames say nothing about time without the number of them in a second.
+    assert problems == {
+        "Film.de.srt": "unreadable", "Film.fr.srt": "too_large", "Film.it.sub": "no_times",
+    }  # fmt: skip
+    assert found["Film.pt.sub"]["cues"] == [[0.0, 2.0], [2.4, 3.6]]
+
+
+def test_lanes_are_bounded(house: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("submon.library.titles.MOST_STRETCHES", 5)
+    swedish = lanes(house)["Film.sv.srt"]
+    assert (len(swedish["cues"]), swedish["complete"], swedish["lines"]) == (5, False, 40)
+    monkeypatch.setattr("submon.api.routes.titles._MOST_LANES", 1)
+    assert len(lanes(house)) == 1
+
+
+def test_lanes_of_a_disk_that_does_not_answer(house: Home) -> None:
+    house.client.app.state.looks = Looks(0)  # type: ignore[attr-defined]
+    house.refused("GET", "/titles/1/lanes", None, 424, "too_slow")
+    house.refused("POST", "/files/1/retry", None, 424, "too_slow")
+
+
+def read_all(home: Home) -> None:
+    """As if every file had been read with a result."""
+    with sessions_of(home.client).begin() as db:
+        values = {"probe_state": ProbeState.FAILED, "probe_message": "ffprobe failed", "tracks_version": None}
+        db.execute(update(MediaFile).values(**values))
+        db.execute(update(SubtitleFile).values(check_state=CheckState.DONE, language="sv"))
+
+
+def waiting(home: Home) -> tuple[str, list[str], int]:
+    """The state of the video, the subtitles that wait and how many scans do."""
+    with sessions_of(home.client)() as db:
+        pending = select(SubtitleFile.path).where(SubtitleFile.check_state == CheckState.PENDING)
+        return (
+            db.scalars(select(MediaFile.probe_state)).one(),
+            list(db.scalars(pending)),
+            db.scalar(select(func.count(Scan.id)).where(Scan.state == ScanState.QUEUED)) or 0,
+        )
+
+
+def test_retry(house: Home) -> None:
+    read_all(house)
+    with sessions_of(house.client).begin() as db:
+        unknown = update(SubtitleFile).where(SubtitleFile.path == "Film/Film.en.srt")
+        db.execute(unknown.values(language=None, review_reason="unreadable"))
+    worker = service_of(house.client).worker
+    worker._wake.clear()
+    assert house.ask("POST", "/files/1/retry") == {"state": "queued"}
+    assert worker._wake.is_set()
+    # The others beside it were understood.
+    assert waiting(house) == ("pending", ["Film/Film.en.srt"], 0)
+    house.refused("POST", "/files/99/retry", None, 404, "not_found")
+
+
+@pytest.mark.parametrize("change", ["gone", "changed", "subtitle", "missing", "unavailable", "waits already"])
+def test_retry_that_needs_a_scan_first(house: Home, change: str) -> None:
+    """The worker passes over such a file until a scan has seen it again."""
+    read_all(house)
+    film = house.media / "films" / FILM
+    with sessions_of(house.client).begin() as db:
+        if change == "subtitle":
+            db.execute(update(SubtitleFile).values(language=None))
+        if change == "missing":
+            db.execute(update(MediaFile).values(missing_since=NOW))
+        if change == "unavailable":
+            db.execute(update(Root).values(health=Health.UNAVAILABLE))
+        if change == "waits already":
+            db.execute(update(MediaFile).values(probe_state=ProbeState.PENDING))
+    if change == "gone":
+        film.unlink()
+    if change == "changed":
+        later(film)
+    if change == "subtitle":
+        later(film.with_name("Film.en.srt"))
+    assert house.ask("POST", "/files/1/retry") == {"state": "after_scan"}
+    assert waiting(house)[::2] == ("pending", 1)
+
+
+def review(owner: Owner, tab: str, **query: object) -> Any:
+    return owner.get("/review", tab=tab, **query)
+
+
+def subtitle(world: World, root: int, path: str, video: Video | None = None, **values: Any) -> int:
+    with world.sessions.begin() as db:
+        state = {"check_state": CheckState.DONE, "match": Match.EXACT if video else Match.NONE} | values
+        row = SubtitleFile(root_id=root, raw_path=os.fsencode(path), size=1, mtime_ns=1, **state)
+        db.add(row)
+        db.flush()
+        if video:
+            db.add(SubtitleVideo(subtitle_file_id=row.id, media_file_id=video.id))
+        return row.id
+
+
+def test_review_tabs(owner: Owner, world: World) -> None:
+    film = world.film(name="Film", path="Film/Film.mkv")
+    unknown = {"language": None, "needs_review": True}
+    mixed = subtitle(world, film.root, "Film/Film.srt", film, review_reason="mixed", **unknown)
+    wrong = subtitle(
+        world,
+        film.root,
+        "Film/Film.sv.srt",
+        film,
+        review_reason="name_disagrees",
+        name_language="sv",
+        **unknown,
+    )
+    # Too short to tell is nothing the owner can settle.
+    subtitle(world, film.root, "Film/Film.1.srt", film, language=None, review_reason="too_short")
+    possible = subtitle(
+        world, film.root, "Film/Movie.sv.srt", film, match=Match.POSSIBLE, language="sv", name_language="sv"
+    )
+    lonely = subtitle(world, film.root, "Lonely.srt", language="sv")
+    subtitle(world, film.root, "Gone.srt", missing_since=NOW, **unknown)
+    with world.sessions.begin() as db:
+        found = {"reason": "detected", "confidence": 0.9, "detector_version": 1, "version": 1}
+        db.execute(insert(LanguageResult).values(subtitle_file_id=wrong, language="en", **found))
+    video = world.add(Video("Unknown.mkv", film.root, [], identity=Identity.UNKNOWN))
+    world.add(Video("Waiting.mkv", film.root, [], identity=Identity.PENDING))
+    world.add(Video("Lost.mkv", film.root, [], identity=Identity.UNKNOWN, gone=True))
+
+    counts = {"language": 1, "disagree": 1, "unmatched": 2, "names": 0, "unknown_videos": 1}
+    for tab, expected in (
+        ("language", [mixed]),
+        ("disagree", [wrong]),
+        ("unmatched", [possible, lonely]),
+        ("names", []),
+        ("unknown_videos", [video.id]),
+    ):
+        answer = review(owner, tab)
+        assert [item["id"] for item in answer["items"]] == expected
+        assert (answer["total"], answer["counts"]) == (len(expected), counts)
+    [item] = review(owner, "disagree")["items"]
+    assert (item["type"], item["path"], item["root_path"]) == (
+        "subtitle", "Film/Film.sv.srt", str(world.folder / "root0"),
+    )  # fmt: skip
+    assert (item["name_language"], item["detected"]["language"], item["reason"]) == (
+        "sv", "en", "name_disagrees",
+    )  # fmt: skip
+    assert [place["name"] for place in item["places"]] == ["Film"]
+    assert review(owner, "unmatched")["items"][1]["places"] == []
+    [item] = review(owner, "unknown_videos")["items"]
+    assert (item["type"], item["path"]) == ("video", "Unknown.mkv")
+
+
+def everything_in(folder: Path) -> dict[str, tuple[bytes, int]]:
+    return {
+        str(path): (hashlib.sha256(path.read_bytes()).digest(), path.stat().st_mtime_ns)
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_suggested_names_change_nothing(owner: Owner, world: World) -> None:
+    film = world.film(name="Film", path="Film/Film.mkv")
+    known = {"language": "sv", "language_from": LanguageFrom.TEXT}
+    names = {
+        "Film/Film.srt": {"language": "es", "language_from": LanguageFrom.TEXT},
+        "Film/Film.1.srt": known,
+        "Film/Film.2.srt": known,
+        "Film/Film.2.ass": known,
+        "Film/Film.sdh.srt": {**known, "language": "en", "form": Form.SDH},
+        "Film/Film.forced.srt": {**known, "language": "de", "form": Form.FORCED},
+        "Film/FILM.DE.Forced.srt": {"language": "de", "name_language": "de", "form": Form.FORCED},
+        "Film/Film.old.srt": {**known, "language": "fr"},
+        "Film/Film.FR.srt": {"language": "fr", "name_language": "fr", "missing_since": NOW},
+        "Film/Film.en.srt": {"language": "en", "name_language": "en"},
+        # Renamed, so what was found with the old name is about to be looked at again.
+        "Film/Film.new.srt": {**known, "check_state": CheckState.PENDING},
+    }
+    folder = world.folder / "root0"
+    make_library(folder, {name: name.encode() for name in (*names, "Film/Film.mkv")})
+    for name, values in names.items():
+        subtitle(world, film.root, name, film, **values)
+    before = everything_in(folder)
+    with world.sessions() as db:
+        rows = db.execute(select(SubtitleFile.id, SubtitleFile.path)).all()
+
+    answer = review(owner, "names")
+    found = {
+        item["path"].rpartition("/")[2]: (item["suggestion"]["name"], item["suggestion"]["conflict"])
+        for item in answer["items"]
+    }
+    assert found == {
+        "Film.srt": ("Film.es.srt", None),
+        "Film.1.srt": ("Film.sv.srt", "twice"),
+        "Film.2.srt": ("Film.sv.srt", "twice"),
+        "Film.2.ass": ("Film.sv.ass", None),
+        "Film.sdh.srt": ("Film.en.sdh.srt", None),
+        "Film.forced.srt": ("Film.de.forced.srt", "taken"),
+        "Film.old.srt": ("Film.fr.srt", None),
+    }
+    assert answer["total"] == answer["counts"]["names"] == 7
+    assert everything_in(folder) == before
+    with world.sessions() as db:
+        assert db.execute(select(SubtitleFile.id, SubtitleFile.path)).all() == rows
+
+
+def test_two_subtitles_on_different_pages_want_the_same_name(owner: Owner, world: World) -> None:
+    film = world.film(name="Film", path="Film/Film.mkv")
+    for n in range(26):
+        subtitle(world, film.root, f"Film/Film.{n:02}.srt", film, language="sv")
+    [last] = review(owner, "names", page=2)["items"]
+    assert last["suggestion"] == {"name": "Film.sv.srt", "conflict": "twice"}
+
+
+@pytest.mark.parametrize(
+    ("path", "query"),
+    [
+        ("/titles", {"kind": "film"}),
+        ("/titles", {"show": "both"}),
+        ("/titles", {"lang": "sv-SE"}),
+        ("/titles", {"lang": "xx"}),
+        ("/titles", {"profile": 0}),
+        ("/titles", {"profile": 2**63}),
+        ("/titles", {"sort": "size"}),
+        ("/titles", {"page": 0}),
+        ("/titles", {"q": "x" * 5000}),
+        ("/atlas", {"lang": "xx"}),
+        ("/atlas", {"gaps": "maybe"}),
+        ("/overview", {"kind": "film"}),
+        ("/coverage/history", {"days": 0}),
+        ("/coverage/history", {"days": 5000}),
+        ("/activity", {"kind": "danced"}),
+        ("/activity", {"from": "yesterday"}),
+        ("/activity", {"to": "9999-12-31"}),
+        ("/activity", {"type": "x"}),
+        ("/review", {"tab": "x"}),
+        ("/review", {}),
+    ],
+)
+def test_a_bad_filter(owner: Owner, path: str, query: dict[str, object]) -> None:
+    owner.refused("GET", path, None, 422, "invalid_request", **query)
+
+
+def test_unknown_ids(owner: Owner) -> None:
+    for path in ("/titles/9", "/titles/9/poster", "/titles/9/background", "/titles/9/lanes"):
+        owner.refused("GET", path, None, 404, "not_found")
+    owner.refused("GET", f"/titles/{2**63}", None, 422, "invalid_request")
+
+
+def test_names_that_are_not_text(owner: Owner, world: World) -> None:
+    film = world.film()
+    with world.sessions.begin() as db:
+        file = db.get_one(MediaFile, film.id)
+        file.raw_path = b"Film/F\xffilm.mkv"
+    subtitle(world, film.root, "Film/F\udcffilm.srt", film, language="sv")
+    subtitle(world, film.root, "Film/F\udcffilm.1.srt", film, language="de")
+    world.refresh()
+    [(title, _)] = film.places
+    assert owner.get(f"/titles/{title}")["files"][0]["path"] == "Film/F\ufffdilm.mkv"
+    suggestions = [item["suggestion"]["name"] for item in review(owner, "names")["items"]]
+    assert suggestions == ["F\ufffdilm.de.srt", "F\ufffdilm.sv.srt"]
+
+
+def test_no_answer_has_the_token(house: Home) -> None:
+    """`at_home` looks for it in all answers."""
+    read_all(house)
+    for path in (
+        "/titles", "/titles/1", "/titles/1/lanes", "/overview", "/atlas", "/coverage/history", "/activity",
+        "/scans", "/roots", "/servers",
+    ):  # fmt: skip
+        house.get(path)
+    house.get("/review", tab="names")
+    house.ask("POST", "/files/1/retry")
+    assert len(house.answers) > 11
+
+
+def test_folders_that_vanished_during_a_scan_are_named(house: Home) -> None:
+    with sessions_of(house.client).begin() as db:
+        db.execute(update(Scan).values(vanished=["Film", "F\udcff"]))
+    [scan] = house.get("/scans")["items"]
+    assert (scan["vanished"], scan["vanished_total"]) == (["Film", "F\ufffd"], 2)

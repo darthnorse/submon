@@ -22,6 +22,10 @@ class Config:
         return self.folder / "submon.db"
 
     @property
+    def artwork(self) -> Path:
+        return self.folder / "artwork"
+
+    @property
     def backups(self) -> Path:
         return self.folder / "backups"
 

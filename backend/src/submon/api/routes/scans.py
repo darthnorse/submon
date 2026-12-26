@@ -1,11 +1,10 @@
 import os
-from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter
 from sqlalchemy import func, select
 
 from submon.api.errors import ApiError
-from submon.api.schemas import Id, NewScan, Page, ScanItem
+from submon.api.schemas import Id, NewScan, Page, PageNumber, ScanItem, turn_to
 from submon.api.service import Background, Database
 from submon.db.models import Actor, Root, Scan, shown
 from submon.worker.schedule import request_scan, stop_scan
@@ -17,20 +16,17 @@ router = APIRouter()
 
 
 @router.get("/scans")
-def list_scans(
-    db: Database, root_id: Id | None = None, page: Annotated[int, Query(ge=1)] = 1
-) -> Page[ScanItem]:
+def list_scans(db: Database, root_id: Id | None = None, page: PageNumber = 1) -> Page[ScanItem]:
     """The newest first."""
     where = () if root_id is None else (Scan.root_id == root_id,)
     total = db.scalar(select(func.count(Scan.id)).where(*where)) or 0
-    pages = max(1, -(-total // _PER_PAGE))
-    page = min(page, pages)
+    page, pages, skipped = turn_to(page, total, _PER_PAGE)
     rows = db.execute(
         select(Scan, Root.name)
         .join(Root, Root.id == Scan.root_id)
         .where(*where)
         .order_by(Scan.id.desc())
-        .offset((page - 1) * _PER_PAGE)
+        .offset(skipped)
         .limit(_PER_PAGE)
     )
     return Page(items=[scan_item(scan, name) for scan, name in rows], total=total, page=page, pages=pages)
@@ -79,6 +75,7 @@ def scan_item(scan: Scan, root_name: str) -> ScanItem:
         last_folder=None if scan.last_folder is None else _shown(scan.last_folder),
         unreadable=[_shown(folder) for folder in scan.unreadable[:_MOST_NAMES]],
         unreadable_total=len(scan.unreadable),
+        vanished=[_shown(folder) for folder in scan.vanished[:_MOST_NAMES]],
         vanished_total=len(scan.vanished),
         error=scan.error,
     )

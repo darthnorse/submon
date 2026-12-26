@@ -1,5 +1,5 @@
-from datetime import datetime
-from typing import Annotated, Literal, Self
+from datetime import date, datetime
+from typing import Annotated, Any, Literal, Self, get_args
 
 from pydantic import (
     AfterValidator,
@@ -12,8 +12,21 @@ from pydantic import (
     StringConstraints,
 )
 
-from submon.db.models import Actor, Health, ScanState
-from submon.kinds import MediaKind, ServerKind
+from submon.db.models import (
+    Actor,
+    CheckState,
+    Health,
+    LanguageFrom,
+    ProbeState,
+    ProfileSource,
+    ScanState,
+    TrackKind,
+)
+from submon.kinds import CoverageStatus, Form, Match, MediaKind, ServerKind
+from submon.library.review import Suggestion
+from submon.library.titles import LaneProblem, Place
+from submon.names.tags import known_languages
+from submon.profiles.coverage import Tally
 from submon.servers.base import ErrorCode
 from submon.worker.schedule import Schedule
 
@@ -33,6 +46,20 @@ Name = Annotated[
 ]
 Id = Annotated[int, Field(ge=1, lt=2**63)]
 """SQLite cannot compare with a larger number."""
+PageNumber = Annotated[int, Field(ge=1)]
+
+
+def _is_known(language: str) -> str:
+    if language not in _LANGUAGES:
+        raise ValueError("not a language")
+    return language
+
+
+_LANGUAGES = frozenset(known_languages())
+Language = Annotated[str, AfterValidator(_is_known)]
+"""Without a region."""
+Day = Annotated[date, Field(ge=date(1970, 1, 2), le=date(2200, 1, 1))]
+"""In the time zone of this machine. The first and last ones a `date` can have cannot be converted."""
 
 
 class ErrorDetail(BaseModel):
@@ -57,6 +84,13 @@ class Page[Item](BaseModel):
     def whole(cls, items: list[Item]) -> Self:
         """For short lists, which take no `page`."""
         return cls(items=items, total=len(items), page=1, pages=1)
+
+
+def turn_to(page: int, total: int, per_page: int) -> tuple[int, int, int]:
+    """The page to show, how many there are, and how many items are on those before it."""
+    pages = max(1, -(-total // per_page))
+    page = min(page, pages)
+    return page, pages, (page - 1) * per_page
 
 
 class PasswordBody(BaseModel):
@@ -211,6 +245,8 @@ class ScanItem(BaseModel):
     unreadable: list[str]
     """The first folders that could not be read."""
     unreadable_total: int
+    vanished: list[str]
+    """The first folders that went away before they could be read. Their files are left as they were."""
     vanished_total: int
     error: str | None
 
@@ -278,3 +314,372 @@ class SettingsChange(BaseModel):
     language_workers: StrictInt | None = None
     schedule: Schedule | None = None
     paused: StrictBool | None = None
+
+
+class Counts(BaseModel):
+    """How many videos have a status. A movie or an episode is one video, whatever number of files it has."""
+
+    embedded: int
+    """Those that have it beside the file too are counted here, and only here."""
+    external: int
+    missing: int
+    unknown: int
+    not_needed: int
+    percent: int | None
+    """Of those that need it, rounded down. Null when none does."""
+
+    @classmethod
+    def of(cls, tally: Tally, **values: Any) -> Self:
+        return cls(**vars(tally), percent=tally.percent, **values)
+
+
+class LanguageCounts(Counts):
+    language: str
+
+
+class TitleLanguage(LanguageCounts):
+    required: bool
+    """Optional languages are in no other count or filter."""
+    status: CoverageStatus | None
+    """When it is about a single video."""
+
+
+class ProfileRef(BaseModel):
+    id: int
+    name: str
+
+
+class TitleItem(BaseModel):
+    id: int
+    kind: MediaKind
+    name: str
+    year: int | None
+    poster: str | None
+    """The address of the picture. Another picture has another address."""
+    videos: int
+    file_count: int
+    duration: float | None
+    """Of a movie, in seconds. The longest of its files."""
+    folders: list[str]
+    """The lowest folder that has all its files, for each root."""
+    audio: list[str | None]
+    """The most frequent first. Null for a track whose language is unknown."""
+    profiles: list[ProfileRef]
+    languages: list[TitleLanguage]
+    """In the order of the profile. Empty while no profile applies or the folder is unavailable."""
+
+
+class ListedTitle(TitleItem):
+    matching: int
+    """How many of its videos fit the filters."""
+
+
+class KindCount(BaseModel):
+    titles: int
+    videos: int
+
+
+class KindCounts(BaseModel):
+    movie: KindCount
+    series: KindCount
+
+
+class TitlePage(Page[ListedTitle]):
+    videos: int
+    """How many videos of all these titles fit the filters."""
+    kinds: KindCounts
+    """The same filters for each kind, whichever one is shown."""
+
+
+class Pick(BaseModel):
+    profile_id: int | None
+    differs: bool
+    """The files do not all have the same one, as after titles were joined on the server."""
+
+
+class TitleChange(BaseModel):
+    profile_id: Id | None
+    """Null leaves the choice to the folders and the default."""
+
+
+class LanguageStatus(BaseModel):
+    language: str
+    required: bool
+    status: CoverageStatus
+
+
+class FileLanguage(LanguageStatus):
+    reason: str
+
+
+class TrackItem(BaseModel):
+    index: int
+    kind: TrackKind
+    codec: str
+    language: str | None
+    tag: str | None
+    """The language as the file says it."""
+    title: str | None
+    form: Form | None
+    is_text: bool | None
+    is_default: bool
+    commentary: bool
+
+
+class Detected(BaseModel):
+    """What the text says."""
+
+    language: str | None
+    reason: str
+    confidence: float | None
+    runner_up: str | None
+
+
+class SubtitleItem(BaseModel):
+    """A subtitle file beside a video."""
+
+    id: int
+    path: str
+    format: str
+    is_text: bool
+    match: Match
+    """Only `exact` ones count."""
+    form: Form
+    state: CheckState
+    language: str | None
+    reason: str | None
+    """Why the language is unknown. `pending`: it was not checked yet."""
+    language_from: LanguageFrom | None
+    name_language: str | None
+    detected: Detected | None
+
+
+class FileItem(BaseModel):
+    id: int
+    root_id: int
+    root_name: str
+    root_path: str
+    root_health: Health
+    path: str
+    """Below the root."""
+    size: int
+    modified: datetime
+    missing_since: datetime | None
+    duration: float | None
+    state: ProbeState
+    read_before: bool
+    """With `pending`: whether it is read again."""
+    message: str | None
+    profile: ProfileRef | None
+    profile_source: ProfileSource | None
+    languages: list[FileLanguage]
+    tracks: list[TrackItem]
+    """Those of the file as it is now, so none until it was read."""
+    subtitles: list[SubtitleItem]
+
+
+class EpisodeItem(BaseModel):
+    id: int | None
+    number: int | None
+    name: str | None
+    file_ids: list[int]
+    audio: list[str | None]
+    languages: list[LanguageStatus]
+    other_languages: list[str]
+    """Of subtitles that are there although no rule asks for their language."""
+
+
+class SeasonItem(BaseModel):
+    season: int
+    """0 for specials."""
+    languages: list[TitleLanguage]
+    episodes: list[EpisodeItem]
+
+
+class TitleDetail(TitleItem):
+    summary: str | None
+    imdb_id: str | None
+    tmdb_id: str | None
+    tvdb_id: str | None
+    background: str | None
+    pick: Pick
+    other_languages: list[str]
+    files: list[FileItem]
+    """The present ones. When there are none, those that are gone."""
+    seasons: list[SeasonItem]
+    unnumbered: list[EpisodeItem]
+    """Videos of a show that are no known episode, each with one file."""
+
+
+class RetryItem(BaseModel):
+    state: Literal["queued", "after_scan"]
+    """`after_scan`: the file is not as the last scan saw it, or waits for one already. A scan was started."""
+
+
+class LaneItem(BaseModel):
+    subtitle_id: int
+    file_ids: list[int]
+    problem: LaneProblem | None
+    """`gone`, `changed` and `link`: it is not the file that the last scan saw. `no_times`: it counts in
+    frames and does not say how many there are in a second."""
+    lines: int
+    cues: list[tuple[float, float]]
+    """From when to when there is text, in seconds. Lines that overlap are one."""
+    complete: bool
+    """False when only the first ones are given."""
+
+
+class Square(BaseModel):
+    """An episode, or a video of a show that is no known one."""
+
+    id: int | None
+    number: int | None
+    name: str | None
+    status: CoverageStatus
+
+
+class AtlasSeason(BaseModel):
+    season: int
+    episodes: list[Square]
+
+
+class AtlasShow(Counts):
+    type: Literal["show"]
+    id: int
+    name: str
+    year: int | None
+    seasons: list[AtlasSeason]
+    unnumbered: list[Square]
+
+
+class MovieSquare(BaseModel):
+    id: int
+    name: str
+    year: int | None
+    status: CoverageStatus
+
+
+class AtlasDecade(Counts):
+    """The counts are those of the whole decade, also when only a part of it is on this page."""
+
+    type: Literal["decade"]
+    decade: int | None
+    movies: list[MovieSquare]
+
+
+class AtlasPage(Page[AtlasShow | AtlasDecade]):
+    """`total` counts shows, or movies."""
+
+    language: str | None
+    """The one that is shown. Null when no profile asks for any."""
+
+
+class OverviewLanguage(LanguageCounts):
+    movie: Counts
+    series: Counts
+
+
+class LeftOutItem(BaseModel):
+    """Files that are in no count, each for one reason."""
+
+    unavailable: int
+    unidentified: int
+    unassigned: int
+
+
+class AttentionItem(BaseModel):
+    code: Literal[
+        "server_problem",
+        "scan_to_confirm",
+        "folder_unavailable",
+        "unreadable_videos",
+        "unknown_videos",
+        "unknown_languages",
+        "replaced_videos",
+    ]
+    count: int
+    name: str | None = None
+    """Of the server or folder."""
+    root_id: int | None = None
+    problem: ErrorCode | None = None
+    since: date | None = None
+
+
+class OverviewItem(BaseModel):
+    languages: list[OverviewLanguage]
+    """The required ones of the profiles in question, those of the default profile first."""
+    left_out: LeftOutItem
+    attention: list[AttentionItem]
+    """Whatever filters the page has."""
+
+
+class HistoryPoint(Counts):
+    day: date
+
+
+class HistoryLanguage(BaseModel):
+    language: str
+    points: list[HistoryPoint]
+    """Without the days that have no record."""
+
+
+class HistoryItem(BaseModel):
+    from_: date = Field(serialization_alias="from")
+    to: date
+    languages: list[HistoryLanguage]
+
+
+type EventKind = Literal[
+    "added",
+    "back",
+    "replaced",
+    "gone",
+    "identified",
+    "moved",
+    "unidentified",
+    "renamed",
+    "corrected",
+    "profile_picked",
+]
+EVENT_KINDS: tuple[EventKind, ...] = get_args(EventKind.__value__)
+
+
+class EventItem(BaseModel):
+    id: int
+    at: datetime
+    kind: EventKind
+    reason: str | None
+    actor: Actor
+    file_id: int | None
+    place: Place | None
+    """The title it is about, as it is called now."""
+    detail: dict[str, Any]
+    """As it was stored. `type` is `video`, `subtitle` or `title`."""
+
+
+class ReviewItem(BaseModel):
+    id: int
+    type: Literal["subtitle", "video"]
+    root_id: int
+    root_path: str
+    path: str
+    places: list[Place]
+    """What the video is that a subtitle belongs to, or may belong to."""
+    form: Form | None = None
+    language: str | None = None
+    name_language: str | None = None
+    reason: str | None = None
+    detected: Detected | None = None
+    suggestion: Suggestion | None = None
+
+
+class ReviewCounts(BaseModel):
+    language: int
+    disagree: int
+    unmatched: int
+    names: int
+    unknown_videos: int
+
+
+class ReviewPage(Page[ReviewItem]):
+    counts: ReviewCounts
