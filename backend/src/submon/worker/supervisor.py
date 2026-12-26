@@ -8,13 +8,14 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Protocol
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.config import Config
 from submon.db.models import (
     Actor,
+    Event,
     Health,
     Identity,
     MediaFile,
@@ -39,6 +40,7 @@ from submon.library.tracks import ProbeTask, count_probes, pending_probes, save_
 from submon.library.walk import NotAsSeen
 from submon.media import MediaError, MediaInfo, probe
 from submon.process import Cancelled
+from submon.profiles.coverage import forget_unused_facts, record_day, refresh
 from submon.servers.base import ServerError, connect
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import end_scan, next_scan, queue_due, read_settings
@@ -56,6 +58,10 @@ _PICTURES_AT_LEAST = 10.0
 """Seconds for pictures after each reading, so that they are finished however often one is due."""
 _CHECKERS_STAY = timedelta(seconds=30)
 """Subtitles come in one by one during a scan, and a process takes seconds to start."""
+_BETWEEN_BATCHES = 0.05
+"""Seconds in which others can write. SQLite tries for them only every 0.1 s, so they would wait for all."""
+_RECORD_EVERY = timedelta(minutes=5)
+_EVENTS_STAY = timedelta(days=365)
 _RECENT = timedelta(hours=24)
 """How long the media server gets to notice a new file. Jellyfin looks by itself every 12 hours."""
 
@@ -103,9 +109,14 @@ class Worker:
         self._server: _Job[None] | None = None
         self._server_due = False
         self._server_asked: datetime | None = None
+        self._in_pictures = False
+        """The media server was read, and what is left of `_server` can be interrupted."""
         self._root_looks: dict[int, float] = {}
         self._saved = monotonic()
         self._checked = clock()
+        self._refreshed = -_SAVE_EVERY
+        self._unrecorded = True
+        self._recorded: datetime | None = None
 
     def start(self) -> None:
         self._thread.start()
@@ -183,7 +194,9 @@ class Worker:
             self._checked = now
         elif not timedelta() <= now - self._checked < _CHECKERS_STAY:
             self._checkers.close_idle()
-        return self._save_when_due()
+        wait = min(self._save_when_due(), self._refresh_when_due())
+        self._record_when_idle()
+        return wait
 
     def _finish(self) -> None:
         for lane in (self._probes, self._checks):
@@ -211,6 +224,44 @@ class Worker:
         self._saved = monotonic()
         # What needed no reading left room for more.
         return _SAVE_EVERY if busy and found < _BATCH else 0
+
+    def _refresh_when_due(self) -> float:
+        # A scan marks files many times a second.
+        wait = self._refreshed + _SAVE_EVERY - monotonic()
+        if wait > 0:
+            return wait
+        if self._has_stale():
+            self._unrecorded = True
+            with self._sessions.begin() as db:
+                left = refresh(db)
+            if left:
+                return _BETWEEN_BATCHES
+        self._refreshed = monotonic()
+        return _IDLE_WAIT
+
+    def _has_stale(self) -> bool:
+        with self._sessions() as db:
+            return db.scalar(select(MediaFile.id).where(MediaFile.coverage_stale).limit(1)) is not None
+
+    def _record_when_idle(self) -> None:
+        """Keeps the counts of the day some minutes after a change and on every new day."""
+        if self._scan or any(lane.running or lane.finished for lane in (self._probes, self._checks)):
+            return
+        now, last = self._clock(), self._recorded
+        # In the zone of this machine (`TZ`).
+        today = now.astimezone().date()
+        new_day = last is None or last.astimezone().date() != today
+        recent = last is not None and timedelta() <= now - last < _RECORD_EVERY
+        if not new_day and (recent or not self._unrecorded):
+            return
+        if self._has_stale():
+            return
+        with self._sessions.begin() as db:
+            record_day(db, today)
+            if new_day:
+                db.execute(delete(Event).where(Event.at < now - _EVENTS_STAY))
+                forget_unused_facts(db)
+        self._recorded, self._unrecorded = now, False
 
     def _idle_wait(self) -> float:
         now = monotonic()
@@ -257,18 +308,16 @@ class Worker:
             error, self._server = self._server.error, None
             if error:
                 _report("Reading the media server", error)
-        if self._server:
-            return
         now = self._clock()
-        if not self._server_due:
-            asked = self._server_asked
-            if asked and timedelta() <= now - asked < _SERVER_EVERY:
-                return
+        asked = self._server_asked
+        long_ago = asked is None or not timedelta() <= now - asked < _SERVER_EVERY
+        if long_ago and not self._server_due and (not self._server or self._in_pictures):
             self._server_asked = now
             with self._sessions() as db:
-                if not _server_may_know_more(db, now):
-                    return
-        self._server_due = False
+                self._server_due = _server_may_know_more(db, now)
+        if self._server or not self._server_due:
+            return
+        self._server_due = self._in_pictures = False
         self._server_asked = now
         self._server = _Job(self._ask_server, self._wake)
 
@@ -297,6 +346,7 @@ class Worker:
             if problem.code != "bad_answer":
                 return
         begin = monotonic()
+        self._in_pictures = True
 
         def stop() -> bool:
             # New videos come first. The reading that is due continues with the pictures that are left.

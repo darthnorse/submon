@@ -26,22 +26,30 @@ from submon.db import models
 from submon.db.models import (
     Actor,
     CheckState,
+    Coverage,
+    CoverageDay,
+    Event,
     Health,
     Identity,
     MediaFile,
     MediaServer,
     MediaTitle,
     ProbeState,
+    Profile,
     Root,
     Scan,
     ScanState,
     Setting,
     SubtitleFile,
+    TrackFacts,
 )
 from submon.language import Reason
 from submon.library import scan as scanning
 from submon.library.walk import Folder
 from submon.media import MediaError, MediaInfo
+from submon.profiles.assign import make_first_profile
+from submon.profiles.coverage import save_policy
+from submon.profiles.model import Policy, Rule, all_choices
 from submon.worker import checkers, supervisor
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import (
@@ -57,6 +65,7 @@ from submon.worker.schedule import (
 from submon.worker.supervisor import Worker
 
 type Sessions = sessionmaker[Session]
+type Stepping = tuple[Worker, Clock, Callable[[], None]]
 
 NOTHING = MediaInfo(duration=1.0, audio=(), subtitles=())
 NOON = datetime(2026, 6, 10, 12, tzinfo=UTC)
@@ -150,7 +159,7 @@ def children() -> set[int]:
 def idle(worker: Worker) -> Callable[[], bool]:
     def nothing_left() -> bool:
         left = worker.progress()
-        return (left.scans, left.probes, left.checks) == (0, 0, 0)
+        return (left.scans, left.probes, left.checks, left.evaluations) == (0, 0, 0, 0)
 
     return nothing_left
 
@@ -214,7 +223,7 @@ def test_die_hard(films: Path, sessions: Sessions, tmp_path: Path) -> None:
             assert (row.check_state, row.language, row.language_from) == (CheckState.DONE, "sv", "both")
             assert db.scalar(select(func.count(models.Track.id))) == 3
         progress = worker.progress()
-        assert (progress.waiting, progress.evaluations) == (1, 1)
+        assert (progress.waiting, progress.evaluations) == (1, 0)
 
 
 def test_restart_continues(films: Path, sessions: Sessions, probes: Probes, tmp_path: Path) -> None:
@@ -693,6 +702,218 @@ def test_when_the_server_is_asked_again(
     assert follow() == asks
     clock.now += timedelta(minutes=2)
     assert follow() == 2 * asks
+
+
+def test_files_that_become_due_while_pictures_are_fetched(
+    films: Path, sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server learns of a video only later. Pictures of the others must not keep it waiting."""
+    monkeypatch.setattr(supervisor, "_PICTURES_AT_LEAST", 0.0)
+    make_library(films, many(2))
+    scan_before(sessions, add_root(sessions, films))
+    clock = Clock()
+    with sessions.begin() as db:
+        db.execute(update(MediaFile).values(version_changed_at=clock.now))
+    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=clock)
+    readings: list[datetime] = []
+    in_pictures, stopped = threading.Event(), threading.Event()
+
+    def pictures(*args: object, stop: Callable[[], bool]) -> int:
+        in_pictures.set()
+        if len(readings) == 1:
+            until(stop)
+            stopped.set()
+        return 0
+
+    monkeypatch.setattr(supervisor, "read_catalog", lambda *args, **how: readings.append(clock.now))
+    monkeypatch.setattr(supervisor, "refresh_artwork", pictures)
+    worker._follow_server()
+    assert in_pictures.wait(60)
+    worker._follow_server()
+    assert not worker._server_due
+    clock.now += timedelta(minutes=11)
+    worker._follow_server()
+    assert stopped.wait(60)
+    assert worker._server
+    worker._server.join()
+    worker._follow_server()
+    worker._server.join()
+    assert len(readings) == 2
+
+
+def test_slow_reading_of_the_server_is_not_followed_by_another(
+    films: Path, sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(1))
+    scan_before(sessions, add_root(sessions, films))
+    clock = Clock()
+    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=clock)
+    reading, go_on = threading.Event(), threading.Event()
+
+    def read(*args: object, **how: object) -> None:
+        reading.set()
+        assert go_on.wait(60)
+
+    monkeypatch.setattr(supervisor, "read_catalog", read)
+    monkeypatch.setattr(supervisor, "refresh_artwork", lambda *args, **how: 0)
+    worker._follow_server()
+    assert reading.wait(60)
+    clock.now += timedelta(minutes=11)
+    worker._follow_server()
+    assert not worker._server_due
+    go_on.set()
+    assert worker._server
+    worker._server.join()
+
+
+@pytest.fixture
+def stepping(sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Stepping]:
+    """A worker without its thread. Each call works until nothing is left."""
+    monkeypatch.setattr(supervisor, "_SAVE_EVERY", 0.0)
+    set_to(sessions, schedule="manual")
+    clock = Clock()
+    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None), clock=clock)
+
+    def work() -> None:
+        until(lambda: worker._step() and not worker.progress().evaluations and not worker._server)
+
+    yield worker, clock, work
+    worker._stopping.set()
+    worker._finish()
+
+
+def test_coverage_of_a_scanned_library(films: Path, sessions: Sessions, tmp_path: Path) -> None:
+    die_hard(films)
+    root_id = add_root(sessions, films)
+    with sessions.begin() as db:
+        make_first_profile(db)
+    with media_server(sessions, "Die Hard (1988)/Die Hard (1988).mkv"), working(sessions, tmp_path) as worker:
+        scan_once(sessions, worker, root_id)
+        until(lambda: covered(sessions) == {"en": ("embedded", "present")})
+        with sessions.begin() as db:
+            profile = db.scalars(select(Profile)).one()
+            rules = tuple(Rule(language, all_choices(language)) for language in ("es", "sv", "da"))
+            save_policy(db, profile.id, Policy(rules, count_picture=False), version=profile.version)
+        set_to(sessions, paused=True)
+        worker.wake()
+        until(idle(worker))
+        assert covered(sessions) == {
+            "es": ("missing", "picture_only"),
+            "sv": ("external", "present"),
+            "da": ("missing", "none"),
+        }
+
+
+def covered(sessions: Sessions) -> dict[str, tuple[str, str]]:
+    with sessions() as db:
+        return {row.language: (row.status, row.reason) for row in db.scalars(select(Coverage))}
+
+
+def test_many_files_are_calculated_in_batches_that_let_others_write(
+    films: Path, sessions: Sessions, stepping: Stepping, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker, _, _ = stepping
+    make_library(films, many(5))
+    scan_before(sessions, add_root(sessions, films))
+    set_to(sessions, paused=True)
+    real = supervisor.refresh
+    monkeypatch.setattr(supervisor, "refresh", lambda db: real(db, limit=2))
+    left_when_recorded: list[int] = []
+    monkeypatch.setattr(
+        supervisor, "record_day", lambda *args: left_when_recorded.append(worker.progress().evaluations)
+    )
+    assert [0 < worker._step() < 0.1 for _ in range(3)] == [True, True, False]
+    assert left_when_recorded == [0]
+
+
+def test_history_of_the_days(
+    films: Path, sessions: Sessions, stepping: Stepping, zone: Callable[[str], None]
+) -> None:
+    zone("Europe/Stockholm")
+    _, clock, work = stepping
+    make_library(films, many(2))
+    root_id = add_root(sessions, films)
+    scan_before(sessions, root_id)
+    set_to(sessions, paused=True)
+    with sessions.begin() as db:
+        make_first_profile(db)
+        title = MediaTitle(kind="movie", name="Film", search_name="film", sort_name="film")
+        db.add(title)
+        db.flush()
+        for file in db.scalars(select(MediaFile)).all():
+            db.add(models.MediaFileTitle(media_file_id=file.id, title_id=title.id))
+            file.identity = Identity.KNOWN
+
+    def days() -> dict[str, int]:
+        with sessions() as db:
+            return {str(row.day): row.unknown + row.missing for row in db.scalars(select(CoverageDay))}
+
+    def change(**values: object) -> None:
+        with sessions.begin() as db:
+            db.execute(update(MediaFile).values(**values, coverage_stale=True))
+
+    work()
+    assert days() == {"2026-06-10": 1}
+    change(missing_since=clock.now)
+    clock.now += timedelta(minutes=1)
+    work()
+    assert days() == {"2026-06-10": 1}
+    clock.now += timedelta(minutes=5)
+    work()
+    assert days() == {}
+    change(missing_since=None)
+    clock.now += timedelta(minutes=6)
+    work()
+    assert days() == {"2026-06-10": 1}
+    # Midnight in Stockholm is at 22:00 UTC.
+    clock.now = datetime(2026, 6, 10, 21, 59, tzinfo=UTC)
+    work()
+    assert days() == {"2026-06-10": 1}
+    clock.now = datetime(2026, 6, 10, 22, 1, tzinfo=UTC)
+    work()
+    assert days() == {"2026-06-10": 1, "2026-06-11": 1}
+
+
+def test_nothing_is_recorded_while_there_is_work(
+    films: Path, sessions: Sessions, probes: Probes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[int] = []
+    make_library(films, many(3))
+    scan_before(sessions, add_root(sessions, films))
+    with working(sessions, tmp_path) as worker:
+        monkeypatch.setattr(supervisor, "record_day", lambda *args: recorded.append(len(probes.asked)))
+        until(lambda: recorded)
+        until(idle(worker))
+    assert recorded == [3]
+
+
+def test_old_events_and_unused_facts_are_deleted_once_a_day(sessions: Sessions, stepping: Stepping) -> None:
+    _, clock, work = stepping
+
+    def add(days: int) -> None:
+        with sessions.begin() as db:
+            at = clock.now - timedelta(days=days)
+            db.add(Event(at=at, kind="added", actor=Actor.SCHEDULE, reason=str(days)))
+
+    def left() -> list[str | None]:
+        with sessions() as db:
+            return list(db.scalars(select(Event.reason).order_by(Event.id)))
+
+    with sessions.begin() as db:
+        db.add(TrackFacts(key="unused", facts={}))
+    for days in (366, 360, 0):
+        add(days)
+    work()
+    assert left() == ["360", "0"]
+    with sessions() as db:
+        assert db.scalars(select(TrackFacts)).all() == []
+    add(400)
+    clock.now += timedelta(hours=1)
+    work()
+    assert left() == ["360", "0", "400"]
+    clock.now += timedelta(days=1)
+    work()
+    assert left() == ["360", "0"]
 
 
 def test_lost_mount_fails_no_file(films: Path, sessions: Sessions, probes: Probes, tmp_path: Path) -> None:

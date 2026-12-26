@@ -36,8 +36,12 @@ def open_database(path: Path) -> sessionmaker[Session]:
     return sessionmaker(engine)
 
 
-def not_among(column: Any, ids: Collection[int]) -> ColumnElement[bool]:
+def among(column: Any, values: Collection[int] | Collection[str]) -> ColumnElement[bool]:
     """As one value, because SQLite limits how many a statement may have."""
-    listed = func.json_each(json.dumps(list(ids))).table_valued("value")
-    condition: ColumnElement[bool] = column.not_in(select(listed.c.value))
+    listed = func.json_each(json.dumps(list(values))).table_valued("value")
+    condition: ColumnElement[bool] = column.in_(select(listed.c.value))
     return condition
+
+
+def not_among(column: Any, ids: Collection[int]) -> ColumnElement[bool]:
+    return ~among(column, ids)

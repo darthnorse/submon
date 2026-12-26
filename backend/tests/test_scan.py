@@ -707,22 +707,23 @@ def test_process_killed_midway(tmp_path: Path) -> None:
     assert steps > 20
 
 
-def test_older_scan_does_not_continue_after_a_newer_one(films: Path, sessions: Sessions) -> None:
-    make_library(films, many(4))
+def test_coverage_follows_the_health_of_the_root(films: Path, sessions: Sessions) -> None:
+    make_library(films, many(3))
     root_id = add_root(sessions, films)
     scan(sessions, root_id)
-    older, newer = queue(sessions, root_id), queue(sessions, root_id)
-
-    def after(count: int) -> Callable[[], bool]:
-        answers = iter([False] * count)
-        return lambda: next(answers, True)
-
-    for scan_id, count in ((older, 2), (newer, 1), (older, 3), (newer, 0)):
-        assert finish(sessions, scan_id, stop=after(count)).state is ScanState.STOPPED
-    for scan_id in (older, newer):
-        done = finish(sessions, scan_id)
-        assert (done.state, done.files_seen) == (ScanState.DONE, 4)
-        assert paths(sessions, missing=True) == []
+    everything = paths(sessions)
+    settle(sessions)
+    scan(sessions, root_id)
+    assert stale(sessions) == []
+    films.rename(films.parent / "away")
+    assert scan(sessions, root_id).state is ScanState.FAILED
+    assert stale(sessions) == everything
+    settle(sessions)
+    scan(sessions, root_id)
+    assert stale(sessions) == []
+    (films.parent / "away").rename(films)
+    assert scan(sessions, root_id).state is ScanState.DONE
+    assert stale(sessions) == everything
 
 
 def broken(films: Path, how: str, monkeypatch: pytest.MonkeyPatch) -> None:

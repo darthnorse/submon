@@ -27,7 +27,7 @@ from submon.db.models import (
 )
 from submon.kinds import Match
 from submon.library.folders import SAMPLE, enough
-from submon.library.roots import check_health, known_files, look_for
+from submon.library.roots import check_health, known_files, look_for, set_health
 from submon.library.sidecars import attach, inside, join_pairs, links_of, mark_stale
 from submon.library.walk import Folder, Found, Rules, SecondLook, position_of, walk
 
@@ -367,7 +367,7 @@ class _Run:
             if state is ScanState.DONE:
                 root = db.get_one(Root, self._root_id)
                 root.last_complete_scan = now
-                root.health, root.health_detail = Health.OK, None
+                set_health(db, root, Health.OK, None)
             _log.info(
                 "Scan %d is %s: %d files, %d added, %d changed, %d missing",
                 *(self._id, state, scan.files_seen, scan.added, scan.changed, scan.missing),
@@ -397,12 +397,6 @@ def _begin(db: Session, scan: Scan) -> PurePosixPath | None:
     scan.started, scan.last_folder, scan.unreadable = datetime.now(UTC), None, []
     scan.vanished = []
     scan.files_seen = scan.added = scan.changed = scan.missing = scan.links_skipped = 0
-    # Each file remembers only the last scan that saw it, so an older one cannot continue after this.
-    db.execute(
-        update(Scan)
-        .where(Scan.root_id == scan.root_id, Scan.id != scan.id, Scan.state == ScanState.STOPPED)
-        .values(last_folder=None)
-    )
     for model in (MediaFile, SubtitleFile):
         db.execute(update(model).where(model.last_seen_scan == scan.id).values(last_seen_scan=None))
     return None

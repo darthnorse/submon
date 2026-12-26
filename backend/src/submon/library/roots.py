@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from submon.db.models import Health, MediaFile, Root, SubtitleFile, shown
@@ -47,8 +47,15 @@ def check_new_root(
 
 def check_health(db: Session, root: Root) -> Health:
     """Looks whether the root is still the folder it was, and stores the answer on it. The caller commits."""
-    root.health, root.health_detail = _health(db, root)
+    set_health(db, root, *_health(db, root))
     return root.health
+
+
+def set_health(db: Session, root: Root, health: Health, detail: str | None) -> None:
+    """The one place that changes it, because only the files of a healthy root count in the coverage."""
+    if (root.health is Health.OK) is not (health is Health.OK):
+        db.execute(update(MediaFile).where(MediaFile.root_id == root.id).values(coverage_stale=True))
+    root.health, root.health_detail = health, detail
 
 
 def known_files(db: Session, root: Root) -> list[bytes]:

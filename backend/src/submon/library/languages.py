@@ -1,6 +1,6 @@
 from collections.abc import Collection
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import PurePath
 from typing import Literal
 
 from sqlalchemy import ColumnElement, and_, delete, func, select, update
@@ -76,7 +76,7 @@ class CheckTask:
 
     @property
     def needs_reading(self) -> bool:
-        return not self.known and not _is_picture(self.file.path)
+        return not self.known and not is_picture(self.file.path)
 
 
 def pending_checks(db: Session, limit: int, *, skip: Collection[int] = ()) -> list[CheckTask]:
@@ -167,7 +167,7 @@ def retry_check(db: Session, subtitle_file_id: int) -> None:
     mark_stale(db, links_of(db, [subtitle_file_id]).get(subtitle_file_id, ()))
 
 
-def _is_picture(path: Path) -> bool:
+def is_picture(path: PurePath) -> bool:
     return path.suffix.lower() in _PICTURES
 
 

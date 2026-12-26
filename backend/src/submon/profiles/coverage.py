@@ -1,0 +1,410 @@
+import json
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import astuple, dataclass
+from datetime import date
+from pathlib import PurePath
+from typing import Any
+
+from sqlalchemy import (
+    ColumnElement,
+    ColumnExpressionArgument,
+    FromClause,
+    Select,
+    and_,
+    case,
+    delete,
+    func,
+    insert,
+    select,
+    type_coerce,
+    update,
+)
+from sqlalchemy.orm import Session
+
+from submon.db.engine import among
+from submon.db.models import (
+    CheckState,
+    Coverage,
+    CoverageDay,
+    Health,
+    Identity,
+    MediaFile,
+    MediaFileTitle,
+    ProbeState,
+    Profile,
+    ProfileRule,
+    Root,
+    SubtitleFile,
+    SubtitleVideo,
+    Track,
+    TrackFacts,
+    TrackKind,
+)
+from submon.kinds import Match, MediaKind
+from submon.library.languages import is_picture
+from submon.profiles.assign import Assignments
+from submon.profiles.evaluate import evaluate
+from submon.profiles.model import Facts, Outcome, Policy, Rule, Status, Sub
+
+_WORST_FIRST = (
+    Status.MISSING,
+    Status.UNKNOWN,
+    Status.EXTERNAL,
+    Status.EMBEDDED,
+    Status.BOTH,
+    Status.NOT_NEEDED,
+)
+"""Of a video with several files the first in this order counts, so `both` needs both in each of them."""
+
+type Counts = dict[Status, int]
+
+
+class ProfileChanged(Exception):
+    """Somebody saved the profile since it was read."""
+
+
+@dataclass(frozen=True)
+class Impact:
+    """How many videos have each status, by language in the order of the rules. Optional ones too."""
+
+    now: Mapping[str, Counts]
+    after: Mapping[str, Counts]
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """Present files that are not in the coverage. Each is counted once, for the first of these reasons."""
+
+    unavailable: int
+    unidentified: int
+    unassigned: int
+
+
+def load_policy(db: Session, profile_id: int) -> Policy:
+    return _load_profiles(db, [profile_id])[profile_id].policy
+
+
+def save_policy(db: Session, profile_id: int, policy: Policy, *, version: int) -> None:
+    """Raises ProfileChanged unless `version` is still the one of the profile."""
+    same = update(Profile).where(Profile.id == profile_id, Profile.version == version)
+    values = {
+        "version": version + 1,
+        "count_text": policy.count_text,
+        "count_picture": policy.count_picture,
+        "hearing_impaired": policy.hearing_impaired,
+    }
+    if db.scalar(same.values(values).returning(Profile.id)) is None:
+        raise ProfileChanged
+    # Deleting a rule deletes its coverage at once. Those that stay show the old one until the refresh.
+    stored = {
+        rule.language: rule
+        for rule in db.scalars(select(ProfileRule).where(ProfileRule.profile_id == profile_id))
+    }
+    for language in stored.keys() - {rule.language for rule in policy.rules}:
+        db.delete(stored[language])
+    for position, rule in enumerate(policy.rules):
+        row = stored.get(rule.language) or ProfileRule(profile_id=profile_id, language=rule.language)
+        row.position, row.choices = position, list(rule.choices)
+        row.required, row.unless_audio = rule.required, rule.unless_audio
+        db.add(row)
+    db.flush()
+    mark_stale(db, profile_id=profile_id)
+
+
+def mark_stale(
+    db: Session, *, profile_id: int | None = None, title_id: int | None = None, root_id: int | None = None
+) -> None:
+    """Marks the files that fit all that is given, so every file without any, as for another default."""
+    conditions: list[ColumnElement[bool]] = []
+    if profile_id is not None:
+        conditions.append(MediaFile.profile_id == profile_id)
+    if title_id is not None:
+        files = select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id == title_id)
+        conditions.append(MediaFile.id.in_(files))
+    if root_id is not None:
+        conditions.append(MediaFile.root_id == root_id)
+    db.execute(update(MediaFile).where(*conditions).values(coverage_stale=True))
+
+
+def refresh(db: Session, *, limit: int = 2000) -> int:
+    """Calculates the coverage of files marked for it, and gives how many are left.
+
+    Nobody else can write until the caller commits, which should be at once.
+    """
+    marked = select(MediaFile.id).where(MediaFile.coverage_stale).limit(limit)
+    # First, because it takes the write lock: a change comes before all that is read here, or after the
+    # commit, when it marks the file again.
+    files = db.execute(
+        update(MediaFile)
+        .where(MediaFile.id.in_(marked))
+        .values(coverage_stale=False)
+        .returning(
+            *(MediaFile.id, MediaFile.root_id, MediaFile.raw_path, MediaFile.missing_since),
+            *(MediaFile.identity, MediaFile.version, MediaFile.tracks_version, MediaFile.probe_state),
+            *(MediaFile.pinned_profile_id, MediaFile.profile_id, MediaFile.profile_source),
+            MediaFile.facts_id,
+        ),
+        execution_options={"synchronize_session": False},
+    ).all()
+    if files:
+        _calculate(db, files)
+    return db.scalar(select(func.count(MediaFile.id)).where(MediaFile.coverage_stale)) or 0
+
+
+def per_video(
+    *where: ColumnExpressionArgument[bool], files: FromClause = Coverage.__table__, by_profile: bool = False
+) -> Select[Any]:
+    """The status of each video in each language: `kind`, `title_id`, `episode_id`, `file_id`, `language`,
+    `status`, and `profile_id` when parted by it.
+
+    A video is a movie or an episode, whatever number of files it has. In a series, a file without an
+    episode number is one of its own, and only then has a `file_id`. `where` chooses among the files,
+    such as `Coverage.required`.
+    """
+    of = files.c
+    unnumbered = and_(of.kind == MediaKind.SERIES, MediaFileTitle.episode_id.is_(None))
+    columns = [
+        of.kind,
+        MediaFileTitle.title_id,
+        MediaFileTitle.episode_id,
+        case((unnumbered, of.media_file_id)).label("file_id"),
+        of.language,
+        *([of.profile_id] if by_profile else []),
+    ]
+    places = case({status: place for place, status in enumerate(_WORST_FIRST)}, value=of.status)
+    worst = case({place: str(status) for place, status in enumerate(_WORST_FIRST)}, value=func.min(places))
+    return (
+        select(*columns, type_coerce(worst, Coverage.status.type).label("status"))
+        .select_from(files.join(MediaFileTitle, MediaFileTitle.media_file_id == of.media_file_id))
+        .where(*where)
+        .group_by(*columns)
+    )
+
+
+def preview(db: Session, profile_id: int, policy: Policy) -> Impact:
+    """What saving the policy would change, for the files as they were last calculated. Writes nothing."""
+    used = select(MediaFile.facts_id).where(MediaFile.profile_id == profile_id)
+    # Each different combination of tracks is evaluated once, for all files that have it.
+    outcomes = [
+        (id, rule.language, outcome.status)
+        for id, stored in db.execute(select(TrackFacts.id, TrackFacts.facts).where(TrackFacts.id.in_(used)))
+        for rule, outcome in zip(policy.rules, evaluate(_from_json(stored), policy), strict=True)
+    ]
+    listed = func.json_each(json.dumps(outcomes)).table_valued("value")
+    names = ("facts_id", "language", "status")
+    columns = (func.json_extract(listed.c.value, f"$[{n}]").label(name) for n, name in enumerate(names))
+    evaluated = select(*columns).subquery()
+    after = (
+        select(
+            MediaFile.id.label("media_file_id"),
+            Root.media_type.label("kind"),
+            evaluated.c.language,
+            type_coerce(evaluated.c.status, Coverage.status.type).label("status"),
+        )
+        .join(evaluated, evaluated.c.facts_id == MediaFile.facts_id)
+        .join(Root, Root.id == MediaFile.root_id)
+        # The sum keeps SQLite from using the index of this column, and with it reading all of `evaluated`
+        # for each file. It then finds the files by their facts.
+        .where(MediaFile.profile_id + 0 == profile_id)
+        .subquery()
+    )
+    current = load_policy(db, profile_id)
+    return Impact(
+        now=_counts(db, current, per_video(Coverage.profile_id == profile_id)),
+        after=_counts(db, policy, per_video(files=after)),
+    )
+
+
+def left_out(db: Session, kind: MediaKind | None = None) -> LeftOut:
+    away = Root.health != Health.OK
+    unidentified = and_(~away, MediaFile.identity != Identity.KNOWN)
+    # Before its first refresh no file has a profile.
+    settled = and_(MediaFile.profile_id.is_(None), ~MediaFile.coverage_stale)
+    unassigned = and_(~away, MediaFile.identity == Identity.KNOWN, settled)
+    reasons = {"unavailable": away, "unidentified": unidentified, "unassigned": unassigned}
+    counts = (func.count(case((reason, 1))).label(name) for name, reason in reasons.items())
+    files = select(*counts).select_from(MediaFile).join(Root, Root.id == MediaFile.root_id)
+    if kind:
+        files = files.where(Root.media_type == kind)
+    return LeftOut(**db.execute(files.where(MediaFile.missing_since.is_(None))).mappings().one())
+
+
+def record_day(db: Session, today: date) -> None:
+    """Keeps the counts of the required languages, in place of what this day had."""
+    # Rows of deleted profiles cannot be calculated again.
+    replaced = and_(CoverageDay.day == today, CoverageDay.profile_id.is_not(None))
+    db.execute(delete(CoverageDay).where(replaced))
+    videos = per_video(Coverage.required, by_profile=True).subquery()
+    combination = (videos.c.kind, videos.c.profile_id, videos.c.language)
+    counts = [func.count(case((videos.c.status == status, 1))).label(status.value) for status in Status]
+    rows = db.execute(select(*combination, *counts).group_by(*combination)).mappings().all()
+    if rows:
+        db.execute(insert(CoverageDay), [{"day": today, **row} for row in rows])
+
+
+def forget_unused_facts(db: Session) -> None:
+    used = select(MediaFile.id).where(MediaFile.facts_id == TrackFacts.id)
+    db.execute(delete(TrackFacts).where(~used.exists()), execution_options={"synchronize_session": False})
+
+
+@dataclass(frozen=True)
+class _Profile:
+    policy: Policy
+    rule_ids: tuple[int, ...]
+
+
+def _load_profiles(db: Session, ids: Iterable[int]) -> dict[int, _Profile]:
+    ids = set(ids)
+    rules: defaultdict[int, list[ProfileRule]] = defaultdict(list)
+    wanted = select(ProfileRule).where(ProfileRule.profile_id.in_(ids)).order_by(ProfileRule.position)
+    for rule in db.scalars(wanted):
+        rules[rule.profile_id].append(rule)
+    return {
+        row.id: _Profile(
+            Policy(
+                tuple(
+                    Rule(rule.language, tuple(rule.choices), rule.required, rule.unless_audio)
+                    for rule in rules[row.id]
+                ),
+                row.count_text,
+                row.count_picture,
+                row.hearing_impaired,
+            ),
+            tuple(rule.id for rule in rules[row.id]),
+        )
+        for row in db.scalars(select(Profile).where(Profile.id.in_(ids)))
+    }
+
+
+def _calculate(db: Session, files: Sequence[Any]) -> None:
+    assignments = Assignments(db)
+    roots = {row.id: row for row in db.execute(select(Root.id, Root.health, Root.media_type))}
+    effective = {
+        file.id: assignments.profile_of(file.root_id, file.raw_path, file.pinned_profile_id) for file in files
+    }
+    counted = {
+        file.id: (file, profile_id)
+        for file in files
+        if (profile_id := effective[file.id][0]) is not None
+        and file.missing_since is None
+        and file.identity is Identity.KNOWN
+        and roots[file.root_id].health is Health.OK
+    }
+    facts = _facts(db, [file for file, _ in counted.values()])
+    facts_ids = _store_facts(db, set(facts.values()))
+    changes = []
+    for file in files:
+        profile_id, source = effective[file.id]
+        facts_id = facts_ids[facts[file.id]] if file.id in facts else None
+        if (file.profile_id, file.profile_source, file.facts_id) != (profile_id, source, facts_id):
+            changes.append(
+                {"id": file.id, "profile_id": profile_id, "profile_source": source, "facts_id": facts_id}
+            )
+    if changes:
+        db.execute(update(MediaFile), changes)
+
+    profiles = _load_profiles(db, {profile_id for _, profile_id in counted.values()})
+    known: dict[tuple[int, Facts], tuple[Outcome, ...]] = {}
+    rows = []
+    for file, profile_id in counted.values():
+        profile = profiles[profile_id]
+        same = profile_id, facts[file.id]
+        if same not in known:
+            known[same] = evaluate(facts[file.id], profile.policy)
+        for rule_id, rule, outcome in zip(profile.rule_ids, profile.policy.rules, known[same], strict=True):
+            rows.append(
+                {
+                    "media_file_id": file.id,
+                    "rule_id": rule_id,
+                    "language": rule.language,
+                    "kind": roots[file.root_id].media_type,
+                    "profile_id": profile_id,
+                    "required": rule.required,
+                    "status": outcome.status,
+                    "reason": outcome.reason,
+                }
+            )
+    old = delete(Coverage).where(among(Coverage.media_file_id, effective))
+    db.execute(old, execution_options={"synchronize_session": False})
+    if rows:
+        db.execute(insert(Coverage), rows)
+
+
+def _facts(db: Session, files: Sequence[Any]) -> dict[int, Facts]:
+    """What is known of each file now. Tracks of another version of it are left out."""
+    read = {
+        file.id: file.probe_state is ProbeState.OK
+        for file in files
+        if file.tracks_version == file.version and file.probe_state in (ProbeState.OK, ProbeState.PARTIAL)
+    }
+    audio: defaultdict[int, list[str | None]] = defaultdict(list)
+    subs: defaultdict[int, list[Sub]] = defaultdict(list)
+    columns = (Track.media_file_id, Track.kind, Track.language, Track.title, Track.form, Track.is_text)
+    for track in db.execute(select(*columns).where(among(Track.media_file_id, read))):
+        if track.kind is TrackKind.SUBTITLE:
+            reason = None if track.language else "no_tag"
+            subs[track.media_file_id].append(
+                Sub(track.language, track.form, track.is_text, external=False, reason=reason)
+            )
+        elif "commentary" not in (track.title or "").casefold():
+            audio[track.media_file_id].append(track.language)
+
+    beside = (
+        select(
+            *(SubtitleVideo.media_file_id, SubtitleFile.path, SubtitleFile.form),
+            *(SubtitleFile.language, SubtitleFile.check_state, SubtitleFile.review_reason),
+        )
+        .join(SubtitleFile, SubtitleFile.id == SubtitleVideo.subtitle_file_id)
+        .where(
+            among(SubtitleVideo.media_file_id, [file.id for file in files]),
+            SubtitleFile.match == Match.EXACT,
+            SubtitleFile.missing_since.is_(None),
+        )
+    )
+    for sub in db.execute(beside):
+        # Until it is checked it may still show the language it had before.
+        waiting = sub.check_state is CheckState.PENDING
+        language = None if waiting else sub.language
+        reason = "pending" if waiting else sub.review_reason
+        subs[sub.media_file_id].append(
+            Sub(
+                language,
+                sub.form,
+                not is_picture(PurePath(sub.path)),
+                external=True,
+                reason=None if language else reason,
+            )
+        )
+    return {
+        file.id: Facts(read.get(file.id, False), tuple(audio[file.id]), tuple(subs[file.id]))
+        for file in files
+    }
+
+
+def _store_facts(db: Session, facts: set[Facts]) -> dict[Facts, int]:
+    by_key = {found.key(): found for found in facts}
+    columns = (TrackFacts.key, TrackFacts.id)
+    ids = dict(db.execute(select(*columns).where(among(TrackFacts.key, by_key))).all())
+    new = [{"key": key, "facts": _to_json(found)} for key, found in by_key.items() if key not in ids]
+    if new:
+        ids |= dict(db.execute(insert(TrackFacts).returning(*columns), new).all())
+    return {found: ids[key] for key, found in by_key.items()}
+
+
+def _to_json(facts: Facts) -> dict[str, Any]:
+    return {"read": facts.read, "audio": facts.audio, "subs": [astuple(sub) for sub in facts.subs]}
+
+
+def _from_json(stored: Mapping[str, Any]) -> Facts:
+    return Facts(stored["read"], tuple(stored["audio"]), tuple(Sub(*sub) for sub in stored["subs"]))
+
+
+def _counts(db: Session, policy: Policy, videos: Select[Any]) -> dict[str, Counts]:
+    of = videos.subquery().c
+    counts = {rule.language: dict.fromkeys(Status, 0) for rule in policy.rules}
+    for language, status, count in db.execute(
+        select(of.language, of.status, func.count()).group_by(of.language, of.status)
+    ):
+        counts[language][status] = count
+    return counts

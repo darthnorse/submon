@@ -116,6 +116,11 @@ class Outcome:
     choice: str | None
 
 
+def all_choices(language: str) -> tuple[str, ...]:
+    """What counts for a language that is newly added: every variant, and also an unknown one."""
+    return language, *VARIANTS.get(language, {})
+
+
 def base_of(language: str) -> str:
     return language.partition("-")[0]
 
