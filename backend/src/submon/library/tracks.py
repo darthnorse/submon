@@ -52,8 +52,8 @@ def pending_probes(db: Session, limit: int, *, skip: Collection[int] = ()) -> li
         .group_by(MediaFileTitle.media_file_id)
         .subquery()
     )
-    # Asked for first: in one statement, SQLite would go through all waiting files to find these. It would
-    # here too with the index of the state, which it cannot use for an expression.
+    # Asked for first, as one statement would make SQLite go through all waiting files to find these.
+    # `concat` keeps it off the index of the state, which would make it do the same here.
     waiting = MediaFile.probe_state.concat("") == ProbeState.PENDING
     first = db.execute(
         _tasks(waiting, skip)

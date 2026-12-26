@@ -531,6 +531,16 @@ def test_preview_in_a_session_that_has_written(world: World) -> None:
         assert db.get_one(Profile, profile).name == "Renamed"
 
 
+@pytest.mark.parametrize("busy", [False, True])
+def test_preview_that_fails_leaves_the_session_as_it_was(world: World, busy: bool) -> None:
+    with world.sessions() as db:
+        if busy:
+            db.connection().exec_driver_sql("BEGIN")
+        with pytest.raises(KeyError):
+            preview(db, 99, FAMILY)
+        assert in_transaction(db) is busy
+
+
 def test_preview_finds_files_by_their_facts(world: World) -> None:
     """Through the index of the profile it reads all outcomes for each file, which takes half a minute."""
     world.root()
@@ -551,8 +561,9 @@ def test_preview_finds_files_by_their_facts(world: World) -> None:
             event.remove(engine, "before_cursor_execute", listen)
         [(statement, parameters)] = [entry for entry in asked if "json_each" in entry[0]]
         plan = db.connection().exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)
-        steps = [row[3] for row in plan if "media_file " in row[3]]
-    assert steps == ["SEARCH media_file USING INDEX ix_media_file_facts_id (facts_id=?)"]
+        [step] = [row[3] for row in plan if "media_file " in f"{row[3]} "]
+    assert "ix_media_file_facts_id" in step
+    assert "SCAN" not in step
 
 
 def test_preview_of_a_profile_that_is_not_used(world: World) -> None:
@@ -839,6 +850,43 @@ def test_nothing_is_recorded_while_a_root_is_away(world: World) -> None:
     with world.sessions() as db:
         assert db.execute(select(CoverageDay.day, CoverageDay.missing)).all() == [(TODAY, 2)]
     assert record(Health.OK, tomorrow)
+
+
+@pytest.mark.parametrize("change", ["away", "back"])
+def test_root_that_changes_while_a_day_is_recorded(world: World, tmp_path: Path, change: str) -> None:
+    """Either the day is as it was before the change, or it is not recorded."""
+    root, other = world.root(), world.root()
+    world.profile(Policy((ENGLISH,)), default=True)
+    world.film(root=root)
+    world.film(root=other)
+    health = "unavailable" if change == "away" else "ok"
+
+    def act() -> None:
+        with (
+            contextlib.closing(sqlite3.connect(tmp_path / "config/submon.db", timeout=0)) as writer,
+            contextlib.suppress(sqlite3.OperationalError),
+            writer,
+        ):
+            writer.execute("UPDATE media_file SET coverage_stale = 1 WHERE root_id = ?", (root,))
+            writer.execute("UPDATE root SET health = ? WHERE id = ?", (health, root))
+
+    for number in range(1, 20):
+        with world.sessions.begin() as db:
+            db.execute(delete(CoverageDay))
+            before = Health.OK if change == "away" else Health.UNAVAILABLE
+            set_health(db, db.get_one(Root, root), before, None)
+            mark_stale(db)
+        world.refresh()
+        with before_statement(world.sessions, number, act) as seen, world.sessions.begin() as db:
+            recorded = record_day(db, TODAY)
+        with world.sessions() as db:
+            days = db.scalars(select(CoverageDay.missing)).all()
+        # A change before the first statement comes before the lock, and then nothing may be recorded.
+        assert recorded is (change == "away" and number > 1), seen
+        assert days == ([2] if recorded else [])
+        if len(seen) < number:
+            break
+    assert 1 < number < 19
 
 
 def test_change_during_a_refresh_is_not_lost(world: World) -> None:

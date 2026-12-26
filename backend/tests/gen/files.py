@@ -11,7 +11,7 @@ def snapshot_folder(folder: Path) -> dict[str, tuple[str, int]]:
     return {file.name: snapshot(file) for file in folder.iterdir()}
 
 
-def later(path: Path) -> None:
-    """As if it was written again a second later."""
+def later(path: Path, seconds: float = 1) -> None:
+    """As if it was written again some time later."""
     status = path.stat()
-    os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns + 10**9))
+    os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns + round(seconds * 10**9)))

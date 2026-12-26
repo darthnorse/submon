@@ -16,13 +16,14 @@ from sqlalchemy import (
     delete,
     func,
     insert,
+    or_,
     select,
     type_coerce,
     update,
 )
 from sqlalchemy.orm import Session
 
-from submon.db.engine import among
+from submon.db.engine import among, lock_writes
 from submon.db.models import (
     CheckState,
     Coverage,
@@ -186,8 +187,12 @@ def preview(db: Session, profile_id: int, policy: Policy) -> Impact:
     """What saving the policy would change, for the files as they were last calculated. Writes nothing."""
     # SQLite's driver opens no transaction for reading, so each statement would see what was committed
     # until then. A savepoint opens one, or stays inside the caller's, and takes no write lock.
-    with db.begin_nested():
+    reading = db.begin_nested()
+    try:
         return _preview(db, profile_id, policy)
+    finally:
+        # Also after an error: rolling back to a savepoint would leave its transaction open.
+        reading.commit()
 
 
 def _preview(db: Session, profile_id: int, policy: Policy) -> Impact:
@@ -241,9 +246,12 @@ def record_day(db: Session, today: date) -> bool:
     """Keeps the counts of the required languages, in place of what this day had.
 
     While a root is away its videos are not counted, and the day would seem to have lost them. Nothing is
-    changed then, and False given.
+    changed then, nor while a file is marked for a refresh, and False given.
     """
-    if db.scalar(select(Root.id).where(Root.health != Health.OK).limit(1)) is not None:
+    lock_writes(db)
+    away = select(Root.id).where(Root.health != Health.OK)
+    marked = select(MediaFile.id).where(MediaFile.coverage_stale)
+    if db.scalar(select(or_(away.exists(), marked.exists()))):
         return False
     db.execute(delete(CoverageDay).where(CoverageDay.day == today))
     videos = per_video(Coverage.required, by_profile=True).subquery()

@@ -17,7 +17,7 @@ from sqlalchemy import event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from gen.files import snapshot
+from gen.files import later, snapshot
 from gen.library import die_hard, make_library
 from library_db import add_root, opened
 from submon.db.engine import open_database
@@ -163,11 +163,6 @@ def inventory(sessions: Sessions) -> dict[str, Any]:
         "events": sorted(events(sessions), key=str),
         "scan": (*counts, last.unreadable),
     }
-
-
-def change_time(path: Path, seconds: float = 5) -> None:
-    stat = path.stat()
-    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + round(seconds * 10**9)))
 
 
 def refuse(monkeypatch: pytest.MonkeyPatch, *folders: Path) -> None:
@@ -423,7 +418,7 @@ def test_replaced_video(films: Path, sessions: Sessions, same_size: bool) -> Non
     before = video(sessions, "Film 000/Film 000.mkv")
     path = films / "Film 000" / "Film 000.mkv"
     path.write_bytes(b"y" if same_size else b"longer")
-    change_time(path)
+    later(path)
     done = scan(sessions, root_id, actor=Actor.OWNER)
     after = video(sessions, "Film 000/Film 000.mkv")
     assert after.id == before.id
@@ -480,8 +475,8 @@ def test_returning_file_keeps_its_row(films: Path, sessions: Sessions, changed: 
     settle(sessions)
     (films.parent / "away").rename(films / "A")
     if changed:
-        change_time(films / "A/A.mkv")
-        change_time(films / "A/A.sv.srt")
+        later(films / "A/A.mkv")
+        later(films / "A/A.sv.srt")
     done = scan(sessions, root_id)
     after = video(sessions, "A/A.mkv"), subtitle(sessions, "A/A.sv.srt")
     assert [row.id for row in after] == [row.id for row in before]
@@ -604,7 +599,7 @@ def test_idx_and_sub_are_one_subtitle(films: Path, sessions: Sessions) -> None:
     assert scan(sessions, root_id).files_seen == 3
     assert sorted(links(sessions)) == ["A/A.en.idx", "A/A.sv.sub"]
     assert subtitle(sessions, "A/A.en.idx").size == 5
-    change_time(films / "A/A.en.SUB")
+    later(films / "A/A.en.SUB")
     scan(sessions, root_id)
     assert subtitle(sessions, "A/A.en.idx").version == 2
     make_library(films, {"A/A.sv.idx": b"x"})
