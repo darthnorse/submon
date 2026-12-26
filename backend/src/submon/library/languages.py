@@ -179,9 +179,11 @@ def _outdated(skip: Collection[int]) -> tuple[ColumnElement[bool], ...]:
     return done, SubtitleFile.detector_version < DETECTOR_VERSION, can_be_read(SubtitleFile, skip)
 
 
+def found_now() -> ColumnElement[bool]:
+    """Joins what was found in the text of a subtitle as it is now."""
+    results = models.LanguageResult
+    return and_(results.subtitle_file_id == SubtitleFile.id, results.version == SubtitleFile.version)
+
+
 def _fits() -> ColumnElement[bool]:
-    return and_(
-        models.LanguageResult.subtitle_file_id == SubtitleFile.id,
-        models.LanguageResult.version == SubtitleFile.version,
-        models.LanguageResult.detector_version == DETECTOR_VERSION,
-    )
+    return and_(found_now(), models.LanguageResult.detector_version == DETECTOR_VERSION)

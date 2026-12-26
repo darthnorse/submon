@@ -17,6 +17,7 @@ from submon.db.models import (
     CheckState,
     Health,
     LanguageFrom,
+    LanguageResult,
     ProbeState,
     ProfileSource,
     ScanState,
@@ -433,6 +434,10 @@ class Detected(BaseModel):
     reason: str
     confidence: float | None
     runner_up: str | None
+
+    @classmethod
+    def of(cls, result: LanguageResult | None) -> Self | None:
+        return None if result is None else cls.model_validate(result, from_attributes=True)
 
 
 class SubtitleItem(BaseModel):

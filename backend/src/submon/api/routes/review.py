@@ -5,10 +5,10 @@ from fastapi import APIRouter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from submon.api.routes.titles import detected, detected_now
-from submon.api.schemas import PageNumber, ReviewCounts, ReviewItem, ReviewPage, turn_to
+from submon.api.schemas import Detected, PageNumber, ReviewCounts, ReviewItem, ReviewPage, turn_to
 from submon.api.service import Database
 from submon.db.models import LanguageResult, MediaFile, Root, SubtitleFile
+from submon.library.languages import found_now
 from submon.library.review import SUBTITLES, UNKNOWN_VIDEOS, Tab, count_tabs, suggest_names
 from submon.library.sidecars import links_of
 from submon.library.titles import places_of
@@ -39,7 +39,7 @@ def _subtitles(db: Session, tab: Tab, skip: int) -> list[ReviewItem]:
     joined = (
         select(SubtitleFile, Root.path, LanguageResult)
         .join(Root, Root.id == SubtitleFile.root_id)
-        .outerjoin(LanguageResult, detected_now())
+        .outerjoin(LanguageResult, found_now())
     )
     rows = db.execute(_page(joined, SubtitleFile, skip).where(SUBTITLES[tab])).all()
     subtitles = [subtitle for subtitle, _, _ in rows]
@@ -62,7 +62,7 @@ def _subtitles(db: Session, tab: Tab, skip: int) -> list[ReviewItem]:
                 language=language,
                 name_language=subtitle.name_language,
                 reason=reason,
-                detected=detected(result),
+                detected=Detected.of(result),
                 suggestion=names.get(subtitle.id),
             )
         )
