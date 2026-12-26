@@ -126,7 +126,7 @@ def test_videos_are_counted_like_one_by_one(random_world: World) -> None:
         stored = Counter(
             {
                 (day.kind, day.profile_id, day.language, status): getattr(day, status)
-                for day in db.scalars(select(CoverageDay))
+                for day in db.scalars(select(CoverageDay).where(~CoverageDay.all_profiles))
                 for status in CoverageStatus
                 if getattr(day, status)
             }
@@ -397,8 +397,10 @@ def test_both_counts_once(world: World) -> None:
     assert statuses(world, profile) == {"en": {"both": 1}}
     with world.sessions.begin() as db:
         record_day(db, TODAY)
-        day = db.scalars(select(CoverageDay)).one()
-        assert [getattr(day, status) for status in CoverageStatus] == [0, 0, 1, 0, 0, 0]
+        days = db.scalars(select(CoverageDay).order_by(CoverageDay.all_profiles)).all()
+        assert [day.profile_id for day in days] == [profile, None]
+        for day in days:
+            assert [getattr(day, status) for status in CoverageStatus] == [0, 0, 1, 0, 0, 0]
 
 
 INSIDE: dict[str, Any] = {"inside": [("sv", Form.FULL, True)]}
@@ -514,7 +516,10 @@ def test_record_day_twice(world: World) -> None:
         record_day(db, TODAY)
     with world.sessions() as db:
         order = (CoverageDay.day, CoverageDay.profile_id, CoverageDay.language)
-        rows = db.scalars(select(CoverageDay).order_by(*order)).all()
+        rows = db.scalars(select(CoverageDay).where(~CoverageDay.all_profiles).order_by(*order)).all()
+        whole = select(CoverageDay.day, CoverageDay.language, CoverageDay.external)
+        together = db.execute(whole.where(CoverageDay.all_profiles).order_by(*order)).all()
+    assert together == [(yesterday, "en", 0), (yesterday, "es", 0), (TODAY, "en", 1), (TODAY, "es", 0)]
     assert [(row.day, row.profile_id, row.language, row.missing, row.external) for row in rows] == [
         (yesterday, None, "en", 7, 0),
         (yesterday, profile, "en", 1, 0),
@@ -536,8 +541,12 @@ def test_videos_of_a_deleted_profile_are_recorded_once(world: World) -> None:
         db.get_one(Profile, other).is_default = True
         refresh(db)
         record_day(db, TODAY)
-        rows = db.execute(select(CoverageDay.profile_id, CoverageDay.missing)).all()
-    assert rows == [(other, 1)]
+        rows = db.execute(
+            select(CoverageDay.all_profiles, CoverageDay.profile_id, CoverageDay.missing).order_by(
+                CoverageDay.id
+            )
+        ).all()
+    assert rows == [(False, other, 1), (True, None, 1)]
 
 
 def test_nothing_is_recorded_while_a_root_is_away(world: World) -> None:
@@ -559,7 +568,8 @@ def test_nothing_is_recorded_while_a_root_is_away(world: World) -> None:
     for day in (TODAY, tomorrow):
         assert not record(Health.UNAVAILABLE, day)
     with world.sessions() as db:
-        assert db.execute(select(CoverageDay.day, CoverageDay.missing)).all() == [(TODAY, 2)]
+        whole = select(CoverageDay.day, CoverageDay.missing).where(CoverageDay.all_profiles)
+        assert db.execute(whole).all() == [(TODAY, 2)]
     assert record(Health.OK, tomorrow)
 
 
@@ -591,7 +601,7 @@ def test_root_that_changes_while_a_day_is_recorded(world: World, tmp_path: Path,
         with before_statement(world.sessions, number, act) as seen, world.sessions.begin() as db:
             recorded = record_day(db, TODAY)
         with world.sessions() as db:
-            days = db.scalars(select(CoverageDay.missing)).all()
+            days = db.scalars(select(CoverageDay.missing).where(CoverageDay.all_profiles)).all()
         # A change before the first statement comes before the lock, and then nothing may be recorded.
         assert recorded is (change == "away" and number > 1), seen
         assert days == ([2] if recorded else [])

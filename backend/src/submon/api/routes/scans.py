@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 
 from submon.api.errors import ApiError
 from submon.api.schemas import Id, NewScan, Page, PageNumber, ScanItem, turn_to
-from submon.api.service import Background, Database
+from submon.api.service import Background, Database, Snapshot
 from submon.db.models import Actor, Root, Scan, shown
 from submon.worker.schedule import request_scan, stop_scan
 
@@ -16,7 +16,7 @@ router = APIRouter()
 
 
 @router.get("/scans")
-def list_scans(db: Database, root_id: Id | None = None, page: PageNumber = 1) -> Page[ScanItem]:
+def list_scans(db: Snapshot, root_id: Id | None = None, page: PageNumber = 1) -> Page[ScanItem]:
     """The newest first."""
     where = () if root_id is None else (Scan.root_id == root_id,)
     total = db.scalar(select(func.count(Scan.id)).where(*where)) or 0

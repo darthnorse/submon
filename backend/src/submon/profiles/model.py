@@ -114,6 +114,8 @@ class Outcome:
     status: Status
     reason: Reason
     choice: str | None
+    by: tuple[Sub | str, ...] = ()
+    """What satisfies the rule: subtitles, or languages of the audio."""
 
 
 def all_choices(language: str) -> tuple[str, ...]:

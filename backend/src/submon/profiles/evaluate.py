@@ -19,8 +19,9 @@ def evaluate(facts: Facts, policy: Policy) -> tuple[Outcome, ...]:
 
 def _evaluate(facts: Facts, rule: Rule, policy: Policy) -> Outcome:
     if rule.unless_audio:
-        if any(language and base_of(language) == rule.language for language in facts.audio):
-            return Outcome(Status.NOT_NEEDED, Reason.AUDIO, None)
+        spoken = [language for language in facts.audio if language and base_of(language) == rule.language]
+        if spoken:
+            return Outcome(Status.NOT_NEEDED, Reason.AUDIO, None, tuple(spoken))
         if not facts.read:
             return Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
         if None in facts.audio:
@@ -29,10 +30,10 @@ def _evaluate(facts: Facts, rule: Rule, policy: Policy) -> Outcome:
     checked = [(sub, _check(sub, rule, policy)) for sub in facts.subs]
     present = [sub for sub, reason in checked if reason is Reason.PRESENT]
     for choice in rule.choices:
-        if sources := {sub.external for sub in present if sub.language == choice}:
-            if len(sources) == 2:
-                return Outcome(Status.BOTH, Reason.PRESENT, choice)
-            return Outcome(Status.EXTERNAL if True in sources else Status.EMBEDDED, Reason.PRESENT, choice)
+        if by := tuple(sub for sub in present if sub.language == choice):
+            sources = {sub.external for sub in by}
+            one = Status.EXTERNAL if True in sources else Status.EMBEDDED
+            return Outcome(Status.BOTH if len(sources) == 2 else one, Reason.PRESENT, choice, by)
 
     if not facts.read:
         return Outcome(Status.UNKNOWN, Reason.NOT_READ, None)

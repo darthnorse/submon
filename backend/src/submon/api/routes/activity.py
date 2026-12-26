@@ -4,8 +4,8 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query
 from sqlalchemy import ColumnElement, func, or_, select
 
-from submon.api.schemas import Day, EventItem, EventKind, Id, Page, PageNumber, Text, turn_to
-from submon.api.service import Database
+from submon.api.schemas import Day, EventItem, EventKind, Id, Page, PageNumber, SearchText, turn_to
+from submon.api.service import Snapshot
 from submon.db.models import Event, MediaFileTitle, MediaTitle
 from submon.library.catalog import is_about
 from submon.library.titles import places_of_events, search
@@ -17,11 +17,11 @@ router = APIRouter()
 
 @router.get("/activity")
 def list_activity(
-    db: Database,
+    db: Snapshot,
     kind: EventKind | None = None,
     type: Literal["video", "subtitle", "title"] | None = None,
     title: Id | None = None,
-    q: Text = "",
+    q: SearchText = "",
     first: Annotated[Day | None, Query(alias="from")] = None,
     last: Annotated[Day | None, Query(alias="to")] = None,
     page: PageNumber = 1,

@@ -639,6 +639,67 @@ def test_a_problem_is_looked_at_again_with_a_short_question(
         assert connection(sessions).problem_code is None
 
 
+def test_a_busy_database_does_not_end_the_questions(
+    films: Path, sessions: Sessions, stepping: Stepping, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker, clock, work = stepping
+    add_root(sessions, films)
+
+    def locked(*args: object, **how: object) -> None:
+        raise OperationalError("", {}, Exception("database is locked"))
+
+    with media_server(sessions, *many(1)) as server:
+        server.replies = {"/identity": Reply(503)}
+        worker.read_server()
+        work()
+        server.replies = {}
+        with monkeypatch.context() as patched:
+            patched.setattr(supervisor, "read_catalog", locked)
+            clock.now += timedelta(minutes=11)
+            work()
+        assert connection(sessions).problem_code == "busy"
+        clock.now += timedelta(minutes=11)
+        work()
+        assert connection(sessions).problem_code is None
+
+        # The same after a problem that a question had shown nothing about.
+        server.replies = {LISTS: Reply(503)}
+        worker.read_server()
+        work()
+        clock.now += timedelta(minutes=11)
+        work()
+        with monkeypatch.context() as patched:
+            patched.setattr(supervisor, "read_catalog", locked)
+            worker.read_server()
+            work()
+        assert connection(sessions).problem_code == "busy"
+        server.replies = {}
+        clock.now += timedelta(minutes=11)
+        work()
+    assert connection(sessions).problem_code is None
+
+
+def test_another_problem_is_asked_about_again(films: Path, sessions: Sessions, stepping: Stepping) -> None:
+    """A question that showed nothing about one problem can show that the next one is over."""
+    worker, clock, work = stepping
+    add_root(sessions, films)
+    with media_server(sessions, *many(1)) as server:
+        server.replies = {LISTS: Reply(503)}
+        worker.read_server()
+        for _ in range(2):
+            work()
+            clock.now += timedelta(minutes=11)
+        server.replies = {}
+        server.asked.clear()
+        work()
+        assert not server.asked
+        with sessions.begin() as db:
+            db.execute(update(MediaServer).values(problem="No.", problem_code="refused"))
+        clock.now += timedelta(minutes=11)
+        work()
+    assert connection(sessions).problem_code is None
+
+
 def test_pictures_of_another_server_are_a_problem(
     films: Path, sessions: Sessions, stepping: Stepping
 ) -> None:
@@ -858,7 +919,7 @@ def test_reading_asked_for_while_a_question_begins_is_not_forgotten(
     def ask(self: Worker, *, ask_first: bool) -> None:
         asked.append(ask_first)
 
-    monkeypatch.setattr(supervisor, "_has_short_problem", lambda db: True)
+    monkeypatch.setattr(supervisor, "_has_short_problem", lambda db, **how: True)
     monkeypatch.setattr(Worker, "_ask_server", ask)
     entered: list[str] = []
     real = Worker.__setattr__
@@ -1156,7 +1217,8 @@ def test_changed_file_is_not_tried_in_a_loop(
     with working(sessions, tmp_path) as worker:
         until(idle(worker))
         assert probe_states(sessions)["Film 001/Film 001.mkv"] is ProbeState.PENDING
-        assert list(worker._probes.held.values()) == [root_id]
+        [held] = worker._probes.held
+        assert worker.is_held(MediaFile, held)
         probes.act = lambda path: None
         later(films / "Film 002/Film 002.mkv")
         scan_once(sessions, worker, root_id)

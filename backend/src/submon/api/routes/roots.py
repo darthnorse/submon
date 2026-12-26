@@ -37,7 +37,7 @@ from submon.api.schemas import (
     RootChange,
     RootItem,
 )
-from submon.api.service import Background, Database
+from submon.api.service import Background, Database, Snapshot
 from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Health, MediaFile, MediaServer, Root, Scan, ScanState
 from submon.library.folders import Looks
@@ -66,7 +66,7 @@ router = APIRouter()
 
 
 @router.get("/roots")
-def list_roots(db: Database) -> Page[RootItem]:
+def list_roots(db: Snapshot) -> Page[RootItem]:
     return Page.whole(_items(db, db.scalars(select(Root).order_by(Root.id)).all()))
 
 

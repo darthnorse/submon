@@ -18,6 +18,7 @@ from submon.db.models import (
     Event,
     Health,
     Identity,
+    MediaFile,
     MediaServer,
     Profile,
     Root,
@@ -28,7 +29,7 @@ from submon.db.models import (
 from submon.kinds import Form, MediaKind
 from submon.library.roots import set_health
 from submon.profiles.assign import pick_profile
-from submon.profiles.coverage import Tally
+from submon.profiles.coverage import Tally, record_day
 from submon.profiles.model import Policy, Status
 from world import ENGLISH, FAMILY, NOW, SWEDISH, Beside, Video, World, fill_at_random
 
@@ -87,15 +88,14 @@ def test_drill_down_matches_overview(owner: Owner, world: World) -> None:
                     if kind == "movie":
                         assert answer["total"] == counts[segment]
                     # What the cells of these rows say.
-                    if profile is None:
-                        cells = [
-                            each[segment]
-                            for item in items
-                            for each in item["languages"]
-                            if each["language"] == counts["language"] and each["required"]
-                        ]
-                        assert sum(cells) == counts[segment]
-                    else:
+                    cells = [
+                        each[segment]
+                        for item in items
+                        for each in item["languages"]
+                        if each["language"] == counts["language"] and each["required"]
+                    ]
+                    assert sum(cells) == counts[segment]
+                    if profile is not None:
                         assert counts[segment] == expected[kind, profile, counts["language"], segment]
                     seen += counts[segment]
                 atlas = owner.get("/atlas", kind=kind, lang=counts["language"], **scope)
@@ -150,7 +150,7 @@ def test_attention(owner: Owner, simple: World) -> None:
     films, shows = simple.kinds
     film = simple.film(read="failed", beside=[Beside(None, reason="mixed"), Beside(None, reason="too_short")])
     simple.film(read="partial")
-    simple.add(Video("who.mkv", films, [], identity=Identity.UNKNOWN))
+    simple.add(Video("who.mkv", films, [], identity=Identity.UNKNOWN, read="failed"))
     with simple.sessions.begin() as db:
         mixed = update(SubtitleFile).where(SubtitleFile.review_reason == "mixed")
         db.execute(mixed.values(needs_review=True))
@@ -168,7 +168,7 @@ def test_attention(owner: Owner, simple: World) -> None:
         ("server_problem", 1, None),
         ("scan_to_confirm", 1, films),
         ("folder_unavailable", 1, shows),
-        ("unreadable_videos", 2, None),
+        ("unreadable_videos", 3, None),
         ("unknown_videos", 1, None),
         ("unknown_languages", 1, None),
         ("replaced_videos", 1, None),
@@ -176,7 +176,7 @@ def test_attention(owner: Owner, simple: World) -> None:
     assert found["server_problem"]["problem"] == "unreachable"
     assert found["folder_unavailable"]["name"] == "Films"
     # Each number is that of the list behind it.
-    assert owner.get("/titles", show="unreadable")["videos"] == 2
+    assert owner.get("/review", tab="unreadable_videos")["total"] == 3
     assert owner.get("/review", tab="unknown_videos")["total"] == 1
     assert owner.get("/review", tab="language")["total"] == 1
     since = found["replaced_videos"]["since"]
@@ -207,7 +207,12 @@ def test_atlas_of_shows(owner: Owner, simple: World) -> None:
         (season["season"], [(each["number"], each["name"], each["status"]) for each in season["episodes"]])
         for season in show["seasons"]
     ] == [(1, [(1, None, "embedded"), (2, None, "missing")]), (2, [(1, "Two", "unknown")])]
-    assert [each["status"] for each in show["unnumbered"]] == ["embedded"]
+    [loose] = show["unnumbered"]
+    assert (loose["status"], loose["id"], loose["number"]) == ("embedded", None, None)
+    with simple.sessions() as db:
+        path = select(MediaFile.path).where(MediaFile.id == loose["file_id"])
+        assert db.scalars(path).one() == "1/x.mkv"
+    assert show["seasons"][0]["episodes"][0]["file_id"] is None
     english = owner.get("/atlas", kind="series")
     assert english["language"] == "en"
     assert english["items"][0]["seasons"][0]["episodes"][0]["status"] == "both"
@@ -248,6 +253,34 @@ def test_atlas_without_a_language(owner: Owner, world: World) -> None:
     assert (answer["items"], answer["language"], answer["total"]) == ([], None, 0)
 
 
+def test_history_equals_the_overview(owner: Owner, world: World) -> None:
+    fill_at_random(world)
+    world.refresh()
+    with world.sessions.begin() as db:
+        assert record_day(db, datetime.now().astimezone().date())
+    names = (*SEGMENTS, "not_needed", "percent")
+    videos = dict.fromkeys((None, *world.policies), 0)
+    for profile in videos:
+        for kind in (None, *MediaKind):
+            scope = {name: value for name, value in (("profile", profile), ("kind", kind)) if value}
+            part = kind or "whole"
+            shown = {
+                each["language"]: {"whole": each, **each}[part]
+                for each in owner.get("/overview", **scope)["languages"]
+            }
+            recorded = {
+                each["language"]: each["points"]
+                for each in owner.get("/coverage/history", **scope)["languages"]
+            }
+            assert recorded.keys() == shown.keys()
+            for language, points in recorded.items():
+                [point] = points or [dict.fromkeys(names, 0) | {"percent": None}]
+                assert [point[name] for name in names] == [shown[language][name] for name in names]
+                videos[profile] += sum(point[name] for name in names[:-1])
+    # Some have files with different profiles, which each count them.
+    assert 0 < 2 * videos[None] < 2 * sum(count for profile, count in videos.items() if profile)
+
+
 def test_history(owner: Owner, simple: World) -> None:
     family = simple.profile(FAMILY)
     [default, _] = simple.policies
@@ -257,12 +290,17 @@ def test_history(owner: Owner, simple: World) -> None:
             (0, "movie", default, {"embedded": 1, "both": 1, "missing": 1}),
             (0, "series", default, {"external": 6}),
             (0, "movie", family, {"missing": 1}),
+            (0, "movie", None, {"embedded": 1, "both": 1, "missing": 1}),
+            (0, "series", None, {"external": 6}),
             (3, "movie", None, {"unknown": 1, "external": 1}),
-            (40, "movie", default, {"external": 1}),
+            (40, "movie", None, {"external": 1}),
         ):
-            day = today - timedelta(days=days)
-            db.add(CoverageDay(day=day, kind=MediaKind(kind), profile_id=profile, language="en", **values))
-        db.add(CoverageDay(day=today, kind=MediaKind.MOVIE, profile_id=default, language="xx", not_needed=1))
+            day = {"day": today - timedelta(days=days), "language": "en", "all_profiles": profile is None}
+            db.add(CoverageDay(kind=MediaKind(kind), profile_id=profile, **day, **values))
+        whole = {"day": today, "kind": MediaKind.MOVIE, "all_profiles": True}
+        db.add(CoverageDay(**whole, language="xx", not_needed=1))
+        # Of a profile that was deleted. It is a part of what all had together.
+        db.add(CoverageDay(day=today, kind=MediaKind.MOVIE, language="en", missing=50))
 
     def points(**query: object) -> list[tuple[int, int | None, int]]:
         answer = owner.get("/coverage/history", **query)
@@ -273,11 +311,12 @@ def test_history(owner: Owner, simple: World) -> None:
         ]
 
     # Days without a record are left out, not shown as empty.
-    assert points() == [(3, 50, 1), (0, 80, 6)]
-    assert points(days=90) == [(40, 100, 1), (3, 50, 1), (0, 80, 6)]
-    assert points(days=3) == [(0, 80, 6)]
+    assert points() == [(3, 50, 1), (0, 88, 6)]
+    assert points(days=90) == [(40, 100, 1), (3, 50, 1), (0, 88, 6)]
+    assert points(days=3) == [(0, 88, 6)]
     assert points(kind="series") == [(0, 100, 6)]
     assert points(profile=default) == [(0, 88, 6)]
+    assert points(profile=family) == [(0, 0, 0)]
     answer = owner.get("/coverage/history")
     assert (answer["from"], answer["to"]) == (str(today - timedelta(days=29)), str(today))
     assert [each["language"] for each in answer["languages"]] == ["en", "sv", "es", "xx"]

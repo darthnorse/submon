@@ -8,9 +8,10 @@ from typing import Any, Literal
 
 from sqlalchemy import (
     ColumnElement,
+    Select,
     Subquery,
-    and_,
     func,
+    intersect,
     literal,
     or_,
     select,
@@ -35,9 +36,10 @@ from submon.profiles.coverage import SEGMENTS, Segment, in_scope, per_video
 
 type Show = Literal["all", "missing", "unknown", "embedded", "external", "unreadable"]
 type Sort = Literal["name", "year", "added"]
-type LaneProblem = Literal["gone", "changed", "link", "too_large", "unreadable", "no_times"]
+type LaneProblem = Literal["gone", "changed", "link", "too_large", "unreadable", "no_times", "too_slow"]
 
 MOST_STRETCHES = 5000
+UNREADABLE = MediaFile.probe_state.in_((ProbeState.FAILED, ProbeState.PARTIAL))
 
 _SEGMENTS: Mapping[Show, Segment] = {
     "missing": "missing", "unknown": "unknown", "embedded": "embedded", "external": "external",
@@ -234,27 +236,28 @@ def _joined(times: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
 
 def _fitting(filters: Filters, kind: MediaKind | None) -> Subquery:
     """The titles with a video that fits, and how many do."""
-    scope = in_scope(kind, filters.language, filters.profile_id)
     segment = _SEGMENTS.get(filters.show)
-    fits: list[ColumnElement[bool]] = []
-    if segment or (filters.show == "all" and filters.language):
-        of = per_video(*scope).subquery().c
-        if segment:
-            fits.append(of.status.in_(SEGMENTS[segment]))
-    else:
+    fits = []
+    if segment or filters.language:
+        of = per_video(*in_scope(kind, filters.language, filters.profile_id)).subquery().c
+        needed = of.status.not_in(SEGMENTS["not_needed"])
+        fits.append(_videos(of).where(of.status.in_(SEGMENTS[segment]) if segment else needed))
+    if not segment and (filters.show == "unreadable" or not filters.language):
         where: list[ColumnElement[bool]] = []
         if filters.show == "unreadable":
-            where.append(MediaFile.probe_state.in_((ProbeState.FAILED, ProbeState.PARTIAL)))
+            where.append(UNREADABLE)
         if filters.profile_id is not None:
             where.append(MediaFile.profile_id == filters.profile_id)
         if kind is not None:
             where.append(Root.media_type == kind)
-        of = per_video(files=present_files(*where)).subquery().c
-        if filters.language:
-            fits.append(of.title_id.in_(select(per_video(*scope).subquery().c.title_id)))
+        fits.append(_videos(per_video(files=present_files(*where)).subquery().c))
     # Without a language, a video has a row for each.
-    videos = select(of.title_id, of.episode_id, of.file_id).where(and_(True, *fits)).distinct().subquery()
+    videos = (intersect(*fits) if len(fits) > 1 else fits[0].distinct()).subquery()
     return select(videos.c.title_id, func.count().label("videos")).group_by(videos.c.title_id).subquery()
+
+
+def _videos(of: Any) -> Select[Any]:
+    return select(of.title_id, of.episode_id, of.file_id)
 
 
 def _searched(query: str) -> list[ColumnElement[bool]]:

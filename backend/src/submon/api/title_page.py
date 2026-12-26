@@ -47,8 +47,10 @@ from submon.library.titles import common_folders, present_files
 from submon.names.tags import base_of
 from submon.profiles.assign import picked_profile
 from submon.profiles.coverage import (
+    Evidence,
     Tally,
     count_statuses,
+    evidence,
     has_tracks,
     is_commentary,
     language_of,
@@ -78,8 +80,8 @@ def files_of(title_id: int, *where: Any) -> Any:
     )
 
 
-def title_items(db: Session, ids: Sequence[int]) -> list[TitleItem]:
-    """In the order of `ids`."""
+def title_items(db: Session, ids: Sequence[int], profile_id: int | None = None) -> list[TitleItem]:
+    """In the order of `ids`. With a profile the statuses are those of its files."""
     titles = {title.id: title for title in db.scalars(select(MediaTitle).where(MediaTitle.id.in_(ids)))}
     of_these = MediaFileTitle.title_id.in_(ids)
     videos = count_statuses(db, per_video(of_these, files=present_files()), "title_id")
@@ -100,13 +102,16 @@ def title_items(db: Session, ids: Sequence[int]) -> list[TitleItem]:
     rules = rule_languages(db)
     statuses = defaultdict(list)
     for required in (True, False):
-        found = per_video(of_these, Coverage.required == required)
+        where = [of_these, Coverage.required == required]
+        if profile_id is not None:
+            where.append(Coverage.profile_id == profile_id)
+        found = per_video(*where)
         for (title, language), counts in count_statuses(db, found, "title_id", "language").items():
             statuses[title].append(_title_language(language, required, counts))
     items = []
     for title in map(titles.__getitem__, ids):
         profiles = {file.profile_id for file in files[title.id]} & names.keys()
-        order = _order(rules, profiles)
+        order = _order(rules, profiles if profile_id is None else {profile_id})
         durations = [file.duration for file in files[title.id] if file.duration]
         items.append(
             TitleItem(
@@ -255,11 +260,6 @@ def _others(files: Iterable[FileItem], wanted: Collection[str]) -> list[str]:
 
 
 def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem]:
-    languages = defaultdict(list)
-    for row in db.scalars(select(Coverage).where(among(Coverage.media_file_id, ids))):
-        languages[row.media_file_id].append(
-            FileLanguage(language=row.language, required=row.required, status=row.status, reason=row.reason)
-        )
     tracks = defaultdict(list)
     in_order = select(Track).where(among(Track.media_file_id, ids)).order_by(Track.stream_index)
     for track in db.scalars(in_order):
@@ -272,6 +272,23 @@ def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem
         .where(among(MediaFile.id, ids))
         .order_by(MediaFile.path, MediaFile.id)
     )
+    found = db.execute(rows).all()
+    stored = db.scalars(select(Coverage).where(among(Coverage.media_file_id, ids))).all()
+    explained = evidence(db, [file for file, _, _ in found], stored)
+    languages = defaultdict(list)
+    for row in stored:
+        why = explained.get(row.id, Evidence(None, (), ()))
+        languages[row.media_file_id].append(
+            FileLanguage(
+                language=row.language,
+                required=row.required,
+                status=row.status,
+                reason=row.reason,
+                choice=why.choice,
+                tracks=sorted(why.tracks),
+                subtitles=sorted(why.subtitles),
+            )
+        )
     return [
         FileItem(
             id=file.id,
@@ -293,7 +310,7 @@ def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem
             tracks=tracks[file.id] if has_tracks(file) else [],
             subtitles=subtitles[file.id],
         )
-        for file, root, profile in db.execute(rows)
+        for file, root, profile in found
     ]
 
 

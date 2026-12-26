@@ -136,6 +136,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("profile_id", sa.Integer(), nullable=True),
+        sa.Column("all_profiles", sa.Boolean(), nullable=False),
         sa.Column("language", sa.String(), nullable=False),
         sa.Column("embedded", sa.Integer(), nullable=False),
         sa.Column("external", sa.Integer(), nullable=False),
@@ -154,6 +155,12 @@ def upgrade() -> None:
     )
     with op.batch_alter_table("coverage_day", schema=None) as batch_op:
         batch_op.create_index(batch_op.f("ix_coverage_day_profile_id"), ["profile_id"], unique=False)
+        batch_op.create_index(
+            "uq_coverage_day_all_profiles",
+            ["day", "kind", "language"],
+            unique=True,
+            sqlite_where=sa.text("all_profiles"),
+        )
 
     op.create_table(
         "media_file",

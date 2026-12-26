@@ -1,7 +1,7 @@
 import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, field
 from datetime import date
 from pathlib import PurePath
 from typing import Any, Literal, Self
@@ -24,7 +24,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session
 
-from submon.db.engine import among, lock_writes
+from submon.db.engine import among, lock_writes, one_moment
 from submon.db.models import (
     CheckState,
     Coverage,
@@ -113,6 +113,14 @@ class LeftOut:
     unavailable: int
     unidentified: int
     unassigned: int
+
+
+@dataclass(frozen=True)
+class Evidence:
+    choice: str | None
+    tracks: tuple[int, ...]
+    """By their `stream_index`."""
+    subtitles: tuple[int, ...]
 
 
 def load_policy(db: Session, profile_id: int) -> Policy:
@@ -254,14 +262,8 @@ def rule_languages(db: Session) -> Sequence[Row[int, str, bool]]:
 
 def preview(db: Session, profile_id: int, policy: Policy) -> Impact:
     """What saving the policy would change, for the files as they were last calculated. Writes nothing."""
-    # SQLite's driver opens no transaction for reading, so each statement would see what was committed
-    # until then. A savepoint opens one, or stays inside the caller's, and takes no write lock.
-    reading = db.begin_nested()
-    try:
+    with one_moment(db):
         return _preview(db, profile_id, policy)
-    finally:
-        # Also after an error: rolling back to a savepoint would leave its transaction open.
-        reading.commit()
 
 
 def _preview(db: Session, profile_id: int, policy: Policy) -> Impact:
@@ -312,7 +314,8 @@ def left_out(db: Session, kind: MediaKind | None = None) -> LeftOut:
 
 
 def record_day(db: Session, today: date) -> bool:
-    """Keeps the counts of the required languages, in place of what this day had.
+    """Keeps the counts of the required languages, for each profile and for all together, in place of what
+    this day had.
 
     While a root is away its videos are not counted, and the day would seem to have lost them. Nothing is
     changed then, nor while a file is marked for a refresh, and False given.
@@ -323,13 +326,37 @@ def record_day(db: Session, today: date) -> bool:
     if db.scalar(select(or_(away.exists(), marked.exists()))):
         return False
     db.execute(delete(CoverageDay).where(CoverageDay.day == today))
-    videos = per_video(Coverage.required, by_profile=True).subquery()
-    combination = (videos.c.kind, videos.c.profile_id, videos.c.language)
-    counts = [func.count(case((videos.c.status == status, 1))).label(status.value) for status in Status]
-    rows = db.execute(select(*combination, *counts).group_by(*combination)).mappings().all()
-    if rows:
-        db.execute(insert(CoverageDay), [{"day": today, **row} for row in rows])
+    for by_profile in (True, False):
+        videos = per_video(*in_scope(), by_profile=by_profile).subquery().c
+        combination = [videos.kind, videos.language, *([videos.profile_id] if by_profile else [])]
+        counts = [func.count(case((videos.status == status, 1))).label(status.value) for status in Status]
+        rows = db.execute(select(*combination, *counts).group_by(*combination)).mappings().all()
+        if rows:
+            shared = {"day": today, "all_profiles": not by_profile}
+            db.execute(insert(CoverageDay), [{**shared, **row} for row in rows])
     return True
+
+
+def evidence(db: Session, files: Sequence[Any], stored: Iterable[Coverage]) -> dict[int, Evidence]:
+    """What satisfies the rules of some `files`, by the id of their coverage. Left out is what no longer has
+    the stored status, until the refresh stores the new one."""
+    stored = list(stored)
+    found = _find(db, files)
+    profiles = _load_profiles(db, {row.profile_id for row in stored})
+    outcomes = {
+        (file, profile): dict(
+            zip(
+                profiles[profile].rule_ids, evaluate(found[file].facts, profiles[profile].policy), strict=True
+            )
+        )
+        for file, profile in {(row.media_file_id, row.profile_id) for row in stored}
+    }
+    explained = {}
+    for row in stored:
+        outcome = outcomes[row.media_file_id, row.profile_id][row.rule_id]
+        if (outcome.status, outcome.reason) == (row.status, row.reason):
+            explained[row.id] = found[row.media_file_id].evidence(outcome)
+    return explained
 
 
 def has_tracks(file: Any) -> bool:
@@ -398,7 +425,7 @@ def _calculate(db: Session, files: Sequence[Any]) -> None:
         and file.identity is Identity.KNOWN
         and roots[file.root_id].health is Health.OK
     }
-    facts = _facts(db, [file for file, _ in counted.values()])
+    facts = {id: found.facts for id, found in _find(db, [file for file, _ in counted.values()]).items()}
     facts_ids = _store_facts(db, set(facts.values()))
     changes = []
     for file in files:
@@ -438,24 +465,44 @@ def _calculate(db: Session, files: Sequence[Any]) -> None:
         db.execute(insert(Coverage), rows)
 
 
-def _facts(db: Session, files: Sequence[Any]) -> dict[int, Facts]:
+@dataclass(frozen=True)
+class _Found:
+    """What is known of a file, and where it was found."""
+
+    read: bool
+    audio: list[tuple[str | None, int]] = field(default_factory=list)
+    inside: list[tuple[Sub, int]] = field(default_factory=list)
+    beside: list[tuple[Sub, int]] = field(default_factory=list)
+
+    @property
+    def facts(self) -> Facts:
+        subs = (sub for sub, _ in (*self.inside, *self.beside))
+        return Facts(self.read, tuple(language for language, _ in self.audio), tuple(subs))
+
+    def evidence(self, outcome: Outcome) -> Evidence:
+        return Evidence(
+            outcome.choice,
+            tuple(index for what, index in (*self.audio, *self.inside) if what in outcome.by),
+            tuple(id for sub, id in self.beside if sub in outcome.by),
+        )
+
+
+def _find(db: Session, files: Sequence[Any]) -> dict[int, _Found]:
     """What is known of each file now. Tracks of another version of it are left out."""
-    read = {file.id: file.probe_state is ProbeState.OK for file in files if has_tracks(file)}
-    audio: defaultdict[int, list[str | None]] = defaultdict(list)
-    subs: defaultdict[int, list[Sub]] = defaultdict(list)
-    columns = (Track.media_file_id, Track.kind, Track.language, Track.title, Track.form, Track.is_text)
-    for track in db.execute(select(*columns).where(among(Track.media_file_id, read))):
+    found = {file.id: _Found(has_tracks(file) and file.probe_state is ProbeState.OK) for file in files}
+    read = [file.id for file in files if has_tracks(file)]
+    columns = (Track.media_file_id, Track.stream_index, Track.kind, Track.language, Track.title, Track.form)
+    for track in db.execute(select(*columns, Track.is_text).where(among(Track.media_file_id, read))):
         if track.kind is TrackKind.SUBTITLE:
             reason = None if track.language else "no_tag"
-            subs[track.media_file_id].append(
-                Sub(track.language, track.form, track.is_text, external=False, reason=reason)
-            )
+            sub = Sub(track.language, track.form, track.is_text, external=False, reason=reason)
+            found[track.media_file_id].inside.append((sub, track.stream_index))
         elif not is_commentary(track.title):
-            audio[track.media_file_id].append(track.language)
+            found[track.media_file_id].audio.append((track.language, track.stream_index))
 
     beside = (
         select(
-            *(SubtitleVideo.media_file_id, SubtitleFile.path, SubtitleFile.form),
+            *(SubtitleVideo.media_file_id, SubtitleFile.id, SubtitleFile.path, SubtitleFile.form),
             *(SubtitleFile.language, SubtitleFile.check_state, SubtitleFile.review_reason),
         )
         .join(SubtitleFile, SubtitleFile.id == SubtitleVideo.subtitle_file_id)
@@ -465,21 +512,12 @@ def _facts(db: Session, files: Sequence[Any]) -> dict[int, Facts]:
             SubtitleFile.missing_since.is_(None),
         )
     )
-    for sub in db.execute(beside):
-        language, reason = language_of(sub)
-        subs[sub.media_file_id].append(
-            Sub(
-                language,
-                sub.form,
-                not is_picture(PurePath(sub.path)),
-                external=True,
-                reason=reason,
-            )
-        )
-    return {
-        file.id: Facts(read.get(file.id, False), tuple(audio[file.id]), tuple(subs[file.id]))
-        for file in files
-    }
+    for row in db.execute(beside):
+        language, reason = language_of(row)
+        is_text = not is_picture(PurePath(row.path))
+        sub = Sub(language, row.form, is_text, external=True, reason=reason)
+        found[row.media_file_id].beside.append((sub, row.id))
+    return found
 
 
 def _store_facts(db: Session, facts: set[Facts]) -> dict[Facts, int]:

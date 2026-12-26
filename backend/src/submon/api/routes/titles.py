@@ -1,13 +1,15 @@
 import mimetypes
 import os
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePath
-from typing import Annotated
+from time import monotonic
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.api.errors import ApiError
@@ -17,21 +19,23 @@ from submon.api.schemas import (
     KindCount,
     KindCounts,
     LaneItem,
+    LanePage,
     Language,
     ListedTitle,
-    Page,
     PageNumber,
     Pick,
     RetryItem,
+    RetryReason,
+    SearchText,
     Text,
     TitleChange,
     TitleDetail,
     TitlePage,
     turn_to,
 )
-from submon.api.service import Background, Database
+from submon.api.service import Background, Database, Snapshot
 from submon.api.title_page import files_of, pick_of, title_detail, title_items
-from submon.db.engine import among, lock_writes, write_if_free
+from submon.db.engine import among, lock_writes, one_moment, write_if_free
 from submon.db.models import (
     Actor,
     CheckState,
@@ -45,9 +49,11 @@ from submon.db.models import (
     SubtitleVideo,
 )
 from submon.kinds import Match, MediaKind
+from submon.library.folders import Looks, TooSlow
 from submon.library.languages import is_picture, retry_check
 from submon.library.titles import (
     Filters,
+    Lane,
     Show,
     Sort,
     count_titles,
@@ -62,6 +68,9 @@ from submon.worker.supervisor import Worker
 
 _PER_PAGE = 25
 _MOST_LANES = 20
+_LANES_LIMIT = 15.0
+"""Seconds for all of them together."""
+_LANE_LIMIT = 5.0
 
 router = APIRouter()
 
@@ -76,12 +85,12 @@ Artwork = Annotated[Path, Depends(_artwork)]
 
 @router.get("/titles")
 def list_titles(
-    db: Database,
+    db: Snapshot,
     kind: MediaKind | None = None,
     show: Show = "all",
     lang: Language | None = None,
     profile: Id | None = None,
-    q: Text = "",
+    q: SearchText = "",
     sort: Sort = "name",
     page: PageNumber = 1,
 ) -> TitlePage:
@@ -91,7 +100,10 @@ def list_titles(
     page, pages, skipped = turn_to(page, total, _PER_PAGE)
     found = find_titles(db, filters, kind=kind, sort=sort, skip=skipped, limit=_PER_PAGE)
     return TitlePage(
-        items=[ListedTitle(**vars(item), matching=found[item.id]) for item in title_items(db, list(found))],
+        items=[
+            ListedTitle(**vars(item), matching=found[item.id])
+            for item in title_items(db, list(found), profile)
+        ],
         total=total,
         page=page,
         pages=pages,
@@ -104,7 +116,7 @@ def list_titles(
 
 @router.get("/titles/{id}")
 def get_title(
-    id: Id, db: Database, sessions: FreeSessions, worker: Background, afterwards: BackgroundTasks
+    id: Id, db: Snapshot, sessions: FreeSessions, worker: Background, afterwards: BackgroundTasks
 ) -> TitleDetail:
     """Its files are read before those of titles that nobody opened."""
     title = _get(db, id)
@@ -127,19 +139,23 @@ def change_title(id: Id, body: TitleChange, db: Database, worker: Background) ->
 
 
 @router.get("/titles/{id}/poster", response_class=Response)
-def get_poster(id: Id, db: Database, folder: Artwork, v: Text = "") -> Response:
-    return _picture(folder, _get(db, id).poster_file, v)
+def get_poster(id: Id, sessions: FreeSessions, folder: Artwork, v: Text = "") -> Response:
+    with sessions() as db:
+        name = _get(db, id).poster_file
+    return _picture(folder, name, v)
 
 
 @router.get("/titles/{id}/background", response_class=Response)
-def get_background(id: Id, db: Database, folder: Artwork, v: Text = "") -> Response:
-    return _picture(folder, _get(db, id).background_file, v)
+def get_background(id: Id, sessions: FreeSessions, folder: Artwork, v: Text = "") -> Response:
+    with sessions() as db:
+        name = _get(db, id).background_file
+    return _picture(folder, name, v)
 
 
 @router.get("/titles/{id}/lanes")
-def get_lanes(id: Id, sessions: FolderSessions, looks: Looking, file: Id | None = None) -> Page[LaneItem]:
+def get_lanes(id: Id, sessions: FolderSessions, looks: Looking, file: Id | None = None) -> LanePage:
     """The first subtitles of the title, or those of one of its files."""
-    with sessions() as db:
+    with sessions() as db, one_moment(db):
         _get(db, id)
         files = db.scalars(files_of(id, MediaFile.missing_since.is_(None)).order_by(MediaFile.path)).all()
         if file is not None:
@@ -163,9 +179,12 @@ def get_lanes(id: Id, sessions: FolderSessions, looks: Looking, file: Id | None 
             )
             .order_by(SubtitleFile.path, SubtitleFile.id)
         ).all()
+    texts = [row for row in rows if not is_picture(PurePath(row.path))]
     lanes = []
-    for row in [row for row in rows if not is_picture(PurePath(row.path))][:_MOST_LANES]:
-        lane = look(looks, partial(read_lane, row.root, row.raw_path, row.size, row.mtime_ns))
+    end = monotonic() + _LANES_LIMIT
+    for row in texts[:_MOST_LANES]:
+        read = partial(read_lane, row.root, row.raw_path, row.size, row.mtime_ns)
+        lane = _in_time(looks, read, min(_LANE_LIMIT, end - monotonic()))
         lanes.append(
             LaneItem(
                 subtitle_id=row.id,
@@ -176,7 +195,14 @@ def get_lanes(id: Id, sessions: FolderSessions, looks: Looking, file: Id | None 
                 complete=lane.complete,
             )
         )
-    return Page.whole(lanes)
+    return LanePage(items=lanes, total=len(texts), page=1, pages=1)
+
+
+def _in_time(looks: Looks, read: Callable[[], Lane], within: float) -> Lane:
+    try:
+        return looks.run(lambda stopped: read(), within=within)
+    except TooSlow:
+        return Lane("too_slow")
 
 
 @router.post("/files/{id}/retry")
@@ -184,36 +210,47 @@ def retry_file(id: Id, sessions: FolderSessions, looks: Looking, worker: Backgro
     """Reads a video again, and the subtitles beside it whose language is unknown."""
     with sessions() as db:
         file, root = _file_and_root(db, id)
+        not_understood = and_(SubtitleFile.check_state == CheckState.DONE, SubtitleFile.language.is_(None))
         unknown = db.scalars(
             select(SubtitleFile)
             .join(SubtitleVideo, SubtitleVideo.subtitle_file_id == SubtitleFile.id)
             .where(SubtitleVideo.media_file_id == id, SubtitleFile.missing_since.is_(None))
-            .where(SubtitleFile.check_state == CheckState.DONE, SubtitleFile.language.is_(None))
+            .where(or_(not_understood, SubtitleFile.check_state == CheckState.PENDING))
         ).all()
     files: list[MediaFile | SubtitleFile] = [file, *unknown]
     seen = [Seen(path_in(root.raw_path, each.raw_path), each.size, each.mtime_ns) for each in files]
-    same = look(looks, lambda: all(map(_is_as_seen, seen)))
+    differs = look(looks, lambda: next(filter(None, map(_difference, seen)), None))
     with sessions.begin() as db:
         lock_writes(db)
         now, root = _file_and_root(db, id)
-        # One that waits already may be held back because of what happened when it was last tried.
-        waits = now.probe_state is ProbeState.PENDING or now.version != file.version
-        after_scan = not same or waits or now.missing_since is not None or root.health is not Health.OK
+        waits = now.probe_state is ProbeState.PENDING
+        reason: RetryReason | None = None
+        if root.health is not Health.OK:
+            reason = "folder_unavailable"
+        elif now.missing_since is not None:
+            reason = "gone"
+        elif differs and now.version == file.version:
+            # Otherwise a scan has just seen the change.
+            reason = differs
+        elif any(worker.is_held(type(each), each.id) for each in files):
+            reason = "held"
         retry_probe(db, id)
         for subtitle in unknown:
             retry_check(db, subtitle.id)
-        if after_scan:
+        if reason:
             request_scan(db, root.id, Actor.OWNER)
     worker.wake()
-    return RetryItem(state="after_scan" if after_scan else "queued")
+    if reason:
+        return RetryItem(state="after_scan", reason=reason)
+    return RetryItem(state="reading" if waits and worker.is_reading(id) else "queued", reason=None)
 
 
-def _is_as_seen(file: Seen) -> bool:
+def _difference(file: Seen) -> Literal["gone", "changed"] | None:
     try:
         file.read(lambda path: None)
-    except NotAsSeen:
-        return False
-    return True
+    except NotAsSeen as error:
+        return "gone" if error.gone else "changed"
+    return None
 
 
 def _get(db: Session, id: int) -> MediaTitle:

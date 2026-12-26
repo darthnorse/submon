@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from submon.api.errors import ApiError
 from submon.config import Config
-from submon.db.engine import open_database
+from submon.db.engine import one_moment, open_database
 from submon.db.migrate import MigrationFailed, migrate
 from submon.profiles.assign import make_first_profile
 from submon.worker.supervisor import Worker
@@ -110,6 +110,15 @@ def _worker(request: Request) -> Worker:
 # Every route shares the limit because it shares this `Depends` object.
 Database = Annotated[Session, Depends(_database, scope="function", max_concurrency=MOST_SESSIONS)]
 """One for each request. It is committed when the handler returns and rolled back when it raises."""
+
+
+def _snapshot(db: Database) -> Iterator[Session]:
+    with one_moment(db):
+        yield db
+
+
+Snapshot = Annotated[Session, Depends(_snapshot, scope="function")]
+"""For routes that only read: the parts of their answer are all from the same moment."""
 
 Background = Annotated[Worker, Depends(_worker)]
 """Call `db.commit()` before `wake()`, or the worker may look too early."""

@@ -67,6 +67,10 @@ _RECENT = timedelta(hours=24)
 """How long the media server gets to notice a new file. Jellyfin looks by itself every 12 hours."""
 
 
+type _Problem = tuple[str, str]
+"""As it is stored: `problem` and `problem_code`."""
+
+
 @dataclass(frozen=True)
 class Progress:
     """What is left to do. Files that cannot be tried before the next scan are not counted."""
@@ -94,7 +98,7 @@ class Worker:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._sessions = sessions
-        self._artwork = config.folder / "artwork"
+        self._artwork = config.artwork
         self._clock = clock
         self._stopping = threading.Event()
         self._wake = threading.Event()
@@ -111,8 +115,8 @@ class Worker:
         self._server_due = False
         self._question_due = False
         """Whether to find out if a problem of the server is over."""
-        self._can_ask = True
-        """False once the lists failed although the question was answered: it then shows nothing."""
+        self._asked_in_vain: _Problem | None = None
+        """The problem of lists that failed although the question was answered: it then shows nothing."""
         self._server_asked: datetime | None = None
         self._in_pictures = False
         """The media server was read, and what is left of `_server` can be interrupted."""
@@ -166,6 +170,16 @@ class Worker:
                 checks=count_checks(db, skip=self._checks.held),
                 evaluations=db.scalar(videos.where(MediaFile.coverage_stale)) or 0,
             )
+
+    def is_held(self, model: type[MediaFile | SubtitleFile], id: int) -> bool:
+        """Whether a file gave no result when it was tried, so that it waits for the next scan of its root."""
+        return id in (self._probes if model is MediaFile else self._checks).held
+
+    def is_reading(self, media_file_id: int) -> bool:
+        """Also when its result is about to be stored."""
+        # Copied, because the thread of the worker can change it at any time.
+        read = [task.id for task, _ in list(self._probes.finished)]
+        return media_file_id in self._probes.running or media_file_id in read
 
     def _run(self) -> None:
         while not self._stopping.is_set():
@@ -332,7 +346,7 @@ class Worker:
                 # Never lowered here: `read_server` can raise it at the same time.
                 if _server_may_know_more(db, now):
                     self._server_due = True
-                elif self._can_ask and _has_short_problem(db):
+                elif _has_short_problem(db, except_for=self._asked_in_vain):
                     self._question_due = True
         if self._server or not (self._server_due or self._question_due):
             return
@@ -350,18 +364,20 @@ class Worker:
         if row is None:
             return
         problem: ServerError | None = None
-        self._can_ask = True
+        self._asked_in_vain = None
+        answered = False
         try:
             server = connect(row.kind, row.address, row.token)
             if ask_first:
                 if server.check().id != row.server_id:
                     raise another_server()
                 server.libraries()
-                self._can_ask = False
+                answered = True
             read_catalog(self._sessions, server, stop=self._stopping.is_set)
-            self._can_ask = True
         except ServerError as error:
             problem = error
+            if answered:
+                self._asked_in_vain = str(error), error.code
         if self._stopping.is_set():
             return
         self._store_outcome(row, problem)
@@ -581,10 +597,11 @@ def _server_may_know_more(db: Session, now: datetime) -> bool:
     return db.scalar(file) is not None
 
 
-def _has_short_problem(db: Session) -> bool:
+def _has_short_problem(db: Session, *, except_for: _Problem | None) -> bool:
     """Whether there is a problem of which a short question can show that it is over. Otherwise it would be
     shown until the next scan. `bad_answer` is not one: it takes reading all lists again."""
-    return db.scalar(select(MediaServer.id).where(MediaServer.problem_code != "bad_answer")) is not None
+    problems = db.execute(select(MediaServer.problem, MediaServer.problem_code))
+    return any(code not in (None, "bad_answer") and (text, code) != except_for for text, code in problems)
 
 
 def _report(what: str, error: Exception) -> None:

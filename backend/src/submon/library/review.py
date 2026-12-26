@@ -11,10 +11,11 @@ from sqlalchemy.orm import Session
 from submon.db.models import CheckState, Identity, MediaFile, SubtitleFile, SubtitleVideo, shown
 from submon.kinds import Match
 from submon.library.sidecars import inside
+from submon.library.titles import UNREADABLE
 from submon.names.fold import same_name
 from submon.names.subtitle import suggest_name
 
-type Tab = Literal["language", "disagree", "unmatched", "names", "unknown_videos"]
+type Tab = Literal["language", "disagree", "unmatched", "names", "unknown_videos", "unreadable_videos"]
 
 _PRESENT = SubtitleFile.missing_since.is_(None)
 _DISAGREES = SubtitleFile.review_reason == "name_disagrees"
@@ -33,7 +34,11 @@ SUBTITLES: Mapping[Tab, ColumnElement[bool]] = {
     "unmatched": and_(_PRESENT, SubtitleFile.match != Match.EXACT),
     "names": _UNNAMED,
 }
-UNKNOWN_VIDEOS = and_(MediaFile.missing_since.is_(None), MediaFile.identity == Identity.UNKNOWN)
+VIDEOS: Mapping[Tab, ColumnElement[bool]] = {
+    "unknown_videos": and_(MediaFile.missing_since.is_(None), MediaFile.identity == Identity.UNKNOWN),
+    # Whether or not it is known what they are.
+    "unreadable_videos": and_(MediaFile.missing_since.is_(None), UNREADABLE),
+}
 
 
 @dataclass(frozen=True)
@@ -44,12 +49,11 @@ class Suggestion:
 
 
 def count_tabs(db: Session) -> dict[Tab, int]:
-    counts: dict[Tab, int] = {
-        tab: db.scalar(select(func.count(SubtitleFile.id)).where(fits)) or 0
-        for tab, fits in SUBTITLES.items()
+    return {
+        tab: db.scalar(select(func.count(model.id)).where(fits)) or 0
+        for model, tabs in ((SubtitleFile, SUBTITLES), (MediaFile, VIDEOS))
+        for tab, fits in tabs.items()
     }
-    counts["unknown_videos"] = db.scalar(select(func.count(MediaFile.id)).where(UNKNOWN_VIDEOS)) or 0
-    return counts
 
 
 def suggest_names(db: Session, subtitles: Iterable[Any]) -> dict[int, Suggestion]:

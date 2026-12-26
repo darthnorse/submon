@@ -434,12 +434,23 @@ class Coverage(Base):
 
 class CoverageDay(Base):
     __tablename__ = "coverage_day"
-    __table_args__ = (UniqueConstraint("day", "kind", "profile_id", "language"),)
+    __table_args__ = (
+        UniqueConstraint("day", "kind", "profile_id", "language"),
+        Index(
+            "uq_coverage_day_all_profiles",
+            *("day", "kind", "language"),
+            unique=True,
+            sqlite_where=text("all_profiles"),
+        ),
+    )
 
     day: Mapped[date]
     kind: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
     profile_id: Mapped[int | None] = _ref("profile.id", ondelete="SET NULL", index=True)
     """Empty once the profile is deleted: a past day cannot be rebuilt, so its counts stay."""
+    all_profiles: Mapped[bool] = mapped_column(default=False)
+    """Of all together, where a video counts once. Files of one can have different profiles, so it is not
+    the sum of theirs."""
     language: Mapped[str]
     embedded: Mapped[int] = mapped_column(default=0)
     external: Mapped[int] = mapped_column(default=0)

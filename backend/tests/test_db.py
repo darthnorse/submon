@@ -304,6 +304,17 @@ def test_coverage_day_is_unique(sessions: sessionmaker[Session]) -> None:
         db.rollback()
 
 
+def test_a_day_has_one_count_of_all_profiles(sessions: sessionmaker[Session]) -> None:
+    day = {"day": date(2026, 12, 25), "kind": models.MediaKind.MOVIE, "language": "en"}
+    with sessions.begin() as db:
+        # Those of deleted profiles have no profile either.
+        for all_profiles in (False, False, True):
+            add(db, models.CoverageDay(**day, all_profiles=all_profiles))
+        with pytest.raises(IntegrityError, match="UNIQUE"):
+            add(db, models.CoverageDay(**day, all_profiles=True))
+        db.rollback()
+
+
 def test_server_that_a_root_uses_cannot_be_deleted(sessions: sessionmaker[Session]) -> None:
     with sessions() as db:
         add_root(db)

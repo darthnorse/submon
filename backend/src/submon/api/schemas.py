@@ -40,6 +40,8 @@ def _is_text[Value: (str, SecretStr)](value: Value) -> Value:
 
 Secret = Annotated[SecretStr, AfterValidator(_is_text)]
 Text = Annotated[str, StringConstraints(max_length=4096), AfterValidator(_is_text)]
+SearchText = Annotated[Text, StringConstraints(max_length=200)]
+"""Folding makes a character up to 18 times longer, and SQLite refuses patterns of more than 50,000 bytes."""
 Name = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
@@ -367,7 +369,8 @@ class TitleItem(BaseModel):
     """The most frequent first. Null for a track whose language is unknown."""
     profiles: list[ProfileRef]
     languages: list[TitleLanguage]
-    """In the order of the profile. Empty while no profile applies or the folder is unavailable."""
+    """In the order of the profile. Empty while no profile applies or the folder is unavailable. In a list
+    of one profile, only what that one asks of its files."""
 
 
 class ListedTitle(TitleItem):
@@ -411,6 +414,13 @@ class LanguageStatus(BaseModel):
 
 class FileLanguage(LanguageStatus):
     reason: str
+    choice: str | None
+    """The variant that was found, such as `es-419`."""
+    tracks: list[int]
+    """What satisfies the rule, by `index`: subtitles, or with `not_needed` the audio. Empty, as are the
+    other two, while a change is still being calculated."""
+    subtitles: list[int]
+    """The files beside the video that satisfy it, by `id`."""
 
 
 class TrackItem(BaseModel):
@@ -516,9 +526,15 @@ class TitleDetail(TitleItem):
     """Videos of a show that are no known episode, each with one file."""
 
 
+type RetryReason = Literal["folder_unavailable", "gone", "changed", "held"]
+
+
 class RetryItem(BaseModel):
-    state: Literal["queued", "after_scan"]
-    """`after_scan`: the file is not as the last scan saw it, or waits for one already. A scan was started."""
+    state: Literal["queued", "reading", "after_scan"]
+    """`after_scan`: it can only be read after a scan of its folder, which was started."""
+    reason: RetryReason | None
+    """Why it needs one. `gone` and `changed` are about the video or a subtitle beside it. `held`: it gave no
+    result when it was last tried."""
 
 
 class LaneItem(BaseModel):
@@ -526,7 +542,7 @@ class LaneItem(BaseModel):
     file_ids: list[int]
     problem: LaneProblem | None
     """`gone`, `changed` and `link`: it is not the file that the last scan saw. `no_times`: it counts in
-    frames and does not say how many there are in a second."""
+    frames and does not say how many there are in a second. `too_slow`: it may work the next time."""
     lines: int
     cues: list[tuple[float, float]]
     """From when to when there is text, in seconds. Lines that overlap are one."""
@@ -534,12 +550,17 @@ class LaneItem(BaseModel):
     """False when only the first ones are given."""
 
 
+class LanePage(Page[LaneItem]):
+    """The first ones. `total` counts all."""
+
+
 class Square(BaseModel):
-    """An episode, or a video of a show that is no known one."""
+    """An episode, or a video of a show that is no known one, which only has a `file_id`."""
 
     id: int | None
     number: int | None
     name: str | None
+    file_id: int | None
     status: CoverageStatus
 
 
@@ -676,6 +697,9 @@ class ReviewItem(BaseModel):
     reason: str | None = None
     detected: Detected | None = None
     suggestion: Suggestion | None = None
+    state: ProbeState | None = None
+    """Of a video, with the message of FFprobe."""
+    message: str | None = None
 
 
 class ReviewCounts(BaseModel):
@@ -684,6 +708,7 @@ class ReviewCounts(BaseModel):
     unmatched: int
     names: int
     unknown_videos: int
+    unreadable_videos: int
 
 
 class ReviewPage(Page[ReviewItem]):

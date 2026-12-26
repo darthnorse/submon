@@ -1,7 +1,7 @@
 import contextlib
 import json
 import os
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,19 @@ def lock_writes(db: Session) -> None:
     """Until the transaction ends nobody else can write, so what is read from here on stays true."""
     # Changes no row. BEGIN IMMEDIATE would fail in a transaction that has begun already.
     db.execute(text("UPDATE root SET id = id WHERE 0"))
+
+
+@contextlib.contextmanager
+def one_moment(db: Session) -> Iterator[None]:
+    """All that is read inside is from the same moment, whatever others commit meanwhile."""
+    # SQLite's driver opens no transaction for reading, so each statement would see what was committed
+    # until then. A savepoint opens one, or stays inside the caller's, and takes no write lock.
+    reading = db.begin_nested()
+    try:
+        yield
+    finally:
+        # Also after an error: rolling back to a savepoint would leave its transaction open.
+        reading.commit()
 
 
 def write_if_free(sessions: sessionmaker[Session], statement: Executable) -> None:

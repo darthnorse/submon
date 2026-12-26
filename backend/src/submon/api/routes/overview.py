@@ -29,7 +29,7 @@ from submon.api.schemas import (
     Square,
     turn_to,
 )
-from submon.api.service import Database
+from submon.api.service import Snapshot
 from submon.db.models import (
     CoverageDay,
     Episode,
@@ -43,7 +43,6 @@ from submon.db.models import (
 from submon.kinds import CoverageStatus as Status
 from submon.kinds import MediaKind
 from submon.library.review import count_tabs
-from submon.library.titles import Filters, count_titles
 from submon.profiles.coverage import (
     Tally,
     count_statuses,
@@ -61,7 +60,7 @@ router = APIRouter()
 
 
 @router.get("/overview")
-def get_overview(db: Database, kind: MediaKind | None = None, profile: Id | None = None) -> OverviewItem:
+def get_overview(db: Snapshot, kind: MediaKind | None = None, profile: Id | None = None) -> OverviewItem:
     found = count_statuses(db, per_video(*in_scope(kind, None, profile)), "kind", "language")
     languages = []
     for language in _languages(db, profile):
@@ -76,7 +75,7 @@ def get_overview(db: Database, kind: MediaKind | None = None, profile: Id | None
 
 @router.get("/coverage/history")
 def get_history(
-    db: Database,
+    db: Snapshot,
     kind: MediaKind | None = None,
     profile: Id | None = None,
     days: Annotated[int, Query(ge=1, le=3660)] = 30,
@@ -88,11 +87,12 @@ def get_history(
     rows = select(CoverageDay.language, CoverageDay.day, *sums).where(CoverageDay.day.between(first, today))
     if kind is not None:
         rows = rows.where(CoverageDay.kind == kind)
-    if profile is not None:
-        rows = rows.where(CoverageDay.profile_id == profile)
+    of = CoverageDay.all_profiles if profile is None else CoverageDay.profile_id == profile
     points: defaultdict[str, list[HistoryPoint]] = defaultdict(list)
     for language, day, *counts in db.execute(
-        rows.group_by(CoverageDay.language, CoverageDay.day).order_by(CoverageDay.language, CoverageDay.day)
+        rows.where(of)
+        .group_by(CoverageDay.language, CoverageDay.day)
+        .order_by(CoverageDay.language, CoverageDay.day)
     ):
         points[language].append(HistoryPoint.of(Tally.of(dict(zip(Status, counts, strict=True))), day=day))
     # Those that no profile asks for any more come last.
@@ -106,7 +106,7 @@ def get_history(
 
 @router.get("/atlas")
 def get_atlas(
-    db: Database,
+    db: Snapshot,
     kind: MediaKind = MediaKind.SERIES,
     lang: Language | None = None,
     profile: Id | None = None,
@@ -138,12 +138,12 @@ def _shows(
     of = videos.where(MediaFileTitle.title_id.in_([title.id for title in shown])).subquery().c
     squares: defaultdict[int, defaultdict[int | None, list[Square]]] = defaultdict(lambda: defaultdict(list))
     rows = (
-        select(of.title_id, Episode.season, Episode.id, Episode.number, Episode.name, of.status)
+        select(of.title_id, Episode.season, Episode.id, Episode.number, Episode.name, of.file_id, of.status)
         .outerjoin(Episode, Episode.id == of.episode_id)
         .order_by(of.title_id, Episode.season, Episode.number, of.file_id)
     )
-    for title, season, id, number, name, status in db.execute(rows):
-        squares[title][season].append(Square(id=id, number=number, name=name, status=status))
+    for title, season, id, number, name, file, status in db.execute(rows):
+        squares[title][season].append(Square(id=id, number=number, name=name, file_id=file, status=status))
     items: list[AtlasShow | AtlasDecade] = []
     for title in shown:
         by_season = squares[title.id]
@@ -221,7 +221,6 @@ def _attention(db: Session) -> list[AttentionItem]:
             items.append(AttentionItem(code="scan_to_confirm", count=1, name=root.name, root_id=root.id))
         elif root.health is not Health.OK:
             items.append(AttentionItem(code="folder_unavailable", count=1, name=root.name, root_id=root.id))
-    unreadable = sum(videos for _, videos in count_titles(db, Filters("unreadable")).values())
     to_review = count_tabs(db)
     since = _today() - timedelta(days=_REPLACED_DAYS - 1)
     replaced = db.scalar(
@@ -230,7 +229,7 @@ def _attention(db: Session) -> list[AttentionItem]:
         )
     )
     items += [
-        AttentionItem(code="unreadable_videos", count=unreadable),
+        AttentionItem(code="unreadable_videos", count=to_review["unreadable_videos"]),
         AttentionItem(code="unknown_videos", count=to_review["unknown_videos"]),
         AttentionItem(code="unknown_languages", count=to_review["language"]),
         AttentionItem(code="replaced_videos", count=replaced or 0, since=since),

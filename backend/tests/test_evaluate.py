@@ -153,7 +153,9 @@ def test_unread_video_keeps_what_files_beside_it_prove() -> None:
     unknown = Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
     assert evaluate(facts(audio=(), read=False), FAMILY) == (unknown,) * 3
     found = facts(beside("en"), beside("sv", "forced"), audio=(), read=False)
-    assert evaluate(found, FAMILY) == (Outcome(Status.EXTERNAL, Reason.PRESENT, "en"), unknown, unknown)
+    assert evaluate(found, FAMILY) == (
+        Outcome(Status.EXTERNAL, Reason.PRESENT, "en", (beside("en"),)), unknown, unknown,
+    )  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -179,7 +181,7 @@ def test_conditional_rule_of_a_partly_read_video() -> None:
         (outcome,) = evaluate(facts(beside("sv"), audio=audio, read=False), policy)
         assert outcome == Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
     (outcome,) = evaluate(facts(beside("sv"), audio=(None, "sv"), read=False), policy)
-    assert outcome == Outcome(Status.NOT_NEEDED, Reason.AUDIO, None)
+    assert outcome == Outcome(Status.NOT_NEEDED, Reason.AUDIO, None, ("sv",))
 
 
 @pytest.mark.parametrize(
