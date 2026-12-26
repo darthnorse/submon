@@ -347,8 +347,8 @@ class _Update:
         nameless: list[int] = []
         for id, path, identity in self._db.execute(columns.where(MediaFile.id.in_(ids))):
             before, after, place = set(links.get(id, ())), self._links_wanted(id), self._places[id]
-            if not after or place.waits or id in self._doubtful:
-                after |= before
+            if not after or ((place.waits or id in self._doubtful) and after < before):
+                after = before
             if after != before:
                 news.append((id, path, before, after))
                 titles = {title for title, _ in after}

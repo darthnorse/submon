@@ -607,7 +607,7 @@ def test_items_the_server_counts_but_does_not_list(
     joined.number = 2
     joined.names = ("Two", "Three")
     read(sessions, fake)
-    assert known(sessions)["1.mkv"] == ("known", [("S", 1, 1), ("S", 1, 2), ("S", 1, 3)])
+    assert known(sessions)["1.mkv"] == ("known", [("S", 1, 2), ("S", 1, 3)])
     joined.number = 1
     joined.names = ("One",)
     fake.change = lambda asked, answer: answer

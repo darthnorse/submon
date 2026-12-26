@@ -515,6 +515,21 @@ def test_name_waits_for_items_that_were_counted_but_not_listed(sessions: Session
     assert name() == "b"
 
 
+def test_file_moved_to_the_right_title_on_a_server_that_always_miscounts(
+    sessions: Sessions, tmp_path: Path
+) -> None:
+    server = library(sessions, tmp_path, "a", "b")
+    server.missed = 1
+    wrong, right = title("a", "a", {"imdb": "tt1"}), title("b", "b", {"imdb": "tt2"})
+    server.found = [(wrong, "a.mkv"), (wrong, "b.mkv")]
+    read(sessions, server)
+    assert named(sessions) == {"a": "a", "b": "a"}
+    server.found[1] = right, "b.mkv"
+    for _ in range(2):
+        read(sessions, server)
+        assert named(sessions) == {"a": "a", "b": "b"}
+
+
 def test_stored_ids_wait_for_items_that_were_counted_but_not_listed(
     sessions: Sessions, tmp_path: Path
 ) -> None:
