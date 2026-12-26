@@ -30,6 +30,7 @@ def upgrade() -> None:
         sa.Column("server_id", sa.String(), nullable=False),
         sa.Column("last_read", sa.DateTime(), nullable=True),
         sa.Column("problem", sa.String(), nullable=True),
+        sa.Column("problem_code", sa.String(), nullable=True),
         sa.Column("id", sa.Integer(), nullable=False),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_media_server")),
     )

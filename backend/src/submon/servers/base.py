@@ -7,7 +7,8 @@ from typing import Any, Literal, Protocol
 
 from submon.kinds import MediaKind, ServerKind
 
-type ErrorCode = Literal["unreachable", "refused", "wrong_server", "bad_answer", "busy"]
+type ErrorCode = Literal["unreachable", "refused", "wrong_server", "bad_answer", "busy", "another_server"]
+"""`wrong_server` is not one of the kind that was chosen. `another_server` is, but not the connected one."""
 
 ID_FORMS = {"imdb": re.compile(r"tt\d+"), "tmdb": re.compile(r"\d+"), "tvdb": re.compile(r"\d+")}
 """Every kind of id SubMon uses. `media_title` has a column for each, such as `imdb_id`."""
@@ -73,6 +74,10 @@ class ServerError(Exception):
         self.code = code
 
 
+def another_server() -> ServerError:
+    return ServerError("another_server", "A different media server answers at this address.")
+
+
 class MediaServer(Protocol):
     """Every method raises ServerError. A list is read to its end before its first item is given."""
 
@@ -92,8 +97,11 @@ class MediaServer(Protocol):
         """One for each file and movie or episode."""
         ...
 
-    def sample_files(self, library: Library) -> list[str]:
-        """Some of the library's files, from places spread over its whole list, in a few short requests."""
+    def sample_files(self, library: Library) -> Iterator[list[str]]:
+        """Page by page all files of the library, some twice. Every request comes when its page is taken.
+
+        The first pages are few and short and come from places spread over the whole list. The later ones
+        are spread too, so that a part of the list is reached long before the end."""
         ...
 
     def unaccounted(self, library: Library) -> int:

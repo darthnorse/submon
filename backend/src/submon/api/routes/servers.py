@@ -1,6 +1,6 @@
 import os
-from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from submon.api.errors import ApiError
 from submon.api.schemas import (
     FolderCheck,
+    FolderProblem,
     Id,
     LibraryFolder,
     LibraryItem,
@@ -28,15 +29,25 @@ from submon.api.service import Background, Database, Service
 from submon.db.engine import lock_writes
 from submon.db.models import MediaServer, Root, shown
 from submon.kinds import ServerKind
-from submon.library.folders import sample, suggest_folder, to_relative
+from submon.library.folders import SAMPLE, Looks, TooSlow, suggest_folders, to_relative
 from submon.library.roots import check_new_root
 from submon.servers import base
 from submon.servers.base import Library, ServerError, ServerInfo, connect
-from submon.servers.http import clean_address
+from submon.servers.http import SAMPLE_PAGES, clean_address
 
 USUAL_PORTS = {ServerKind.PLEX: 32400, ServerKind.JELLYFIN: 8096, ServerKind.EMBY: 8096}
-_ASK_LIMIT = 20.0
-_MOST_ASKING = 4
+ASK_LIMIT = 20.0
+"""Seconds for all requests to the media server together."""
+LOOK_LIMIT = 10.0
+_MORE_LIMIT = 10.0
+"""Seconds for more pages of the server's list, for folders of which the first ones have few files."""
+_MOST_AT_ONCE = 4
+_SURE = 10
+"""One hit of a sample with fewer files says little, unless the server lists no more of them."""
+CONFIRMABLE: tuple[FolderProblem, ...] = (
+    "few_files_found", "few_compared", "not_in_sample", "nothing_to_compare",
+)  # fmt: skip
+"""Problems with which the owner may use a folder all the same."""
 
 router = APIRouter()
 
@@ -46,12 +57,27 @@ def _sessions(request: Request) -> Iterator[sessionmaker[Session]]:
     yield service.sessions
 
 
+def _looks(request: Request) -> Looks:
+    looks: Looks = request.app.state.looks
+    return looks
+
+
 Sessions = Annotated[
-    sessionmaker[Session], Depends(_sessions, scope="function", max_concurrency=_MOST_ASKING)
+    sessionmaker[Session], Depends(_sessions, scope="function", max_concurrency=_MOST_AT_ONCE)
 ]
-"""For routes that wait for the media server or a disk, which must not hold a `Database` meanwhile.
+"""For routes that wait for the media server, which must not hold a `Database` meanwhile.
 
 Only a few run at the same time, so that a server that does not answer cannot hold all threads."""
+
+FolderSessions = Annotated[
+    sessionmaker[Session], Depends(_sessions, scope="function", max_concurrency=_MOST_AT_ONCE)
+]
+"""For routes that look at folders too. Apart from the others, which then need not wait for a disk."""
+
+FreeSessions = Annotated[sessionmaker[Session], Depends(_sessions)]
+"""Without a limit, for what bounds its waiting in another way."""
+
+Looking = Annotated[Looks, Depends(_looks)]
 
 
 @router.get("/servers")
@@ -94,7 +120,7 @@ def change_server(id: Id, body: ServerChange, sessions: Sessions, worker: Backgr
         server = unchanged_server(db, before)
         if not found.is_same(server):
             if not body.confirm:
-                raise _another_server()
+                raise _cannot_ask(base.another_server())
             # Servers number their libraries alike. One with the same number would answer for the wrong files.
             unlinked = {"library_id": "", "server_folder": "", "library_gone": False}
             db.execute(update(Root).where(Root.server_id == id).values(unlinked))
@@ -116,8 +142,7 @@ def remove_server(id: Id, db: Database) -> None:
 
 
 @router.get("/servers/{id}/libraries")
-def list_libraries(id: Id, request: Request, sessions: Sessions) -> Page[LibraryItem]:
-    media: Path = request.app.state.media
+def list_libraries(id: Id, request: Request, sessions: FolderSessions, looks: Looking) -> Page[LibraryItem]:
     with sessions() as db:
         row = get_server(db, id)
         roots = db.scalars(select(Root).where(Root.server_id == id)).all()
@@ -125,18 +150,29 @@ def list_libraries(id: Id, request: Request, sessions: Sessions) -> Page[Library
     # One that needs its library again is suggested like a new one.
     taken = [folder_of(root) for root in linked.values()]
     with asking():
-        server = open_server(row)
+        server = open_server(sessions, row)
         libraries, left_out = server.libraries(), server.left_out()
+        samples = take_samples(
+            server,
+            {
+                library: [folder for folder in library.folders if (library.id, folder) not in linked]
+                for library in libraries
+            },
+        )
+    wanted = [(sample, folder) for sample in samples.values() for folder in sample.files]
+    suggestions = _suggest(looks, wanted, request.app.state.media, taken)
     items = []
-    for library in libraries:
-        wanted = any((library.id, folder) not in linked for folder in library.folders)
-        files, problem = _sample(server, library) if wanted else ([], None)
-        folders = [
-            LibraryFolder(server_folder=folder, root_id=root.id, sampled=0, suggestion=None)
-            if (root := linked.get((library.id, folder)))
-            else _suggest(folder, files, media, taken)
-            for folder in library.folders
-        ]
+    for library, sample in samples.items():
+        folders = []
+        for folder in library.folders:
+            if root := linked.get((library.id, folder)):
+                added = LibraryFolder(
+                    server_folder=folder, root_id=root.id, sampled=0, problem=None, suggestion=None
+                )
+                folders.append(added)
+            else:
+                folders.append(suggestions[library.id, folder])
+        problem = sample.problem.code if sample.problem else None
         items.append(
             LibraryItem(id=library.id, name=library.name, kind=library.kind, problem=problem, folders=folders)
         )
@@ -169,12 +205,33 @@ def changed_meanwhile() -> ApiError:
     return ApiError(409, "changed", "Something else was changed at the same time. Try again.", retryable=True)
 
 
-def open_server(row: MediaServer) -> base.MediaServer:
-    """The stored connection, as long as the same server answers there. Raises ServerError."""
-    server = connect(row.kind, row.address, row.token, within=_ASK_LIMIT)
-    if server.check().id != row.server_id:
-        raise _another_server()
+def open_server(sessions: sessionmaker[Session], row: MediaServer) -> base.MediaServer:
+    """The stored connection, as long as the same server answers there. Raises ServerError.
+
+    How it went is stored, so that the page of the server does not show what was true before."""
+    try:
+        server = connect(row.kind, row.address, row.token, within=ASK_LIMIT)
+        if server.check().id != row.server_id:
+            raise base.another_server()
+    except ServerError as error:
+        _note(sessions, row, error)
+        raise
+    _note(sessions, row, None)
     return server
+
+
+def _note(sessions: sessionmaker[Session], row: MediaServer, error: ServerError | None) -> None:
+    same = (
+        *(MediaServer.id == row.id, MediaServer.kind == row.kind, MediaServer.address == row.address),
+        *(MediaServer.token == row.token, MediaServer.server_id == row.server_id),
+    )
+    code = error.code if error else None
+    if code == row.problem_code or (error is None and row.problem_code == "bad_answer"):
+        # That one is about a list, which was not read now.
+        return
+    with sessions.begin() as db:
+        values = {"problem": str(error) if error else None, "problem_code": code}
+        db.execute(update(MediaServer).where(*same).values(values))
 
 
 @contextmanager
@@ -185,14 +242,84 @@ def asking() -> Iterator[None]:
         raise _cannot_ask(error) from None
 
 
-def check_folder(path: Path, others: Sequence[Path], server_folder: str, files: Sequence[str]) -> FolderCheck:
+class Sample:
+    """Files of one library, by those of its folders that were asked for."""
+
+    def __init__(self, server: base.MediaServer, library: Library, folders: Sequence[str]) -> None:
+        self.library = library
+        self.files: dict[str, list[str]] = {folder: [] for folder in folders}
+        self.complete = False
+        """The server lists no more than these."""
+        self.problem: ServerError | None = None
+        self.pages = 0
+        self.ended = not folders
+        self._list = server.sample_files(library)
+        self._seen: set[str] = set()
+
+    @property
+    def is_thin(self) -> bool:
+        return not self.ended and any(len(files) < _SURE for files in self.files.values())
+
+    def take(self) -> None:
+        """One more page."""
+        try:
+            page = next(self._list)
+        except StopIteration:
+            self.ended = self.complete = True
+            return
+        except ServerError as error:
+            self.ended = True
+            if not self.pages:
+                self.problem = error
+            return
+        self.pages += 1
+        for file in page:
+            if file not in self._seen:
+                self._seen.add(file)
+                for folder, files in self.files.items():
+                    if to_relative(folder, file):
+                        files.append(file)
+
+
+def take_samples(server: base.MediaServer, folders: Mapping[Library, Sequence[str]]) -> dict[Library, Sample]:
+    samples = {library: Sample(server, library, wanted) for library, wanted in folders.items()}
+    for sample in samples.values():
+        while not sample.ended and sample.pages < SAMPLE_PAGES:
+            sample.take()
+    end = monotonic() + _MORE_LIMIT
+    # In turns, so that one long list does not use up the time of the others.
+    while thin := [sample for sample in samples.values() if sample.is_thin]:
+        for sample in thin:
+            if monotonic() >= end:
+                return samples
+            sample.take()
+    return samples
+
+
+def look[T](looks: Looks, work: Callable[[], T], *, within: float | None = None) -> T:
+    """Only for so long, and only while few others wait for folders that do not answer."""
+    try:
+        return looks.run(lambda stopped: work(), within=LOOK_LIMIT if within is None else within)
+    except TooSlow:
+        message = "The folder did not answer in time. Is its disk or share available?"
+        raise ApiError(424, "too_slow", message, retryable=True) from None
+
+
+def check_folder(
+    path: Path, others: Sequence[Path], server_folder: str, files: Sequence[str], *, complete: bool
+) -> FolderCheck:
+    """`complete`: there are no more such files."""
     check = check_new_root(path, others, server_folder, files)
-    unproven = check.ok and not check.sampled
+    problem = check.problem
+    if check.ok and not complete and check.sampled < _SURE:
+        problem = "few_compared" if check.sampled else "not_in_sample"
+    elif check.ok and not check.sampled:
+        problem = "nothing_to_compare"
     return FolderCheck.model_validate(
         {
-            "path": str(path),
-            "confirmed": check.ok and not unproven,
-            "problem": "nothing_to_compare" if unproven else check.problem,
+            "path": shown(os.fsencode(path)),
+            "confirmed": problem is None,
+            "problem": problem,
             "sampled": check.sampled,
             "found": check.found,
             "examples": list(check.examples),
@@ -214,7 +341,8 @@ class _Found:
 
     def store(self, server: MediaServer) -> None:
         server.kind, server.address, server.token = self.kind, self.address, self.token
-        server.name, server.server_id, server.problem = self.info.name, self.info.id, None
+        server.name, server.server_id = self.info.name, self.info.id
+        server.problem = server.problem_code = None
 
 
 def _find(body: ServerBody, stored: Iterable[MediaServer]) -> _Found:
@@ -231,7 +359,7 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> _Found:
             raise ApiError(422, "token_needed", message)
         addresses, token = [row.address], row.token
     problems: list[ServerError] = []
-    end = monotonic() + _ASK_LIMIT
+    end = monotonic() + ASK_LIMIT
     for address in addresses:
         left = end - monotonic()
         if problems and left <= 0:
@@ -260,24 +388,48 @@ def _addresses(kind: ServerKind, typed: str) -> list[str]:
     return likely
 
 
-def _sample(server: base.MediaServer, library: Library) -> tuple[list[str], base.ErrorCode | None]:
-    try:
-        return server.sample_files(library), None
-    except ServerError as error:
-        return [], error.code
+def _suggest(
+    looks: Looks, wanted: Sequence[tuple[Sample, str]], media: Path, taken: Sequence[Path]
+) -> dict[tuple[str, str], LibraryFolder]:
+    """By library and server folder."""
+    found: dict[int, FolderCheck | None] = {}
 
+    def work(stopped: Callable[[], bool]) -> None:
+        asked = [(folder, sample.files[folder]) for sample, folder in wanted]
+        for number, path in suggest_folders(asked, media, stopped=stopped):
+            sample, folder = wanted[number]
+            # The path comes back as text when the owner adds it.
+            usable = path is not None and shown(os.fsencode(path)) == str(path)
+            found[number] = (
+                check_folder(path, taken, folder, sample.files[folder], complete=sample.complete)
+                if path and usable
+                else None
+            )
 
-def _suggest(server_folder: str, files: Sequence[str], media: Path, taken: Sequence[Path]) -> LibraryFolder:
-    here = [file for file in files if to_relative(server_folder, file)]
-    folder = suggest_folder(server_folder, here, media)
-    # The path comes back as text when the owner adds it.
-    usable = folder is not None and shown(os.fsencode(folder)) == str(folder)
-    return LibraryFolder(
-        server_folder=server_folder,
-        root_id=None,
-        sampled=len(sample(here)),
-        suggestion=check_folder(folder, taken, server_folder, here) if folder and usable else None,
-    )
+    # What was found until then counts all the same.
+    with suppress(TooSlow):
+        looks.run(work, within=LOOK_LIMIT)
+    # The look may still go on.
+    known = dict(found)
+    folders = {}
+    for number, (sample, folder) in enumerate(wanted):
+        count = min(len(sample.files[folder]), SAMPLE)
+        suggestion = known.get(number)
+        problem: str | None = None
+        if not count:
+            problem = "nothing_to_compare" if sample.complete else "not_in_sample"
+        elif suggestion is None:
+            problem = "not_found" if number in known else "too_slow"
+        folders[sample.library.id, folder] = LibraryFolder.model_validate(
+            {
+                "server_folder": folder,
+                "root_id": None,
+                "sampled": count,
+                "problem": problem,
+                "suggestion": suggestion,
+            }
+        )
+    return folders
 
 
 def _refuse_a_second(db: Session) -> None:
@@ -285,13 +437,10 @@ def _refuse_a_second(db: Session) -> None:
         raise ApiError(409, "one_server", "A media server is connected already. Change that one instead.")
 
 
-def _another_server() -> ApiError:
-    return ApiError(409, "another_server", "A different media server answers at this address.")
-
-
 def _cannot_ask(error: ServerError) -> ApiError:
     # A proxy may put its own page in place of a 502, and 401 means that the owner is signed out.
-    return ApiError(424, error.code, str(error), retryable=error.code in ("unreachable", "busy"))
+    status = 409 if error.code == "another_server" else 424
+    return ApiError(status, error.code, str(error), retryable=error.code in ("unreachable", "busy"))
 
 
 def _identity(server: MediaServer) -> tuple[str, ...]:
@@ -307,7 +456,8 @@ def _item(db: Session, server: MediaServer) -> ServerItem:
         name=server.name,
         token_stored=bool(server.token),
         last_read=server.last_read,
-        problem=server.problem,
+        problem=server.problem_code,
+        problem_message=server.problem,
         roots=len(roots),
         roots_to_link=[
             RootToLink(id=root.id, name=root.name, path=root.path, kind=root.media_type)

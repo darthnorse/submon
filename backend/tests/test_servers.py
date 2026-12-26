@@ -1,6 +1,7 @@
 import logging
 import traceback
 from collections.abc import Callable, Iterator
+from itertools import islice
 from time import monotonic
 from typing import Any
 
@@ -873,23 +874,47 @@ def test_libraries_that_are_left_out_are_named(fake: FakeMediaServer) -> None:
     assert client(fake).left_out() == [LeftOut("Music", "other_kind"), everything]
 
 
+def numbers(files: list[str]) -> list[int]:
+    return [int(file.split("/")[-1].removesuffix(".mkv")) for file in files]
+
+
 def test_a_sample_of_a_large_library_takes_a_few_short_requests(fake: FakeMediaServer) -> None:
     fake.libraries = many_episodes(50_000)
-    numbers = [int(file.split("/")[-1].removesuffix(".mkv")) for file in client(fake).sample_files(SHOWS)]
-    assert numbers == [start + n for start in range(0, 50_000, 10_000) for n in range(100)]
+    pages = list(islice(client(fake).sample_files(SHOWS), http.SAMPLE_PAGES))
+    expected = [start + n for start in range(0, 50_000, 10_000) for n in range(100)]
+    assert numbers([file for page in pages for file in page]) == expected
     assert len(fake.asked) == 5
 
 
-@pytest.mark.parametrize("count", [0, 1, 100, 101, 499])
-def test_a_sample_of_a_small_library_is_all_of_it(fake: FakeMediaServer, count: int) -> None:
+@pytest.mark.parametrize("largest_page", [60, 1000])
+@pytest.mark.parametrize("count", [0, 1, 100, 101, 499, 501, 3210])
+def test_a_sample_goes_on_until_it_has_every_file(
+    fake: FakeMediaServer, count: int, largest_page: int
+) -> None:
     fake.libraries = many_episodes(count)
-    files = client(fake).sample_files(SHOWS)
-    assert sorted(files) == sorted(f"/data/shows/{n}.mkv" for n in range(count))
+    fake.largest_page = largest_page
+    pages = list(client(fake).sample_files(SHOWS))
+    assert {number for page in pages for number in numbers(page)} == set(range(count))
+    assert len(fake.asked) < 15 + count / 40
+
+
+def test_a_sample_reaches_every_part_of_the_list_early(fake: FakeMediaServer) -> None:
+    fake.libraries = many_episodes(20_000)
+    pages = islice(client(fake).sample_files(SHOWS), http.SAMPLE_PAGES + 8)
+    thousands = {number // 1000 for page in pages for number in numbers(page)}
+    assert len(thousands) >= 8
+    assert max(thousands) >= 17
+
+
+def test_a_sample_has_what_the_server_does_not_count(fake: FakeMediaServer) -> None:
+    fake.libraries = many_episodes(700)
+    fake.change = lambda asked, answer: add_to_total(answer, -150)
+    assert len({file for page in client(fake).sample_files(SHOWS) for file in page}) == 700
 
 
 def test_a_sample_of_movies_has_the_files_of_every_version(fake: FakeMediaServer) -> None:
     files = ["/data/movies/Amelie/a.mkv", "D:\\Movies\\Amelie\\b.mkv", "/data/movies/home.mkv"]
-    assert client(fake).sample_files(MOVIES) == files
+    assert next(client(fake).sample_files(MOVIES)) == files
 
 
 @pytest.mark.parametrize(

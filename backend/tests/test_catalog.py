@@ -25,7 +25,7 @@ from fake_media_server import (
     serving,
 )
 from gen.library import die_hard, make_library
-from library_db import add_root, opened
+from library_db import add_root, connect_to, opened
 from submon.db.models import (
     Actor,
     Episode,
@@ -763,6 +763,7 @@ def test_second_server_replaces_the_first(tmp_path: Path, sessions: Sessions) ->
         film("13", "B", "b.mkv", ids={"imdb": "tt2"}),
         film("14", "Home", "home.mkv"),
     ]
+    connect_to(sessions, "first")
     with serving(first):
         read(sessions, first)
     settle(sessions)
@@ -772,6 +773,7 @@ def test_second_server_replaces_the_first(tmp_path: Path, sessions: Sessions) ->
         film("13", "Home", "home.mkv"),
         film("14", "A", "a.mkv", ids={"imdb": "tt1"}, poster="9"),
     ]
+    connect_to(sessions, "second")
     with serving(second):
         read(sessions, second)
     assert known(sessions) == {"a.mkv": movies("A"), "b.mkv": movies("B"), "home.mkv": movies("Home")}
@@ -823,7 +825,7 @@ class Stub:
     def check(self) -> ServerInfo:
         if self.is_away:
             raise ServerError("busy", "No")
-        return ServerInfo("Stub", "stub")
+        return ServerInfo("Stub", "server-1")
 
     def libraries(self) -> list[Library]:
         return [self._library]
@@ -831,7 +833,7 @@ class Stub:
     def left_out(self) -> list[LeftOut]:
         return []
 
-    def sample_files(self, library: Library) -> list[str]:
+    def sample_files(self, library: Library) -> Iterator[list[str]]:
         raise NotImplementedError
 
     def titles(self, library: Library) -> Iterator[Title]:
@@ -1157,6 +1159,7 @@ def test_artwork_of_another_server_is_kept_but_not_asked_for(
     other = stub("b", poster="2")
     monkeypatch.setattr(other, "check", lambda: ServerInfo("Other", "other"))
     assert refresh_artwork(sessions, other, pictures, stop=never) == 0
+    connect_to(sessions, "other")
     read_catalog(sessions, other, stop=never)
     assert refresh_artwork(sessions, other, pictures, stop=never) == 1
     before += [name for name in files(pictures) if name.startswith("2-")]

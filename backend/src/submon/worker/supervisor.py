@@ -349,11 +349,17 @@ class Worker:
             return
         with self._sessions.begin() as db:
             # The owner may have entered another one meanwhile.
-            same = (MediaServer.id == row.id, MediaServer.address == row.address)
-            values: dict[str, Any] = {"problem": str(problem) if problem else None}
+            same = (
+                *(MediaServer.id == row.id, MediaServer.server_id == row.server_id),
+                *(MediaServer.address == row.address, MediaServer.token == row.token),
+            )
+            values: dict[str, Any] = {
+                "problem": str(problem) if problem else None,
+                "problem_code": problem.code if problem else None,
+            }
             if not problem:
                 values["last_read"] = self._clock()
-            db.execute(update(MediaServer).where(*same, MediaServer.token == row.token).values(values))
+            db.execute(update(MediaServer).where(*same).values(values))
         if problem:
             _log.warning("The media server could not be read: %s", problem)
             if problem.code != "bad_answer":
@@ -550,7 +556,9 @@ def _server_may_know_more(db: Session, now: datetime) -> bool:
     recent = and_(MediaFile.identity == Identity.UNKNOWN, MediaFile.version_changed_at > now - _RECENT)
     waiting = or_(MediaFile.identity == Identity.PENDING, recent)
     file = select(MediaFile.id).where(MediaFile.missing_since.is_(None), waiting).limit(1)
-    return db.scalar(file) is not None
+    # Otherwise a problem would be shown until the next scan, long after it was solved.
+    failed = select(MediaServer.id).where(MediaServer.problem_code.is_not(None)).limit(1)
+    return db.scalar(failed) is not None or db.scalar(file) is not None
 
 
 def _report(what: str, error: Exception) -> None:

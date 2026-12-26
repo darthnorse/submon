@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from gen.library import make_library
 from library_db import add_root, opened
 from submon.db.models import Health, MediaFile, Root, shown
-from submon.library import roots
-from submon.library.folders import suggest_folder, to_relative
+from submon.library import folders, roots
+from submon.library.folders import suggest_folders, to_relative
 from submon.library.roots import check_health, check_new_root
 
 SERVER = "/data/movies"
@@ -72,6 +72,10 @@ def test_to_relative(folder: str, file: str, expected: str | None) -> None:
     assert to_relative(folder, file) == (expected and PurePosixPath(expected))
 
 
+def suggest_folder(server_folder: str, files: list[str], media: Path) -> Path | None:
+    return dict(suggest_folders([(server_folder, files)], media))[0]
+
+
 def test_suggest_folder(tmp_path: Path) -> None:
     media = tmp_path / "media"
     names = films(4)
@@ -108,6 +112,45 @@ def test_suggest_folder_looks_three_levels_deep_and_not_through_links(tmp_path: 
     make_library(elsewhere, dict.fromkeys(films(4), b"x"))
     (media / "link").symlink_to(elsewhere)
     assert suggest_folder(SERVER, on_server(films(4)), media) is None
+
+
+@pytest.fixture
+def listed(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """The folders that are read, in this order."""
+    seen: list[Path] = []
+    real = folders._list
+
+    def read(folder: Path) -> tuple[set[str], list[Path]]:
+        seen.append(folder)
+        return real(folder)
+
+    monkeypatch.setattr(folders, "_list", read)
+    return seen
+
+
+def test_suggestions_list_each_folder_once_and_stop_when_all_are_found(
+    tmp_path: Path, listed: list[Path]
+) -> None:
+    asked = []
+    for place in ("films", "deeper/more"):
+        names = [f"{place[0]} {name}" for name in films(30)]
+        make_library(tmp_path / place, dict.fromkeys(names, b"x"))
+        asked.append((f"/data/{place}", on_server(names, f"/data/{place}")))
+    # One film was removed since the server looked.
+    (tmp_path / "films/f Film 003/Film 003.mkv").unlink()
+    found = dict(suggest_folders([asked[0]] * 2, tmp_path))
+    assert found == {0: tmp_path / "films", 1: tmp_path / "films"}
+    assert sorted(listed) == [tmp_path, tmp_path / "deeper", tmp_path / "films"]
+    listed.clear()
+    assert dict(suggest_folders(asked, tmp_path)) == {0: tmp_path / "films", 1: tmp_path / "deeper/more"}
+    assert len(listed) == len(set(listed)) == 3 + 30 + 1
+
+
+def test_a_look_for_folders_ends_when_nobody_waits_for_it(tmp_path: Path, listed: list[Path]) -> None:
+    make_library(tmp_path, dict.fromkeys(films(9), b"x"))
+    asked = [(SERVER, on_server(["Other/Other.mkv"]))]
+    assert list(suggest_folders(asked, tmp_path, stopped=lambda: len(listed) == 4)) == []
+    assert len(listed) == 4
 
 
 def test_refuses_missing_file_nested_and_duplicate_roots(tmp_path: Path) -> None:

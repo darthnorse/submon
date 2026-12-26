@@ -560,6 +560,7 @@ def test_server_away(films: Path, sessions: Sessions, probes: Probes, tmp_path: 
         assert scan_once(sessions, worker, root_id).state is ScanState.DONE
         until(lambda: connection(sessions).problem)
         assert "503" in (connection(sessions).problem or "")
+        assert connection(sessions).problem_code == "busy"
         assert connection(sessions).last_read is None
         assert set(probe_states(sessions).values()) == {ProbeState.OK}
         assert worker.progress().waiting == 3
@@ -573,6 +574,25 @@ def test_server_away(films: Path, sessions: Sessions, probes: Probes, tmp_path: 
         assert connection(sessions).problem is None
         with sessions() as db:
             assert set(db.scalars(select(MediaFile.identity))) == {Identity.KNOWN}
+
+
+def test_a_problem_of_the_server_goes_away_by_itself(
+    films: Path, sessions: Sessions, probes: Probes, tmp_path: Path
+) -> None:
+    make_library(films, many(1))
+    root_id = add_root(sessions, films)
+    clock = Clock()
+    with media_server(sessions, *many(1)) as server, working(sessions, tmp_path, clock) as worker:
+        scan_once(sessions, worker, root_id)
+        until(lambda: worker.progress().waiting == 0)
+        for reply, code in ((Reply(401), "refused"), (None, None)):
+            server.replies = {"/": reply} if reply else {}
+            if reply:
+                worker.read_server()
+            else:
+                clock.now += timedelta(hours=25)
+                worker.wake()
+            until(lambda code=code: connection(sessions).problem_code == code)  # type: ignore[misc]
 
 
 def test_owner_can_have_the_server_asked_again(

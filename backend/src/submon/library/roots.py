@@ -46,6 +46,19 @@ def check_new_root(
     )
 
 
+def without_dots(path: Path) -> Path:
+    """The same folder without `..` in its path, which after a link does not lead back to where it is."""
+    # Python keeps two slashes at the beginning.
+    parts = Path("/" + str(path).lstrip("/")).parts if path.is_absolute() else path.parts
+    if ".." not in parts:
+        return Path(*parts)
+    end = len(parts) - parts[::-1].index("..")
+    try:
+        return Path(*parts[:end]).resolve(strict=True).joinpath(*parts[end:])
+    except OSError, ValueError:
+        return path
+
+
 def check_health(db: Session, root: Root) -> Health:
     """Looks whether the root is still the folder it was, and stores the answer on it. The caller commits."""
     health, detail = _health(db, root)

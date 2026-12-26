@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.config import Config
@@ -84,3 +84,9 @@ def add_root(
         db.add(root)
         db.flush()
         return root.id
+
+
+def connect_to(sessions: sessionmaker[Session], server_id: str) -> None:
+    """As when the owner connects another server, but the root keeps its library."""
+    with sessions.begin() as db:
+        db.execute(update(MediaServer).values(server_id=server_id))

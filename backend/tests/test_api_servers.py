@@ -2,11 +2,12 @@
 
 import json
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -27,9 +28,11 @@ from fake_media_server import (
     serving,
 )
 from gen.library import make_library
+from library_db import before_statement
 from submon.api.routes import servers as server_routes
 from submon.db.models import (
     Actor,
+    Base,
     Coverage,
     Identity,
     MediaFile,
@@ -40,6 +43,7 @@ from submon.db.models import (
     Setting,
     SubtitleFile,
 )
+from submon.library.folders import MOST_LOOKS
 from submon.library.scan import run_scan
 from submon.worker.schedule import SCHEDULES, read_settings
 
@@ -153,6 +157,7 @@ def test_connect_a_server_and_scan_its_folders(tmp_path: Path, kind: str) -> Non
             "token_stored": True,
             "last_read": None,
             "problem": None,
+            "problem_message": None,
             "roots": 0,
             "roots_to_link": [],
         }
@@ -475,8 +480,20 @@ def test_a_library_folder_without_a_match_or_videos(home: Home) -> None:
     home.connect()
     [library] = home.ask("GET", "/servers/1/libraries")["items"]
     assert library["folders"] == [
-        {"server_folder": "/data/films", "root_id": None, "sampled": 2, "suggestion": None},
-        {"server_folder": "/data/empty", "root_id": None, "sampled": 0, "suggestion": None},
+        {
+            "server_folder": "/data/films",
+            "root_id": None,
+            "sampled": 2,
+            "problem": "not_found",
+            "suggestion": None,
+        },
+        {
+            "server_folder": "/data/empty",
+            "root_id": None,
+            "sampled": 0,
+            "problem": "nothing_to_compare",
+            "suggestion": None,
+        },
     ]
 
 
@@ -485,7 +502,7 @@ def test_an_added_library_folder_names_its_root(home: Home) -> None:
     root = home.add()
     home.fake.asked.clear()
     folder = home.ask("GET", "/servers/1/libraries")["items"][0]["folders"][0]
-    assert folder == {"server_folder": "/data/films", "root_id": root, "sampled": 0, "suggestion": None}
+    assert (folder["root_id"], folder["problem"], folder["suggestion"]) == (root, None, None)
     assert not any(asked.query.get("ParentId") == "1" for asked in home.fake.asked)
 
 
@@ -702,7 +719,10 @@ def test_a_root_cannot_change_to_a_library_of_another_kind(home: Home) -> None:
     home.connect()
     root = home.add()
     body = {"link": {"library_id": "2", "server_folder": "/data/shows"}, "confirm": True}
-    home.refused("PATCH", f"/roots/{root}", body, 422, "other_kind")
+    home.refused("PATCH", f"/roots/{root}", body, 409, "other_kind")
+    check = home.ask("POST", "/roots/check", home.folder(**body["link"], root_id=root))  # type: ignore[arg-type]
+    assert (check["confirmed"], check["problem"]) == (False, "other_kind")
+    home.refused("POST", "/roots/check", home.folder(root_id=99), 404, "not_found")
 
 
 def test_a_library_the_server_no_longer_has(home: Home) -> None:
@@ -922,3 +942,319 @@ def test_text_that_cannot_be_stored_is_refused(home: Home) -> None:
         content = json.dumps(home.folder() | {name: "\ud800"})
         answer = home.client.post(f"{API}/roots", content=content)
         assert answer.status_code == 422, name
+
+
+def two_folders(large: int, small: int) -> FakeLibrary:
+    """The small folder comes last in the list, as one that was added later."""
+    library = films(tuple(f"Film {n}/Film {n}.mkv" for n in range(large)))
+    more = films(tuple(f"New {n}/New {n}.mkv" for n in range(small)), "/data/new")
+    for title in more.titles:
+        title.id = f"new-{title.id}"
+    return replace(library, folders=("/data/films", "/data/new"), titles=library.titles + more.titles)
+
+
+def unreachable_part(home: Home, first: int) -> None:
+    """The server gives no page of the list from there on."""
+
+    def change(asked: Asked, answer: Any) -> Any:
+        if asked.path == "/Items" and int(asked.query["StartIndex"]) + len(answer["Items"]) > first:
+            return []
+        return answer
+
+    home.fake.change = change
+
+
+@pytest.mark.parametrize("small", [1, 2, 300])
+def test_a_small_folder_of_a_large_library(home: Home, small: int) -> None:
+    home.fake.libraries = [two_folders(6000, small)]
+    make_library(home.media / "new", {f"New {n}/New {n}.mkv": b"x" for n in range(small)})
+    home.connect()
+    [library] = home.ask("GET", "/servers/1/libraries")["items"]
+    folder = library["folders"][1]
+    assert folder["problem"] is None
+    assert folder["suggestion"]["path"] == str(home.media / "new")
+    body = home.folder(server_folder="/data/new", path=str(home.media / "new"))
+    check = home.ask("POST", "/roots/check", body)
+    assert (check["confirmed"], check["problem"]) == (True, None)
+    assert check["sampled"] == check["found"] >= min(small, 10)
+    home.ask("POST", "/roots", body, status=201)
+
+
+def test_a_folder_the_sample_did_not_reach_is_not_called_empty(home: Home) -> None:
+    home.fake.libraries = [two_folders(6000, 50)]
+    make_library(home.media / "new", {f"New {n}/New {n}.mkv": b"x" for n in range(50)})
+    home.connect()
+    unreachable_part(home, 6000)
+    [library] = home.ask("GET", "/servers/1/libraries")["items"]
+    assert library["problem"] is None
+    folder = library["folders"][1]
+    assert (folder["problem"], folder["sampled"], folder["suggestion"]) == ("not_in_sample", 0, None)
+    body = home.folder(server_folder="/data/new", path=str(home.media / "new"))
+    check = home.ask("POST", "/roots/check", body)
+    assert (check["confirmed"], check["problem"]) == (False, "not_in_sample")
+    home.refused("POST", "/roots", body, 409, "not_in_sample")
+    home.ask("POST", "/roots", body | {"confirm": True}, status=201)
+
+
+def test_one_hit_of_a_thin_sample_confirms_nothing(home: Home) -> None:
+    home.fake.libraries = [two_folders(6000, 50)]
+    # One of them is among the first pages.
+    titles = home.fake.libraries[0].titles
+    titles.insert(5, titles.pop())
+    make_library(home.media / "new", {"New 49/New 49.mkv": b"x"})
+    home.connect()
+    unreachable_part(home, 6000)
+    body = home.folder(server_folder="/data/new", path=str(home.media / "new"))
+    check = home.ask("POST", "/roots/check", body)
+    assert (check["sampled"], check["found"]) == (1, 1)
+    assert (check["confirmed"], check["problem"]) == (False, "few_compared")
+    [library] = home.ask("GET", "/servers/1/libraries")["items"]
+    assert library["folders"][1]["suggestion"]["problem"] == "few_compared"
+    home.refused("POST", "/roots", body, 409, "few_compared")
+
+
+@pytest.fixture
+def dead(home: Home, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A folder that never answers, as on a share whose machine is off."""
+    folder = home.media / "z-dead"
+    folder.mkdir()
+    release = threading.Event()
+    real = os.scandir
+
+    def scandir(path: Any = ".") -> Any:
+        if str(path) == str(folder):
+            release.wait(60)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(server_routes, "LOOK_LIMIT", 0.5)
+    yield folder
+    release.set()
+
+
+def took(work: Callable[[], object]) -> float:
+    begin = time.monotonic()
+    work()
+    return time.monotonic() - begin
+
+
+def test_a_folder_that_does_not_answer_holds_up_nothing(home: Home, dead: Path) -> None:
+    home.connect()
+    root = home.add()
+    body = home.folder(path=str(dead))
+    link = {"library_id": "2", "server_folder": "/data/shows"}
+    assert took(lambda: home.refused("POST", "/roots", body, 424, "too_slow")) < 3
+    home.refused("PATCH", f"/roots/{root}", {"path": str(dead)}, 424, "too_slow")
+
+    with ThreadPoolExecutor(12) as pool:
+        checks = [pool.submit(home.refused, "POST", "/roots/check", body, 424, "too_slow") for _ in range(12)]
+        time.sleep(0.1)
+        assert took(lambda: home.ask("PATCH", f"/roots/{root}", {"name": "New", "exclusions": ["x"]})) < 0.4
+        assert took(lambda: home.ask("POST", "/servers/test", home.server(token=""))) < 0.4
+        for check in checks:
+            check.result()
+    # As many are left behind as may be. The next ones do not wait.
+    waiting = [thread for thread in threading.enumerate() if thread.name == "look"]
+    assert len(waiting) == MOST_LOOKS
+    assert all(thread.daemon for thread in waiting)
+    assert took(lambda: home.refused("POST", "/roots/check", body, 424, "too_slow")) < 0.4
+    home.refused("PATCH", f"/roots/{root}", {"link": link}, 424, "too_slow")
+
+
+def test_looks_that_end_give_their_place_back(home: Home) -> None:
+    home.connect()
+    for _ in range(MOST_LOOKS + 2):
+        home.ask("POST", "/roots/check", home.folder())
+        home.ask("POST", "/roots/check", home.folder(path="films"))
+
+
+def test_suggestions_that_were_found_survive_a_folder_that_does_not_answer(home: Home, dead: Path) -> None:
+    make_library(home.media / "share/deep", dict.fromkeys(FILMS, b"x"))
+    home.fake.libraries.append(films(("Gone/a.mkv",), "/data/gone", "9"))
+    home.connect()
+    home.ask("GET", "/servers/1/libraries")
+    libraries = home.ask("GET", "/servers/1/libraries")["items"]
+    folders = [library["folders"][0] for library in libraries]
+    assert [folder["problem"] for folder in folders] == [None, None, "too_slow"]
+    assert folders[1]["suggestion"]["path"] == str(home.media / "tv")
+
+
+def test_the_problem_of_the_server_has_a_code(home: Home) -> None:
+    home.connect()
+    home.add()
+    home.scan()
+    home.fake.replies["/System/Info"] = Reply(401)
+    read_server(home)
+    [server] = home.ask("GET", "/servers")["items"]
+    assert server["problem"] == "refused"
+    assert "did not accept the token" in server["problem_message"]
+    del home.fake.replies["/System/Info"]
+    read_server(home)
+    [server] = home.ask("GET", "/servers")["items"]
+    assert (server["problem"], server["problem_message"]) == (None, None)
+
+
+def everything(home: Home) -> list[object]:
+    """All that is known, apart from the connection itself."""
+    with sessions_of(home.client)() as db:
+        tables = [table for table in Base.metadata.sorted_tables if table.name != "media_server"]
+        return [(table.name, db.execute(select(table)).all()) for table in tables]
+
+
+@pytest.mark.parametrize("kind", ["plex", "jellyfin", "emby"])
+@pytest.mark.parametrize("id", ["server-2", ""])
+def test_another_server_at_the_stored_address_changes_nothing(tmp_path: Path, kind: str, id: str) -> None:
+    with at_home(tmp_path, kind) as home:
+        home.connect()
+        home.add()
+        home.scan()
+        read_server(home)
+        before, libraries = everything(home), home.fake.libraries
+        # Its library with the same number has one of the films, under another name.
+        home.fake.id = id
+        home.fake.libraries = [films(FILMS[:1])]
+        home.fake.libraries[0].titles[0].name = "Something else"
+        home.fake.asked.clear()
+        read_server(home)
+        about_itself = {"/", "/identity", "/System/Info", "/System/Info/Public"}
+        assert {asked.path for asked in home.fake.asked} <= about_itself
+        assert everything(home) == before
+        [server] = home.ask("GET", "/servers")["items"]
+        assert server["problem"] == ("another_server" if id else "wrong_server")
+
+        home.fake.id, home.fake.libraries = "server-1", libraries
+        read_server(home)
+        assert home.ask("GET", "/servers")["items"][0]["problem"] is None
+        assert {identity for _, identity in known(home)} == {"known"}
+
+
+def test_a_reading_of_the_previous_server_is_not_stored(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    read_server(home)
+    link = {"library_id": "1", "server_folder": "/data/films"}
+    with serving(FakeMediaServer("jellyfin", [films()], id="server-2")) as other:
+        body = home.server(address=other.address, confirm=True)
+        held: list[object] = []
+
+        def switch(asked: Asked, answer: Any) -> Any:
+            if asked.path == "/Items" and not held:
+                held.append(None)
+                home.ask("PUT", "/servers/1", body)
+                home.ask("PATCH", f"/roots/{root}", {"link": link})
+                held[0] = everything(home)
+            return answer
+
+        home.fake.change = switch
+        home.fake.libraries = [films(FILMS[:1])]
+        read_server(home)
+        assert everything(home) == held[0]
+        assert home.ask("GET", "/servers")["items"][0]["problem"] is None
+
+
+def test_asking_for_the_libraries_updates_the_problem(home: Home) -> None:
+    home.connect()
+
+    def problem() -> str | None:
+        found: str | None = home.ask("GET", "/servers")["items"][0]["problem"]
+        return found
+
+    home.fake.replies["/System/Info"] = Reply(401)
+    home.refused("GET", "/servers/1/libraries", None, 424, "refused")
+    assert problem() == "refused"
+    del home.fake.replies["/System/Info"]
+    home.fake.id = "server-2"
+    home.refused("POST", "/roots/check", home.folder(), 409, "another_server")
+    assert problem() == "another_server"
+    home.fake.id = "server-1"
+    home.ask("GET", "/servers/1/libraries")
+    assert problem() is None
+    # A list that could not be read is no matter of the connection.
+    with sessions_of(home.client).begin() as db:
+        db.execute(update(MediaServer).values(problem_code="bad_answer", problem="No"))
+    home.ask("GET", "/servers/1/libraries")
+    assert problem() == "bad_answer"
+
+
+def test_the_problem_of_a_connection_that_was_replaced_is_not_stored(home: Home) -> None:
+    home.connect()
+
+    def replace_token(asked: Asked, answer: Any) -> Any:
+        with sessions_of(home.client).begin() as db:
+            db.execute(update(MediaServer).values(token=OTHER_TOKEN))
+        return {}
+
+    home.fake.change = replace_token
+    home.refused("GET", "/servers/1/libraries", None, 424, "wrong_server")
+    assert home.ask("GET", "/servers")["items"][0]["problem"] is None
+
+
+def test_new_exclusions_do_not_undo_a_new_path(home: Home, tmp_path: Path) -> None:
+    home.connect()
+    root = home.add()
+    before, after = (os.fsencode(home.media / name) for name in ("films", "cinema"))
+    wrote: list[int] = []
+
+    def meanwhile() -> None:
+        # Refused where nobody else can write any more.
+        with (
+            closing(sqlite3.connect(tmp_path / "config/submon.db", timeout=0)) as other,
+            suppress(sqlite3.OperationalError),
+            other,
+        ):
+            other.execute("UPDATE root SET raw_path = ?", (after,))
+            wrote.append(number)
+
+    for number in range(1, 40):
+        with sessions_of(home.client).begin() as db:
+            db.execute(update(Root).values(raw_path=before))
+        with before_statement(sessions_of(home.client), number, meanwhile) as seen:
+            home.ask("PATCH", f"/roots/{root}", {"exclusions": [f"x{number}"]})
+        with sessions_of(home.client)() as db:
+            stored = db.scalars(select(Root.raw_path)).one()
+        assert stored == (after if number in wrote else before), number
+        if len(seen) < number:
+            break
+    assert 0 < len(wrote) < number < 39
+
+
+def test_a_server_folder_is_added_once(home: Home) -> None:
+    home.connect()
+    home.add()
+    make_library(home.media / "copy", dict.fromkeys(FILMS, b"x"))
+    body = home.folder(path=str(home.media / "copy"))
+    check = home.ask("POST", "/roots/check", body)
+    assert (check["confirmed"], check["problem"]) == (False, "server_folder_added")
+    home.refused("POST", "/roots", body | {"confirm": True}, 409, "server_folder_added")
+    home.fake.libraries.append(films(folder="/data/copy", id="9"))
+    other = home.add(library_id="9", server_folder="/data/copy", path=str(home.media / "copy"))
+    link = {"library_id": "1", "server_folder": "/data/films"}
+    home.refused("PATCH", f"/roots/{other}", {"link": link, "confirm": True}, 409, "server_folder_added")
+
+
+def test_a_path_is_stored_without_dots(home: Home, tmp_path: Path) -> None:
+    home.connect()
+    elsewhere = make_library(tmp_path / "elsewhere/films", dict.fromkeys(FILMS, b"x")).parent
+    (elsewhere / "inner").mkdir()
+    (home.media / "link").symlink_to(elsewhere / "inner")
+    media = home.media
+    for typed, stored in (
+        (f"{media}/tv/../films", media / "films"),
+        (f"{media}/./films/", media / "films"),
+        (f"/{media}/films", media / "films"),
+        # `..` of a link is the folder above what it leads to.
+        (f"{media}/link/../films", elsewhere / "films"),
+    ):
+        assert home.ask("POST", "/roots/check", home.folder(path=typed))["path"] == str(stored)
+        root = home.ask("POST", "/roots", home.folder(path=typed), status=201)
+        assert root["path"] == str(stored)
+        home.ask("DELETE", f"/roots/{root['id']}", status=204)
+    home.refused("POST", "/roots", home.folder(path=f"{media}/none/../films"), 409, "missing")
+    # A link without `..` stays as it was entered.
+    (media / "shortcut").symlink_to(media / "films")
+    root = home.ask("POST", "/roots", home.folder(path=f"{media}/shortcut"), status=201)
+    assert root["path"] == f"{media}/shortcut"
+    (media / "films").rename(media / "cinema")
+    changed = home.ask("PATCH", f"/roots/{root['id']}", {"path": f"{media}/tv/../cinema", "confirm": True})
+    assert changed["path"] == f"{media}/cinema"

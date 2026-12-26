@@ -22,7 +22,7 @@ from submon.servers.base import (
     whole,
     with_a_title,
 )
-from submon.servers.http import Connection, Fetch, NotFound, clean_token, read_list, read_sample
+from submon.servers.http import Connection, Fetch, NotFound, clean_token, read_list, read_spread
 
 _log = logging.getLogger(__name__)
 
@@ -120,9 +120,9 @@ class Jellyfin:
                 given.add(key)
                 yield entry
 
-    def sample_files(self, library: Library) -> list[str]:
-        items = read_sample(self._pages("/Items", self._entry_query(library)))
-        return [file for item in items for file in _source_files(item)]
+    def sample_files(self, library: Library) -> Iterator[list[str]]:
+        for page in read_spread(self._pages("/Items", self._entry_query(library))):
+            yield [file for item in page for file in _source_files(item)]
 
     def unaccounted(self, library: Library) -> int:
         titles, entries = self._titles_left_out.get(library.id, 0), self._entries_left_out.get(library.id, 0)

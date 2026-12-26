@@ -14,7 +14,7 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from library_db import add_root, opened
+from library_db import add_root, connect_to, opened
 from submon.db.engine import open_database
 from submon.db.models import (
     Actor,
@@ -55,7 +55,7 @@ class Server:
     def __init__(self) -> None:
         self.found: list[tuple[Title, str]] = []
         self.missed = 0
-        self.id = "one"
+        self.id = "server-1"
         self.before_the_end: Callable[[], None] = lambda: None
 
     def give(self, *films: Film) -> None:
@@ -70,7 +70,7 @@ class Server:
     def left_out(self) -> list[LeftOut]:
         return []
 
-    def sample_files(self, library: Library) -> list[str]:
+    def sample_files(self, library: Library) -> Iterator[list[str]]:
         raise NotImplementedError
 
     def titles(self, library: Library) -> Iterator[Title]:
@@ -1078,6 +1078,7 @@ class Shows:
         if self.folder_changes:
             self.server.before_the_end = lambda: self.map_root(self.folder_changes, "/changed")
         before, pinned, ids = all_titles(self.sessions), pins(self.sessions), title_ids(self.sessions)
+        connect_to(self.sessions, self.server.id)
         read_catalog(self.sessions, self.server, stop=never)
         self.server.before_the_end = lambda: None
         self.check_files()
@@ -1256,12 +1257,14 @@ def test_another_server_with_contradicting_ids_and_back(sessions: Sessions, tmp_
     read(sessions, server, *first)
     pin(sessions, titles(sessions)["a"], "a")
     server.id = "two"
+    connect_to(sessions, "two")
     server.found = [(title("1", "b", {"imdb": "tt8"}), "b.mkv"), (title("2", "a", {"imdb": "tt9"}), "a.mkv")]
     read(sessions, server)
     assert (named(sessions), pins(sessions)) == ({"a": "a", "b": "b"}, {"a": "a", "b": None})
     pin(sessions, titles(sessions)["a"], None)
     pin(sessions, titles(sessions)["b"], "newer")
-    server.id = "one"
+    server.id = "server-1"
+    connect_to(sessions, "server-1")
     for _ in range(2):
         read(sessions, server, *first)
         assert (named(sessions), pins(sessions)) == ({"a": "a", "b": "b"}, {"a": None, "b": "newer"})
@@ -1561,6 +1564,7 @@ def test_ids_that_are_absent_or_of_other_kinds_release_nothing(
     show.bare = change == "no ids"
     if change == "other kinds":
         world.server.id = "two"
+        connect_to(sessions, "two")
         world.server.kinds = ["tmdb", "imdb"]
     read_catalog(sessions, world.server, stop=never)
     assert set(titles(sessions)) == set(before)

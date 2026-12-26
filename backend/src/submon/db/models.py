@@ -14,6 +14,7 @@ from sqlalchemy import (
     Index,
     LargeBinary,
     MetaData,
+    String,
     TypeDecorator,
     UniqueConstraint,
     text,
@@ -21,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
 
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
+from submon.servers.base import ErrorCode
 
 
 class Health(StrEnum):
@@ -175,6 +177,9 @@ class MediaServer(Base):
     server_id: Mapped[str]
     last_read: Mapped[datetime | None]
     problem: Mapped[str | None]
+    """The message of the last reading, when it failed."""
+    problem_code: Mapped[ErrorCode | None] = mapped_column(String)
+    """Set and cleared together with the message."""
 
 
 class Root(_HasPath, Base):

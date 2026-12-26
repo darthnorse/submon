@@ -20,6 +20,7 @@ from submon.api.routes import progress, roots, scans, servers, settings
 from submon.api.schemas import ErrorBody
 from submon.api.service import Service
 from submon.config import Config, ConfigError
+from submon.library.folders import Looks
 
 API = "/api/v1"
 _OPEN = {
@@ -65,6 +66,7 @@ def create_app(config: Config, *, worker: bool = True) -> FastAPI:
     app.state.service = service
     app.state.attempts = auth.Attempts()
     app.state.media = config.media
+    app.state.looks = Looks()
     app.add_middleware(_Gate, service=service)
 
     @app.get("/healthz", include_in_schema=False)

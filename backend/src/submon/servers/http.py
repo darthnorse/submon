@@ -1,6 +1,6 @@
 import json
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
@@ -184,15 +184,31 @@ def read_list[T](fetch: Fetch, id_name: str, convert: Callable[[dict[str, Any]],
     return list(items.values()), max(0, total - len(items))
 
 
-def read_sample(fetch: Fetch) -> list[dict[str, Any]]:
-    """All items of a short list, and of a long one some pages that are spread over it."""
-    items, total = fetch(0, SAMPLE_PAGE_SIZE)
+def read_spread(fetch: Fetch) -> Iterator[list[dict[str, Any]]]:
+    """All items, some twice, in the order that `MediaServer.sample_files` promises."""
+    page, total = fetch(0, SAMPLE_PAGE_SIZE)
+    yield page
     count = whole(total) or 0
-    # Without this, pages of a short list would overlap.
-    step = max(SAMPLE_PAGE_SIZE, count // SAMPLE_PAGES)
-    for start in range(step, min(count, step * SAMPLE_PAGES), step):
-        items = items + fetch(start, SAMPLE_PAGE_SIZE)[0]
-    return items
+    begin = len(page)
+    if count > SAMPLE_PAGES * SAMPLE_PAGE_SIZE:
+        begin, step = 0, count // SAMPLE_PAGES
+        for start in range(step, step * SAMPLE_PAGES, step):
+            yield fetch(start, SAMPLE_PAGE_SIZE)[0]
+    parts = range(begin, count, PAGE_SIZE)
+    digits = len(parts).bit_length()
+    # Counting with the binary digits reversed goes back and forth in ever smaller steps.
+    for number in sorted(range(len(parts)), key=lambda number: f"{number:0{digits}b}"[::-1]):
+        start, end = parts[number], min(parts[number] + PAGE_SIZE, count)
+        while start < end:
+            page = fetch(start, end - start)[0]
+            yield page
+            # The server may give fewer than asked for, or leave a whole page out.
+            start += len(page) or SAMPLE_PAGE_SIZE
+    # The total may be too low. A server that ignores the start would give the same page for ever.
+    start, last = max(count, begin), page
+    while (page := fetch(start, PAGE_SIZE)[0]) and page != last:
+        yield page
+        start, last = start + len(page), page
 
 
 def _read_once[T](

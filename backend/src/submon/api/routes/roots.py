@@ -1,28 +1,47 @@
 import os
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.api.errors import ApiError
 from submon.api.routes.scans import scan_item
 from submon.api.routes.servers import (
-    Sessions,
+    ASK_LIMIT,
+    CONFIRMABLE,
+    FolderSessions,
+    FreeSessions,
+    Looking,
     asking,
     changed_meanwhile,
     check_folder,
     folder_of,
     get_server,
+    look,
     open_server,
+    take_samples,
     unchanged_server,
 )
-from submon.api.schemas import FolderCheck, FolderToCheck, Id, Link, NewRoot, Page, RootChange, RootItem
+from submon.api.schemas import (
+    FolderCheck,
+    FolderProblem,
+    FolderToCheck,
+    Id,
+    Link,
+    NewRoot,
+    Page,
+    RootChange,
+    RootItem,
+)
 from submon.api.service import Background, Database
 from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Health, MediaFile, MediaServer, Root, Scan, ScanState
-from submon.library.roots import known_files
+from submon.library.folders import Looks
+from submon.library.roots import known_files, without_dots
 from submon.servers.base import Library
 from submon.worker.schedule import request_scan, stop_scan
 
@@ -36,9 +55,12 @@ _PROBLEMS = {
     "contains_another": "This folder contains one that was added already.",
     "empty": "This folder is empty.",
     "few_files_found": "Too few of the known videos are in this folder.",
+    "few_compared": "Only a few videos of the media server could be looked for in this folder.",
+    "not_in_sample": "The media server did not name a video of this folder in time.",
     "nothing_to_compare": "No videos are known that could be looked for in this folder.",
+    "server_folder_added": "This folder of the media server was added already, at another path.",
+    "other_kind": "This library holds another kind of video. Remove the folder and add it again.",
 }
-_CONFIRMABLE = ("few_files_found", "nothing_to_compare")
 
 router = APIRouter()
 
@@ -49,19 +71,19 @@ def list_roots(db: Database) -> Page[RootItem]:
 
 
 @router.post("/roots/check")
-def check_root(body: FolderToCheck, sessions: Sessions) -> FolderCheck:
+def check_root(body: FolderToCheck, sessions: FolderSessions, looks: Looking) -> FolderCheck:
     server, roots = _now(sessions, body.server_id)
-    _, files = _ask(server, body)
-    others = [folder_of(root) for root in roots if root.id != body.root_id]
-    return check_folder(Path(body.path), others, body.server_folder, files)
+    if body.root_id is not None and body.root_id not in [root.id for root in roots]:
+        raise _no_root()
+    library, files, complete = _ask(sessions, server, body)
+    return _examine(looks, Path(body.path), roots, body.root_id, body, library, files, complete)[1]
 
 
 @router.post("/roots", status_code=201)
-def add_root(body: NewRoot, sessions: Sessions, worker: Background) -> RootItem:
+def add_root(body: NewRoot, sessions: FolderSessions, looks: Looking, worker: Background) -> RootItem:
     server, roots = _now(sessions, body.server_id)
-    library, files = _ask(server, body)
-    path = Path(body.path)
-    check = check_folder(path, [folder_of(root) for root in roots], body.server_folder, files)
+    library, files, complete = _ask(sessions, server, body)
+    path, check = _examine(looks, Path(body.path), roots, None, body, library, files, complete)
     _refuse(check, confirmed=body.confirm)
     with sessions.begin() as db:
         lock_writes(db)
@@ -84,54 +106,76 @@ def add_root(body: NewRoot, sessions: Sessions, worker: Background) -> RootItem:
     return item
 
 
-@router.patch("/roots/{id}")
-def change_root(id: Id, body: RootChange, sessions: Sessions, worker: Background) -> RootItem:
+@dataclass(frozen=True)
+class _Move:
+    """A new place or library of a root that was looked at, and what that look holds for."""
+
+    path: Path | None
+    link: Link | None
+    server: MediaServer
+    roots: Sequence[Root]
+
+
+def _look_at_move(id: Id, body: RootChange, sessions: FreeSessions, looks: Looking) -> _Move | None:
+    """None when the root stays where it is. Then nothing is asked and no folder looked at."""
+    if body.path is None and body.link is None:
+        return None
     with sessions() as db:
         before = _get(db, id)
-        server = get_server(db, before.server_id)
-        roots = db.scalars(select(Root).order_by(Root.id)).all()
+        server, roots = get_server(db, before.server_id), db.scalars(select(Root).order_by(Root.id)).all()
+        here = folder_of(before)
         # What is shown of a name that is not valid UTF-8 may come back, and is not another folder.
-        path = folder_of(before) if body.path in (None, before.path) else Path(body.path)
-        moves = path != folder_of(before)
+        path = here if body.path in (None, before.path) else Path(body.path)
         link = body.link if body.link and _link(body.link) != _link(before) else None
-        known = known_files(db, before) if moves and not link else []
+        if path == here and not link:
+            return None
+        known = [] if link else known_files(db, before)
     if link:
-        library, files = _ask(server, link)
-        if library.kind != before.media_type:
-            message = "This library holds another kind of video. Remove the folder and add it again."
-            raise ApiError(422, "other_kind", message)
-        server_folder = link.server_folder
+        # In a look too, because those bound how many requests wait here.
+        library, files, complete = look(looks, lambda: _ask(sessions, server, link), within=ASK_LIMIT + 5)
+        found, check = _examine(looks, path, roots, id, link, library, files, complete)
     else:
         # What SubMon knows of the folder says enough, also while the media server is away.
-        server_folder, files = "/", [f"/{os.fsdecode(file)}" for file in known]
-    if moves or link:
-        others = [folder_of(root) for root in roots if root.id != id]
-        _refuse(check_folder(path, others, server_folder, files), confirmed=body.confirm)
-    with sessions.begin() as db:
-        lock_writes(db)
-        if link:
-            unchanged_server(db, server)
-        if moves or link:
-            _refuse_changed(db, roots)
-        root = _get(db, id)
-        if body.name is not None:
-            root.name = body.name
-        if link:
-            root.library_id, root.server_folder, root.library_gone = (
-                link.library_id,
-                link.server_folder,
-                False,
-            )
-        patterns = root.exclusions if body.exclusions is None else _patterns(body.exclusions)
-        if moves or patterns != root.exclusions:
-            for scan in db.scalars(select(Scan.id).where(Scan.root_id == id, Scan.state.in_(ACTIVE_SCANS))):
-                stop_scan(db, scan)
-            root.raw_path, root.exclusions = os.fsencode(path), patterns
-            db.flush()
-            request_scan(db, id, Actor.OWNER)
+        everything = Link(library_id="", server_folder="/")
+        files = [f"/{os.fsdecode(file)}" for file in known]
+        found, check = _examine(looks, path, roots, id, everything, None, files, True)
+    _refuse(check, confirmed=body.confirm)
+    return _Move(None if found == here else found, link, server, roots)
+
+
+@router.patch("/roots/{id}")
+def change_root(
+    id: Id,
+    body: RootChange,
+    # Before `db`, so that nothing of the database is held while folders are looked at.
+    move: Annotated[_Move | None, Depends(_look_at_move)],
+    db: Database,
+    worker: Background,
+) -> RootItem:
+    lock_writes(db)
+    root = _get(db, id)
+    if move:
+        if move.link:
+            unchanged_server(db, move.server)
+        _refuse_changed(db, move.roots)
+    if body.name is not None:
+        root.name = body.name
+    if move and move.link:
+        root.library_id, root.server_folder = _link(move.link)
+        root.library_gone = False
+    patterns = root.exclusions if body.exclusions is None else _patterns(body.exclusions)
+    if (move and move.path) or patterns != root.exclusions:
+        for scan in db.scalars(select(Scan.id).where(Scan.root_id == id, Scan.state.in_(ACTIVE_SCANS))):
+            stop_scan(db, scan)
+        if move and move.path:
+            root.raw_path = os.fsencode(move.path)
+        root.exclusions = patterns
         db.flush()
-        [item] = _items(db, [root])
-    if link:
+        request_scan(db, id, Actor.OWNER)
+    db.flush()
+    [item] = _items(db, [root])
+    db.commit()
+    if move and move.link:
         worker.read_server()
     else:
         worker.wake()
@@ -167,8 +211,12 @@ def accept_root(id: Id, db: Database, worker: Background) -> RootItem:
 def _get(db: Session, id: int) -> Root:
     root = db.get(Root, id)
     if root is None:
-        raise ApiError(404, "not_found", "This folder does not exist.")
+        raise _no_root()
     return root
+
+
+def _no_root() -> ApiError:
+    return ApiError(404, "not_found", "This folder does not exist.")
 
 
 def _now(sessions: sessionmaker[Session], server_id: int) -> tuple[MediaServer, Sequence[Root]]:
@@ -176,20 +224,52 @@ def _now(sessions: sessionmaker[Session], server_id: int) -> tuple[MediaServer, 
         return get_server(db, server_id), db.scalars(select(Root).order_by(Root.id)).all()
 
 
-def _ask(row: MediaServer, link: Link) -> tuple[Library, list[str]]:
-    """The library and some of its files."""
+def _ask(sessions: sessionmaker[Session], row: MediaServer, link: Link) -> tuple[Library, list[str], bool]:
+    """The library, some files of the folder, and whether these are all."""
     with asking():
-        server = open_server(row)
+        server = open_server(sessions, row)
         library = next((each for each in server.libraries() if each.id == link.library_id), None)
         if library is None:
             raise ApiError(422, "library_not_found", "The media server does not have this library.")
         if link.server_folder not in library.folders:
             raise ApiError(422, "folder_not_in_library", "The library does not have this folder.")
-        return library, server.sample_files(library)
+        sample = take_samples(server, {library: [link.server_folder]})[library]
+        if sample.problem:
+            raise sample.problem
+        return library, sample.files[link.server_folder], sample.complete
+
+
+def _examine(
+    looks: Looks,
+    typed: Path,
+    roots: Sequence[Root],
+    root_id: int | None,
+    link: Link,
+    library: Library | None,
+    files: Sequence[str],
+    complete: bool,
+) -> tuple[Path, FolderCheck]:
+    """The path to store, and whether `root_id`, or a new root, can have it with this library."""
+    others = [root for root in roots if root.id != root_id]
+    places = [folder_of(root) for root in others]
+
+    def work() -> tuple[Path, FolderCheck]:
+        path = without_dots(typed)
+        return path, check_folder(path, places, link.server_folder, files, complete=complete)
+
+    path, check = look(looks, work)
+    if check.problem is not None and check.problem not in CONFIRMABLE:
+        return path, check
+    problem: FolderProblem | None = None
+    if any(root.id == root_id and library and root.media_type != library.kind for root in roots):
+        problem = "other_kind"
+    elif any(_link(root) == _link(link) for root in others):
+        problem = "server_folder_added"
+    return path, check.model_copy(update={"confirmed": False, "problem": problem}) if problem else check
 
 
 def _refuse(check: FolderCheck, *, confirmed: bool) -> None:
-    if check.problem and not (confirmed and check.problem in _CONFIRMABLE):
+    if check.problem and not (confirmed and check.problem in CONFIRMABLE):
         raise ApiError(409, check.problem, _PROBLEMS[check.problem])
 
 

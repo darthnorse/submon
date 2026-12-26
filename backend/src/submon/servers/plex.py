@@ -21,7 +21,7 @@ from submon.servers.base import (
     whole,
     with_a_title,
 )
-from submon.servers.http import Connection, Fetch, clean_token, read_list, read_sample
+from submon.servers.http import Connection, Fetch, clean_token, read_list, read_spread
 
 _KINDS: dict[object, MediaKind] = {"movie": MediaKind.MOVIE, "show": MediaKind.SERIES}
 _MOVIE, _SHOW, _EPISODE = 1, 2, 4
@@ -104,9 +104,10 @@ class Plex:
         found, self._entries_left_out[library.id] = self._list(library, type, convert)
         yield from with_a_title(found)
 
-    def sample_files(self, library: Library) -> list[str]:
+    def sample_files(self, library: Library) -> Iterator[list[str]]:
         type = _MOVIE if library.kind == MediaKind.MOVIE else _EPISODE
-        return [file for item in read_sample(self._pages(library, type)) for file in _files(item)]
+        for page in read_spread(self._pages(library, type)):
+            yield [file for item in page for file in _files(item)]
 
     def unaccounted(self, library: Library) -> int:
         titles, entries = self._titles_left_out.get(library.id, 0), self._entries_left_out.get(library.id, 0)

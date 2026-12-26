@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, delete, func, insert, or_, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from submon.db.engine import lock_writes
 from submon.db.models import (
     Actor,
     Episode,
@@ -22,13 +23,14 @@ from submon.db.models import (
     Root,
     TitleKey,
 )
+from submon.db.models import MediaServer as MediaServerRow
 from submon.extensions import VIDEOS
 from submon.kinds import MediaKind
 from submon.library.folders import to_relative
 from submon.library.identity import Group, Known, Offer, Spot, resolve
 from submon.library.walk import Rules, extras_beside_films
 from submon.names.fold import fold
-from submon.servers.base import ID_FORMS, Entry, Library, MediaServer, ServerError, Title
+from submon.servers.base import ID_FORMS, Entry, Library, MediaServer, ServerError, Title, another_server
 
 _log = logging.getLogger(__name__)
 
@@ -52,18 +54,22 @@ def read_catalog(
     """Learns from the media server what the scanned videos are.
 
     Raises ServerError when a library could not be read, after storing what the others say. What was known
-    about the videos of that library stays as it was. Everything is stored in one transaction, so nobody
-    else can write meanwhile and stopping leaves nothing half done.
+    about the videos of that library stays as it was. When the server is not the connected one, nothing is
+    stored: another server may use the same numbers for other libraries.
+
+    Everything is stored in one transaction, so nobody else can write meanwhile and stopping leaves nothing
+    half done.
     """
-    prefix = server_prefix(server)
+    id = server.check().id
     with sessions() as db:
+        _refuse_another(db, id)
         wanted = set(db.scalars(select(Root.library_id)))
     libraries = server.libraries()
-    _note_gone(sessions, {library.id for library in libraries})
+    _note_gone(sessions, id, {library.id for library in libraries})
     answer = _read(server, [library for library in libraries if library.id in wanted], stop)
     not_on_disk = 0
     if answer.lists and not stop():
-        not_on_disk = _store(sessions, prefix, answer, stop)
+        not_on_disk = _store(sessions, id, answer, stop)
     if answer.problem:
         raise answer.problem
     with sessions() as db:
@@ -90,7 +96,17 @@ def is_about(title_id: int) -> ColumnElement[bool]:
 
 def server_prefix(server: MediaServer) -> str:
     """Begins the keys of this server's own references, which another server may use for something else."""
-    return f"server:{server.check().id}:"
+    return _prefix(server.check().id)
+
+
+def _prefix(server_id: str) -> str:
+    return f"server:{server_id}:"
+
+
+def _refuse_another(db: Session, server_id: str) -> None:
+    connected = select(MediaServerRow.id).where(MediaServerRow.server_id == server_id)
+    if db.scalar(connected.limit(1)) is None:
+        raise another_server()
 
 
 @dataclass(frozen=True)
@@ -107,12 +123,14 @@ class _Answer:
     problem: ServerError | None = None
 
 
-def _note_gone(sessions: sessionmaker[Session], there: set[str]) -> None:
+def _note_gone(sessions: sessionmaker[Session], server_id: str, there: set[str]) -> None:
     gone = Root.library_id.not_in(there)
     changed = Root.library_gone != gone
     with sessions() as db:
         # Without the look, every reading would wait for its turn to write.
         if db.scalar(select(Root.id).where(changed).limit(1)):
+            lock_writes(db)
+            _refuse_another(db, server_id)
             db.execute(update(Root).where(changed).values(library_gone=gone))
             db.commit()
 
@@ -143,12 +161,14 @@ class _Place:
     """The server did not list all it has, so a file missing from the list may still be known to it."""
 
 
-def _store(sessions: sessionmaker[Session], prefix: str, answer: _Answer, stop: Callable[[], bool]) -> int:
+def _store(sessions: sessionmaker[Session], server_id: str, answer: _Answer, stop: Callable[[], bool]) -> int:
     """Gives how many of the server's files are not on the disk."""
     with sessions() as db:
         # Before anything is read, so that nothing changes between comparing and writing.
         db.execute(text("BEGIN IMMEDIATE"))
-        change = _Update(db, prefix, answer)
+        # The owner may have connected another one while this one was read.
+        _refuse_another(db, server_id)
+        change = _Update(db, _prefix(server_id), answer)
         if change.store(stop):
             db.commit()
     return change.not_on_disk

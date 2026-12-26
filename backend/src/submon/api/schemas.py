@@ -101,8 +101,9 @@ class ServerItem(BaseModel):
     name: str
     token_stored: bool
     last_read: datetime | None
-    problem: str | None
-    """The message of the last reading, when it failed."""
+    problem: ErrorCode | None
+    """Why the server could not be used or read the last time."""
+    problem_message: str | None
     roots: int
     roots_to_link: list[RootToLink]
     """Those that need a library of this server, because another one was connected before."""
@@ -118,16 +119,22 @@ type FolderProblem = Literal[
     "contains_another",
     "empty",
     "few_files_found",
+    "few_compared",
+    "not_in_sample",
     "nothing_to_compare",
+    "server_folder_added",
+    "other_kind",
 ]
 
 
 class FolderCheck(BaseModel):
     path: str
     confirmed: bool
-    """At least half of the sample was found there."""
+    """At least half of the sample was found there, and the sample says enough."""
     problem: FolderProblem | None
-    """`nothing_to_compare`: the server lists no videos for it, so nothing speaks for or against it."""
+    """`nothing_to_compare`: the server lists no videos for it. `not_in_sample`: it may, but the part of its
+    list that was read in time has none. `few_compared`: that part has too few to be sure.
+    `server_folder_added`: another root has this folder of the server."""
     sampled: int
     found: int
     examples: list[str]
@@ -140,6 +147,9 @@ class LibraryFolder(BaseModel):
     """The root that has it already. Nothing is suggested then."""
     sampled: int
     """How many videos of the server were looked for."""
+    problem: Literal["nothing_to_compare", "not_in_sample", "not_found", "too_slow"] | None
+    """Why nothing is suggested. The first two are as in `FolderCheck`. `not_found`: no folder has them.
+    `too_slow`: the folders here did not answer in time."""
     suggestion: FolderCheck | None
 
 
