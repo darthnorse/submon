@@ -277,10 +277,10 @@ def refresh_artwork(sessions: sessionmaker[Session], server: MediaServer, folder
 
 Rules the tests pin:
 - A file is matched by its path below the library folder: exact first, then with Unicode forms made equal. Never by a similar name.
-- `title_key` holds the server's own reference and every id. A film in two libraries, or on a newly connected server, is one title when an id is shared. Two different ids of one kind are two titles.
+- `title_key` holds the server's own references; the ids are columns of `media_title`. A film in two libraries, or on a newly connected server, is one title when an id is shared. Two different ids of one kind are two titles.
 - A library is applied only after it was read completely. An error halfway leaves everything as it was.
-- A file the server does not list becomes `unknown`, but one that already has a title keeps it. A file the server moved to another title or episode follows it.
-- Pinned profiles, history and coverage stay with a title when its name, year or artwork changes.
+- A file the server does not list becomes `unknown`, but one that already has a title keeps it. Only when the title turns out to be another film, with an id of the same kind that differs and none shared, does an unlisted file become `unknown`. A file the server moved to another title or episode follows it.
+- History and coverage stay with a title when its name, year or artwork changes. A picked profile stays with its files; a file without one takes the title's when it joins it.
 - Files the server lists but the disk does not have are counted, never added.
 - Artwork is fetched only when its version changed. One bad image does not stop the rest.
 
