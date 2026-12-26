@@ -48,6 +48,7 @@ These answer the outline's open questions. The first six change what the outline
 | 11 | **A version is a file.** Coverage counts videos. An episode or movie with several files takes its worst status: missing, unknown, present, not needed | Matches 02-PROFILES: all versions must satisfy the profile |
 | 12 | **A rule covers one language** with ordered variants. Cross-language alternatives and file-format limits are not offered | The approved mockup works this way |
 | 13 | **Progress by polling** every 2 s while work runs | Simpler than SSE; allowed by 03-ARCHITECTURE |
+| 14 | **One media server at a time, stored as one of a list.** Each root names its server, and API and settings use `/servers`. Adding a second is refused with 409 `one_server`; switching replaces the connection. Several servers come in stage 2, together with telling them about new subtitles | Owner's choice, 2026-12-25. The files are the same for every server, and two servers that disagree about a title would reopen the matching rules now |
 | 14 | **A show page is a list of seasons and episodes**, not squares: number, name, audio and subtitles per episode. The squares stay on the Coverage page | Owner's choice, 2026-12-25, with Bazarr's show page as the reference |
 | 15 | **The server can be away.** Everything already known keeps working. New videos wait as "not identified yet". A title the server drops stays while its file is on disk | A server restart or an emptied trash must not empty SubMon |
 
@@ -424,13 +425,13 @@ One owner password of at least 10 characters, `hashlib.scrypt`. Sessions last 30
 
 ### Task 11: Library and coverage API
 
-**Files:** `library/{titles,review}.py`, `api/routes/{roots,scans,titles,overview,activity,review,settings,server}.py`, `tests/test_api_library.py`, `tests/test_api_overview.py`
+**Files:** `library/{titles,review}.py`, `api/routes/{roots,scans,titles,overview,activity,review,settings,servers}.py`, `tests/test_api_library.py`, `tests/test_api_overview.py`
 
 **Interfaces produced** (all under `/api/v1`; lists take `page`, 1-based, and return `{items, total, page, pages}`):
 
 | Route | Notes |
 | --- | --- |
-| `GET`, `PUT /server`, `POST /server/test`, `GET /server/libraries` | Libraries come with a suggested folder for each. `GET` says only that a token is stored. Another server asks for confirmation first |
+| `GET`, `POST /servers`, `PUT`, `DELETE /servers/{id}`, `POST /servers/test`, `GET /servers/{id}/libraries` | `GET` gives a list; a second server gives 409 `one_server`. Libraries come with a suggested folder for each. `GET` says only that a token is stored. Another server asks for confirmation first |
 | `POST /roots/check`, `GET`, `POST /roots`, `PATCH`, `DELETE /roots/{id}` | Delete forgets the inventory only. Adding queues a scan |
 | `POST /roots/{id}/accept` | Confirms an unrecognized root or a sharp drop |
 | `GET`, `POST /scans`, `POST /scans/{id}/stop` | A second scan of a busy root returns the running one |
@@ -459,7 +460,7 @@ One owner password of at least 10 characters, `hashlib.scrypt`. Sessions last 30
 
 ### Task 12: Profile API, and signing in to the server
 
-**Files:** `api/routes/profiles.py`, `tests/test_api_profiles.py`; `servers/plex_account.py`, `servers/user_sign_in.py`, `api/routes/server.py`, `tests/test_plex_account.py`, `tests/test_user_sign_in.py`
+**Files:** `api/routes/profiles.py`, `tests/test_api_profiles.py`; `servers/plex_account.py`, `servers/user_sign_in.py`, `api/routes/servers.py`, `tests/test_plex_account.py`, `tests/test_user_sign_in.py`
 
 **Interfaces produced:** `GET`, `POST /profiles`; `PUT`, `DELETE /profiles/{id}`; `POST /profiles/{id}/preview` returning `Impact` and, for an optional `title_id`, the outcome per rule; `PUT /profiles/{id}/folders`. `PUT` carries `version`; a stale one gives 409 `profile_changed`.
 
@@ -479,7 +480,7 @@ class PlexAccount:
     def finish(self, sign_in: SignIn) -> list[PlexChoice] | None                 # None while waiting
 ```
 
-Routes: `POST /server/plex/sign-in`, `GET /server/plex/sign-in/{id}`, `POST /server/plex/choose`. Rules the tests pin:
+Routes: `POST /servers/plex/sign-in`, `GET /servers/plex/sign-in/{id}`, `POST /servers/plex/choose`. Rules the tests pin:
 - SubMon keeps one random client id per installation and the token for the chosen server only, never the account's token.
 - No token reaches the browser. A sign-in belongs to the session that started it, works once and expires.
 - Each address of the chosen server is tried, local ones first; the first that answers as that server is kept, and the owner can change it.
@@ -492,7 +493,7 @@ Jellyfin and Emby accept a user name and password instead of an API key:
 def sign_in(kind: Literal["jellyfin", "emby"], address: str, username: str, password: str) -> str      # the token; ServerError "refused" when wrong
 ```
 
-- `POST /server/sign-in` stores the token it gets, never the password. The password appears in no log, error or answer.
+- `POST /servers/sign-in` stores the token it gets, never the password. The password appears in no log, error or answer.
 - A user without administrator rights may not see file paths or every library. SubMon says so instead of connecting with an incomplete view.
 - When the token is refused later, SubMon asks the owner to sign in again.
 
@@ -515,7 +516,7 @@ const api: ReturnType<typeof createClient<paths>>                          // op
 
 `styles.css` starts from `docs/mockups/clickable/style.css` with the same tokens. The font and its licence move into `frontend/`. `npm run types` writes the types from the exported OpenAPI schema; CI fails when they are out of date.
 
-Setup has four steps: password; media server: for Plex, "Sign in with Plex", a code for plex.tv/link, or address and token; for Jellyfin and Emby, address with user name and password, or address and API key; then a test; libraries, each with its suggested folder and how many sample videos were found there; wanted languages, from a searchable list of all languages with the ones already found in the library first. Settings has Media server, Libraries, Reading (videos and subtitles at once, schedule) and Appearance. The mockup's Providers, Confidence and Connections sections are left out until they work.
+Setup has four steps: password; media server: for Plex, "Sign in with Plex", a code for plex.tv/link, or address and token; for Jellyfin and Emby, address with user name and password, or address and API key; then a test; libraries, each with its suggested folder and how many sample videos were found there; wanted languages, from a searchable list of all languages with the ones already found in the library first. Settings has Media server (connect, test, sign in again, switch to another), Libraries, Reading (videos and subtitles at once, schedule) and Appearance. The mockup's Providers, Confidence and Connections sections are left out until they work.
 
 - [ ] **Step 1: Write failing tests** (Vitest): `useFilters` round trip and page reset; the theme follows the device until chosen, then is remembered; an API error shows its message and a retry button; every `Mark` status has a distinct text and shape.
 - [ ] **Step 2:** Implement; run; expect pass.
