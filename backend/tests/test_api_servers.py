@@ -48,6 +48,7 @@ from submon.library.folders import MOST_LOOKS
 from submon.library.roots import FolderProblem
 from submon.library.scan import run_scan
 from submon.servers.base import ServerError, ServerInfo
+from submon.servers.http import plain_forms
 from submon.worker.schedule import SCHEDULES, read_settings
 
 
@@ -191,7 +192,7 @@ def test_an_address_with_its_scheme_is_the_only_one_tried(home: Home, tried: lis
     assert tried == ["https://127.0.0.1:1", "http://127.0.0.1:1"]
 
 
-def test_a_certificate_that_cannot_be_verified_ends_the_search(home: Home, tmp_path: Path) -> None:
+def test_a_certificate_that_cannot_be_verified_rules_out_its_plain_form(home: Home, tmp_path: Path) -> None:
     """Who has put himself in between could otherwise read the token by showing any certificate."""
     id = home.connect()
     with serving(FakeMediaServer("jellyfin"), own_certificate(tmp_path)) as between:
@@ -205,6 +206,39 @@ def test_a_certificate_that_cannot_be_verified_ends_the_search(home: Home, tmp_p
         home.refused("POST", "/servers", home.server(address=host), 424, "unreachable")
         assert between.asked == []
         assert home.ask("POST", "/servers/test", home.server(address=between.address))
+
+
+def test_another_port_of_a_machine_with_an_untrusted_certificate(
+    home: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a NAS with a page of its own at https://nas and the media server at http://nas:8096."""
+    fake = home.fake
+    with serving(FakeMediaServer("jellyfin"), own_certificate(tmp_path)) as page:
+        hosts = [each.address.removeprefix("http://") for each in (fake, page)]
+        meant = [f"{scheme}://{host}" for scheme in ("https", "http") for host in hosts]
+        monkeypatch.setattr(server_routes, "meant_addresses", lambda kind, typed: meant)
+        assert home.ask("POST", "/servers/test", home.server(address="nas"))["address"] == fake.address
+        fake.replies = {"/System/Info": Reply(401)}
+        home.refused("POST", "/servers/test", home.server(address="nas"), 424, "refused")
+        for status in (404, 503):
+            fake.replies = {"/System/Info/Public": Reply(status)}
+            message = home.refused("POST", "/servers/test", home.server(address="nas"), 424, "unreachable")
+            assert f"certificate of https://{hosts[1]}" in message
+        assert page.asked == []
+
+
+@pytest.mark.parametrize(
+    ("address", "plain"),
+    [
+        ("https://nas:8096", {"http://nas:8096"}),
+        ("https://nas:80/x", {"http://nas/x"}),
+        ("https://nas", {"http://nas", "http://nas:443"}),
+        ("https://[fd00::1]/x", {"http://[fd00::1]/x", "http://[fd00::1]:443/x"}),
+        ("http://nas", set()),
+    ],
+)
+def test_plain_forms_of_an_address(address: str, plain: set[str]) -> None:
+    assert plain_forms(address) == plain
 
 
 @pytest.mark.parametrize("kind", ["plex", "jellyfin", "emby"])

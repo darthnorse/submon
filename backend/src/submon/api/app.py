@@ -46,9 +46,7 @@ _OPEN = {
 _PLEX = PlexHosts()
 _LARGEST_REQUEST = 1_000_000
 _UNCHANGING = {"GET", "HEAD", "OPTIONS"}
-_HOST = r"(\[[0-9a-f:.]+\]|[^\s\[\]:/\\?#@]+)(?::([0-9]{1,5}))?"
-_ORIGIN = re.compile(rf"(https?)://{_HOST}", re.IGNORECASE)
-_HOST_HEADER = re.compile(_HOST, re.IGNORECASE)
+_ORIGIN = re.compile(rf"(https?)://{auth.HOST}", re.IGNORECASE)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
@@ -178,7 +176,7 @@ def _is_from_here(headers: Headers) -> bool:
     origins, hosts = headers.getlist("origin"), headers.getlist("host")
     if len(origins) != 1 or len(hosts) != 1:
         return False
-    origin, host = _ORIGIN.fullmatch(origins[0]), _HOST_HEADER.fullmatch(hosts[0])
+    origin, host = _ORIGIN.fullmatch(origins[0]), auth.HOST_HEADER.fullmatch(hosts[0])
     if not origin or not host:
         return False
     # The browser leaves out the port that its scheme implies, which a proxy may hide from SubMon.

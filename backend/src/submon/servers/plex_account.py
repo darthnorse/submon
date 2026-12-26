@@ -17,6 +17,7 @@ from submon.kinds import ServerKind
 from submon.servers.base import (
     ServerError,
     ServerInfo,
+    UntrustedCertificate,
     connect,
     identifier,
     identify,
@@ -27,10 +28,10 @@ from submon.servers.base import (
 )
 from submon.servers.http import (
     NotFound,
-    UntrustedCertificate,
     clean_address,
     exchange,
     open_session,
+    plain_forms,
     read_json,
 )
 
@@ -90,7 +91,7 @@ class PlexChoice:
     owned: bool
     token: str = field(repr=False)
     plain_forms: Mapping[str, str] = field(default_factory=dict)
-    """For an encrypted address, the plain one of the same host and port. Their names differ."""
+    """For an encrypted address, the plain one of the same host and port when their names differ."""
 
 
 class PlexAccount:
@@ -184,8 +185,7 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     answer. The token then goes to one after another, until one works or refuses it. The encrypted ones of
     `typed` must come first.
 
-    A certificate that cannot be verified rules out the plain form of a listed address, and all that come
-    after a typed one."""
+    A certificate that cannot be verified rules out the plain forms of its address."""
     if not choice.owned:
         raise ServerError(
             "not_administrator",
@@ -226,11 +226,9 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
         if not isinstance(error, UntrustedCertificate):
             return
         if typed:
-            failed.append(error.with_advice())
-            out = set(range(rank, len(addresses)))
-        else:
-            plain = choice.plain_forms.get(addresses[rank])
-            out = {number for number, address in enumerate(addresses) if address == plain}
+            failed.append(error)
+        plain = {*plain_forms(addresses[rank]), choice.plain_forms.get(addresses[rank])}
+        out = {number for number, address in enumerate(addresses) if address in plain}
         asked.difference_update(out)
         right.difference_update(out)
 
@@ -273,7 +271,7 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
                 break
     # What other machines answer at the addresses that Plex lists tells the owner nothing.
     if problems := failed or (others if typed else []):
-        raise most_telling(problems)
+        raise most_telling(problems, encrypted_only=choice.encrypted_only)
     raise ServerError(
         "unreachable", "This server could not be reached. Enter the address at which SubMon can reach it."
     )

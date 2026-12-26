@@ -89,6 +89,24 @@ class ServerError(Exception):
         self.code = code
 
 
+class UntrustedCertificate(ServerError):
+    """Something speaks TLS there, but cannot show that it is the server."""
+
+    def __init__(self, address: str) -> None:
+        super().__init__("unreachable", f"The certificate of {address} could not be verified.")
+
+    def with_advice(self, *, encrypted_only: bool) -> ServerError:
+        advice = (
+            "Give the server a trusted one, or type the address with http:// to connect without encryption."
+        )
+        if encrypted_only:
+            advice = (
+                "This server only allows encrypted connections: give it a trusted one, or use the address "
+                "from Plex's list."
+            )
+        return ServerError(self.code, f"{self} {advice}")
+
+
 def another_server() -> ServerError:
     return ServerError("another_server", "A different media server answers at this address.")
 
@@ -163,9 +181,18 @@ def _client(kind: ServerKind, address: str, token: str | None, within: float | N
     return servers[kind](address, token, within)
 
 
-def most_telling(problems: Iterable[ServerError]) -> ServerError:
-    """Of those from several addresses. A server that answers is likelier the one that was meant."""
-    return min(problems, key=lambda error: (error.code != "refused", error.code == "unreachable"))
+def most_telling(problems: Iterable[ServerError], *, encrypted_only: bool = False) -> ServerError:
+    """Of those from several addresses. Only the right kind of server refuses, a certificate explains why
+    its plain address was not tried, and a server that answers is likelier the one that was meant."""
+
+    def rank(error: ServerError) -> tuple[bool, bool, bool]:
+        untrusted = isinstance(error, UntrustedCertificate)
+        return error.code != "refused", not untrusted, error.code == "unreachable"
+
+    found = min(problems, key=rank)
+    if isinstance(found, UntrustedCertificate):
+        return found.with_advice(encrypted_only=encrypted_only)
+    return found
 
 
 def make_title(

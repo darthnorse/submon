@@ -23,8 +23,7 @@ from submon.api.routes import sign_in as routes
 from submon.db.engine import lock_writes
 from submon.db.models import Event, Root, Setting
 from submon.servers import plex_account
-from submon.servers.base import ServerError, ServerInfo
-from submon.servers.http import UntrustedCertificate
+from submon.servers.base import ServerError, ServerInfo, UntrustedCertificate
 from submon.servers.plex_account import PlexAccount, PlexChoice, SignIn, SignInExpired, reach
 
 DEAD = connection("http://127.0.0.1:1")
@@ -754,7 +753,30 @@ def test_a_listed_certificate_that_cannot_be_verified_rules_out_its_plain_form(
         assert TOKEN not in str(between.asked)
 
 
-def test_a_certificate_that_fails_only_later_ends_the_search_too(
+def test_another_typed_port_of_a_machine_with_an_untrusted_certificate(tmp_path: Path) -> None:
+    with (
+        serving(FakeMediaServer("plex"), own_certificate(tmp_path)) as page,
+        serving(FakeMediaServer("plex")) as fake,
+    ):
+        hosts = [each.address.removeprefix("http://") for each in (fake, page)]
+        meant = [f"{scheme}://{host}" for scheme in ("https", "http") for host in hosts]
+        assert reach(choice(), meant, within=20)[0] == fake.address
+        fake.replies = {"/": Reply(503)}
+        with pytest.raises(ServerError, match="certificate"):
+            reach(choice(), meant, within=20)
+        assert TOKEN not in str(page.asked)
+
+
+def test_a_certificate_of_a_server_that_requires_encryption(tmp_path: Path) -> None:
+    with serving(FakeMediaServer("plex"), own_certificate(tmp_path)) as fake:
+        address = fake.address.replace("http:", "https:")
+        with pytest.raises(ServerError, match="certificate") as raised:
+            reach(choice(encrypted_only=True), [address], within=20)
+    assert "http://" not in str(raised.value)
+    assert "Plex's list" in str(raised.value)
+
+
+def test_a_certificate_that_fails_only_later_rules_out_its_plain_form_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail(kind: Any, address: str, token: str, *, within: float) -> Any:

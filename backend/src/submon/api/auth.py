@@ -29,6 +29,9 @@ _SESSION_STAYS = timedelta(days=30)
 _FREE_ATTEMPTS = 5
 _DELAY = 30.0
 _MOST_ADDRESSES = 1000
+HOST = r"(\[[0-9a-f:.]+\]|[^\s\[\]:/\\?#@]+)(?::([0-9]{1,5}))?"
+"""The name or address, and the port."""
+HOST_HEADER = re.compile(HOST, re.IGNORECASE)
 _HOME_ENDINGS = (".local", ".lan", ".home", ".internal", ".home.arpa")
 
 # The first choice of OWASP's Password Storage Cheat Sheet, read in December 2026: 128 MiB for each password.
@@ -174,7 +177,10 @@ def set_up(body: PasswordBody, request: Request, response: Response, db: Databas
 
 def _is_at_home(host: str) -> bool:
     """Whether it is an address, or a name that nobody can register."""
-    name = re.sub(r":[0-9]+$", "", host).strip("[]").lower().removesuffix(".")
+    found = HOST_HEADER.fullmatch(host)
+    if not found:
+        return False
+    name = found[1].strip("[]").lower().removesuffix(".")
     try:
         ip_address(name)
     except ValueError:

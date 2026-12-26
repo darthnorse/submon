@@ -8,24 +8,19 @@ from typing import Any, Literal
 from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.orm import Session
 
-from submon.db.models import CheckState, Identity, MediaFile, SubtitleFile, SubtitleVideo, shown
+from submon.db.models import Identity, MediaFile, SubtitleFile, SubtitleVideo, shown
 from submon.kinds import Match
 from submon.library.sidecars import inside
 from submon.library.titles import UNREADABLE
 from submon.names.fold import same_name
 from submon.names.subtitle import suggest_name
+from submon.profiles.coverage import COUNTS, LANGUAGE_IS_KNOWN
 
 type Tab = Literal["language", "disagree", "unmatched", "names", "unknown_videos", "unreadable_videos"]
 
 _PRESENT = SubtitleFile.missing_since.is_(None)
 _DISAGREES = SubtitleFile.review_reason == "name_disagrees"
-_UNNAMED = and_(
-    _PRESENT,
-    SubtitleFile.match == Match.EXACT,
-    SubtitleFile.name_language.is_(None),
-    SubtitleFile.language.is_not(None),
-    SubtitleFile.check_state != CheckState.PENDING,
-)
+_UNNAMED = and_(COUNTS, SubtitleFile.name_language.is_(None), LANGUAGE_IS_KNOWN)
 """The text says the language, but the name does not."""
 
 SUBTITLES: Mapping[Tab, ColumnElement[bool]] = {

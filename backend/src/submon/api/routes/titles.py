@@ -48,7 +48,7 @@ from submon.db.models import (
     SubtitleFile,
     SubtitleVideo,
 )
-from submon.kinds import Match, MediaKind
+from submon.kinds import MediaKind
 from submon.library.folders import Looks, TooSlow
 from submon.library.languages import is_picture, retry_check
 from submon.library.titles import (
@@ -63,6 +63,7 @@ from submon.library.titles import (
 from submon.library.tracks import path_in, retry_probe
 from submon.library.walk import NotAsSeen, Seen
 from submon.profiles.assign import pick_profile
+from submon.profiles.coverage import COUNTS
 from submon.worker.schedule import request_scan
 from submon.worker.supervisor import Worker
 
@@ -172,11 +173,7 @@ def get_lanes(id: Id, sessions: FolderSessions, looks: Looking, file: Id | None 
                 *(SubtitleFile.size, SubtitleFile.mtime_ns, Root.raw_path.label("root")),
             )
             .join(Root, Root.id == SubtitleFile.root_id)
-            .where(
-                among(SubtitleFile.id, videos),
-                SubtitleFile.match == Match.EXACT,
-                SubtitleFile.missing_since.is_(None),
-            )
+            .where(among(SubtitleFile.id, videos), COUNTS)
             .order_by(SubtitleFile.path, SubtitleFile.id)
         ).all()
     texts = [row for row in rows if not is_picture(PurePath(row.path))]

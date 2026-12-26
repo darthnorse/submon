@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import requests
 from urllib3.exceptions import HTTPError, ReadTimeoutError
 
-from submon.servers.base import ErrorCode, ServerError, identifier, image_ending, whole
+from submon.servers.base import ErrorCode, ServerError, UntrustedCertificate, identifier, image_ending, whole
 
 PAGE_SIZE = 500
 MOST_ITEMS = 1_000_000
@@ -28,20 +28,6 @@ _USUAL_PORTS = {"http": ":80", "https": ":443"}
 
 class NotFound(ServerError):
     """The server does not have this address."""
-
-
-class UntrustedCertificate(ServerError):
-    """Something speaks TLS there, but cannot show that it is the server. Going on without encryption
-    could give the token to somebody in between, so only the owner may choose that."""
-
-    def __init__(self, address: str) -> None:
-        super().__init__("unreachable", f"The certificate of {address} could not be verified.")
-
-    def with_advice(self) -> ServerError:
-        advice = (
-            "Give the server a trusted one, or type the address with http:// to connect without encryption."
-        )
-        return ServerError(self.code, f"{self} {advice}")
 
 
 def clean_token(token: str) -> str:
@@ -337,3 +323,14 @@ def clean_address(address: str) -> str:
     # A copied address may carry a token after the path.
     host = parts.netloc.lower().removesuffix(":").removesuffix(_USUAL_PORTS[parts.scheme])
     return f"{parts.scheme}://{host}{parts.path.rstrip('/')}"
+
+
+def plain_forms(address: str) -> set[str]:
+    """What an encrypted address could be without encryption: the same host and port, and port 80 for 443.
+
+    An untrusted certificate rules these out. Whoever shows it could otherwise get the token in the clear."""
+    parts = urlsplit(address)
+    if parts.scheme != "https":
+        return set()
+    ports = ("",) if parts.port else ("", ":443")
+    return {clean_address(f"http://{parts.netloc}{port}{parts.path}") for port in ports}

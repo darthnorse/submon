@@ -61,7 +61,7 @@ _WORST_FIRST = (
 
 _READ = (ProbeState.OK, ProbeState.PARTIAL)
 _COMMENTARY = "commentary"
-_COUNTS = and_(SubtitleFile.match == Match.EXACT, SubtitleFile.missing_since.is_(None))
+COUNTS = and_(SubtitleFile.match == Match.EXACT, SubtitleFile.missing_since.is_(None))
 """Which subtitle files can satisfy a rule."""
 
 type Counts = dict[Status, int]
@@ -374,7 +374,7 @@ def count_languages(db: Session) -> dict[str, int]:
         select(MediaFile.id, base(SubtitleFile.language))
         .join(SubtitleVideo, SubtitleVideo.media_file_id == MediaFile.id)
         .join(SubtitleFile, SubtitleFile.id == SubtitleVideo.subtitle_file_id)
-        .where(present, _COUNTS, LANGUAGE_IS_KNOWN)
+        .where(present, COUNTS, LANGUAGE_IS_KNOWN)
     )
     # A union has each file once for a language.
     found = inside.union(beside).subquery()
@@ -617,7 +617,7 @@ def _find(db: Session, files: Sequence[Any]) -> dict[int, _Found]:
         .join(SubtitleFile, SubtitleFile.id == SubtitleVideo.subtitle_file_id)
         .where(
             among(SubtitleVideo.media_file_id, [file.id for file in files]),
-            _COUNTS,
+            COUNTS,
         )
     )
     for row in db.execute(beside):

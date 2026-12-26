@@ -31,8 +31,8 @@ from submon.kinds import ServerKind
 from submon.library.folders import SAMPLE, Looks, TooSlow, suggest_folders, to_relative
 from submon.library.roots import FolderProblem, check_new_root
 from submon.servers import base
-from submon.servers.base import Library, ServerError, ServerInfo, connect
-from submon.servers.http import SAMPLE_PAGES, UntrustedCertificate, clean_address
+from submon.servers.base import Library, ServerError, ServerInfo, UntrustedCertificate, connect
+from submon.servers.http import SAMPLE_PAGES, clean_address, plain_forms
 from submon.worker.supervisor import Worker
 
 USUAL_PORTS = {ServerKind.PLEX: 32400, ServerKind.JELLYFIN: 8096, ServerKind.EMBY: 8096}
@@ -193,9 +193,8 @@ def store_server(
             db.flush()
             return _item(db, server)
         server = unchanged_server(db, before)
+        must_be_confirmed(server, found.kind, found.info.id, confirm=confirm)
         if not found.is_same(server):
-            if not confirm:
-                raise cannot_ask(base.another_server())
             # Servers number their libraries alike. One with the same number would answer for the wrong files.
             unlinked = {"library_id": "", "server_folder": "", "library_gone": False}
             db.execute(update(Root).where(Root.server_id == server.id).values(unlinked))
@@ -373,6 +372,12 @@ def is_server(server: MediaServer, kind: ServerKind, id: str) -> bool:
     return (server.kind, server.server_id) == (kind, id)
 
 
+def must_be_confirmed(before: MediaServer | None, kind: ServerKind, id: str, *, confirm: bool) -> None:
+    """Before another server than `before` gets a password or token, or takes its place."""
+    if before and not confirm and not is_server(before, kind, id):
+        raise cannot_ask(base.another_server())
+
+
 def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
     """The first address that what was typed can mean, and that answers as a server of this kind."""
     with asking():
@@ -400,20 +405,23 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
 def first_answer(
     addresses: Sequence[str], ask: Callable[[str, float], ServerInfo], *, within: float
 ) -> tuple[str, ServerInfo]:
-    """One after another, until one works, refuses or has a certificate that cannot be verified. `ask` gets
-    the seconds it may take."""
+    """One after another, until one works or refuses. `ask` gets the seconds it may take. A certificate that
+    cannot be verified rules out the plain forms of its address, which must come later."""
     problems: list[ServerError] = []
+    ruled_out = set[str]()
     end = monotonic() + within
     for number, address in enumerate(addresses):
         left = end - monotonic()
         if problems and left <= 0:
             break
+        if address in ruled_out:
+            continue
         try:
             return address, ask(address, left / (len(addresses) - number))
-        except UntrustedCertificate as error:
-            raise error.with_advice() from None
         except ServerError as error:
             problems.append(error)
+            if isinstance(error, UntrustedCertificate):
+                ruled_out |= plain_forms(address)
             if error.code == "refused":
                 break
     raise base.most_telling(problems)
