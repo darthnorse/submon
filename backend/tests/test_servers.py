@@ -912,6 +912,27 @@ def test_a_sample_has_what_the_server_does_not_count(fake: FakeMediaServer) -> N
     assert len({file for page in client(fake).sample_files(SHOWS) for file in page}) == 700
 
 
+@pytest.mark.parametrize("more", [10**15 - 30, 21])
+def test_a_sample_of_a_list_that_is_too_long(
+    fake: FakeMediaServer, monkeypatch: pytest.MonkeyPatch, more: int
+) -> None:
+    if more == 21:
+        monkeypatch.setattr(http, "MOST_ITEMS", 20)
+    fake.libraries = many_episodes(3)
+    fake.change = lambda asked, answer: add_to_total(answer, more)
+    assert failure(lambda: next(client(fake).sample_files(SHOWS))).code == "bad_answer"
+
+
+def test_a_sample_of_a_list_without_an_end(fake: FakeMediaServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(http, "MOST_ITEMS", 300)
+    fake.libraries = many_episodes(700)
+    fake.largest_page = 100
+    fake.change = lambda asked, answer: add_to_total(answer, -600)
+    pages = client(fake).sample_files(SHOWS)
+    assert failure(lambda: list(pages)).code == "bad_answer"
+    assert len(fake.asked) <= 5
+
+
 def test_a_sample_of_movies_has_the_files_of_every_version(fake: FakeMediaServer) -> None:
     files = ["/data/movies/Amelie/a.mkv", "D:\\Movies\\Amelie\\b.mkv", "/data/movies/home.mkv"]
     assert next(client(fake).sample_files(MOVIES)) == files

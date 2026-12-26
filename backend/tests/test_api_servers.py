@@ -22,6 +22,7 @@ from fake_media_server import (
     FakeLibrary,
     FakeMediaServer,
     Reply,
+    own_certificate,
     serving,
 )
 from gen.library import make_library
@@ -186,6 +187,22 @@ def test_an_address_with_its_scheme_is_the_only_one_tried(home: Home, tried: lis
     tried.clear()
     home.refused("POST", "/servers/test", home.server(address="127.0.0.1:1"), 424, "unreachable")
     assert tried == ["https://127.0.0.1:1", "http://127.0.0.1:1"]
+
+
+def test_a_certificate_that_cannot_be_verified_ends_the_search(home: Home, tmp_path: Path) -> None:
+    """Who has put himself in between could otherwise read the token by showing any certificate."""
+    id = home.connect()
+    with serving(FakeMediaServer("jellyfin"), own_certificate(tmp_path)) as between:
+        host = between.address.removeprefix("http://")
+        for method, path in (("POST", "/servers/test"), ("PUT", f"/servers/{id}")):
+            for typed in (host, f"https://{host}"):
+                message = home.refused(method, path, home.server(address=typed), 424, "unreachable")
+                assert "certificate" in message
+                assert "http://" in message
+        home.ask("DELETE", f"/servers/{id}", status=204)
+        home.refused("POST", "/servers", home.server(address=host), 424, "unreachable")
+        assert between.asked == []
+        assert home.ask("POST", "/servers/test", home.server(address=between.address))
 
 
 @pytest.mark.parametrize("kind", ["plex", "jellyfin", "emby"])

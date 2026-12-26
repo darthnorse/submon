@@ -16,7 +16,7 @@ from httpx2 import Response
 from sqlalchemy import func, select
 
 from api import PASSWORD, browser, sessions_of
-from fake_media_server import TOKEN, USER_TOKEN, FakeMediaServer, Reply, serving
+from fake_media_server import TOKEN, USER_TOKEN, FakeMediaServer, Reply, own_certificate, serving
 from fake_plex_tv import ACCOUNT_TOKEN, FIRST_PIN, FakePlexTv, connection, resource
 from home import OTHER_TOKEN, Home, Owner, at_home, logged
 from submon.api.routes import sign_in as routes
@@ -24,6 +24,7 @@ from submon.db.engine import lock_writes
 from submon.db.models import Event, MediaServer, Root, Setting
 from submon.servers import plex_account
 from submon.servers.base import ServerError, ServerInfo
+from submon.servers.http import UntrustedCertificate
 from submon.servers.plex_account import PlexAccount, PlexChoice, SignIn, SignInExpired, reach
 
 DEAD = connection("http://127.0.0.1:1")
@@ -726,6 +727,51 @@ def test_the_next_address_when_the_best_one_fails() -> None:
         with pytest.raises(ServerError) as raised:
             reach(choice(failing.address), within=20)
         assert raised.value.code == "busy"
+
+
+def test_a_typed_address_whose_certificate_cannot_be_verified(home: PlexHome, tmp_path: Path) -> None:
+    id = home.signed_in()
+    with serving(FakeMediaServer("plex"), own_certificate(tmp_path)) as between:
+        choice = home.choice(id, address=between.address.removeprefix("http://"))
+        message = home.refused("POST", "/servers/plex/choose", choice, 424, "unreachable")
+        assert "certificate" in message
+        assert "http://" in message
+        assert TOKEN not in str(between.asked)
+        assert home.choose(id, address=between.address)["address"] == between.address
+
+
+def test_a_listed_certificate_that_cannot_be_verified_rules_out_its_plain_form(
+    plex: FakePlexTv, tmp_path: Path
+) -> None:
+    with (
+        serving(FakeMediaServer("plex"), own_certificate(tmp_path)) as between,
+        serving(FakeMediaServer("plex")) as fake,
+    ):
+        ports = [int(each.address.rpartition(":")[2]) for each in (between, fake)]
+        listed = [
+            connection(f"https://localhost:{port}") | {"address": "127.0.0.1", "port": port} for port in ports
+        ]
+        [both, one] = choices(plex, resource(*listed), resource(listed[0], id="server-2"))
+        assert both.addresses[2:] == (between.address, fake.address)
+        assert reach(both, within=20)[0] == fake.address
+        with pytest.raises(ServerError):
+            reach(one, within=20)
+        assert TOKEN not in str(between.asked)
+
+
+def test_a_certificate_that_fails_only_later_ends_the_search_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(kind: Any, address: str, token: str, *, within: float) -> Any:
+        given.append(address)
+        raise UntrustedCertificate(address)
+
+    given: list[str] = []
+    monkeypatch.setattr(plex_account, "identify", lambda *_, **__: ServerInfo("", "server-1"))
+    monkeypatch.setattr(plex_account, "connect", fail)
+    with pytest.raises(ServerError, match="http://"):
+        reach(choice(), [LOCAL, PLAIN], within=2)
+    assert given == [LOCAL]
 
 
 def test_reaching_a_server_ends_in_time() -> None:

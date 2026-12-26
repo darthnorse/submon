@@ -25,7 +25,14 @@ from submon.servers.base import (
     text,
     whole,
 )
-from submon.servers.http import NotFound, clean_address, exchange, open_session, read_json
+from submon.servers.http import (
+    NotFound,
+    UntrustedCertificate,
+    clean_address,
+    exchange,
+    open_session,
+    read_json,
+)
 
 _WINDOW = "https://app.plex.tv/auth"
 _PINS = "/api/v2/pins"
@@ -82,6 +89,8 @@ class PlexChoice:
     """The server requires encryption, or Plex did not say."""
     owned: bool
     token: str = field(repr=False)
+    plain_forms: Mapping[str, str] = field(default_factory=dict)
+    """For an encrypted address, the plain one of the same host and port. Their names differ."""
 
 
 class PlexAccount:
@@ -173,7 +182,10 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
 
     All are asked at once who they are, without the token, because most of those that Plex lists may never
     answer. The token then goes to one after another, until one works or refuses it. The encrypted ones of
-    `typed` must come first."""
+    `typed` must come first.
+
+    A certificate that cannot be verified rules out the plain form of a listed address, and all that come
+    after a typed one."""
     if not choice.owned:
         raise ServerError(
             "not_administrator",
@@ -209,6 +221,19 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     moment = end
     failed: list[ServerError] = []
     others: list[ServerError] = []
+
+    def rule_out(rank: int, error: ServerError) -> None:
+        if not isinstance(error, UntrustedCertificate):
+            return
+        if typed:
+            failed.append(error.with_advice())
+            out = set(range(rank, len(addresses)))
+        else:
+            plain = choice.plain_forms.get(addresses[rank])
+            out = {number for number, address in enumerate(addresses) if address == plain}
+        asked.difference_update(out)
+        right.difference_update(out)
+
     while asked or right:
         best = min(right, default=None)
         better = [addresses[rank] for rank in asked if best is not None and rank < best]
@@ -225,9 +250,12 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
             if best is None:
                 break
         else:
+            if rank not in asked:
+                continue
             asked.remove(rank)
             if problem:
                 others.append(problem)
+                rule_out(rank, problem)
             else:
                 if not right:
                     moment = min(end, monotonic() + _MOMENT)
@@ -239,6 +267,7 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
             server = connect(ServerKind.PLEX, addresses[best], choice.token, within=share)
             return addresses[best], _must_be(choice, addresses[best], server.check())
         except ServerError as error:
+            rule_out(best, error)
             failed.append(error)
             if error.code == "refused":
                 break
@@ -262,30 +291,42 @@ def _must_be(choice: PlexChoice, address: str, info: ServerInfo) -> ServerInfo:
 
 def _choice(id: str, resource: Mapping[str, Any]) -> PlexChoice:
     encrypted_only = resource.get("httpsRequired") is not False
+    addresses, plain_forms = _addresses(rows(resource, "connections"), encrypted_only=encrypted_only)
     return PlexChoice(
         name=text(resource.get("name")) or "Plex",
         server_id=id,
-        addresses=_addresses(rows(resource, "connections"), encrypted_only=encrypted_only),
+        addresses=addresses,
         encrypted_only=encrypted_only,
         owned=resource.get("owned") is True,
         token=text(resource.get("accessToken")) or "",
+        plain_forms=plain_forms,
     )
 
 
-def _addresses(connections: Sequence[Mapping[str, Any]], *, encrypted_only: bool) -> tuple[str, ...]:
-    """Local ones first and relays last, and in each group the encrypted ones before the plain ones."""
+def _addresses(
+    connections: Sequence[Mapping[str, Any]], *, encrypted_only: bool
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Local ones first and relays last, and in each group the encrypted ones before the plain ones. Also
+    gives the plain forms of the encrypted ones."""
     found: dict[str, tuple[bool, bool, bool]] = {}
+    plain_forms = {}
     for each in connections:
         relay, local = each.get("relay") is True, each.get("local") is True
-        possible = [text(each.get("uri"))]
+        uri, plain = _cleaned(text(each.get("uri"))), None
         host, port = text(each.get("address")), whole(each.get("port"), least=1)
+        if host and port:
+            plain = _cleaned(f"http://{f'[{host}]' if ':' in host else host}:{port}")
+        if uri and plain and not _is_plain(uri):
+            plain_forms[uri] = plain
         # The name in the encrypted address may not resolve at home. Across the internet, the token is not
         # sent in the clear just because the encrypted address did not answer.
-        if local and not relay and host and port:
-            possible.append(f"http://{f'[{host}]' if ':' in host else host}:{port}")
-        for address in filter(None, possible):
-            with suppress(ServerError):
-                address = clean_address(address)
-                if not (encrypted_only and _is_plain(address)):
-                    found.setdefault(address, (relay, not local, _is_plain(address)))
-    return tuple(sorted(found, key=found.__getitem__))
+        for address in (uri, plain if local and not relay else None):
+            if address and not (encrypted_only and _is_plain(address)):
+                found.setdefault(address, (relay, not local, _is_plain(address)))
+    return tuple(sorted(found, key=found.__getitem__)), plain_forms
+
+
+def _cleaned(address: str | None) -> str | None:
+    with suppress(ServerError):
+        return clean_address(address or "")
+    return None

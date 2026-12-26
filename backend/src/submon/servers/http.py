@@ -1,5 +1,6 @@
 import json
 import math
+import ssl
 from collections.abc import Callable, Iterator, Mapping
 from time import monotonic
 from typing import Any, Literal
@@ -27,6 +28,20 @@ _USUAL_PORTS = {"http": ":80", "https": ":443"}
 
 class NotFound(ServerError):
     """The server does not have this address."""
+
+
+class UntrustedCertificate(ServerError):
+    """Something speaks TLS there, but cannot show that it is the server. Going on without encryption
+    could give the token to somebody in between, so only the owner may choose that."""
+
+    def __init__(self, address: str) -> None:
+        super().__init__("unreachable", f"The certificate of {address} could not be verified.")
+
+    def with_advice(self) -> ServerError:
+        advice = (
+            "Give the server a trusted one, or type the address with http:// to connect without encryption."
+        )
+        return ServerError(self.code, f"{self} {advice}")
 
 
 def clean_token(token: str) -> str:
@@ -155,16 +170,23 @@ def exchange(
             allow_redirects=False,
             stream=True,
         )
-    except requests.exceptions.SSLError:
-        raise ServerError("unreachable", f"The certificate of {address} could not be verified.") from None
     except requests.exceptions.ReadTimeout:
         raise _too_slow(address) from None
     # urllib3 has an error of its own for a name that cannot exist, which requests lets through.
-    except requests.exceptions.RequestException, HTTPError:
+    except (requests.exceptions.RequestException, HTTPError) as error:
+        if _is_about_the_certificate(error):
+            raise UntrustedCertificate(address) from None
         raise ServerError("unreachable", f"{address} could not be reached.") from None
     with response:
         _check_status(address, response.status_code, refusal, otherwise)
         return _read(address, response, limit, deadline), response.headers
+
+
+def _is_about_the_certificate(error: BaseException | None) -> bool:
+    """A port that does not speak TLS gives an SSLError too."""
+    while error and not isinstance(error, ssl.SSLCertVerificationError):
+        error = error.__cause__ or error.__context__
+    return error is not None
 
 
 def read_json(address: str, content: bytes, otherwise: ErrorCode = "bad_answer") -> Any:
@@ -230,8 +252,10 @@ def read_list[T](fetch: Fetch, id_name: str, convert: Callable[[dict[str, Any]],
 def read_spread(fetch: Fetch) -> Iterator[list[dict[str, Any]]]:
     """All items, some twice, in the order that `MediaServer.sample_files` promises."""
     page, total = fetch(0, SAMPLE_PAGE_SIZE)
-    yield page
     count = whole(total) or 0
+    if count > MOST_ITEMS:
+        raise _too_long()
+    yield page
     begin = len(page)
     if count > SAMPLE_PAGES * SAMPLE_PAGE_SIZE:
         begin, step = 0, count // SAMPLE_PAGES
@@ -252,6 +276,8 @@ def read_spread(fetch: Fetch) -> Iterator[list[dict[str, Any]]]:
     while (page := fetch(start, PAGE_SIZE)[0]) and page != last:
         yield page
         start, last = start + len(page), page
+        if start > MOST_ITEMS:
+            raise _too_long()
 
 
 def _read_once[T](
@@ -276,7 +302,7 @@ def _read_once[T](
             if id not in items:
                 items[id] = convert(item)
         if len(items) > MOST_ITEMS:
-            raise ServerError("bad_answer", "The media server's list is longer than SubMon accepts.")
+            raise _too_long()
         # The total may be too low, so the end is where nothing new comes after it.
         if start >= total and len(items) == known:
             return items, total
@@ -287,6 +313,10 @@ def _read_once[T](
         start += step
         if not page:
             step *= 2
+
+
+def _too_long() -> ServerError:
+    return ServerError("bad_answer", "The media server's list is longer than SubMon accepts.")
 
 
 def _changed() -> ServerError:

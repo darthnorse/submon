@@ -33,7 +33,7 @@ from submon.library.folders import SAMPLE, Looks, TooSlow, suggest_folders, to_r
 from submon.library.roots import check_new_root
 from submon.servers import base
 from submon.servers.base import Library, ServerError, ServerInfo, connect
-from submon.servers.http import SAMPLE_PAGES, clean_address
+from submon.servers.http import SAMPLE_PAGES, UntrustedCertificate, clean_address
 from submon.worker.supervisor import Worker
 
 USUAL_PORTS = {ServerKind.PLEX: 32400, ServerKind.JELLYFIN: 8096, ServerKind.EMBY: 8096}
@@ -403,7 +403,8 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
 def first_answer(
     addresses: Sequence[str], ask: Callable[[str, float], ServerInfo], *, within: float
 ) -> tuple[str, ServerInfo]:
-    """One after another, until one works or refuses. `ask` gets the seconds it may take."""
+    """One after another, until one works, refuses or has a certificate that cannot be verified. `ask` gets
+    the seconds it may take."""
     problems: list[ServerError] = []
     end = monotonic() + within
     for number, address in enumerate(addresses):
@@ -412,6 +413,8 @@ def first_answer(
             break
         try:
             return address, ask(address, left / (len(addresses) - number))
+        except UntrustedCertificate as error:
+            raise error.with_advice() from None
         except ServerError as error:
             problems.append(error)
             if error.code == "refused":

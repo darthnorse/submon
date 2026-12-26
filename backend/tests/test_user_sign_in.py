@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import func, select
 
 from api import sessions_of
-from fake_media_server import TOKEN, USER_TOKEN, FakeMediaServer, FakeUser, Reply, serving
+from fake_media_server import TOKEN, USER_TOKEN, FakeMediaServer, FakeUser, Reply, own_certificate, serving
 from home import Home, at_home, logged, read_server
 from submon.api.routes import servers as server_routes
 from submon.db.models import Event, Identity, MediaFile, MediaServer, Root
@@ -230,6 +230,13 @@ def test_two_that_sign_in_at_the_same_time(home: Home) -> None:
     with ThreadPoolExecutor(2) as pool:
         answers = pool.map(lambda _: home.client.post("/api/v1/servers/sign-in", json=body(home)), range(2))
         assert sorted(answer.status_code for answer in answers) == [200, 409]
+
+
+def test_the_password_is_not_sent_around_a_certificate(home: Home, tmp_path: Path) -> None:
+    with serving(FakeMediaServer(home.fake.kind), own_certificate(tmp_path)) as between:
+        message = refused(home, 424, "unreachable", address=between.address.removeprefix("http://"))
+        assert "certificate" in message
+        assert between.asked == []
 
 
 def test_a_token_that_is_refused_later(home: Home) -> None:
