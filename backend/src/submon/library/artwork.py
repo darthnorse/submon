@@ -1,9 +1,13 @@
+import contextlib
 import hashlib
 import logging
 import os
 import re
+import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
+from uuid import uuid4
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -17,7 +21,10 @@ _log = logging.getLogger(__name__)
 POSTER_WIDTH = 600
 BACKGROUND_WIDTH = 1920
 _FAILURES_IN_A_ROW = 5
-_OURS = re.compile(r"\d+-(poster|background)-[0-9a-f]{16}\.(jpg|png|webp)(\.tmp)?")
+_LEAST_FREE = 10**9
+_IN_USE = 3600.0
+"""For how many seconds a file nothing refers to may still belong to another refresh."""
+_OURS = re.compile(r"\d+-(poster|background)-[0-9a-f]{16}\.[a-z]+(\.[0-9a-f]{32}\.tmp)?")
 _WIDTHS = {"poster": POSTER_WIDTH, "background": BACKGROUND_WIDTH}
 
 
@@ -59,7 +66,7 @@ class _Refresh:
                 stem = f"{title.id}-{kind}-{version}"
                 if ref and current and current in there and current.startswith(stem):
                     continue
-                if ref and stop():
+                if ref and (stop() or self._disk_is_nearly_full()):
                     return self._stored
                 name = self._fetch(ref, stem, _WIDTHS[kind]) if ref else None
                 if ref and not name:
@@ -69,6 +76,13 @@ class _Refresh:
             if complete:
                 self._save(title, {"artwork_version": version})
         return self._stored
+
+    def _disk_is_nearly_full(self) -> bool:
+        """The database is on the same disk."""
+        if shutil.disk_usage(self._folder).free >= _LEAST_FREE:
+            return False
+        _log.warning("No more pictures are fetched: less than 1 GB is free in the config folder")
+        return True
 
     def _waiting(self, there: set[str]) -> list[MediaTitle]:
         """Titles with a video whose pictures are not those of their version, or are not in the folder."""
@@ -103,12 +117,15 @@ class _Refresh:
             return None
         self._failures = 0
         name = stem + image_ending(content)
-        temporary = self._folder / f"{name}.tmp"
-        with temporary.open("wb") as file:
-            file.write(content)
-            file.flush()
-            os.fsync(file.fileno())
-        temporary.replace(self._folder / name)
+        temporary = self._folder / f"{name}.{uuid4().hex}.tmp"
+        try:
+            with temporary.open("wb") as file:
+                file.write(content)
+                file.flush()
+                os.fsync(file.fileno())
+            temporary.replace(self._folder / name)
+        finally:
+            temporary.unlink(missing_ok=True)
         self._stored += 1
         return name
 
@@ -144,4 +161,7 @@ def _remove_unused(sessions: sessionmaker[Session], folder: Path) -> None:
         }
     for path in ours:
         if path.name not in used:
-            path.unlink(missing_ok=True)
+            with contextlib.suppress(FileNotFoundError):
+                # A time in the future is no reason to keep a file for good.
+                if abs(time.time() - path.stat().st_mtime) > _IN_USE:
+                    path.unlink()

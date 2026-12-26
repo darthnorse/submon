@@ -1,4 +1,5 @@
 import os
+import shutil
 import sqlite3
 import time
 import unicodedata
@@ -965,6 +966,11 @@ def files(folder: Path) -> list[str]:
     return sorted(path.name for path in folder.iterdir())
 
 
+def let_time_pass(folder: Path, seconds: float = 3601) -> None:
+    for path in folder.iterdir():
+        os.utime(path, (time.time() - seconds,) * 2)
+
+
 def test_artwork_is_fetched_only_when_its_version_changed(
     tmp_path: Path, sessions: Sessions, pictures: Path
 ) -> None:
@@ -976,6 +982,7 @@ def test_artwork_is_fetched_only_when_its_version_changed(
     assert refresh_artwork(sessions, server, pictures, stop=never) == 0
     server._titles[0] = a_title("a", "a", poster="p2a")
     read_catalog(sessions, server, stop=never)
+    let_time_pass(pictures)
     assert refresh_artwork(sessions, server, pictures, stop=never) == 1
     assert server.asked == ["p1a", "p1b", "p2a"]
     assert len(files(pictures)) == 2
@@ -984,6 +991,7 @@ def test_artwork_is_fetched_only_when_its_version_changed(
     assert refresh_artwork(sessions, server, pictures, stop=never) == 1
     server._titles[0] = a_title("a", "a")
     read_catalog(sessions, server, stop=never)
+    let_time_pass(pictures)
     assert refresh_artwork(sessions, server, pictures, stop=never) == 0
     assert len(files(pictures)) == 1
     assert titles(sessions)[0].poster_file is None
@@ -1046,9 +1054,10 @@ def test_artwork_names_are_safe_and_strays_are_removed(
     read_catalog(sessions, server, stop=never)
     pictures.mkdir()
     stray = pictures / "99-poster-0123456789abcdef.jpg"
-    for name in (stray.name, f"{stray.name}.tmp", "owner.txt"):
+    for name in (stray.name, f"{stray.name}.0123456789abcdef0123456789abcdef.tmp", "owner.txt"):
         (pictures / name).touch()
     (pictures / "folder").mkdir()
+    let_time_pass(pictures)
     replaced = []
     real = Path.replace
 
@@ -1064,6 +1073,54 @@ def test_artwork_names_are_safe_and_strays_are_removed(
     assert poster
     assert files(pictures) == sorted([poster, "folder", "owner.txt"])
     assert len(poster) < 50
+
+
+def test_a_picture_of_another_refresh_is_left_alone(
+    tmp_path: Path, sessions: Sessions, pictures: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_films(sessions, tmp_path, "a.mkv")
+    server = stub("a", poster="1")
+    read_catalog(sessions, server, stop=never)
+    written = []
+    real = Path.replace
+
+    def rename(source: Path, target: Path) -> Path:
+        written.append(source.name)
+        if len(written) == 1:
+            other = stub("a", poster="1")
+            assert refresh_artwork(sessions, other, pictures, stop=never) == 1
+            assert source.exists()
+        return real(source, target)
+
+    monkeypatch.setattr(Path, "replace", rename)
+    assert refresh_artwork(sessions, server, pictures, stop=never) == 1
+    assert len(set(written)) == 2
+    recent = pictures / "99-poster-0123456789abcdef.jpg"
+    recent.touch()
+    assert refresh_artwork(sessions, server, pictures, stop=never) == 0
+    assert recent.exists()
+
+
+def test_artwork_leaves_room_for_the_database(
+    tmp_path: Path, sessions: Sessions, pictures: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:  # fmt: skip
+    add_films(sessions, tmp_path, "a.mkv", "b.mkv")
+    server = stub("a", "b", poster="1")
+    read_catalog(sessions, server, stop=never)
+    free = [10**9, 10**9 - 1]
+    usage = shutil.disk_usage(tmp_path)
+
+    def disk_usage(path: Path) -> Any:
+        assert path == pictures
+        return usage._replace(free=free.pop(0))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "disk_usage", disk_usage)
+        assert refresh_artwork(sessions, server, pictures, stop=never) == 1
+    assert server.asked == ["1a"]
+    assert "less than 1 GB is free" in caplog.text
+    assert refresh_artwork(sessions, server, pictures, stop=never) == 1
 
 
 def test_disk_full_leaves_no_half_picture(
