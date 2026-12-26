@@ -171,7 +171,7 @@ Schema changes, made in migration 0001 because it is unreleased:
 
 Rules the tests pin:
 - Lists are read in pages. A list that ends early, or changes while being read, raises instead of looking complete.
-- Redirects are not followed. Answers have a time and size limit. Images must be JPEG, PNG or WebP by content and at most 10 MB.
+- Redirects are followed only by the question that carries no token, at most three, and never from https to http; the token goes only to the address that answers in the end. Answers have a time and size limit. Images must be JPEG, PNG or WebP by content and at most 10 MB.
 - Text from the server is plain text; markup is not interpreted.
 
 - [ ] **Step 1:** Read the owner's own project StreamMon (Go, `/root/streammon/internal/media/{plex,embybase,jellyfin,emby}` and `internal/httputil`) for addresses, parameters, sign-in headers, version differences and response shapes. The owner offered it for this. Write SubMon's code new in Python. It does not read file paths, and it takes a short page for the end of a list, which is not enough here. Do not open its database, `data/` or environment files, and do not copy names from its test data.
