@@ -362,6 +362,8 @@ def test_end_of_an_unmatched_name(name: str, language: str | None, form: str) ->
         ".DTS-HD.MA.5.1.TS",
         " - Episode 3 No",
         " - Part 2 Is",
+        " - 1984 Is",
+        ".1984.LT",
         ".en.DDP5.1.HI",
         " - Ron and Tammy",
         " - Neither Here Nor There",

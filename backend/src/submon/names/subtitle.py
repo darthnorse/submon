@@ -82,13 +82,13 @@ def _read_end(stem: str) -> tuple[str | None, Form, tuple[str, ...]]:
 def _doubtful(words: Sequence[Word]) -> set[int]:
     """The unknown words, and the codes after one that are more likely words like it."""
     doubtful: set[int] = set()
-    # Numbers say nothing either way, as in "DDP5.1.HI".
+    # Counts say nothing either way, as in "DDP5.1.HI". A longer number may be part of a title.
     previous = None
     for index, word in enumerate(words):
         part_of_it = word.code and previous in doubtful and (word.spaced or word.code in RELEASE_CODES)
         if word.kind is Kind.UNKNOWN or part_of_it:
             doubtful.add(index)
-        if not "".join(word.text).isdecimal():
+        if word.kind is Kind.UNKNOWN or not "".join(word.text).isdecimal():
             previous = index
     return doubtful
 
