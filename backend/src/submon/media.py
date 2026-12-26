@@ -19,6 +19,8 @@ _EXTRACT_AS = {
     "mov_text": (".srt", "subrip"),
 }
 _TEXT_CODECS = frozenset(_EXTRACT_AS) | {"text", "ttml", "hdmv_text_subtitle"}
+_LONGEST_TAG = 500
+"""Characters kept of a title or language. The file decides how long they are."""
 _IMAGE_CODECS = frozenset({"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"})
 
 
@@ -145,9 +147,14 @@ def _run(
         raise MediaError(str(error)) from None
 
 
+def _tag(stream: dict[str, Any], name: str) -> str | None:
+    tag = stream.get("tags", {}).get(name)
+    return None if tag is None else str(tag)[:_LONGEST_TAG]
+
+
 def _language(stream: dict[str, Any]) -> str | None:
-    tag = stream.get("tags", {}).get("language")
-    return None if tag in (None, "", "und") else str(tag)
+    tag = _tag(stream, "language")
+    return None if tag in ("", "und") else tag
 
 
 def _flag(stream: dict[str, Any], name: str) -> bool:
@@ -160,7 +167,7 @@ def _audio(stream: dict[str, Any], video_start: float) -> AudioTrack:
         codec=stream.get("codec_name", "unknown"),
         language=_language(stream),
         default=_flag(stream, "default"),
-        title=stream.get("tags", {}).get("title"),
+        title=_tag(stream, "title"),
         delay=float(stream.get("start_time", video_start)) - video_start,
     )
 
@@ -173,5 +180,5 @@ def _subtitle(stream: dict[str, Any]) -> SubtitleTrack:
         default=_flag(stream, "default"),
         forced=_flag(stream, "forced"),
         hearing_impaired=_flag(stream, "hearing_impaired"),
-        title=stream.get("tags", {}).get("title"),
+        title=_tag(stream, "title"),
     )

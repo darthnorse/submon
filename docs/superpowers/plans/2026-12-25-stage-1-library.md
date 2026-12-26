@@ -310,7 +310,8 @@ Longer files are reduced to 20 evenly spaced runs of consecutive cues of about 6
 ```python
 # library/tracks.py
 def pending_probes(db: Session, limit: int) -> list[ProbeTask]          # opened titles first, then newest files
-def save_probe(db: Session, task: ProbeTask, outcome: MediaInfo | MediaError) -> None
+def read_tracks(info: MediaInfo) -> Reading
+def save_probe(db: Session, task: ProbeTask, outcome: Reading | MediaError) -> None
 # library/languages.py
 @dataclass(frozen=True)
 class Resolved: language: str | None; source: Literal["name", "text", "both"] | None; needs_review: bool; reason: str | None

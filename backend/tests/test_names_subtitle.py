@@ -5,6 +5,7 @@ import babelfish
 import pytest
 from lingua import Language
 
+from submon.names import tags
 from submon.names.subtitle import SubtitleName, parse_subtitle, suggest_name
 from submon.names.tags import (
     VARIANTS,
@@ -12,6 +13,7 @@ from submon.names.tags import (
     form_of,
     known_languages,
     normalize,
+    read_words,
     region_from_title,
 )
 
@@ -605,3 +607,21 @@ def test_suggested_names_read_back(form: str) -> None:
         for tag in tags:
             name = suggest_name(video, tag, form, ".srt")
             assert parse_subtitle(name, [video]) == SubtitleName("exact", (video,), tag, form, ()), name
+
+
+@pytest.mark.parametrize("hostile", ["pt-" * 3000 + "ús", "es-419-" * 1500 + "ús"])
+def test_reading_a_long_title_takes_no_more_than_its_length(
+    hostile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looks = 0
+    real = tags._is_subtag
+
+    def count(*args: str) -> bool:
+        nonlocal looks
+        looks += 1
+        return real(*args)
+
+    monkeypatch.setattr(tags, "_is_subtag", count)
+    words = read_words(hostile)
+    assert sum(len(word.text) for word in words) > 1500
+    assert looks < 20 * len(hostile)

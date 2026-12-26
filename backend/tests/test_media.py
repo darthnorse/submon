@@ -7,6 +7,7 @@ import pytest
 from gen.files import snapshot
 from gen.media import AudioSpec, SubSpec, make_media
 from gen.subtitles import Cue, make_cues, make_pgs, to_ass, to_srt
+from submon import media
 from submon.media import (
     AudioTrack,
     MediaError,
@@ -143,3 +144,14 @@ def test_timeouts_raise_media_error_and_leave_nothing(tmp_path: Path) -> None:
     with pytest.raises(MediaError):
         extract_text(path, track, dest, timeout=0.0001)
     assert list(dest.iterdir()) == []
+
+
+def test_long_titles_and_languages_are_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    named = {"title": "x" * 800_000, "language": "y" * 800_000}
+    streams = [
+        {"index": n, "codec_type": kind, "tags": named} for n, kind in enumerate(("audio", "subtitle"))
+    ]
+    monkeypatch.setattr(media, "_probe_json", lambda *args, **how: ({"streams": streams}, ""))
+    info = media.probe(Path("Film.mkv"))
+    for track in (*info.audio, *info.subtitles):
+        assert (track.title, track.language) == ("x" * 500, "y" * 500)

@@ -63,7 +63,22 @@ def count_probes(db: Session, *, skip: Collection[int] = ()) -> int:
     return db.scalar(files.where(*_waiting(skip))) or 0
 
 
-def save_probe(db: Session, task: ProbeTask, outcome: MediaInfo | MediaError) -> None:
+@dataclass(frozen=True)
+class Reading:
+    """What a video holds, as it is stored."""
+
+    duration: float | None
+    problems: str | None
+    tracks: tuple[dict[str, Any], ...]
+
+
+def read_tracks(info: MediaInfo) -> Reading:
+    """Apart from `save_probe`, so that nobody waits for the database while titles are read."""
+    tracks = (*map(_audio, info.audio), *map(_subtitle, info.subtitles))
+    return Reading(info.duration, info.problems, tracks)
+
+
+def save_probe(db: Session, task: ProbeTask, outcome: Reading | MediaError) -> None:
     """Stores nothing when the file has changed since the task was made."""
     values: dict[str, Any] = {"coverage_stale": True}
     if isinstance(outcome, MediaError):
@@ -77,9 +92,8 @@ def save_probe(db: Session, task: ProbeTask, outcome: MediaInfo | MediaError) ->
     if saved is None or isinstance(outcome, MediaError):
         return
     db.execute(delete(Track).where(Track.media_file_id == task.id))
-    tracks = [_audio(track) for track in outcome.audio] + [_subtitle(track) for track in outcome.subtitles]
-    if tracks:
-        db.execute(insert(Track), [{"media_file_id": task.id, **track} for track in tracks])
+    if outcome.tracks:
+        db.execute(insert(Track), [{"media_file_id": task.id, **track} for track in outcome.tracks])
 
 
 def retry_probe(db: Session, media_file_id: int) -> None:

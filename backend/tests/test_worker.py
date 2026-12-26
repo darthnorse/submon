@@ -45,6 +45,7 @@ from submon.db.models import (
 )
 from submon.language import Reason
 from submon.library import scan as scanning
+from submon.library import tracks
 from submon.library.walk import Folder
 from submon.media import MediaError, MediaInfo
 from submon.profiles.assign import make_first_profile
@@ -1330,3 +1331,23 @@ def test_scheduled_scan_runs(films: Path, sessions: Sessions, probes: Probes, tm
     with sessions() as db:
         [scan] = db.scalars(select(Scan)).all()
         assert (scan.state, scan.started_by) == (ScanState.DONE, Actor.SCHEDULE)
+
+
+def test_names_of_tracks_are_read_outside_the_transaction(
+    films: Path, sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread that saves holds back all others that write."""
+    die_hard(films)
+    scan_before(sessions, add_root(sessions, films))
+    readers: list[threading.Thread] = []
+    real = tracks.region_from_title
+
+    def read(language: str, title: str | None) -> str:
+        readers.append(threading.current_thread())
+        return real(language, title)
+
+    monkeypatch.setattr(tracks, "region_from_title", read)
+    with working(sessions, tmp_path) as worker:
+        until(idle(worker))
+        assert readers
+        assert worker._thread not in readers

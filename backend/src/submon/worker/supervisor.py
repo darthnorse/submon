@@ -36,9 +36,9 @@ from submon.library.languages import (
 )
 from submon.library.roots import check_health
 from submon.library.scan import RootBusy, run_scan
-from submon.library.tracks import ProbeTask, count_probes, pending_probes, save_probe
+from submon.library.tracks import ProbeTask, Reading, count_probes, pending_probes, read_tracks, save_probe
 from submon.library.walk import NotAsSeen
-from submon.media import MediaError, MediaInfo, probe
+from submon.media import MediaError, probe
 from submon.process import Cancelled
 from submon.profiles.coverage import forget_unused_facts, record_day, refresh
 from submon.servers.base import ServerError, connect
@@ -358,10 +358,10 @@ class Worker:
         except (ServerError, OSError) as error:
             _log.warning("Pictures could not be fetched: %s", error)
 
-    def _probe(self, task: ProbeTask) -> MediaInfo | MediaError:
-        def read(path: Path) -> MediaInfo | MediaError:
+    def _probe(self, task: ProbeTask) -> Reading | MediaError:
+        def read(path: Path) -> Reading | MediaError:
             try:
-                return probe(path, cancel=self._stopping)
+                return read_tracks(probe(path, cancel=self._stopping))
             except MediaError as error:
                 return error
 

@@ -165,6 +165,8 @@ _SEPARATORS = re.compile(r"([\s.\[\](){}+,&|]+)")
 _CATEGORIES = {"[hi]": ".sdh.", "[fo]": ".forced."}
 _CATEGORY = re.compile(r"\[(?:hi|fo)\]", re.IGNORECASE)
 _PHRASE_WORDS = 3
+# No real tag has as many. Without a limit, a title of nothing but subtags is read again from each of them.
+_MOST_SUBTAGS = 8
 
 
 def _codes() -> tuple[dict[str, str], frozenset[str]]:
@@ -395,7 +397,9 @@ def _read_at(parts: Sequence[str], folded: list[str], joiners: list[str], start:
     base = _ANY_CODE.get(code, "").partition("-")[0]
     if base in _KNOWN:
         end = start + 1
-        while end < len(parts) and _is_subtag(base, folded[end], joiners[end]):
+        while end < min(len(parts), start + 1 + _MOST_SUBTAGS) and _is_subtag(
+            base, folded[end], joiners[end]
+        ):
             end += 1
         tag = normalize("-".join(parts[start:end])) if end > start + 1 else None
         if tag:

@@ -40,7 +40,7 @@ from submon.library.languages import (
     save_check,
 )
 from submon.library.scan import run_scan
-from submon.library.tracks import pending_probes, retry_probe, save_probe
+from submon.library.tracks import pending_probes, read_tracks, retry_probe, save_probe
 from submon.library.walk import NotAsSeen
 from submon.media import MediaError, MediaInfo, probe
 
@@ -76,7 +76,7 @@ def probe_all(sessions: Sessions) -> list[str]:
         tasks = pending_probes(db, 100)
         for task in tasks:
             try:
-                save_probe(db, task, task.file.read(probe))
+                save_probe(db, task, read_tracks(task.file.read(probe)))
             except MediaError as error:
                 save_probe(db, task, error)
     return [task.file.path.name for task in tasks]
@@ -275,7 +275,7 @@ def test_file_replaced_during_probe(films: Path, sessions: Sessions) -> None:
 
     scan(sessions, root_id)
     settle_coverage(sessions)
-    for outcome in (NOTHING, MediaError("damaged")):
+    for outcome in (read_tracks(NOTHING), MediaError("damaged")):
         with sessions.begin() as db:
             save_probe(db, task, outcome)
     file = film(sessions)
