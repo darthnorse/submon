@@ -26,6 +26,7 @@
 - Comments only for what code cannot say. No TODOs, no commented-out code, no issue numbers.
 - `/multi-review --codex` at each checkpoint; fix all but nitpicks before the next task.
 - The media server is only read: GET requests, never a change. The one exception is signing in to Jellyfin or Emby with a user name and password, a POST that creates a sign-in for SubMon. Its token never appears in an address, log, error or API answer.
+- Stored credentials are encrypted, with a key kept outside the database and its backups. Only the bare minimum is stored: a server's token, never a password, a user name or anything else about the account. For a Plex server the owner has, Plex gives out a token that also opens plex.tv; no lasting narrower one exists.
 - The owner's test media servers may be read during development, with credentials from `backend/.env`. Automated tests never use them, and their names, addresses and contents are not committed or reported.
 - Tests use generated files and a fake media server only. Report results on generated files as such.
 
@@ -484,7 +485,7 @@ class PlexAccount:
 ```
 
 Routes: `POST /servers/plex/sign-in`, `GET /servers/plex/sign-in/{id}`, `POST /servers/plex/choose`. Rules the tests pin:
-- SubMon keeps one random client id per installation and the token for the chosen server only, never the account's token.
+- SubMon keeps one random client id per installation and the token Plex lists for the chosen server, encrypted.
 - No token reaches the browser. A sign-in belongs to the session that started it, works once and expires.
 - Each address of the chosen server is tried, local ones first; the first that answers as that server is kept, and the owner can change it.
 - plex.tv is contacted only during a sign-in. Entering an address and token by hand still works.
