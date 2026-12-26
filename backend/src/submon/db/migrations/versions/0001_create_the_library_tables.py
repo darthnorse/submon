@@ -67,6 +67,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("library_id", sa.String(), nullable=False),
+        sa.Column("library_gone", sa.Boolean(), nullable=False),
         sa.Column("server_folder", sa.String(), nullable=False),
         sa.Column("exclusions", sa.JSON(), nullable=False),
         sa.Column(

@@ -1,6 +1,7 @@
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
-from typing import Any
+from typing import Any, Literal, get_args
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
@@ -8,7 +9,8 @@ from sqlalchemy.orm import Session
 from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Root, Scan, ScanState, Setting
 
-SCHEDULES = ("nightly", "six_hours", "manual")
+type Schedule = Literal["nightly", "six_hours", "manual"]
+SCHEDULES: tuple[str, ...] = get_args(Schedule.__value__)
 MOST_PROBE_WORKERS = 16
 MOST_LANGUAGE_WORKERS = 8
 _NIGHTLY = time(4)
@@ -19,27 +21,41 @@ _SIX_HOURS = timedelta(hours=6)
 class Settings:
     probe_workers: int = 4
     language_workers: int = 4
-    schedule: str = "nightly"
+    schedule: Schedule = "nightly"
     paused: bool = False
+
+
+def _count(most: int) -> Callable[[object], bool]:
+    return lambda value: isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= most
+
+
+_FITS: dict[str, Callable[[object], bool]] = {
+    "probe_workers": _count(MOST_PROBE_WORKERS),
+    "language_workers": _count(MOST_LANGUAGE_WORKERS),
+    "schedule": lambda value: value in SCHEDULES,
+    "paused": lambda value: isinstance(value, bool),
+}
 
 
 def read_settings(db: Session) -> Settings:
     """A value that makes no sense falls back to its default."""
     stored: dict[str, Any] = dict(db.execute(select(Setting.name, Setting.value)).all())
-    default = Settings()
-
-    def workers(name: str, most: int) -> int:
-        value = stored.get(name)
-        fits = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= most
-        return value if fits else getattr(default, name)  # type: ignore[return-value]
-
-    schedule, paused = stored.get("schedule"), stored.get("paused")
     return Settings(
-        probe_workers=workers("probe_workers", MOST_PROBE_WORKERS),
-        language_workers=workers("language_workers", MOST_LANGUAGE_WORKERS),
-        schedule=schedule if schedule in SCHEDULES else default.schedule,
-        paused=paused if isinstance(paused, bool) else default.paused,
+        **{name: stored[name] for name, fits in _FITS.items() if name in stored and fits(stored[name])}
     )
+
+
+def change_settings(db: Session, changes: Mapping[str, object]) -> None:
+    """Raises ValueError with the names of those that `read_settings` would not accept."""
+    if wrong := [name for name, value in changes.items() if name not in _FITS or not _FITS[name](value)]:
+        raise ValueError(*wrong)
+    lock_writes(db)
+    stored = {row.name: row for row in db.scalars(select(Setting).where(Setting.name.in_(changes)))}
+    for name, value in changes.items():
+        if name in stored:
+            stored[name].value = value
+        else:
+            db.add(Setting(name=name, value=value))
 
 
 def last_due(schedule: str, now: datetime) -> datetime | None:

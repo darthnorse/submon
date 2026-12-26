@@ -58,7 +58,9 @@ def read_catalog(
     prefix = server_prefix(server)
     with sessions() as db:
         wanted = set(db.scalars(select(Root.library_id)))
-    answer = _read(server, wanted, stop)
+    libraries = server.libraries()
+    _note_gone(sessions, {library.id for library in libraries})
+    answer = _read(server, [library for library in libraries if library.id in wanted], stop)
     not_on_disk = 0
     if answer.lists and not stop():
         not_on_disk = _store(sessions, prefix, answer, stop)
@@ -105,12 +107,19 @@ class _Answer:
     problem: ServerError | None = None
 
 
-def _read(server: MediaServer, wanted: set[str], stop: Callable[[], bool]) -> _Answer:
-    libraries = server.libraries()
+def _note_gone(sessions: sessionmaker[Session], there: set[str]) -> None:
+    gone = Root.library_id.not_in(there)
+    changed = Root.library_gone != gone
+    with sessions() as db:
+        # Without the look, every reading would wait for its turn to write.
+        if db.scalar(select(Root.id).where(changed).limit(1)):
+            db.execute(update(Root).where(changed).values(library_gone=gone))
+            db.commit()
+
+
+def _read(server: MediaServer, libraries: Iterable[Library], stop: Callable[[], bool]) -> _Answer:
     answer = _Answer()
     for library in libraries:
-        if library.id not in wanted:
-            continue
         if stop():
             break
         try:

@@ -16,6 +16,7 @@ from starlette.websockets import WebSocketClose
 
 from submon.api import auth
 from submon.api.errors import ApiError, error_response, handle_error
+from submon.api.routes import progress, roots, scans, servers, settings
 from submon.api.schemas import ErrorBody
 from submon.api.service import Service
 from submon.config import Config, ConfigError
@@ -63,6 +64,7 @@ def create_app(config: Config, *, worker: bool = True) -> FastAPI:
     )
     app.state.service = service
     app.state.attempts = auth.Attempts()
+    app.state.media = config.media
     app.add_middleware(_Gate, service=service)
 
     @app.get("/healthz", include_in_schema=False)
@@ -74,7 +76,8 @@ def create_app(config: Config, *, worker: bool = True) -> FastAPI:
         service.check_ready()
         return {"status": "ok"}
 
-    app.include_router(auth.router, prefix=API)
+    for routes in (auth, servers, roots, scans, progress, settings):
+        app.include_router(routes.router, prefix=API)
     _add_web(app, config)
     return app
 

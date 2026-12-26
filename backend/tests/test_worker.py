@@ -950,6 +950,29 @@ def test_day_without_a_root_is_recorded_once_all_are_there(
     assert rows() == 0
 
 
+def test_a_removed_root_leaves_the_history_of_today(
+    films: Path, sessions: Sessions, stepping: Stepping, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker, clock, work = stepping
+    recorded: list[datetime] = []
+
+    def record(*args: object) -> bool:
+        recorded.append(clock.now)
+        if len(recorded) == 2:
+            # The owner removes another one while this one is left out.
+            worker.record_again()
+        return True
+
+    monkeypatch.setattr(supervisor, "record_day", record)
+    add_root(sessions, films)
+    for asked in (False, True, False, False):
+        if asked:
+            worker.record_again()
+        work()
+        clock.now += timedelta(minutes=6)
+    assert [str(at.time()) for at in recorded] == ["12:00:00", "12:06:00", "12:12:00"]
+
+
 def test_old_events_and_unused_facts_are_deleted_once_a_day(sessions: Sessions, stepping: Stepping) -> None:
     _, clock, work = stepping
 

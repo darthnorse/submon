@@ -1,0 +1,924 @@
+"""Connecting a media server, its folders, scans, progress and settings, against a fake server."""
+
+import json
+import os
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, insert, select, update
+
+from api import config_in, service_of, sessions_of, signed_in
+from fake_media_server import (
+    TOKEN,
+    Asked,
+    FakeEpisode,
+    FakeLibrary,
+    FakeMediaServer,
+    FakeTitle,
+    Reply,
+    serving,
+)
+from gen.library import make_library
+from submon.api.routes import servers as server_routes
+from submon.db.models import (
+    Actor,
+    Coverage,
+    Identity,
+    MediaFile,
+    MediaServer,
+    Root,
+    Scan,
+    ScanState,
+    Setting,
+    SubtitleFile,
+)
+from submon.library.scan import run_scan
+from submon.worker.schedule import SCHEDULES, read_settings
+
+API = "/api/v1"
+FILMS = tuple(f"Film {n}/Film {n}.mkv" for n in range(10))
+OTHER_TOKEN = "an0ther-T0ken"  # noqa: S105
+
+
+def films(names: tuple[str, ...] = FILMS, folder: str = "/data/films", id: str = "1") -> FakeLibrary:
+    titles = [FakeTitle(f"{id}-{n}", name, files=(f"{folder}/{name}",)) for n, name in enumerate(names)]
+    return FakeLibrary(id, "Films", "movie", (folder,), titles)
+
+
+def shows() -> FakeLibrary:
+    episodes = [FakeEpisode(f"e{n}", 1, n, ("",), (f"/data/shows/A/{n}.mkv",)) for n in range(4)]
+    return FakeLibrary("2", "Shows", "series", ("/data/shows",), [FakeTitle("20", "A", episodes=episodes)])
+
+
+@dataclass
+class Home:
+    client: TestClient
+    fake: FakeMediaServer
+    media: Path
+
+    def __post_init__(self) -> None:
+        self.answers: list[str] = []
+
+    def ask(self, method: str, path: str, body: object = None, *, status: int = 200) -> Any:
+        answer = self.client.request(method, f"{API}{path}", json=body)
+        self.answers.append(answer.text)
+        assert answer.status_code == status, answer.text
+        return answer.json() if answer.content else None
+
+    def refused(self, method: str, path: str, body: object, status: int, code: str) -> str:
+        error = self.ask(method, path, body, status=status)["error"]
+        assert error["code"] == code, error
+        return str(error["message"])
+
+    def connect(self) -> int:
+        id: int = self.ask("POST", "/servers", self.server(), status=201)["id"]
+        return id
+
+    def server(self, **values: object) -> dict[str, object]:
+        return {"kind": self.fake.kind, "address": self.fake.address, "token": TOKEN} | values
+
+    def folder(self, **values: object) -> dict[str, object]:
+        chosen = {"server_id": 1, "library_id": "1", "server_folder": "/data/films"}
+        return chosen | {"path": str(self.media / "films")} | values
+
+    def add(self, **values: object) -> int:
+        id: int = self.ask("POST", "/roots", self.folder(**values), status=201)["id"]
+        return id
+
+    def scan(self) -> None:
+        """What the worker does with the scans that wait."""
+        with sessions_of(self.client)() as db:
+            waiting = db.scalars(select(Scan.id).where(Scan.state == ScanState.QUEUED)).all()
+        for scan in waiting:
+            run_scan(sessions_of(self.client), scan, stop=lambda: False)
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Iterator[Home]:
+    with at_home(tmp_path) as found:
+        yield found
+
+
+@contextmanager
+def at_home(tmp_path: Path, kind: str = "jellyfin") -> Iterator[Home]:
+    media = tmp_path / "media"
+    make_library(media / "films", {name: name.encode() for name in FILMS})
+    make_library(media / "tv", {f"A/{n}.mkv": b"%d" % n for n in range(4)})
+    config = replace(config_in(tmp_path), media=media)
+    with serving(FakeMediaServer(kind, [films(), shows()])) as fake, signed_in(config) as client:
+        found = Home(client, fake, media)
+        yield found
+        assert not any(TOKEN in text or OTHER_TOKEN in text for text in found.answers)
+
+
+def stored(home: Home) -> MediaServer:
+    with sessions_of(home.client)() as db:
+        return db.scalars(select(MediaServer)).one()
+
+
+def asks(home: Home) -> list[str]:
+    """What the worker was told: to look at the server, or only to wake up."""
+    worker = service_of(home.client).worker
+    told = ["server"] if worker._server_due else ["wake"] if worker._wake.is_set() else []
+    worker._server_due = False
+    worker._wake.clear()
+    return told
+
+
+def received(fake: FakeMediaServer) -> str:
+    return str([(asked.path, asked.query, asked.headers) for asked in fake.asked])
+
+
+@pytest.mark.parametrize("kind", ["plex", "jellyfin", "emby"])
+def test_connect_a_server_and_scan_its_folders(tmp_path: Path, kind: str) -> None:
+    with at_home(tmp_path, kind) as home:
+        tested = home.ask("POST", "/servers/test", home.server())
+        assert tested == {"address": home.fake.address, "name": "Living room", "same_as": None}
+        assert home.ask("GET", "/servers")["items"] == []
+        server = home.ask("POST", "/servers", home.server(), status=201)
+        assert server == home.ask("GET", "/servers")["items"][0]
+        assert server == {
+            "id": 1,
+            "kind": kind,
+            "address": home.fake.address,
+            "name": "Living room",
+            "token_stored": True,
+            "last_read": None,
+            "problem": None,
+            "roots": 0,
+            "roots_to_link": [],
+        }
+
+        found = home.ask("GET", "/servers/1/libraries")["items"]
+        assert [(each["id"], each["name"], each["kind"], each["problem"]) for each in found] == [
+            ("1", "Films", "movie", None),
+            ("2", "Shows", "series", None),
+        ]
+        chosen = [(each["id"], folder) for each in found for folder in each["folders"]]
+        assert [folder["suggestion"]["path"] for _, folder in chosen] == [
+            str(home.media / "films"),
+            str(home.media / "tv"),
+        ]
+        assert [folder["suggestion"]["found"] for _, folder in chosen] == [10, 4]
+        for id, folder in chosen:
+            assert folder["suggestion"]["confirmed"]
+            home.add(library_id=id, server_folder=folder["server_folder"], path=folder["suggestion"]["path"])
+
+        worker = service_of(home.client).worker
+        worker.start()
+        try:
+            deadline = time.monotonic() + 60
+            while (progress := home.ask("GET", "/progress"))["scans"] or progress["waiting"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+        finally:
+            worker.stop()
+        roots = home.ask("GET", "/roots")
+        assert [(root["name"], root["videos"], root["scan"]["state"]) for root in roots["items"]] == [
+            ("Films", 10, "done"),
+            ("Shows", 4, "done"),
+        ]
+        with sessions_of(home.client)() as db:
+            assert db.scalar(select(func.count()).where(MediaFile.identity == Identity.KNOWN)) == 14
+
+
+@pytest.mark.parametrize(
+    ("prepare", "code"),
+    [
+        (lambda fake: fake.replies.update({"/System/Info/Public": Reply(302)}), "wrong_server"),
+        (lambda fake: fake.replies.update({"/System/Info": Reply(401)}), "refused"),
+        (lambda fake: fake.replies.update({"/System/Info/Public": Reply(503)}), "busy"),
+    ],
+)
+def test_a_server_that_cannot_be_used_is_not_stored(
+    home: Home, prepare: Callable[[FakeMediaServer], None], code: str
+) -> None:
+    prepare(home.fake)
+    home.refused("POST", "/servers/test", home.server(), 424, code)
+    home.refused("POST", "/servers", home.server(), 424, code)
+    assert home.ask("GET", "/servers")["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "address", ["", "ftp://host", "http://", "http://a:b@host", "http://127.0.0.1:1", "::1"]
+)
+def test_an_address_without_a_server_is_unreachable(home: Home, address: str) -> None:
+    home.refused("POST", "/servers/test", home.server(address=address), 424, "unreachable")
+
+
+def test_what_works_is_stored_instead_of_what_was_typed(home: Home) -> None:
+    host = home.fake.address.removeprefix("http://")
+    for typed in (host, f" {host}/ ", f"HTTP://{host}/?api_key={TOKEN}#x"):
+        assert home.ask("POST", "/servers/test", home.server(address=typed))["address"] == home.fake.address
+
+
+def test_the_usual_port_is_tried_first(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    port = int(home.fake.address.rpartition(":")[2])
+    monkeypatch.setitem(server_routes.USUAL_PORTS, "jellyfin", port)
+    assert home.ask("POST", "/servers/test", home.server(address="127.0.0.1"))["address"] == home.fake.address
+
+
+@pytest.fixture
+def tried(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The addresses that are asked."""
+    addresses = []
+
+    def connect(kind: Any, address: str, token: str, *, within: float) -> Any:
+        addresses.append(address)
+        return real(kind, address, token, within=within)
+
+    real = server_routes.connect
+    monkeypatch.setattr(server_routes, "connect", connect)
+    return addresses
+
+
+def test_an_address_with_its_scheme_is_the_only_one_tried(home: Home, tried: list[str]) -> None:
+    home.refused("POST", "/servers/test", home.server(address="https://127.0.0.1:1"), 424, "unreachable")
+    assert tried == ["https://127.0.0.1:1"]
+    tried.clear()
+    home.refused("POST", "/servers/test", home.server(address="127.0.0.1:1"), 424, "unreachable")
+    assert tried == ["https://127.0.0.1:1", "http://127.0.0.1:1"]
+
+
+def test_a_stored_token_is_not_tried_at_what_else_was_meant(home: Home, tried: list[str]) -> None:
+    home.connect()
+    tried.clear()
+    body = home.server(address=home.fake.address.removeprefix("http://"), token="")
+    home.ask("POST", "/servers/test", body)
+    home.ask("PUT", "/servers/1", body)
+    assert tried == [home.fake.address] * 2
+
+
+def test_a_second_server_is_refused(home: Home) -> None:
+    home.connect()
+    home.fake.asked.clear()
+    home.refused("POST", "/servers", home.server(), 409, "one_server")
+    assert home.fake.asked == []
+
+
+def test_two_servers_at_the_same_time(home: Home) -> None:
+    def meanwhile(asked: Asked, answer: Any) -> Any:
+        home.fake.change = lambda asked, answer: answer
+        home.connect()
+        return answer
+
+    home.fake.change = meanwhile
+    home.refused("POST", "/servers", home.server(), 409, "one_server")
+    assert home.ask("GET", "/servers")["total"] == 1
+
+
+@contextmanager
+def elsewhere(home: Home, **values: Any) -> Iterator[FakeMediaServer]:
+    """Another address that claims to be the same server, whose id anyone can ask for."""
+    with serving(FakeMediaServer(home.fake.kind, [films()], **values)) as other:
+        yield other
+
+
+@pytest.mark.parametrize("token", ["", "  "])
+def test_a_stored_token_is_not_sent_to_another_address(home: Home, token: str) -> None:
+    home.connect()
+    with elsewhere(home) as other:
+        port = other.address.rpartition(":")[2]
+        own = home.fake.address
+        for address in (
+            other.address,
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+            f"{own}@127.0.0.1:{port}",
+            f"{own}/@127.0.0.1:{port}",
+            f"{own}\\@127.0.0.1:{port}",
+            f"{own}/other",
+            f"{own}/..",
+            f"{own}.",
+            own.replace("http://", "https://"),
+            own.replace("127.0.0.1", "localhost"),
+            own.replace("127.0.0.1", "127.1"),
+        ):
+            home.fake.asked.clear()
+            for method, path in (("POST", "/servers/test"), ("PUT", "/servers/1")):
+                body = home.server(address=address, token=token, confirm=True)
+                if path == "/servers/test":
+                    del body["confirm"]
+                error = home.client.request(method, f"{API}{path}", json=body)
+                assert error.status_code in (422, 424), (address, error.text)
+                assert error.json()["error"]["code"] in ("token_needed", "unreachable"), address
+            assert (other.asked, home.fake.asked) == ([], []), address
+    assert stored(home).address == home.fake.address
+
+
+def test_a_stored_token_is_not_sent_as_that_of_another_kind(home: Home) -> None:
+    home.connect()
+    home.fake.asked.clear()
+    for kind in ("plex", "emby"):
+        body = home.server(kind=kind, token="")
+        home.refused("POST", "/servers/test", body, 422, "token_needed")
+        home.refused("PUT", "/servers/1", body, 422, "token_needed")
+    assert home.fake.asked == []
+
+
+def test_a_stored_token_does_not_follow_a_redirect(home: Home) -> None:
+    home.connect()
+    with elsewhere(home) as other:
+        home.fake.replies["/System/Info"] = Reply(302, headers={"Location": f"{other.address}/System/Info"})
+        home.refused("POST", "/servers/test", home.server(token=""), 424, "wrong_server")
+        home.refused("GET", "/servers/1/libraries", None, 424, "wrong_server")
+        assert other.asked == []
+
+
+def test_replacing_the_address_never_sends_the_old_token_there(home: Home) -> None:
+    home.connect()
+    with elsewhere(home) as other:
+        home.refused("PUT", "/servers/1", home.server(address=other.address, token="guess"), 424, "refused")
+        assert stored(home).address == home.fake.address
+        other.replies["/System/Info"] = other.answer(Asked("GET", "/System/Info/Public", {}, {}))
+        home.ask("PUT", "/servers/1", home.server(address=other.address, token=OTHER_TOKEN))
+        assert (stored(home).address, stored(home).token) == (other.address, OTHER_TOKEN)
+        home.ask("POST", "/servers/test", home.server(address=other.address, token=""))
+        assert TOKEN not in received(other)
+
+
+def test_an_empty_token_keeps_the_stored_one(home: Home) -> None:
+    home.connect()
+    asks(home)
+    host = home.fake.address.removeprefix("http://")
+    for address in (home.fake.address, f"{home.fake.address}/", f"HTTP://{host}", host):
+        body = home.server(address=address, token="")
+        assert home.ask("POST", "/servers/test", body)["same_as"] == 1
+        saved = home.ask("PUT", "/servers/1", body)
+        assert (saved["address"], saved["roots_to_link"]) == (home.fake.address, [])
+        assert asks(home) == ["server"]
+    assert stored(home).token == TOKEN
+
+
+def test_a_server_that_moved_is_the_same(home: Home) -> None:
+    home.connect()
+    home.add()
+    with elsewhere(home) as other:
+        body = home.server(address=other.address)
+        assert home.ask("POST", "/servers/test", body)["same_as"] == 1
+        saved = home.ask("PUT", "/servers/1", body)
+        assert (saved["address"], saved["roots_to_link"]) == (other.address, [])
+
+
+def test_few_requests_wait_for_the_server_and_others_go_on(home: Home) -> None:
+    home.connect()
+    release = threading.Event()
+    waiting: list[int] = []
+
+    def wait(asked: Asked, answer: Any) -> Any:
+        waiting.append(1)
+        release.wait(20)
+        return answer
+
+    home.fake.change = wait
+    with ThreadPoolExecutor(12) as pool:
+        tests = [pool.submit(home.ask, "POST", "/servers/test", home.server(token="")) for _ in range(12)]
+        deadline = time.monotonic() + 10
+        while len(waiting) < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        for _ in range(20):
+            home.ask("GET", "/servers")
+            home.ask("GET", "/progress")
+        assert len(waiting) == 4
+        release.set()
+        assert [test.result()["same_as"] for test in tests] == [1] * 12
+
+
+def test_a_failed_change_keeps_the_connection(home: Home) -> None:
+    home.connect()
+    home.refused("PUT", "/servers/1", home.server(token=OTHER_TOKEN), 424, "refused")
+    assert (stored(home).token, stored(home).address) == (TOKEN, home.fake.address)
+
+
+def known(home: Home) -> list[tuple[str, str]]:
+    with sessions_of(home.client)() as db:
+        return [(file.path, file.identity) for file in db.scalars(select(MediaFile).order_by(MediaFile.path))]
+
+
+def read_server(home: Home) -> None:
+    """What the worker does with the media server."""
+    service_of(home.client).worker._ask_server()
+
+
+def test_another_server_needs_a_confirmation_and_loses_nothing(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    read_server(home)
+    before = known(home)
+    assert {identity for _, identity in before} == {"known"}
+
+    # Its library with the same id holds one of the films, and would make the others unknown.
+    with serving(FakeMediaServer("plex", [films(FILMS[:1]), films(id="7")], id="server-2")) as other:
+        body = {"kind": "plex", "address": other.address, "token": TOKEN}
+        assert home.ask("POST", "/servers/test", body)["same_as"] is None
+        home.refused("PUT", "/servers/1", body, 409, "another_server")
+        assert stored(home).kind == "jellyfin"
+        saved = home.ask("PUT", "/servers/1", body | {"confirm": True})
+        to_link = [{"id": root, "name": "Films", "path": str(home.media / "films"), "kind": "movie"}]
+        assert (saved["id"], saved["kind"], saved["roots_to_link"]) == (1, "plex", to_link)
+        assert home.ask("GET", "/servers")["items"] == [saved]
+        assert home.ask("GET", "/roots")["items"][0]["library_state"] == "not_set"
+
+        read_server(home)
+        assert known(home) == before
+
+        # The folder of a root that must be set again is suggested like a new one.
+        libraries = home.ask("GET", "/servers/1/libraries")["items"]
+        suggestion = libraries[1]["folders"][0]["suggestion"]
+        assert (suggestion["path"], suggestion["confirmed"]) == (str(home.media / "films"), True)
+        asks(home)
+        link = {"library_id": "7", "server_folder": "/data/films"}
+        changed = home.ask("PATCH", f"/roots/{root}", {"link": link})
+        assert (changed["library_id"], changed["library_state"]) == ("7", "ok")
+        assert asks(home) == ["server"]
+        assert home.ask("GET", "/servers")["items"][0]["roots_to_link"] == []
+        read_server(home)
+        assert known(home) == before
+
+
+def test_a_server_with_folders_is_not_removed(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.refused("DELETE", "/servers/1", None, 409, "has_libraries")
+    home.ask("DELETE", f"/roots/{root}", status=204)
+    home.ask("DELETE", "/servers/1", status=204)
+    home.refused("DELETE", "/servers/1", None, 404, "not_found")
+    assert home.ask("GET", "/servers")["total"] == 0
+    home.connect()
+
+
+def test_libraries_that_are_left_out_are_listed_with_a_code(home: Home) -> None:
+    home.fake.libraries += [
+        FakeLibrary("3", "Music", "music", ("/data/music",)),
+        FakeLibrary("4", "All", "", ("/data/all",)),
+    ]
+    home.connect()
+    left_out = home.ask("GET", "/servers/1/libraries")["items"][2:]
+    assert left_out == [
+        {"id": None, "name": "Music", "kind": None, "problem": "other_kind", "folders": []},
+        {"id": None, "name": "All", "kind": None, "problem": "mixed", "folders": []},
+    ]
+
+
+def test_a_library_folder_without_a_match_or_videos(home: Home) -> None:
+    home.fake.libraries = [films(("Gone/a.mkv", "Gone/b.mkv"))]
+    home.fake.libraries[0].folders = ("/data/films", "/data/empty")
+    home.connect()
+    [library] = home.ask("GET", "/servers/1/libraries")["items"]
+    assert library["folders"] == [
+        {"server_folder": "/data/films", "root_id": None, "sampled": 2, "suggestion": None},
+        {"server_folder": "/data/empty", "root_id": None, "sampled": 0, "suggestion": None},
+    ]
+
+
+def test_an_added_library_folder_names_its_root(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.fake.asked.clear()
+    folder = home.ask("GET", "/servers/1/libraries")["items"][0]["folders"][0]
+    assert folder == {"server_folder": "/data/films", "root_id": root, "sampled": 0, "suggestion": None}
+    assert not any(asked.query.get("ParentId") == "1" for asked in home.fake.asked)
+
+
+def test_one_library_that_cannot_be_read_does_not_hide_the_others(home: Home) -> None:
+    home.connect()
+    home.fake.change = lambda asked, answer: [] if asked.query.get("ParentId") == "1" else answer
+    first, second = home.ask("GET", "/servers/1/libraries")["items"]
+    assert (first["problem"], first["folders"][0]["suggestion"]) == ("bad_answer", None)
+    assert (second["problem"], second["folders"][0]["suggestion"]["found"]) == (None, 4)
+
+
+def test_another_server_at_the_stored_address_gives_no_libraries(home: Home) -> None:
+    home.connect()
+    home.fake.id = "server-2"
+    home.refused("GET", "/servers/1/libraries", None, 409, "another_server")
+    home.refused("POST", "/roots/check", home.folder(), 409, "another_server")
+    home.refused("POST", "/roots", home.folder(), 409, "another_server")
+
+
+def test_a_sample_does_not_read_the_whole_list(home: Home) -> None:
+    many = tuple(f"Film {n}/Film {n}.mkv" for n in range(20_000))
+    home.fake.libraries = [films(many)]
+    home.connect()
+    home.fake.asked.clear()
+    check = home.ask("POST", "/roots/check", home.folder())
+    assert check["sampled"] == 40
+    pages = [int(asked.query["Limit"]) for asked in home.fake.asked if asked.path == "/Items"]
+    assert sum(pages) <= 500
+
+
+def test_no_transaction_while_the_server_is_asked(home: Home) -> None:
+    engine = sessions_of(home.client).kw["bind"]
+    held = []
+
+    def look(asked: Asked, answer: Any) -> Any:
+        held.append(engine.pool.checkedout())
+        return answer
+
+    home.fake.change = look
+    home.connect()
+    home.ask("POST", "/servers/test", home.server(token=""))
+    home.ask("PUT", "/servers/1", home.server(token=""))
+    home.ask("GET", "/servers/1/libraries")
+    home.ask("POST", "/roots/check", home.folder())
+    root = home.add()
+    home.ask("PATCH", f"/roots/{root}", {"link": {"library_id": "1", "server_folder": "/data/films"}})
+    assert set(held) == {0}
+
+
+def test_check_of_a_folder(home: Home) -> None:
+    home.connect()
+    assert home.ask("POST", "/roots/check", home.folder()) == {
+        "path": str(home.media / "films"),
+        "confirmed": True,
+        "problem": None,
+        "sampled": 10,
+        "found": 10,
+        "examples": [],
+    }
+    wrong = home.ask("POST", "/roots/check", home.folder(path=str(home.media / "tv")))
+    assert (wrong["confirmed"], wrong["problem"]) == (False, "few_files_found")
+    assert (wrong["sampled"], wrong["found"], wrong["examples"]) == (10, 0, list(FILMS[:3]))
+
+
+def test_a_folder_that_nothing_can_be_compared_with_is_not_confirmed(home: Home) -> None:
+    home.fake.libraries = [films(())]
+    home.connect()
+    check = home.ask("POST", "/roots/check", home.folder())
+    assert (check["confirmed"], check["problem"], check["sampled"]) == (False, "nothing_to_compare", 0)
+    home.refused("POST", "/roots", home.folder(), 409, "nothing_to_compare")
+    home.add(confirm=True)
+
+
+def test_a_folder_with_few_files_needs_a_confirmation(home: Home) -> None:
+    home.connect()
+    body = home.folder(path=str(home.media / "tv"))
+    home.refused("POST", "/roots", body, 409, "few_files_found")
+    home.ask("POST", "/roots", body | {"confirm": True}, status=201)
+
+
+@pytest.mark.parametrize(
+    ("path", "code"),
+    [
+        ("films", "not_absolute"),
+        ("", "not_absolute"),
+        ("{media}/none", "missing"),
+        ("{media}/films\0", "missing"),
+        ("{media}/tv/A/0.mkv", "not_a_folder"),
+        ("{media}/empty", "empty"),
+        ("{media}/films/", "already_added"),
+        ("{media}/films/Film 1", "inside_another"),
+        ("{media}", "contains_another"),
+    ],
+)
+def test_a_folder_that_cannot_be_added(home: Home, path: str, code: str) -> None:
+    (home.media / "empty").mkdir()
+    home.connect()
+    home.add()
+    body = home.folder(path=path.format(media=home.media), confirm=True)
+    assert home.refused("POST", "/roots", body, 409, code)
+    del body["confirm"]
+    check = home.ask("POST", "/roots/check", body)
+    assert (check["confirmed"], check["problem"]) == (False, code)
+    assert home.ask("GET", "/roots")["total"] == 1
+
+
+def test_a_root_needs_a_library_and_folder_the_server_has(home: Home) -> None:
+    home.refused("POST", "/roots", home.folder(), 404, "not_found")
+    home.connect()
+    for path in ("/roots", "/roots/check"):
+        home.refused("POST", path, home.folder(library_id="9"), 422, "library_not_found")
+        home.refused("POST", path, home.folder(server_folder="/data"), 422, "folder_not_in_library")
+
+
+def test_adding_a_root_queues_a_scan(home: Home) -> None:
+    home.connect()
+    asks(home)
+    root = home.ask("POST", "/roots", home.folder(exclusions=[" *.tmp ", "", "*.tmp"]), status=201)
+    assert root == {
+        "id": 1,
+        "server_id": 1,
+        "library_id": "1",
+        "library_state": "ok",
+        "server_folder": "/data/films",
+        "name": "Films",
+        "kind": "movie",
+        "path": str(home.media / "films"),
+        "exclusions": ["*.tmp"],
+        "health": "ok",
+        "health_message": None,
+        "last_complete_scan": None,
+        "videos": 0,
+        "needs_accept": False,
+        "scan": root["scan"],
+    }
+    assert (root["scan"]["state"], root["scan"]["started_by"]) == ("queued", "owner")
+    assert asks(home) == ["wake"]
+    assert home.ask("GET", "/roots")["items"] == [root]
+
+
+def test_the_same_folder_twice_at_the_same_time(home: Home) -> None:
+    home.connect()
+
+    def meanwhile(asked: Asked, answer: Any) -> Any:
+        home.fake.change = lambda asked, answer: answer
+        home.add()
+        return answer
+
+    home.fake.change = meanwhile
+    home.refused("POST", "/roots", home.folder(), 409, "changed")
+    assert home.ask("GET", "/roots")["total"] == 1
+
+
+def test_a_server_switched_while_a_folder_is_added(home: Home) -> None:
+    home.connect()
+
+    def meanwhile(asked: Asked, answer: Any) -> Any:
+        home.fake.change = lambda asked, answer: answer
+        with sessions_of(home.client).begin() as db:
+            db.execute(update(MediaServer).values(server_id="server-2"))
+        return answer
+
+    home.fake.change = meanwhile
+    home.refused("POST", "/roots", home.folder(), 409, "changed")
+
+
+def test_change_a_root(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    asks(home)
+    assert home.ask("PATCH", f"/roots/{root}", {"name": "  Cinema "})["name"] == "Cinema"
+    assert home.ask("GET", "/scans")["total"] == 1
+    changed = home.ask("PATCH", f"/roots/{root}", {"exclusions": ["Film 1"]})
+    assert (changed["exclusions"], changed["scan"]["state"]) == (["Film 1"], "queued")
+    assert asks(home) == ["wake"]
+    home.scan()
+    assert home.ask("GET", "/roots")["items"][0]["videos"] == 9
+    home.ask("PATCH", f"/roots/{root}", {"name": " "}, status=422)
+
+
+def test_a_new_path_stops_the_scan_and_starts_another(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    with sessions_of(home.client).begin() as db:
+        running = Scan(root_id=root, state=ScanState.RUNNING, started_by=Actor.SCHEDULE)
+        db.add(running)
+        db.flush()
+        old = running.id
+    (home.media / "films").rename(home.media / "cinema")
+    # The media server is not needed for this.
+    home.fake.replies["/System/Info/Public"] = Reply(503)
+    changed = home.ask("PATCH", f"/roots/{root}", {"path": str(home.media / "cinema")})
+    assert (changed["path"], changed["scan"]["state"]) == (str(home.media / "cinema"), "queued")
+    scans = {scan["id"]: scan["state"] for scan in home.ask("GET", "/scans")["items"]}
+    assert scans[old] == "stopped"
+    home.scan()
+    after = home.ask("GET", "/roots")["items"][0]
+    assert (after["scan"]["state"], after["videos"], after["scan"]["missing"]) == ("done", 10, 0)
+
+
+def test_a_new_path_without_the_known_files_needs_a_confirmation(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    body = {"path": str(home.media / "tv")}
+    home.refused("PATCH", f"/roots/{root}", body, 409, "few_files_found")
+    home.refused("PATCH", f"/roots/{root}", {"path": "/nowhere", "confirm": True}, 409, "missing")
+    assert home.ask("PATCH", f"/roots/{root}", body | {"confirm": True})["path"] == body["path"]
+
+
+def test_a_root_cannot_change_to_a_library_of_another_kind(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    body = {"link": {"library_id": "2", "server_folder": "/data/shows"}, "confirm": True}
+    home.refused("PATCH", f"/roots/{root}", body, 422, "other_kind")
+
+
+def test_a_library_the_server_no_longer_has(home: Home) -> None:
+    home.connect()
+    home.add()
+    home.scan()
+    libraries = home.fake.libraries
+    for there, state in ((libraries[1:], "gone"), (libraries, "ok")):
+        home.fake.libraries = there
+        read_server(home)
+        home.fake.asked.clear()
+        root = home.ask("GET", "/roots")["items"][0]
+        assert (root["library_state"], root["videos"]) == (state, 10)
+        assert home.fake.asked == []
+    assert {identity for _, identity in known(home)} == {"known"}
+
+
+def test_removing_a_root_forgets_it_and_touches_no_file(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    folder = home.media / "films"
+    before = {path: path.stat().st_mtime_ns for path in folder.rglob("*")}
+    worker = service_of(home.client).worker
+    worker._unrecorded = False
+    asks(home)
+    home.ask("DELETE", f"/roots/{root}", status=204)
+    assert asks(home) == ["wake"]
+    assert worker._unrecorded
+    assert {path: path.stat().st_mtime_ns for path in folder.rglob("*")} == before
+    with sessions_of(home.client)() as db:
+        for model in (Root, MediaFile, SubtitleFile, Scan, Coverage):
+            assert db.scalar(select(func.count()).select_from(model)) == 0
+    home.refused("DELETE", f"/roots/{root}", None, 404, "not_found")
+
+
+def test_a_running_scan_ends_when_its_root_is_removed(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    with sessions_of(home.client)() as db:
+        scan = db.scalars(select(Scan.id)).one()
+    looked = []
+
+    def stop() -> bool:
+        if not looked:
+            home.ask("DELETE", f"/roots/{root}", status=204)
+        looked.append(1)
+        return False
+
+    run_scan(sessions_of(home.client), scan, stop=stop)
+    assert len(looked) == 1
+    assert known(home) == []
+
+
+def test_a_busy_root_gives_the_scan_it_has(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    asks(home)
+    first = home.ask("POST", "/scans", {"root_id": root})
+    assert asks(home) == ["wake"]
+    assert home.ask("POST", "/scans", {"root_id": root}) == first
+    assert first["root_name"] == "Films"
+    home.refused("POST", "/scans", {"root_id": 99}, 404, "not_found")
+    stopped = home.ask("POST", f"/scans/{first['id']}/stop")
+    assert (stopped["state"], stopped["finished"] is None) == ("stopped", False)
+    assert home.ask("POST", f"/scans/{first['id']}/stop") == stopped
+    home.refused("POST", "/scans/99/stop", None, 404, "not_found")
+
+
+def test_scans_come_in_pages_with_the_newest_first(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    with sessions_of(home.client).begin() as db:
+        db.execute(
+            insert(Scan),
+            [{"root_id": root, "state": ScanState.DONE, "started_by": Actor.SCHEDULE} for _ in range(59)],
+        )
+    first = home.ask("GET", "/scans")
+    assert (first["total"], first["page"], first["pages"], len(first["items"])) == (60, 1, 3, 25)
+    assert [scan["id"] for scan in first["items"]] == list(range(60, 35, -1))
+    last = home.ask("GET", "/scans?page=9")
+    assert (last["page"], [scan["id"] for scan in last["items"]]) == (3, list(range(10, 0, -1)))
+    assert home.ask("GET", f"/scans?root_id={root}&page=2")["page"] == 2
+    none = home.ask("GET", "/scans?root_id=99")
+    assert none == {"items": [], "total": 0, "page": 1, "pages": 1}
+
+
+def test_names_that_are_not_text_do_not_break_the_answer(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    name = os.fsdecode(b"caf\xe9")
+    with sessions_of(home.client).begin() as db:
+        values = {"unreadable": [name] * 50, "vanished": [name], "last_folder": name}
+        db.execute(update(Scan).values(values))
+        db.execute(update(Root).values(raw_path=b"/m/\xe9", path="/m/�"))
+    scan = home.ask("GET", "/scans")["items"][0]
+    assert scan["unreadable"] == ["caf�"] * 20
+    assert (scan["unreadable_total"], scan["vanished_total"], scan["last_folder"]) == (50, 1, "caf�")
+    assert home.ask("GET", "/roots")["items"][0]["path"] == "/m/�"
+    home.ask("PATCH", f"/roots/{root}", {"name": "Still", "path": "/m/�"})
+    with sessions_of(home.client)() as db:
+        assert db.scalars(select(Root.raw_path)).one() == b"/m/\xe9"
+
+
+def test_a_sharp_drop_is_accepted(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    home.refused("POST", f"/roots/{root}/accept", None, 409, "nothing_to_accept")
+    for name in FILMS[:4]:
+        (home.media / "films" / name).unlink()
+    home.ask("POST", "/scans", {"root_id": root})
+    home.scan()
+    [found] = home.ask("GET", "/roots")["items"]
+    assert (found["needs_accept"], found["scan"]["state"], found["videos"]) == (
+        True,
+        "needs_confirmation",
+        10,
+    )
+
+    asks(home)
+    queued = home.ask("POST", f"/roots/{root}/accept")
+    assert (queued["needs_accept"], queued["scan"]["state"]) == (False, "queued")
+    assert asks(home) == ["wake"]
+    # A second click does not accept what a later scan finds.
+    with sessions_of(home.client).begin() as db:
+        db.execute(update(Scan).where(Scan.id == queued["scan"]["id"]).values(state=ScanState.RUNNING))
+    again = home.ask("POST", f"/roots/{root}/accept")
+    assert again["scan"]["id"] == queued["scan"]["id"]
+    run_scan(sessions_of(home.client), queued["scan"]["id"], stop=lambda: False)
+    [found] = home.ask("GET", "/roots")["items"]
+    assert (found["needs_accept"], found["scan"]["state"], found["videos"]) == (False, "done", 6)
+
+
+def test_an_unrecognized_folder_is_accepted(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    (home.media / "films").rename(home.media / "old")
+    make_library(home.media / "films", {"New/New.mkv": b"new"})
+    home.ask("POST", "/scans", {"root_id": root})
+    home.scan()
+    [found] = home.ask("GET", "/roots")["items"]
+    assert (found["health"], found["needs_accept"]) == ("unrecognized", True)
+    assert "0 of 10" in found["health_message"]
+    home.ask("POST", f"/roots/{root}/accept")
+    home.scan()
+    [found] = home.ask("GET", "/roots")["items"]
+    assert (found["health"], found["videos"], found["needs_accept"]) == ("ok", 1, False)
+    home.refused("POST", "/roots/99/accept", None, 404, "not_found")
+
+
+def test_progress(home: Home) -> None:
+    empty = home.ask("GET", "/progress")
+    counts = dict.fromkeys(("scans", "waiting", "probes", "checks", "evaluations"), 0)
+    assert empty == counts | {"paused": False, "running": None}
+    home.connect()
+    root = home.add()
+    home.scan()
+    assert home.ask("GET", "/progress") == empty | {"waiting": 10, "probes": 10, "evaluations": 10}
+    with sessions_of(home.client).begin() as db:
+        db.add(Scan(root_id=root, state=ScanState.RUNNING, started_by=Actor.OWNER, files_seen=7))
+    running = home.ask("GET", "/progress")
+    expected = {"id": 2, "root_id": root, "root_name": "Films", "files_seen": 7}
+    assert (running["scans"], running["running"]) == (1, expected)
+
+
+def test_settings(home: Home) -> None:
+    defaults = {"probe_workers": 4, "language_workers": 4, "schedule": "nightly", "paused": False}
+    limits = {"most_probe_workers": 16, "most_language_workers": 8}
+    assert home.ask("GET", "/settings") == defaults | limits
+    asks(home)
+    change = {"probe_workers": 16, "schedule": "manual", "paused": True}
+    assert home.ask("PATCH", "/settings", change) == defaults | change | limits
+    assert asks(home) == ["wake"]
+    assert home.ask("PATCH", "/settings", {"paused": False})["schedule"] == "manual"
+    assert home.ask("GET", "/progress")["paused"] is False
+    for schedule in SCHEDULES:
+        assert home.ask("PATCH", "/settings", {"schedule": schedule})["schedule"] == schedule
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"probe_workers": 0},
+        {"probe_workers": 17},
+        {"language_workers": 9},
+        {"language_workers": True},
+        {"probe_workers": "4"},
+        {"probe_workers": 10**30},
+        {"schedule": "hourly"},
+        {"paused": 1},
+        {"first_profile_made": False},
+    ],
+)
+def test_settings_that_make_no_sense(home: Home, change: dict[str, object]) -> None:
+    error = home.ask("PATCH", "/settings", {"schedule": "manual"} | change, status=422)["error"]
+    assert error["code"] == "invalid_request"
+    with sessions_of(home.client)() as db:
+        assert db.scalars(select(Setting.name)).all() == ["first_profile_made"]
+        assert read_settings(db).schedule == "nightly"
+
+
+def test_ids_that_do_not_fit_are_refused(home: Home) -> None:
+    for id in ("0", "x", str(2**63)):
+        home.refused("DELETE", f"/roots/{id}", None, 422, "invalid_request")
+        home.refused("GET", f"/scans?root_id={id}", None, 422, "invalid_request")
+    for page in ("0", "-1", "x"):
+        home.refused("GET", f"/scans?page={page}", None, 422, "invalid_request")
+    home.ask("GET", f"/scans?page={10**30}")
+
+
+def test_text_that_cannot_be_stored_is_refused(home: Home) -> None:
+    home.connect()
+    for name in ("name", "path", "library_id", "server_folder"):
+        content = json.dumps(home.folder() | {name: "\ud800"})
+        answer = home.client.post(f"{API}/roots", content=content)
+        assert answer.status_code == 422, name

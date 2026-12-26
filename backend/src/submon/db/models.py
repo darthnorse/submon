@@ -185,6 +185,9 @@ class Root(_HasPath, Base):
     name: Mapped[str]
     media_type: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
     library_id: Mapped[str]
+    """Empty after the owner connected another server, until its library is chosen."""
+    library_gone: Mapped[bool] = mapped_column(default=False)
+    """The media server did not have the library when it was last asked."""
     server_folder: Mapped[str]
     """This folder as the media server names it."""
     exclusions: Mapped[list[str]] = mapped_column(JSON, default=list)

@@ -1,0 +1,88 @@
+import os
+from typing import Annotated
+
+from fastapi import APIRouter, Query
+from sqlalchemy import func, select
+
+from submon.api.errors import ApiError
+from submon.api.schemas import Id, NewScan, Page, ScanItem
+from submon.api.service import Background, Database
+from submon.db.models import Actor, Root, Scan, shown
+from submon.worker.schedule import request_scan, stop_scan
+
+_PER_PAGE = 25
+_MOST_NAMES = 20
+
+router = APIRouter()
+
+
+@router.get("/scans")
+def list_scans(
+    db: Database, root_id: Id | None = None, page: Annotated[int, Query(ge=1)] = 1
+) -> Page[ScanItem]:
+    """The newest first."""
+    where = () if root_id is None else (Scan.root_id == root_id,)
+    total = db.scalar(select(func.count(Scan.id)).where(*where)) or 0
+    pages = max(1, -(-total // _PER_PAGE))
+    page = min(page, pages)
+    rows = db.execute(
+        select(Scan, Root.name)
+        .join(Root, Root.id == Scan.root_id)
+        .where(*where)
+        .order_by(Scan.id.desc())
+        .offset((page - 1) * _PER_PAGE)
+        .limit(_PER_PAGE)
+    )
+    return Page(items=[scan_item(scan, name) for scan, name in rows], total=total, page=page, pages=pages)
+
+
+@router.post("/scans")
+def add_scan(body: NewScan, db: Database, worker: Background) -> ScanItem:
+    """Gives the one that is waiting or running when there is one."""
+    root = db.get(Root, body.root_id)
+    if root is None:
+        raise ApiError(404, "not_found", "This folder does not exist.")
+    item = scan_item(request_scan(db, root.id, Actor.OWNER), root.name)
+    db.commit()
+    worker.wake()
+    return item
+
+
+@router.post("/scans/{id}/stop")
+def end_scan(id: Id, db: Database, worker: Background) -> ScanItem:
+    """One that has ended already stays as it is."""
+    scan = db.get(Scan, id)
+    if scan is None:
+        raise ApiError(404, "not_found", "This scan does not exist.")
+    stop_scan(db, id)
+    db.refresh(scan)
+    item = scan_item(scan, db.get_one(Root, scan.root_id).name)
+    db.commit()
+    worker.wake()
+    return item
+
+
+def scan_item(scan: Scan, root_name: str) -> ScanItem:
+    return ScanItem(
+        id=scan.id,
+        root_id=scan.root_id,
+        root_name=root_name,
+        state=scan.state,
+        started_by=scan.started_by,
+        started=scan.started,
+        finished=scan.finished,
+        files_seen=scan.files_seen,
+        added=scan.added,
+        changed=scan.changed,
+        missing=scan.missing,
+        links_skipped=scan.links_skipped,
+        last_folder=None if scan.last_folder is None else _shown(scan.last_folder),
+        unreadable=[_shown(folder) for folder in scan.unreadable[:_MOST_NAMES]],
+        unreadable_total=len(scan.unreadable),
+        vanished_total=len(scan.vanished),
+        error=scan.error,
+    )
+
+
+def _shown(name: str) -> str:
+    return shown(os.fsencode(name))

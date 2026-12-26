@@ -145,6 +145,11 @@ class Worker:
         self._server_due = True
         self._wake.set()
 
+    def record_again(self) -> None:
+        """Counts today again. A removed root leaves no marked file that would say so."""
+        self._unrecorded = True
+        self._wake.set()
+
     def progress(self) -> Progress:
         scans = select(func.count(Scan.id)).where(Scan.state.in_(ACTIVE_SCANS))
         videos = select(func.count(MediaFile.id))
@@ -256,12 +261,19 @@ class Worker:
             return
         if self._has_stale():
             return
-        with self._sessions.begin() as db:
-            recorded = record_day(db, today)
-            if new_day:
-                db.execute(delete(Event).where(Event.at < now - _EVENTS_STAY))
-                forget_unused_facts(db)
-        self._recorded, self._unrecorded = now, not recorded
+        # Lowered first, as `record_again` can raise it at any time.
+        self._unrecorded = False
+        recorded = False
+        try:
+            with self._sessions.begin() as db:
+                recorded = record_day(db, today)
+                if new_day:
+                    db.execute(delete(Event).where(Event.at < now - _EVENTS_STAY))
+                    forget_unused_facts(db)
+        finally:
+            if not recorded:
+                self._unrecorded = True
+        self._recorded = now
 
     def _idle_wait(self) -> float:
         now = monotonic()
