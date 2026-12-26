@@ -61,12 +61,13 @@ def attach(db: Session, root_id: int, folder: bytes) -> None:
         if not _videos(db, root_id, beside):
             rows += [(row, True) for row in _subtitles(db, inside(SubtitleFile, root_id, beside))]
     linked = links_of(db, [row.id for row, _ in rows])
+    sizes = {len(key) for key in by_key}
 
     changes: list[dict[str, Any]] = []
     added: list[dict[str, int]] = []
     stale: set[int] = set()
     for row, beside_video in rows:
-        read = _parse(os.fsdecode(row.raw_path.rpartition(b"/")[2]), by_key, beside_video=beside_video)
+        read = _parse(os.fsdecode(row.raw_path.rpartition(b"/")[2]), by_key, sizes, beside_video=beside_video)
         values = {"name_language": read.language, "form": Form(read.form), "match": Match(read.match)}
         before, after = linked.get(row.id, set()), {videos[name] for name in read.videos}
         renamed = (row.name_language, row.form, row.match) != tuple(values.values())
@@ -107,14 +108,17 @@ def mark_stale(db: Session, videos: Collection[int]) -> None:
         db.execute(update(MediaFile), [{"id": video, "coverage_stale": True} for video in videos])
 
 
-def _parse(name: str, by_key: dict[str, list[str]], *, beside_video: bool) -> SubtitleName:
+def _parse(
+    name: str, by_key: dict[str, list[str]], sizes: Collection[int], *, beside_video: bool
+) -> SubtitleName:
+    """`sizes` are the lengths of the keys."""
     if len(by_key) == 1:
         [names] = by_key.values()
         read = parse_subtitle(name, names)
         return SubtitleName("exact", tuple(names), read.language, read.form, ()) if beside_video else read
     # parse_subtitle compares with every video, which takes minutes in a folder of thousands.
     key = stem_key(name)
-    candidates = [video for size in {len(k) for k in by_key} for video in by_key.get(key[:size], ())]
+    candidates = [video for size in sizes for video in by_key.get(key[:size], ())]
     read = parse_subtitle(name, candidates)
     if read.match == "possible":
         return SubtitleName("none", (), read.language, read.form, read.unread)

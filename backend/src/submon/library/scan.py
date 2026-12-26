@@ -100,14 +100,11 @@ class _Run:
                 return self._end(ScanState.STOPPED)
 
         known, unseen = self._unseen()
-        rules = Rules(self._exclusions)
-        again = SecondLook(Path(os.fsdecode(self._folder)), self._exclusions)
+        again = self._second_look()
         gone: dict[PurePosixPath, dict[_File, str]] = {}
         for path, files in unseen.items():
-            excluded = {file for file in files if rules.skip_file(tuple(file.raw_path.split(b"/")))}
-            absent = self._absent(again, path, [file for file in files if file not in excluded])
-            if excluded or absent:
-                gone[path] = dict.fromkeys(excluded, "excluded") | dict.fromkeys(absent, "not_found")
+            if reasons := self._gone(again, path, files):
+                gone[path] = reasons
             if stop():
                 return self._end(ScanState.STOPPED)
 
@@ -123,9 +120,10 @@ class _Run:
         if not accept_changes and _is_sharp_drop(lost, known):
             return self._end(ScanState.NEEDS_CONFIRMATION, f"{lost} of {known} known files were not found.")
         # A folder inside another goes first, while its subtitles are still linked to the videos above them.
+        last = self._second_look()
         for path in sorted(gone, key=position_of, reverse=True):
-            files_there = gone[path].items()
-            if marked := {f: reason for f, reason in files_there if f.raw_path not in lost_meanwhile}:
+            files = [file for file in gone[path] if file.raw_path not in lost_meanwhile]
+            if marked := self._gone(last, path, files):
                 self._mark_missing(path, marked)
         self._end(ScanState.DONE)
 
@@ -149,6 +147,8 @@ class _Run:
             health = check_health(db, root)
             problem = root.health_detail
             try:
+                with db.no_autoflush:
+                    self._own_scan(db)
                 db.commit()
             except StaleDataError:
                 raise _Removed from None
@@ -298,15 +298,25 @@ class _Run:
                             by_folder[path.parent].append(_File(model, file, raw_path))
         return known, by_folder
 
-    def _absent(self, again: SecondLook, path: PurePosixPath, files: list[_File]) -> list[_File]:
-        """The files that a second look does not find either: a disk may have been away for a moment."""
-        if not files:
-            return []
-        folder = again.at(path)
+    def _second_look(self) -> SecondLook:
+        return SecondLook(Path(os.fsdecode(self._folder)), self._exclusions)
+
+    def _gone(self, look: SecondLook, path: PurePosixPath, files: Sequence[_File]) -> dict[_File, str]:
+        """Why files of a folder are no longer listed. Those that are, or may be, there are left out."""
+        rules = Rules(self._exclusions)
+        gone = {file: "excluded" for file in files if rules.skip_file(tuple(file.raw_path.split(b"/")))}
+        if len(gone) == len(files):
+            return gone
+        folder = look.at(path)
         if folder.error:
-            return []
+            return gone
         there = {os.fsencode(file.name) for file in join_pairs(folder.files)}
-        return [file for file in files if file.raw_path.rpartition(b"/")[2] not in there]
+        left_out = {os.fsencode(name) for name in folder.left_out}
+        for file in files:
+            name = file.raw_path.rpartition(b"/")[2]
+            if file not in gone and name not in there:
+                gone[file] = "excluded" if name in left_out else "not_found"
+        return gone
 
     def _mark_missing(self, path: PurePosixPath, reasons: Mapping[_File, str]) -> None:
         base = _raw(path)

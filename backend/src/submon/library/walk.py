@@ -10,7 +10,7 @@ VIDEOS = frozenset("mkv mp4 m4v avi mov ts m2ts webm wmv mpg mpeg flv ogm".split
 # The same as in submon.files.service, which nothing here may import.
 SUBTITLES = frozenset("srt ass ssa vtt sub sup idx".split())  # noqa: SIM905
 
-_SYSTEM_NAMES = frozenset({"@eadir", "#recycle", "$recycle.bin", "lost+found"})
+_SYSTEM_NAMES = frozenset({"@eadir", "#recycle", "$recycle.bin", "lost+found", "plex versions"})
 _UNFINISHED = (".part", ".partial", ".!qb")
 _EXTRAS = frozenset(
     {
@@ -19,6 +19,11 @@ _EXTRAS = frozenset(
     }
 )  # fmt: skip
 _EXTRA_ENDINGS = ("-trailer", "-sample")
+# The others Jellyfin documents. A film's own name can end like this, so they count only beside a film.
+_ENDINGS_BESIDE_A_FILM = (
+    ".trailer", "_trailer", " trailer", ".sample", "_sample", " sample", "-scene", "-clip", "-interview",
+    "-behindthescenes", "-deleted", "-deletedscene", "-featurette", "-short", "-other", "-extra",
+)  # fmt: skip
 _INT64 = 2**63 - 1
 
 type Position = tuple[bytes, ...]
@@ -41,6 +46,8 @@ class Folder:
     """Set when something in the folder could not be read, so what is not listed may still be there."""
     vanished: bool = False
     """The error is that the folder is no longer where its parent listed it."""
+    left_out: frozenset[str] = frozenset()
+    """Files that are there but belong to a trailer or the like, which only the files beside them show."""
 
 
 class Rules:
@@ -142,7 +149,8 @@ def _read(root: bytes, position: Position, rules: Rules) -> tuple[Folder, list[P
                             inside.append(child)
                     elif kind := _kind(name):
                         if rules.skip(child, folder=False):
-                            extras.append(_stem(name))
+                            if _fold(_stem(name)).endswith(_EXTRA_ENDINGS):
+                                extras.append(_stem(name))
                         elif entry.is_file(follow_symlinks=False):
                             status = entry.stat(follow_symlinks=False)
                             # Some filesystems keep times that a database column cannot.
@@ -155,12 +163,28 @@ def _read(root: bytes, position: Position, rules: Rules) -> tuple[Folder, list[P
     except OSError as error:
         problem = _reason(error)
         vanished = isinstance(error, FileNotFoundError | NotADirectoryError)
-    # "Film-trailer.en.srt" belongs to a skipped trailer, and would otherwise count for "Film".
-    prefixes = tuple(f"{stem}." for stem in extras if stem.casefold().endswith(_EXTRA_ENDINGS))
-    kept = (file for file in files if not (file.kind == "subtitle" and file.name.startswith(prefixes)))
+    left_out = _of_extras(files, extras, unsure=problem is not None) if position else frozenset()
+    kept = (file for file in files if file.name not in left_out)
     ordered = tuple(sorted(kept, key=lambda file: os.fsencode(file.name)))
     path = PurePosixPath(*(os.fsdecode(part) for part in position))
-    return Folder(path, ordered, links, problem, vanished), inside
+    return Folder(path, ordered, links, problem, vanished, left_out), inside
+
+
+def _of_extras(files: Sequence[Found], extras: Sequence[str], *, unsure: bool) -> frozenset[str]:
+    """Names of the files that belong to an extra, given the names of those already skipped.
+
+    `unsure` says that the folder may hold a film that is not in `files`.
+    """
+    beside = {stem for file in files if _fold(stem := _stem(file.name)).endswith(_ENDINGS_BESIDE_A_FILM)}
+    if not (unsure or any(file.kind == "video" and _stem(file.name) not in beside for file in files)):
+        beside = set()
+    # "Film-trailer.en.srt" would otherwise count for "Film".
+    prefixes = tuple(f"{stem}." for stem in (*extras, *beside))
+    return frozenset(
+        file.name
+        for file in files
+        if _stem(file.name) in beside or (file.kind == "subtitle" and file.name.startswith(prefixes))
+    )
 
 
 def _kind(name: str) -> Literal["video", "subtitle"] | None:

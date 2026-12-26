@@ -7,7 +7,9 @@ import sys
 import tempfile
 import traceback
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -211,7 +213,7 @@ def test_which_files_are_listed(films: Path) -> None:
 
 
 def test_what_is_skipped_everywhere(films: Path) -> None:
-    names = [".hidden", "@eaDir", "#recycle", "$RECYCLE.BIN", "lost+found", "Film.partial"]
+    names = [".hidden", "@eaDir", "#recycle", "$RECYCLE.BIN", "lost+found", "Film.partial", "Plex Versions"]
     spec = {f"{place}{name}/A.mkv": b"x" for place in ("", "B/") for name in names}
     make_library(films, {**spec, "B/B.mkv": b"x", "B/.submon-1.srt": b"x", ".C.mkv": b"x"})
     assert found(films) == ["B/B.mkv"]
@@ -227,6 +229,74 @@ def test_extras_series_and_extras_folder(films: Path) -> None:
     skipped += ["Film/Film-trailer.mkv", "Film/Film-SAMPLE.mkv", "Film/Film-trailer.en.srt"]
     make_library(films, dict.fromkeys([*show, *skipped, "Extras/Extras/A.mkv"], b"x"))
     assert found(films) == show
+
+
+JELLYFIN_ENDINGS = [
+    *(f"{sign}{word}" for word in ("trailer", "sample") for sign in "._ "),
+    "-scene", "-clip", "-interview", "-behindthescenes", "-deleted", "-deletedscene", "-featurette",
+    "-short", "-other", "-extra",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("ending", [*JELLYFIN_ENDINGS, " - Trailer"])
+def test_extras_beside_a_film(films: Path, ending: str) -> None:
+    beside = [f"Film/Film{ending}.mkv", f"Film/Film{ending}.en.srt", f"Film/Film{ending}.sub"]
+    alone = [f"Alone/Alone{ending}.mkv", f"Alone/Alone{ending}.sv.srt", f"Alone/Other{ending}.mkv"]
+    in_the_root = [f"C{ending}.mkv", "D.mkv"]
+    kept = [*alone, "Film/Film.en.srt", "Film/Film.mkv", *in_the_root]
+    make_library(films, dict.fromkeys([*beside, *kept, "Alone/A-trailer.mkv", "Alone/.A.mkv"], b"x"))
+    assert sorted(found(films)) == sorted(kept)
+
+
+def test_film_that_begins_to_have_a_trailer(films: Path, sessions: Sessions) -> None:
+    trailer = {"A/A trailer.mkv": b"x", "A/A trailer.en.srt": b"x", "A/A-b.mkv": b"x", "A/A-b.srt": b"x"}
+    make_library(films, {**many(40), "A/A trailer.mkv": b"x", "A/A trailer.en.srt": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    assert set(trailer) - set(paths(sessions)) == {"A/A-b.mkv", "A/A-b.srt"}
+
+    make_library(films, {"A/A.mkv": b"x"})
+    done = scan(sessions, root_id)
+    assert (done.state, done.added, done.missing) == (ScanState.DONE, 1, 2)
+    assert paths(sessions, missing=True) == ["A/A trailer.en.srt", "A/A trailer.mkv"]
+    gone = {(path, reason) for kind, reason, _, path in events(sessions) if kind == "gone"}
+    assert gone == {("A/A trailer.mkv", "excluded"), ("A/A trailer.en.srt", "excluded")}
+    assert scan(sessions, root_id).missing == 0
+
+    (films / "A/A.mkv").unlink()
+    done = scan(sessions, root_id)
+    assert (done.added, done.missing) == (2, 1)
+    assert paths(sessions, missing=True) == ["A/A.mkv"]
+
+
+def test_subtitle_of_a_new_trailer_leaves_as_excluded(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"x", "A/A-trailer.en.srt": b"x"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    make_library(films, {"A/A-trailer.mkv": b"x"})
+    scan(sessions, root_id)
+    assert {reason for kind, reason, _, _ in events(sessions) if kind == "gone"} == {"excluded"}
+
+
+def test_trailer_beside_a_film_that_cannot_be_looked_at(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, {"A/A trailer.mkv": b"x"})
+    real = os.scandir
+
+    def fail() -> bool:
+        raise OSError(5, "Input/output error")
+
+    def scandir(path: Any) -> Any:
+        if not path.endswith(b"/A"):
+            return real(path)
+        with real(path) as entries:
+            return nullcontext([*entries, SimpleNamespace(name=b"A.mkv", is_symlink=fail)])
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    [_, folder] = walk(films, [])
+    assert folder.error
+    assert folder.files == ()
 
 
 def test_exclusion_patterns(films: Path) -> None:
@@ -968,8 +1038,27 @@ def test_second_look_lists_a_parent_once(
         shutil.rmtree((films / name).parent)
     listed = ignore_case(monkeypatch)
     assert scan(sessions, root_id).missing == 30
-    # Two health checks, the walk and the second look.
-    assert listed.count(films) == 4
+    # Two health checks, the walk, the second look and the last one.
+    assert listed.count(films) == 5
+
+
+def test_file_that_is_back_before_it_is_marked(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(10))
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    for number in (3, 4):
+        (films / f"Film 00{number}/Film 00{number}.mkv").unlink()
+    real = scanning._Run._lost
+
+    def lost(*args: Any) -> str | None:
+        make_library(films, {"Film 003/Film 003.mkv": b"x"})
+        return real(*args)
+
+    monkeypatch.setattr(scanning._Run, "_lost", lost)
+    assert scan(sessions, root_id).missing == 1
+    assert paths(sessions, missing=True) == ["Film 004/Film 004.mkv"]
 
 
 # Scans that lose their place
@@ -1021,7 +1110,7 @@ def test_root_removed_during_a_scan(
         monkeypatch.setattr(scanning._Run, name, replace_first)
 
     folders = {"first folder": "", "last folder": "Film 019"}
-    steps = {"second look": "_absent", "last check": "_lost", "marking": "_mark_missing", "end": "_end"}
+    steps = {"second look": "_gone", "last check": "_lost", "marking": "_mark_missing", "end": "_end"}
     if moment in folders:
         busy: list[bool] = []
 
@@ -1069,6 +1158,26 @@ def test_root_removed_during_a_health_check(
     monkeypatch.setattr(scanning, "check_health", check)
     run_scan(sessions, scan_id, stop=never)
     assert everything_about(sessions)["root"] == []
+
+
+def test_health_is_not_stored_for_a_scan_that_is_gone(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_library(films, many(3))
+    root_id = add_root(sessions, films)
+    scan_id = queue(sessions, root_id)
+    real = scanning.check_health
+
+    def check(db: Session, root: Root) -> Health:
+        with sessions.begin() as other:
+            other.delete(other.get_one(Scan, scan_id))
+        return real(db, root)
+
+    films.rename(films.parent / "away")
+    monkeypatch.setattr(scanning, "check_health", check)
+    run_scan(sessions, scan_id, stop=never)
+    with sessions() as db:
+        assert db.get_one(Root, root_id).health is Health.OK
 
 
 @pytest.mark.parametrize("moment", ["", "Film 003", "Film 010", "marking"])
