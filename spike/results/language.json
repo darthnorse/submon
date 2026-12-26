@@ -304,20 +304,20 @@
       }
     }
   },
-  "ms_mean_all_samples": 40.3,
+  "ms_mean_all_samples": 40.9,
   "ms_median_film_length": {
     "sentences": 1200,
     "files": 30,
-    "en": 254.8,
-    "es": 261.0,
-    "sv": 214.0
+    "en": 241.3,
+    "es": 269.8,
+    "sv": 197.2
   },
   "ms_median_film_length_sampled": {
     "sentences": 1200,
     "files": 30,
-    "en": 128.5,
-    "es": 142.5,
-    "sv": 140.8
+    "en": 135.7,
+    "es": 152.2,
+    "sv": 146.3
   },
   "ms_median_film_length_two_line_cues": {
     "sentences": 1200,
@@ -325,17 +325,17 @@
     "two_line_share": 0.25,
     "sound_descriptions_per_sentence": 0.02,
     "whole": {
-      "en": 363.5,
-      "es": 432.4,
-      "sv": 314.5
+      "en": 423.9,
+      "es": 414.7,
+      "sv": 332.6
     },
     "sampled": {
-      "en": 210.2,
-      "es": 241.6,
-      "sv": 225.2
+      "en": 211.9,
+      "es": 239.8,
+      "sv": 224.0
     }
   },
-  "peak_memory_mb": 199,
+  "peak_memory_mb": 196,
   "sampling": {
     "sample_chars": 24000,
     "runs": 20,
@@ -856,8 +856,7 @@
             "vi": 200
           },
           "zh": {
-            "zh": 199,
-            "too_short": 1
+            "zh": 200
           }
         },
         "markup": {
@@ -2375,8 +2374,7 @@
             "vi": 200
           },
           "zh": {
-            "zh": 199,
-            "too_short": 1
+            "zh": 200
           }
         },
         "markup": {

@@ -1,11 +1,14 @@
 import codecs
 import random
+import re
 import time
 
 import pytest
 
 from gen.subtitles import BILINGUAL_LAYOUTS, Cue, make_cues, to_ass, to_srt, with_texts
 from submon.language import (
+    _DENSE,
+    _KANA,
     CLOSE_LANGUAGES,
     MAX_BYTES,
     SAMPLE_CHARS,
@@ -358,6 +361,27 @@ def test_short_chinese_with_japanese_is_too_short(texts: list[str]) -> None:
     result = detect_language(to_srt(with_texts(texts)).encode())
     assert Thresholds().min_chars_dense < result.chars < Thresholds().min_chars
     assert result.reason is Reason.TOO_SHORT
+
+
+@pytest.mark.parametrize("chinese_first", [True, False])
+def test_dots_do_not_make_chinese_lines_japanese(chinese_first: bool) -> None:
+    chinese = [f"{text}・・・" for text in CHINESE * 2]
+    texts = chinese + JAPANESE * 2 if chinese_first else JAPANESE * 2 + chinese
+    result = detect_language(to_srt(with_texts(texts)).encode())
+    assert Thresholds().min_chars_dense < result.chars < Thresholds().min_chars
+    assert result.reason is Reason.TOO_SHORT
+
+
+def test_short_chinese_with_a_dotted_name_is_chinese() -> None:
+    result = detect_language(to_srt(with_texts([*CHINESE * 3, "唐纳德・特朗普来了。"])).encode())
+    assert Thresholds().min_chars_dense < result.chars < Thresholds().min_chars
+    assert result.language == "zh"
+
+
+@pytest.mark.parametrize("pattern", [_KANA, _DENSE], ids=["kana", "dense"])
+def test_scripts_are_counted_by_letters_only(pattern: re.Pattern[str]) -> None:
+    matched = [character for character in map(chr, range(0x3000, 0xA000)) if pattern.match(character)]
+    assert [character for character in matched if not character.isalpha()] == []
 
 
 def test_text_without_letters_is_too_short() -> None:

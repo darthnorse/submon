@@ -78,9 +78,10 @@ _TAG = re.compile(r"<[^<>]{1,200}>")
 _LINK = re.compile(r"https?://|www\.|[\w-]\.(?:com|net|org|tv|io)\b", re.IGNORECASE)
 _SPEAKER = re.compile(r"\s*([^\W\d_][\w .'-]{0,40}):\s*")
 _DASH = re.compile(r"\s*[-–—]\s*")
-_KANA = re.compile(r"[\u3040-\u30ff]")
+# Letters only: Chinese uses the dot U+30FB from the kana block in foreign names.
+_KANA = re.compile(r"[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff]")
 # Chinese and Japanese say in one character what alphabets need several for.
-_DENSE = re.compile(r"[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+_DENSE = re.compile(rf"{_KANA.pattern}|[\u3005\u3400-\u4dbf\u4e00-\u9fff]")
 
 
 def decode(content: bytes) -> str | None:
