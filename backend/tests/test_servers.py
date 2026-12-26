@@ -183,7 +183,10 @@ def leave_out(answer: Any, *ids: str) -> Any:
 
 
 def add_to_total(answer: Any, count: int) -> Any:
-    body(answer)["totalSize" if "totalSize" in body(answer) else "TotalRecordCount"] += count
+    name = "totalSize" if "totalSize" in body(answer) else "TotalRecordCount"
+    # Emby's 0 after the end is no count.
+    if body(answer)[name]:
+        body(answer)[name] += count
     return answer
 
 
@@ -284,9 +287,41 @@ def test_an_empty_page_does_not_hide_the_rest_of_its_range(fake: FakeMediaServer
     assert server.unaccounted(SHOWS) == 5
 
 
-def test_a_total_that_differs_on_the_empty_last_page(fake: FakeMediaServer) -> None:
-    fake.change = lambda asked, answer: answer if rows(answer) else add_to_total(answer, 1)
-    assert failure(lambda: next(client(fake).titles(MOVIES))).code == "bad_answer"
+@pytest.mark.parametrize("total", [0, 1, 700, None])
+def test_the_total_of_an_empty_page_after_the_end_says_nothing(
+    fake: FakeMediaServer, total: int | None
+) -> None:
+    def change(asked: Asked, answer: Any) -> Any:
+        if not rows(answer):
+            body(answer)["TotalRecordCount" if "Items" in answer else "totalSize"] = total
+        return answer
+
+    fake.change = change
+    server = client(fake)
+    assert len(list(server.titles(MOVIES))) == 3
+    assert server.unaccounted(MOVIES) == 0
+
+
+@pytest.mark.parametrize(("total", "is_read"), [(0, True), (31, False), (None, False)])
+def test_the_total_of_an_empty_page_before_the_end(
+    fake: FakeMediaServer, total: int | None, is_read: bool
+) -> None:
+    fake.libraries = many_episodes(30)
+    fake.largest_page = 5
+
+    def change(asked: Asked, answer: Any) -> Any:
+        leave_out(answer, *(f"e{n}" for n in range(10, 15)))
+        start = asked.query.get("X-Plex-Container-Start") or asked.query["StartIndex"]
+        if start == "10":
+            body(answer)["TotalRecordCount" if "Items" in answer else "totalSize"] = total
+        return answer
+
+    fake.change = change
+    entries = client(fake).entries(SHOWS)
+    if is_read:
+        assert len(list(entries)) == 25
+    else:
+        assert failure(lambda: next(entries)).code == "bad_answer"
 
 
 def test_more_items_left_out_than_fit_on_a_page(fake: FakeMediaServer) -> None:

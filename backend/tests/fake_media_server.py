@@ -165,7 +165,11 @@ class FakeMediaServer:
                 for name in {"SeriesId", "ProductionYear"} - set(asked.query["Fields"].split(",")):
                     for item in items:
                         item.pop(name, None)
-            return self._items(items, asked)
+            answer = self._items(items, asked)
+            if self.kind == "emby" and not answer["Items"]:
+                # As the real one does here, and not for its libraries.
+                answer["TotalRecordCount"] = 0
+            return answer
         if found := re.fullmatch(r"/Videos/([^/]+)/AdditionalParts", path):
             return self._later_parts(found[1])
         if found := re.fullmatch(r"/Items/([^/]+)/Images/(Primary|Backdrop)", path):

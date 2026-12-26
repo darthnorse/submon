@@ -183,11 +183,13 @@ def _read_once[T](
     while True:
         page, reported = fetch(start, PAGE_SIZE)
         count = whole(reported)
-        if count is None or count > MOST_ITEMS:
-            raise ServerError("bad_answer", "The media server did not say how long its list is.")
-        if total is not None and count != total:
-            raise _changed()
-        total = count
+        # Emby gives a total of 0 with an empty page after the end.
+        if total is None or page or (start < total and count != 0):
+            if count is None or count > MOST_ITEMS:
+                raise ServerError("bad_answer", "The media server did not say how long its list is.")
+            if total is not None and count != total:
+                raise _changed()
+            total = count
         known = len(items)
         for item in page:
             id = identifier(item.get(id_name))
