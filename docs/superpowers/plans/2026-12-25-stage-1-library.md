@@ -49,6 +49,7 @@ These answer the outline's open questions. The first six change what the outline
 | 12 | **A rule covers one language** with ordered variants. Cross-language alternatives and file-format limits are not offered | The approved mockup works this way |
 | 13 | **Progress by polling** every 2 s while work runs | Simpler than SSE; allowed by 03-ARCHITECTURE |
 | 14 | **One media server at a time, stored as one of a list.** Each root names its server, and API and settings use `/servers`. Adding a second is refused with 409 `one_server`; switching replaces the connection. Several servers come in stage 2, together with telling them about new subtitles | Owner's choice, 2026-12-25. The files are the same for every server, and two servers that disagree about a title would reopen the matching rules now |
+| 15 | **A picked profile is stored on the files, not on the title** | Titles merge, split and change ids with the media server; files do not. Three rounds of rules for moving a title's pick along kept leaving gaps |
 | 14 | **A show page is a list of seasons and episodes**, not squares: number, name, audio and subtitles per episode. The squares stay on the Coverage page | Owner's choice, 2026-12-25, with Bazarr's show page as the reference |
 | 15 | **The server can be away.** Everything already known keeps working. New videos wait as "not identified yet". A title the server drops stays while its file is on disk | A server restart or an emptied trash must not empty SubMon |
 
@@ -109,10 +110,10 @@ Tables, all with integer primary keys. Paths are stored as text with `surrogatee
 | Table | Columns beyond the outline |
 | --- | --- |
 | `root` | `health` (`ok`, `unavailable`, `unrecognized`, `empty`), `health_detail` |
-| `media_title` | `kind` (`movie`, `series`), `search_name`, `sort_name`, `imdb_id`, `tmdb_id`, `tvdb_id`, `identified_by` (`folder`, `file`, `guess`, `owner`), `needs_review`, `profile_id` (pinned), `opened_at` |
+| `media_title` | `kind` (`movie`, `series`), `search_name`, `sort_name`, `imdb_id`, `tmdb_id`, `tvdb_id`, `identified_by` (`folder`, `file`, `guess`, `owner`), `needs_review`, `opened_at` |
 | `title_key` | `kind`, `key`, `title_id`; unique `kind` + `key` |
 | `episode` | unique `title_id` + `season` + `number` |
-| `media_file` | `version`, `version_changed_at`, `size`, `mtime_ns`, `duration`, `tracks_version`, `probe_state` (`pending`, `ok`, `partial`, `failed`), `probe_message`, `last_seen_scan`, `missing_since`, `identified_by`, `profile_id` (effective), `profile_source`, `facts_id`, `coverage_stale` |
+| `media_file` | `version`, `version_changed_at`, `size`, `mtime_ns`, `duration`, `tracks_version`, `probe_state` (`pending`, `ok`, `partial`, `failed`), `probe_message`, `last_seen_scan`, `missing_since`, `identified_by`, `pinned_profile_id`, `profile_id` (effective), `profile_source`, `facts_id`, `coverage_stale` |
 | `media_file_title` | `episode_id` null when the episode is not known; two partial unique indexes, with and without an episode |
 | `track` | `kind` (`audio`, `subtitle`), `codec`, `tag`, `title`, `language`, `form` (`full`, `sdh`, `forced`), `is_default`, `is_text` |
 | `subtitle_file` | `version`, `name_language`, `form`, `match` (`exact`, `possible`, `none`), `missing_since`, `check_state` (`pending`, `done`, `not_text`), `language`, `language_from` (`name`, `text`, `both`), `needs_review`, `review_reason` |
@@ -401,7 +402,7 @@ def preview(db: Session, profile_id: int, policy: Policy) -> Impact    # counts 
 def record_day(db: Session, today: date) -> None               # replaces the same day
 ```
 
-A profile pinned to a title wins, then the longest matching folder, then the default. Files with equal facts share a `track_facts` row, so preview evaluates each distinct combination once and multiplies. The first start creates one default profile, "Default", with English required; the setup page replaces its languages.
+A profile the owner picked wins, then the longest matching folder, then the default. Picking a profile for a title stores it on all its files, present and missing (`media_file.pinned_profile_id`), so a changed match on the media server cannot move or lose it. A file that newly joins a title takes what most of the title's other files have. A title shows one pick when its present files agree, otherwise that they differ. Files with equal facts share a `track_facts` row, so preview evaluates each distinct combination once and multiplies. The first start creates one default profile, "Default", with English required; the setup page replaces its languages.
 
 - [ ] **Step 1: Write failing tests:**
   - precedence, including the folder `Kids` not matching `Kids Movies`; no default profile: no coverage rows, counted as unassigned.
