@@ -20,7 +20,7 @@ from fake_media_server import (
     serving,
 )
 from submon.servers import http
-from submon.servers.base import Entry, Library, MediaServer, ServerError, ServerInfo, connect
+from submon.servers.base import Entry, LeftOut, Library, MediaServer, ServerError, ServerInfo, connect
 
 KINDS = ["plex", "jellyfin", "emby"]
 MOVIES = Library("1", "Movies", "movie", ("/data/movies", "D:\\Movies"))
@@ -865,10 +865,60 @@ def test_a_library_emby_counts_but_does_not_list_is_logged(caplog: pytest.LogCap
     assert "2 libraries" in caplog.text
 
 
-def test_libraries_of_mixed_content_are_named(fake: FakeMediaServer) -> None:
+def test_libraries_that_are_left_out_are_named(fake: FakeMediaServer) -> None:
     fake.libraries.append(FakeLibrary("4", "Everything", "", ("/data/all",)))
     assert client(fake).libraries() == [MOVIES, SHOWS]
-    assert client(fake).mixed_libraries() == ([] if fake.kind == "plex" else ["Everything"])
+    # Plex has no libraries of mixed content.
+    everything = LeftOut("Everything", "other_kind" if fake.kind == "plex" else "mixed")
+    assert client(fake).left_out() == [LeftOut("Music", "other_kind"), everything]
+
+
+def test_a_sample_of_a_large_library_takes_a_few_short_requests(fake: FakeMediaServer) -> None:
+    fake.libraries = many_episodes(50_000)
+    numbers = [int(file.split("/")[-1].removesuffix(".mkv")) for file in client(fake).sample_files(SHOWS)]
+    assert numbers == [start + n for start in range(0, 50_000, 10_000) for n in range(100)]
+    assert len(fake.asked) == 5
+
+
+@pytest.mark.parametrize("count", [0, 1, 100, 101, 499])
+def test_a_sample_of_a_small_library_is_all_of_it(fake: FakeMediaServer, count: int) -> None:
+    fake.libraries = many_episodes(count)
+    files = client(fake).sample_files(SHOWS)
+    assert sorted(files) == sorted(f"/data/shows/{n}.mkv" for n in range(count))
+
+
+def test_a_sample_of_movies_has_the_files_of_every_version(fake: FakeMediaServer) -> None:
+    files = ["/data/movies/Amelie/a.mkv", "D:\\Movies\\Amelie\\b.mkv", "/data/movies/home.mkv"]
+    assert client(fake).sample_files(MOVIES) == files
+
+
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [
+        (" HTTP://Media.Local:8096/ ", "http://media.local:8096"),
+        ("http://media.local:80/Jellyfin/?api_key=x#y", "http://media.local/Jellyfin"),
+        ("https://media.local:443", "https://media.local"),
+        ("https://media.local:80", "https://media.local:80"),
+        ("https://media.local:", "https://media.local"),
+        ("http://[::1]:80", "http://[::1]"),
+    ],
+)
+def test_an_address_has_one_form(typed: str, stored: str) -> None:
+    assert http.clean_address(typed) == stored
+    assert http.clean_address(stored) == stored
+
+
+def test_all_requests_together_end_within_the_given_time(fake: FakeMediaServer) -> None:
+    slow = Reply(body=b"{" + b" " * 1000, pause=0.05)
+    fake.replies = dict.fromkeys(("/library/sections", "/Library/VirtualFolders/Query"), slow)
+    fake.replies["/Library/VirtualFolders"] = slow
+    server = connect(fake.kind, fake.address, TOKEN, within=0.5)  # type: ignore[arg-type]
+    begin = monotonic()
+    assert failure(server.libraries).code == "busy"
+    asked = len(fake.asked)
+    assert failure(server.libraries).code == "busy"
+    assert monotonic() - begin < 2
+    assert len(fake.asked) == asked
 
 
 @pytest.mark.parametrize("reply", [Reply(body=b"{}"), Reply(302), Reply(body=b"{", sent=1)])

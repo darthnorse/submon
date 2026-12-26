@@ -8,6 +8,7 @@ from urllib.parse import quote
 from submon.kinds import MediaKind
 from submon.servers.base import (
     Entry,
+    LeftOut,
     Library,
     ServerError,
     ServerInfo,
@@ -21,7 +22,7 @@ from submon.servers.base import (
     whole,
     with_a_title,
 )
-from submon.servers.http import Connection, NotFound, clean_token, read_list
+from submon.servers.http import Connection, Fetch, NotFound, clean_token, read_list, read_sample
 
 _log = logging.getLogger(__name__)
 
@@ -39,8 +40,8 @@ class Jellyfin:
     # Jellyfin would send a lossless WebP, two to three times as large.
     _image_format: ClassVar = {"Format": "Jpg"}
 
-    def __init__(self, address: str, token: str) -> None:
-        self._server = Connection(address, self._sign_in(clean_token(token)))
+    def __init__(self, address: str, token: str, within: float | None = None) -> None:
+        self._server = Connection(address, self._sign_in(clean_token(token)), within)
         self._titles_left_out: dict[str, int] = {}
         self._entries_left_out: dict[str, int] = {}
 
@@ -61,11 +62,11 @@ class Jellyfin:
             if folder.get("CollectionType") in ("movies", "tvshows")
         ]
 
-    def mixed_libraries(self) -> list[str]:
+    def left_out(self) -> list[LeftOut]:
         return [
-            text(folder.get("Name")) or ""
+            LeftOut(text(folder.get("Name")) or "", "mixed" if type in (None, "", "mixed") else "other_kind")
             for folder in self._folders()
-            if folder.get("CollectionType") in (None, "", "mixed")
+            if (type := folder.get("CollectionType")) not in ("movies", "tvshows")
         ]
 
     def titles(self, library: Library) -> Iterator[Title]:
@@ -82,8 +83,8 @@ class Jellyfin:
             )
 
         type = "Movie" if library.kind == MediaKind.MOVIE else "Series"
-        query = {"Fields": self._title_fields}
-        found, self._titles_left_out[library.id] = self._list(library, type, query, convert)
+        query = self._query(library, type, {"Fields": self._title_fields})
+        found, self._titles_left_out[library.id] = self._read("/Items", query, "Id", convert)
         yield from found
 
     def entries(self, library: Library) -> Iterator[Entry]:
@@ -109,9 +110,7 @@ class Jellyfin:
                 for number, name in ([(None, None)] if movies else _episodes(item))
             ]
 
-        query = {"Fields": self._entry_fields, "EnableImages": "false"}
-        type = "Movie" if movies else "Episode"
-        found, left_out = self._list(library, type, query, convert)
+        found, left_out = self._read("/Items", self._entry_query(library), "Id", convert)
         self._entries_left_out[library.id] = left_out + parts_left_out
         # Each version of a video can be an item of its own that lists the files of all the others.
         given: set[object] = set()
@@ -120,6 +119,10 @@ class Jellyfin:
             if key not in given:
                 given.add(key)
                 yield entry
+
+    def sample_files(self, library: Library) -> list[str]:
+        items = read_sample(self._pages("/Items", self._entry_query(library)))
+        return [file for item in items for file in _source_files(item)]
 
     def unaccounted(self, library: Library) -> int:
         titles, entries = self._titles_left_out.get(library.id, 0), self._entries_left_out.get(library.id, 0)
@@ -170,14 +173,12 @@ class Jellyfin:
                 return ServerInfo(name, id)
         raise ServerError("wrong_server", f"{self._server.address} is not a server of the kind {self._name}.")
 
-    def _list[T](
-        self,
-        library: Library,
-        type: str,
-        query: Mapping[str, str],
-        convert: Callable[[dict[str, Any]], T],
-    ) -> tuple[list[T], int]:
-        query = {
+    def _entry_query(self, library: Library) -> dict[str, str]:
+        type = "Movie" if library.kind == MediaKind.MOVIE else "Episode"
+        return self._query(library, type, {"Fields": self._entry_fields, "EnableImages": "false"})
+
+    def _query(self, library: Library, type: str, more: Mapping[str, str]) -> dict[str, str]:
+        return {
             "ParentId": library.id,
             "Recursive": "true",
             "IncludeItemTypes": type,
@@ -186,18 +187,20 @@ class Jellyfin:
             "SortBy": "DateCreated,SortName",
             "EnableUserData": "false",
             **self._no_collections,
-            **query,
+            **more,
         }
-        return self._read("/Items", query, "Id", convert)
 
     def _read[T](
         self, path: str, query: Mapping[str, str], id_name: str, convert: Callable[[dict[str, Any]], T]
     ) -> tuple[list[T], int]:
+        return read_list(self._pages(path, query), id_name, convert)
+
+    def _pages(self, path: str, query: Mapping[str, str]) -> Fetch:
         def fetch(start: int, size: int) -> tuple[list[dict[str, Any]], object]:
             answer = self._server.json(path, {**query, "StartIndex": start, "Limit": size})
             return self._rows(answer), answer.get("TotalRecordCount")
 
-        return read_list(fetch, id_name, convert)
+        return fetch
 
     def _rows(self, answer: object) -> list[dict[str, Any]]:
         if not isinstance(answer, dict):

@@ -30,7 +30,7 @@ from submon.db.models import (
 )
 from submon.library.catalog import is_about, read_catalog
 from submon.library.identity import Known, Offer, resolve
-from submon.servers.base import Entry, Library, ServerInfo, Title, make_title
+from submon.servers.base import Entry, LeftOut, Library, ServerInfo, Title, make_title
 
 type Sessions = sessionmaker[Session]
 type Film = tuple[str, dict[str, str]]
@@ -67,8 +67,11 @@ class Server:
     def libraries(self) -> list[Library]:
         return [Library("1", "Films", "movie", ("/data/films",))]
 
-    def mixed_libraries(self) -> list[str]:
+    def left_out(self) -> list[LeftOut]:
         return []
+
+    def sample_files(self, library: Library) -> list[str]:
+        raise NotImplementedError
 
     def titles(self, library: Library) -> Iterator[Title]:
         return iter([title for title, _ in self.found])

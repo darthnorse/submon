@@ -1,4 +1,5 @@
 import json
+import math
 from collections.abc import Callable, Mapping
 from time import monotonic
 from typing import Any
@@ -11,12 +12,17 @@ from submon.servers.base import ErrorCode, ServerError, identifier, image_ending
 
 PAGE_SIZE = 500
 MOST_ITEMS = 1_000_000
+SAMPLE_PAGES = 5
+SAMPLE_PAGE_SIZE = 100
 JSON_LIMIT = 64 * 1024 * 1024
 IMAGE_LIMIT = 5 * 1024 * 1024
 CONNECT_LIMIT = 10.0
 SILENCE_LIMIT = 60.0
 TIME_LIMIT = 180.0
 """For one whole answer, so that a server sending a byte at a time cannot hold a worker."""
+
+
+_USUAL_PORTS = {"http": ":80", "https": ":443"}
 
 
 class NotFound(ServerError):
@@ -40,9 +46,10 @@ class _Session(requests.Session):
 class Connection:
     """Reads from one media server. It can only send GET."""
 
-    def __init__(self, address: str, sign_in: Mapping[str, str]) -> None:
-        self.address = _clean_address(address)
+    def __init__(self, address: str, sign_in: Mapping[str, str], within: float | None = None) -> None:
+        self.address = clean_address(address)
         self._sign_in = sign_in
+        self._end = math.inf if within is None else monotonic() + within
         self._session = _Session()
         # A netrc file on this machine would replace the sign-in header, and a proxy would see it.
         self._session.trust_env = False
@@ -100,14 +107,17 @@ class Connection:
         signed: bool,
         otherwise: ErrorCode,
     ) -> tuple[bytes, Mapping[str, str]]:
-        deadline = monotonic() + TIME_LIMIT
+        deadline = min(monotonic() + TIME_LIMIT, self._end)
+        left = deadline - monotonic()
+        if left <= 0:
+            raise self._too_slow()
         headers = {"Accept": accept, **(self._sign_in if signed else {})}
         try:
             response = self._session.get(
                 self.address + path,
                 params=query,
                 headers=headers,
-                timeout=(CONNECT_LIMIT, SILENCE_LIMIT),
+                timeout=(min(CONNECT_LIMIT, left), min(SILENCE_LIMIT, left)),
                 allow_redirects=False,
                 stream=True,
             )
@@ -174,6 +184,17 @@ def read_list[T](fetch: Fetch, id_name: str, convert: Callable[[dict[str, Any]],
     return list(items.values()), max(0, total - len(items))
 
 
+def read_sample(fetch: Fetch) -> list[dict[str, Any]]:
+    """All items of a short list, and of a long one some pages that are spread over it."""
+    items, total = fetch(0, SAMPLE_PAGE_SIZE)
+    count = whole(total) or 0
+    # Without this, pages of a short list would overlap.
+    step = max(SAMPLE_PAGE_SIZE, count // SAMPLE_PAGES)
+    for start in range(step, min(count, step * SAMPLE_PAGES), step):
+        items = items + fetch(start, SAMPLE_PAGE_SIZE)[0]
+    return items
+
+
 def _read_once[T](
     fetch: Fetch, id_name: str, convert: Callable[[dict[str, Any]], T]
 ) -> tuple[dict[str, T], int]:
@@ -213,7 +234,8 @@ def _changed() -> ServerError:
     return ServerError("bad_answer", "The media server's list changed while it was read.")
 
 
-def _clean_address(address: str) -> str:
+def clean_address(address: str) -> str:
+    """The form in which an address is stored. Raises ServerError when it cannot be one."""
     try:
         parts = urlsplit(address.strip())
         usable = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
@@ -224,4 +246,5 @@ def _clean_address(address: str) -> str:
     if "@" in parts.netloc:
         raise ServerError("unreachable", "The address must not contain a user name or password.")
     # A copied address may carry a token after the path.
-    return f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}"
+    host = parts.netloc.lower().removesuffix(":").removesuffix(_USUAL_PORTS[parts.scheme])
+    return f"{parts.scheme}://{host}{parts.path.rstrip('/')}"

@@ -1,7 +1,7 @@
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -56,6 +56,15 @@ class Entry:
     episode_name: str | None
 
 
+@dataclass(frozen=True)
+class LeftOut:
+    """A library SubMon does not read."""
+
+    name: str
+    reason: Literal["mixed", "other_kind"]
+    """"mixed" holds movies and shows together, "other_kind" neither, such as music."""
+
+
 class ServerError(Exception):
     """The message can be shown to the owner: it never contains the token."""
 
@@ -73,14 +82,18 @@ class MediaServer(Protocol):
         """Movie and show libraries only."""
         ...
 
-    def mixed_libraries(self) -> list[str]:
-        """Names of the libraries that hold movies and shows together, which SubMon cannot read."""
+    def left_out(self) -> list[LeftOut]:
+        """The libraries that `libraries` does not give."""
         ...
 
     def titles(self, library: Library) -> Iterator[Title]: ...
 
     def entries(self, library: Library) -> Iterator[Entry]:
         """One for each file and movie or episode."""
+        ...
+
+    def sample_files(self, library: Library) -> list[str]:
+        """Some of the library's files, from places spread over its whole list, in a few short requests."""
         ...
 
     def unaccounted(self, library: Library) -> int:
@@ -92,13 +105,14 @@ class MediaServer(Protocol):
         ...
 
 
-def connect(kind: ServerKind, address: str, token: str) -> MediaServer:
+def connect(kind: ServerKind, address: str, token: str, *, within: float | None = None) -> MediaServer:
+    """`within` is for a page that waits: so many seconds from now, every request ends and none is sent."""
     from submon.servers.jellyfin import Emby, Jellyfin
     from submon.servers.plex import Plex
 
-    servers: dict[ServerKind, Callable[[str, str], MediaServer]]
+    servers: dict[ServerKind, type[Plex] | type[Jellyfin]]
     servers = {ServerKind.PLEX: Plex, ServerKind.JELLYFIN: Jellyfin, ServerKind.EMBY: Emby}
-    return servers[kind](address, token)
+    return servers[kind](address, token, within)
 
 
 def make_title(

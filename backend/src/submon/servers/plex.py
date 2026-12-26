@@ -7,6 +7,7 @@ from submon.kinds import MediaKind
 from submon.servers.base import (
     Entry,
     ErrorCode,
+    LeftOut,
     Library,
     ServerError,
     ServerInfo,
@@ -20,7 +21,7 @@ from submon.servers.base import (
     whole,
     with_a_title,
 )
-from submon.servers.http import Connection, clean_token, read_list
+from submon.servers.http import Connection, Fetch, clean_token, read_list, read_sample
 
 _KINDS: dict[object, MediaKind] = {"movie": MediaKind.MOVIE, "show": MediaKind.SERIES}
 _MOVIE, _SHOW, _EPISODE = 1, 2, 4
@@ -30,8 +31,8 @@ _ID_NAMES = {"themoviedb": "tmdb", "thetvdb": "tvdb"}
 
 
 class Plex:
-    def __init__(self, address: str, token: str) -> None:
-        self._server = Connection(address, {"X-Plex-Token": clean_token(token)})
+    def __init__(self, address: str, token: str, within: float | None = None) -> None:
+        self._server = Connection(address, {"X-Plex-Token": clean_token(token)}, within)
         self._titles_left_out: dict[str, int] = {}
         self._entries_left_out: dict[str, int] = {}
 
@@ -53,13 +54,16 @@ class Plex:
                     folder for location in rows(section, "Location") if (folder := path(location.get("path")))
                 ),
             )
-            for section in rows(_media_container(self._server.json("/library/sections")), "Directory")
+            for section in self._sections()
             if section.get("type") in ("movie", "show")
         ]
 
-    def mixed_libraries(self) -> list[str]:
-        """Plex has none."""
-        return []
+    def left_out(self) -> list[LeftOut]:
+        return [
+            LeftOut(text(section.get("title")) or "", "other_kind")
+            for section in self._sections()
+            if section.get("type") not in ("movie", "show")
+        ]
 
     def titles(self, library: Library) -> Iterator[Title]:
         def convert(item: dict[str, Any]) -> Title:
@@ -93,14 +97,16 @@ class Plex:
                     episode=None if movies else whole(item.get("index")),
                     episode_name=None if movies else text(item.get("title")),
                 )
-                for media in rows(item, "Media")
-                for part in rows(media, "Part")
-                if (file := path(part.get("file")))
+                for file in _files(item)
             ]
 
         type = _MOVIE if movies else _EPISODE
         found, self._entries_left_out[library.id] = self._list(library, type, convert)
         yield from with_a_title(found)
+
+    def sample_files(self, library: Library) -> list[str]:
+        type = _MOVIE if library.kind == MediaKind.MOVIE else _EPISODE
+        return [file for item in read_sample(self._pages(library, type)) for file in _files(item)]
 
     def unaccounted(self, library: Library) -> int:
         titles, entries = self._titles_left_out.get(library.id, 0), self._entries_left_out.get(library.id, 0)
@@ -123,9 +129,15 @@ class Plex:
         answer = self._server.json(path, signed=signed, otherwise="wrong_server")
         return _media_container(answer, "wrong_server")
 
+    def _sections(self) -> list[dict[str, Any]]:
+        return rows(_media_container(self._server.json("/library/sections")), "Directory")
+
     def _list[T](
         self, library: Library, type: int, convert: Callable[[dict[str, Any]], T]
     ) -> tuple[list[T], int]:
+        return read_list(self._pages(library, type), "ratingKey", convert)
+
+    def _pages(self, library: Library, type: int) -> Fetch:
         def fetch(start: int, size: int) -> tuple[list[dict[str, Any]], object]:
             answer, headers = self._server.json_and_headers(
                 f"/library/sections/{quote(library.id, safe='')}/all",
@@ -140,7 +152,16 @@ class Plex:
             total = container.get("totalSize", headers.get("X-Plex-Container-Total-Size"))
             return rows(container, "Metadata"), total
 
-        return read_list(fetch, "ratingKey", convert)
+        return fetch
+
+
+def _files(item: dict[str, Any]) -> list[str]:
+    return [
+        file
+        for media in rows(item, "Media")
+        for part in rows(media, "Part")
+        if (file := path(part.get("file")))
+    ]
 
 
 def _media_container(answer: Any, otherwise: ErrorCode = "bad_answer") -> dict[str, Any]:

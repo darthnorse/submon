@@ -44,6 +44,7 @@ from submon.library.scan import run_scan
 from submon.names.fold import fold
 from submon.servers.base import (
     Entry,
+    LeftOut,
     Library,
     MediaServer,
     ServerError,
@@ -827,8 +828,11 @@ class Stub:
     def libraries(self) -> list[Library]:
         return [self._library]
 
-    def mixed_libraries(self) -> list[str]:
+    def left_out(self) -> list[LeftOut]:
         return []
+
+    def sample_files(self, library: Library) -> list[str]:
+        raise NotImplementedError
 
     def titles(self, library: Library) -> Iterator[Title]:
         return iter(self._titles)
