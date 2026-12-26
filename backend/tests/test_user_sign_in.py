@@ -146,6 +146,11 @@ def test_a_server_that_is_off(home: Home) -> None:
     refused(home, 424, "unreachable", address="http://127.0.0.1:1")
 
 
+@pytest.mark.parametrize("host", ["a..b", "a" * 64 + ".test"])
+def test_a_name_that_cannot_exist(home: Home, host: str) -> None:
+    refused(home, 424, "unreachable", address=f"http://{host}:1")
+
+
 def test_the_password_goes_to_no_other_kind_of_server(home: Home) -> None:
     other = {"jellyfin": "emby", "emby": "jellyfin"}[home.fake.kind]
     for kind in (other, "plex"):

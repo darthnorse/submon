@@ -167,7 +167,7 @@ class _Gate:
         if (request.method, path) in _OPEN:
             return
         if not await run_in_threadpool(self._is_signed_in, request.cookies.get(auth.COOKIE)):
-            raise ApiError(401, "signed_out", "Sign in first.")
+            raise auth.signed_out()
 
     def _is_signed_in(self, token: str | None) -> bool:
         with self._service.sessions() as db:

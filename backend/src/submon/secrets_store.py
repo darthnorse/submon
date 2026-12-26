@@ -4,6 +4,7 @@ A column of type `Encrypted` is the only place that encrypts. The key is in a fi
 where the owner put it, and never in the database or its backups.
 """
 
+import errno
 import os
 import secrets
 from pathlib import Path
@@ -150,6 +151,10 @@ def _make_key(path: Path) -> None:
         folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(folder)
+        except OSError as error:
+            # Some file systems, such as unRAID's user shares, cannot do this for a folder.
+            if error.errno not in (errno.EINVAL, errno.ENOTSUP):
+                raise
         finally:
             os.close(folder)
     except OSError as error:

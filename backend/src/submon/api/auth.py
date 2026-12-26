@@ -128,6 +128,10 @@ def session_key(request: Request) -> str:
     return _hashed(request.cookies.get(COOKIE, ""))
 
 
+def signed_out() -> ApiError:
+    return ApiError(401, "signed_out", "Sign in first.")
+
+
 def replace_password(db: Session, password_hash: str) -> None:
     """Ends all sessions too."""
     lock_writes(db)
@@ -181,6 +185,8 @@ def log_in(body: PasswordBody, request: Request, response: Response, db: Databas
 def log_out(request: Request, response: Response, db: Database) -> SessionState:
     if token := request.cookies.get(COOKIE):
         db.execute(delete(LoginSession).where(LoginSession.token_hash == _hashed(token)))
+    # Only then does a sign-in at Plex that is just starting see that the session is gone.
+    db.commit()
     request.app.state.sign_ins.end(session_key(request))
     _set_cookie(request, response, "", timedelta())
     return SessionState(state="signed_out")

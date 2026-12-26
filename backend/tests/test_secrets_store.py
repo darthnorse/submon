@@ -1,9 +1,11 @@
 """Credentials in the database, and the key that opens them."""
 
 import base64
+import errno
 import logging
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -213,6 +215,27 @@ def test_a_start_that_was_interrupted_does_not_block_the_next(
     prepare_key(config)
     assert len(read_key(config)) == 32
     assert [each.name for each in config.folder.iterdir()] == ["secret.key"]
+
+
+@pytest.mark.parametrize("number", [errno.EINVAL, errno.ENOTSUP, errno.EIO])
+@pytest.mark.parametrize("folder", [True, False])
+def test_a_file_system_that_cannot_flush_a_folder(
+    config: Config, monkeypatch: pytest.MonkeyPatch, number: int, folder: bool
+) -> None:
+    fsync = os.fsync
+
+    def refuse(file: int) -> None:
+        if stat.S_ISDIR(os.fstat(file).st_mode) == folder:
+            raise OSError(number, os.strerror(number))
+        fsync(file)
+
+    monkeypatch.setattr(os, "fsync", refuse)
+    if folder and number != errno.EIO:
+        prepare_key(config)
+        assert len(read_key(config)) == 32
+    else:
+        with pytest.raises(KeyUnusable, match=os.strerror(number)):
+            prepare_key(config)
 
 
 START = """

@@ -41,8 +41,10 @@ from submon.db.models import (
     Setting,
     SubtitleFile,
 )
+from submon.kinds import ServerKind
 from submon.library.folders import MOST_LOOKS
 from submon.library.scan import run_scan
+from submon.servers.base import ServerError, ServerInfo
 from submon.worker.schedule import SCHEDULES, read_settings
 
 
@@ -142,7 +144,11 @@ def test_a_server_that_cannot_be_used_is_not_stored(
 
 
 @pytest.mark.parametrize(
-    "address", ["", "ftp://host", "http://", "http://a:b@host", "http://127.0.0.1:1", "::1"]
+    "address",
+    [
+        *("", "ftp://host", "http://", "http://a:b@host", "http://127.0.0.1:1", "::1"),
+        *("http://a..b:1", f"http://{'a' * 64}.test:1"),
+    ],
 )
 def test_an_address_without_a_server_is_unreachable(home: Home, address: str) -> None:
     home.refused("POST", "/servers/test", home.server(address=address), 424, "unreachable")
@@ -180,6 +186,46 @@ def test_an_address_with_its_scheme_is_the_only_one_tried(home: Home, tried: lis
     tried.clear()
     home.refused("POST", "/servers/test", home.server(address="127.0.0.1:1"), 424, "unreachable")
     assert tried == ["https://127.0.0.1:1", "http://127.0.0.1:1"]
+
+
+@pytest.mark.parametrize("kind", ["plex", "jellyfin", "emby"])
+def test_encrypted_forms_of_an_address_come_before_the_plain_ones(kind: str) -> None:
+    port = server_routes.USUAL_PORTS[ServerKind(kind)]
+    assert server_routes.meant_addresses(ServerKind(kind), "nas.test") == [
+        f"https://nas.test:{port}",
+        "https://nas.test",
+        f"http://nas.test:{port}",
+        "http://nas.test",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("typed", "meant"),
+    [
+        ("nas:80", ["https://nas:80", "http://nas"]),
+        ("nas:443", ["https://nas", "http://nas:443"]),
+        ("nas/plex/", ["https://nas/plex", "http://nas/plex"]),
+        ("[::1]:/", ["https://[::1]:8096", "https://[::1]", "http://[::1]:8096", "http://[::1]"]),
+        ("http://nas", ["http://nas"]),
+    ],
+)
+def test_what_an_address_can_mean(typed: str, meant: list[str]) -> None:
+    assert server_routes.meant_addresses(ServerKind.EMBY, typed) == meant
+
+
+def test_an_address_that_does_not_answer_leaves_time_for_the_others() -> None:
+    shares = []
+
+    def ask(address: str, left: float) -> ServerInfo:
+        shares.append(left)
+        if address != "last":
+            time.sleep(left)
+            raise ServerError("unreachable", "")
+        return ServerInfo("", "")
+
+    found = server_routes.first_answer(["a", "b", "c", "last"], ask, within=0.8)
+    assert found[0] == "last"
+    assert min(shares) > 0.15
 
 
 def test_a_stored_token_is_not_tried_at_what_else_was_meant(home: Home, tried: list[str]) -> None:

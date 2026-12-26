@@ -35,6 +35,11 @@ _USUAL_LIFE, _LONGEST_LIFE = 900, 1800
 _MOST_ADDRESSES = 32
 _MOMENT = 1.0
 """Seconds that better addresses get to answer too, after the first one did."""
+_PATIENCE = 5.0
+"""Seconds that the encrypted ones get before a plain one is taken, which is then stored for good. Looking
+up the name of an encrypted one can take more than a moment the first time."""
+
+_log = logging.getLogger(__name__)
 
 
 class _WithoutPins(logging.Filter):
@@ -73,6 +78,8 @@ class PlexChoice:
     server_id: str
     addresses: tuple[str, ...]
     """The best first."""
+    encrypted_only: bool
+    """The server requires encryption, or Plex did not say."""
     owned: bool
     token: str = field(repr=False)
 
@@ -125,12 +132,15 @@ class PlexAccount:
         )
         if not isinstance(answer, list):
             raise ServerError("bad_answer", "Plex did not list the servers.")
-        return [
-            _choice(id, resource)
-            for resource in rows({"servers": answer}, "servers")
-            if "server" in (text(resource.get("provides")) or "").split(",")
-            and (id := text(resource.get("clientIdentifier")))
-        ]
+        choices = []
+        for resource in rows({"servers": answer}, "servers"):
+            provides = (text(resource.get("provides")) or "").split(",")
+            if "server" in provides and (id := text(resource.get("clientIdentifier"))):
+                try:
+                    choices.append(_choice(id, resource))
+                except ServerError as error:
+                    _log.warning("A server that Plex lists was left out: %s", error)
+        return choices
 
     def _ask(
         self,
@@ -162,14 +172,23 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     """The best address at which the chosen server works, of those that Plex lists or that the owner typed.
 
     All are asked at once who they are, without the token, because most of those that Plex lists may never
-    answer. The token then goes to one after another, until one works or refuses it."""
+    answer. The token then goes to one after another, until one works or refuses it. The encrypted ones of
+    `typed` must come first."""
     if not choice.owned:
         raise ServerError(
             "not_administrator",
             "Somebody else owns this server. Plex shows where its files are only to its owner.",
         )
-    end = monotonic() + within
+    begin = monotonic()
+    end = begin + within
     addresses = (tuple(typed) or choice.addresses)[:_MOST_ADDRESSES]
+    if typed and choice.encrypted_only:
+        addresses = tuple(address for address in addresses if not _is_plain(address))
+        if not addresses:
+            raise ServerError(
+                "encryption_required",
+                "This server only allows encrypted connections. Enter an address with https://.",
+            )
     answers: SimpleQueue[tuple[int, ServerError | None]] = SimpleQueue()
 
     def ask(rank: int) -> None:
@@ -178,6 +197,9 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
             _must_be(choice, addresses[rank], info)
         except ServerError as error:
             answers.put((rank, error))
+        except Exception as error:
+            _log.error("An address of a Plex server could not be asked", exc_info=error)
+            answers.put((rank, ServerError("unreachable", f"{addresses[rank]} could not be asked.")))
         else:
             answers.put((rank, None))
 
@@ -189,17 +211,22 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     others: list[ServerError] = []
     while asked or right:
         best = min(right, default=None)
-        if best is not None and (monotonic() >= moment or best < min(asked, default=len(addresses))):
+        better = [addresses[rank] for rank in asked if best is not None and rank < best]
+        until = end
+        if best is not None:
+            waits_for_encryption = _is_plain(addresses[best]) and not all(map(_is_plain, better))
+            until = min(end, begin + _PATIENCE) if waits_for_encryption else moment
+        if best is not None and (not better or monotonic() >= until):
             right.remove(best)
+            share = (end - monotonic()) / (1 + len(right) + bool(asked))
             try:
-                server = connect(ServerKind.PLEX, addresses[best], choice.token, within=end - monotonic())
+                server = connect(ServerKind.PLEX, addresses[best], choice.token, within=share)
                 return addresses[best], _must_be(choice, addresses[best], server.check())
             except ServerError as error:
                 failed.append(error)
                 if error.code == "refused":
                     break
                 continue
-        until = end if best is None else moment
         try:
             rank, problem = answers.get(timeout=max(0.0, until - monotonic()))
         except Empty:
@@ -221,6 +248,10 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     )
 
 
+def _is_plain(address: str) -> bool:
+    return address.startswith("http:")
+
+
 def _must_be(choice: PlexChoice, address: str, info: ServerInfo) -> ServerInfo:
     if info.id != choice.server_id:
         raise ServerError("wrong_server", f"The server at {address} is not the one you chose.")
@@ -228,16 +259,18 @@ def _must_be(choice: PlexChoice, address: str, info: ServerInfo) -> ServerInfo:
 
 
 def _choice(id: str, resource: Mapping[str, Any]) -> PlexChoice:
+    encrypted_only = resource.get("httpsRequired") is not False
     return PlexChoice(
         name=text(resource.get("name")) or "Plex",
         server_id=id,
-        addresses=_addresses(rows(resource, "connections"), plain=resource.get("httpsRequired") is False),
+        addresses=_addresses(rows(resource, "connections"), encrypted_only=encrypted_only),
+        encrypted_only=encrypted_only,
         owned=resource.get("owned") is True,
         token=text(resource.get("accessToken")) or "",
     )
 
 
-def _addresses(connections: Sequence[Mapping[str, Any]], *, plain: bool) -> tuple[str, ...]:
+def _addresses(connections: Sequence[Mapping[str, Any]], *, encrypted_only: bool) -> tuple[str, ...]:
     """Local ones first and relays last, and in each group the encrypted ones before the plain ones."""
     found: dict[str, tuple[bool, bool, bool]] = {}
     for each in connections:
@@ -251,7 +284,6 @@ def _addresses(connections: Sequence[Mapping[str, Any]], *, plain: bool) -> tupl
         for address in filter(None, possible):
             with suppress(ServerError):
                 address = clean_address(address)
-                is_plain = address.startswith("http:")
-                if plain or not is_plain:
-                    found.setdefault(address, (relay, not local, is_plain))
+                if not (encrypted_only and _is_plain(address)):
+                    found.setdefault(address, (relay, not local, _is_plain(address)))
     return tuple(sorted(found, key=found.__getitem__))

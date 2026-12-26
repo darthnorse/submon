@@ -3,14 +3,16 @@
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from httpx2 import Response
 from sqlalchemy import func, select
 
 from api import PASSWORD, browser, sessions_of
@@ -18,9 +20,10 @@ from fake_media_server import TOKEN, USER_TOKEN, FakeMediaServer, Reply, serving
 from fake_plex_tv import ACCOUNT_TOKEN, FIRST_PIN, FakePlexTv, connection, resource
 from home import OTHER_TOKEN, Home, Owner, at_home, logged
 from submon.api.routes import sign_in as routes
+from submon.db.engine import lock_writes
 from submon.db.models import Event, MediaServer, Root, Setting
 from submon.servers import plex_account
-from submon.servers.base import ServerError
+from submon.servers.base import ServerError, ServerInfo
 from submon.servers.plex_account import PlexAccount, PlexChoice, SignIn, SignInExpired, reach
 
 DEAD = connection("http://127.0.0.1:1")
@@ -146,7 +149,11 @@ def test_what_plex_is_told(home: PlexHome) -> None:
 
 def test_sign_ins_that_start_together_have_one_client_id(home: PlexHome) -> None:
     with ThreadPoolExecutor(4) as pool:
-        list(pool.map(lambda _: home.start(), range(4)))
+        answers = pool.map(
+            lambda _: home.client.post("/api/v1/servers/plex/sign-in", json={}).status_code, range(4)
+        )
+        # Each replaces the ones before it.
+        assert set(answers) <= {201, 409}
     assert len({pin.client for pin in home.plex.pins.values()}) == 1
 
 
@@ -342,6 +349,137 @@ def test_choosing_before_plex_answered(home: PlexHome) -> None:
     home.refused("POST", "/servers/plex/choose", home.choice(id), 409, "waiting")
 
 
+@contextmanager
+def held_choice(home: PlexHome, id: str) -> Iterator[Callable[[], Response]]:
+    """A choice whose server does not answer until its result is asked for."""
+    release = threading.Event()
+    home.fake.change = lambda asked, answer: (release.wait(10), answer)[1]
+    body = home.choice(id)
+    with ThreadPoolExecutor(1) as pool:
+        choosing = pool.submit(home.client.post, "/api/v1/servers/plex/choose", json=body)
+        eventually(lambda: home.fake.asked)
+
+        def result() -> Response:
+            release.set()
+            return choosing.result()
+
+        try:
+            yield result
+        finally:
+            release.set()
+
+
+def test_starting_anew_while_a_choice_runs(home: PlexHome) -> None:
+    with held_choice(home, home.signed_in()) as result:
+        new = home.start()["id"]
+        answer = result()
+    assert (answer.status_code, answer.json()["error"]["code"]) == (404, "not_found")
+    assert stored(home) is None
+    home.plex.allow()
+    assert home.state(new)["state"] == "ready"
+    home.choose(new)
+
+
+def test_signing_out_while_a_choice_runs(home: PlexHome) -> None:
+    with held_choice(home, home.signed_in()) as result:
+        home.ask("POST", "/logout")
+        answer = result()
+    assert (answer.status_code, answer.json()["error"]["code"]) == (401, "signed_out")
+    assert stored(home) is None
+
+
+def test_the_time_ends_while_a_choice_runs(home: PlexHome, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(routes, "CHOOSE_WITHIN", 0.5)
+    id = home.signed_in()
+    [entry] = home.client.app.state.sign_ins._entries.values()  # type: ignore[attr-defined]
+    with held_choice(home, id) as result:
+        eventually(lambda: entry.expired)
+        answer = result()
+    assert (answer.status_code, answer.json()["error"]["code"]) == (410, "expired")
+    assert stored(home) is None
+
+
+def test_a_choice_that_is_over_ends_only_its_own_sign_in(
+    home: PlexHome, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new = []
+
+    def store(*args: Any, **options: Any) -> Any:
+        item = real(*args, **options)
+        new.append(home.start()["id"])
+        return item
+
+    real = routes.store_server
+    monkeypatch.setattr(routes, "store_server", store)
+    home.choose(home.signed_in())
+    assert home.state(new[0])["state"] == "waiting"
+
+
+def test_signing_out_while_a_sign_in_starts(home: PlexHome) -> None:
+    release = threading.Event()
+    home.plex.before = lambda asked: release.wait(10) and None
+    with ThreadPoolExecutor(1) as pool:
+        starting = pool.submit(home.client.post, "/api/v1/servers/plex/sign-in", json={})
+        eventually(lambda: home.plex.asked)
+        home.ask("POST", "/logout")
+        release.set()
+        assert starting.result().json()["error"]["code"] == "changed"
+    assert not home.client.app.state.sign_ins._entries  # type: ignore[attr-defined]
+
+
+def test_signing_out_just_before_a_sign_in_starts(home: PlexHome, monkeypatch: pytest.MonkeyPatch) -> None:
+    def client_id(sessions: Any) -> str:
+        home.ask("POST", "/logout")
+        return "client"
+
+    monkeypatch.setattr(routes, "_client_id", client_id)
+    home.refused("POST", "/servers/plex/sign-in", {}, 401, "signed_out")
+    assert home.plex.asked == []
+    assert not home.client.app.state.sign_ins._entries  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("failing", [False, True])
+def test_a_sign_in_that_is_replaced_while_plex_is_asked(home: PlexHome, failing: bool) -> None:
+    id = home.start()["id"]
+    release = threading.Event()
+    home.plex.before = lambda asked: "/pins/" in asked.path and release.wait(10) and None
+    if failing:
+        home.plex.replies["pin"] = Reply(500)
+    with ThreadPoolExecutor(1) as pool:
+        polling = pool.submit(home.client.get, f"/api/v1/servers/plex/sign-in/{id}")
+        eventually(lambda: home.plex.count("GET", "/pins/"))
+        home.start()
+        release.set()
+        answer = polling.result()
+    assert (answer.status_code, answer.json()["error"]["code"]) == (404, "not_found")
+
+
+def test_a_poll_after_the_time_ended_meanwhile(home: PlexHome) -> None:
+    id = home.start()["id"]
+    sign_ins = home.client.app.state.sign_ins  # type: ignore[attr-defined]
+    [entry] = sign_ins._entries.values()
+    home.plex.before = lambda asked: sign_ins._expire(entry)
+    home.refused("GET", f"/servers/plex/sign-in/{id}", None, 410, "expired")
+
+
+def test_only_the_first_sign_in_writes(home: PlexHome) -> None:
+    home.start()
+    with sessions_of(home.client).begin() as db:
+        lock_writes(db)
+        home.start()
+
+
+def test_a_server_that_requires_encryption_never_gets_the_token_in_the_clear(home: PlexHome) -> None:
+    home.plex.resources[0]["httpsRequired"] = True
+    id = home.signed_in()
+    typed = home.choice(id, address=home.fake.address)
+    message = home.refused("POST", "/servers/plex/choose", typed, 424, "encryption_required")
+    assert "encrypt" in message
+    host = home.fake.address.removeprefix("http://")
+    home.refused("POST", "/servers/plex/choose", home.choice(id, address=host), 424, "unreachable")
+    assert home.fake.asked == []
+
+
 def test_an_account_without_servers(home: PlexHome) -> None:
     home.plex.resources = [resource(connection(home.fake.address), provides="client,player")]
     id = home.signed_in()
@@ -499,13 +637,12 @@ def test_a_plain_address_of_a_server_without_encryption(plex: FakePlexTv) -> Non
 
 def test_resources_of_another_shape(plex: FakePlexTv) -> None:
     odd = {"provides": "player,server", "clientIdentifier": "7", "connections": [{"uri": 5}, {}]}
-    found = choices(plex, {}, {"provides": None}, {"provides": "server"}, odd)
-    assert found == [PlexChoice(name="Plex", server_id="7", addresses=(), owned=False, token="")]
-    for answer in (
-        {"errors": []},
-        ["x"],
-        [{"provides": "server", "clientIdentifier": "7", "connections": 5}],
-    ):
+    broken = [{"provides": "server", "clientIdentifier": "8", "connections": value} for value in (5, ["x"])]
+    found = choices(plex, {}, {"provides": None}, {"provides": "server"}, *broken, odd)
+    assert found == [
+        PlexChoice(name="Plex", server_id="7", addresses=(), encrypted_only=True, owned=False, token="")
+    ]
+    for answer in ({"errors": []}, ["x"]):
         with pytest.raises(ServerError) as raised:
             choices_from(plex, answer)
         assert raised.value.code == "bad_answer"
@@ -545,8 +682,15 @@ def test_secrets_are_not_in_a_repr(plex: FakePlexTv) -> None:
     assert not any(secret in shown for secret in (*SECRETS, "l0ngc0de"))
 
 
-def choice(*addresses: str) -> PlexChoice:
-    return PlexChoice(name="", server_id="server-1", addresses=addresses, owned=True, token=TOKEN)
+def choice(*addresses: str, encrypted_only: bool = False) -> PlexChoice:
+    return PlexChoice(
+        name="",
+        server_id="server-1",
+        addresses=addresses,
+        encrypted_only=encrypted_only,
+        owned=True,
+        token=TOKEN,
+    )
 
 
 def silent() -> FakeMediaServer:
@@ -592,3 +736,94 @@ def test_reaching_a_server_ends_in_time() -> None:
         with pytest.raises(ServerError):
             reach(choice(), within=0.5)
         assert time.monotonic() - began < 2
+
+
+LOCAL, LOCAL_2, PLAIN, FAR = "https://a.test", "https://b.test", "http://a.test", "https://far.test"
+
+
+@pytest.fixture
+def tried(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[tuple[str, float]]]:
+    """Which addresses got the token, and the seconds each had for it."""
+
+    def run(answers: Mapping[str, float | None], *failing: str) -> list[tuple[str, float]]:
+        """`answers` has the seconds until each says who it is. None never does."""
+        given = []
+
+        def identify(kind: Any, address: str, *, within: float) -> ServerInfo:
+            seconds = answers[address]
+            time.sleep(within if seconds is None else seconds)
+            if seconds is None:
+                raise ServerError("busy", "")
+            return ServerInfo("", "server-1")
+
+        class Server:
+            def __init__(self, kind: Any, address: str, token: str, *, within: float) -> None:
+                self.address = address
+                given.append((address, within))
+
+            def check(self) -> ServerInfo:
+                if self.address in failing:
+                    raise ServerError("busy", "")
+                return ServerInfo("", "server-1")
+
+        monkeypatch.setattr(plex_account, "identify", identify)
+        monkeypatch.setattr(plex_account, "connect", Server)
+        monkeypatch.setattr(plex_account, "_MOMENT", 0.1)
+        monkeypatch.setattr(plex_account, "_PATIENCE", 0.6)
+        reach(choice(*answers), within=2)
+        return given
+
+    return run
+
+
+Tried = Callable[..., list[tuple[str, float]]]
+
+
+def test_a_plain_address_waits_for_the_encrypted_ones(tried: Tried) -> None:
+    assert [each for each, _ in tried({LOCAL: 0.4, LOCAL_2: None, PLAIN: 0, FAR: 0})] == [LOCAL]
+
+
+def test_a_plain_address_when_no_encrypted_one_answers(tried: Tried) -> None:
+    began = time.monotonic()
+    assert [each for each, _ in tried({LOCAL: None, PLAIN: 0})] == [PLAIN]
+    assert 0.6 <= time.monotonic() - began < 1.5
+
+
+def test_a_plain_address_when_the_encrypted_ones_failed(tried: Tried) -> None:
+    began = time.monotonic()
+    assert [each for each, _ in tried({LOCAL: 0, PLAIN: 0}, LOCAL)] == [LOCAL, PLAIN]
+    assert time.monotonic() - began < 0.4
+
+
+def test_encrypted_addresses_wait_only_a_moment_for_each_other(tried: Tried) -> None:
+    began = time.monotonic()
+    assert [each for each, _ in tried({LOCAL: None, LOCAL_2: 0, PLAIN: 0})] == [LOCAL_2]
+    assert time.monotonic() - began < 0.4
+
+
+def test_an_address_that_hangs_later_leaves_time_for_the_others(tried: Tried) -> None:
+    [(first, share), (second, rest)] = tried({LOCAL: 0, LOCAL_2: 0}, LOCAL)
+    assert (first, second) == (LOCAL, LOCAL_2)
+    assert share <= 1 < rest
+
+
+def test_every_address_reports_what_happened(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*args: object, **options: object) -> ServerInfo:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(plex_account, "identify", broken)
+    began = time.monotonic()
+    with pytest.raises(ServerError):
+        reach(choice(LOCAL), within=5)
+    assert time.monotonic() - began < 1
+    assert "unexpected" in caplog.text
+
+
+@pytest.mark.parametrize("host", ["a..b", "a" * 64 + ".test"])
+def test_a_listed_name_that_cannot_exist(host: str) -> None:
+    began = time.monotonic()
+    with pytest.raises(ServerError):
+        reach(choice(f"https://{host}:1"), within=5)
+    assert time.monotonic() - began < 1

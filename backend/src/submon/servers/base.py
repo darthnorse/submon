@@ -19,9 +19,11 @@ type ErrorCode = Literal[
     "busy",
     "another_server",
     "not_administrator",
+    "encryption_required",
 ]
 """`wrong_server` is not one of the kind that was chosen. `another_server` is, but not the connected one.
-`not_administrator` only comes from signing in: the user may not see every library or file path."""
+The last two only come from signing in. `not_administrator`: the user may not see every library or file
+path. `encryption_required`: the address is a plain one, which this Plex server does not allow."""
 
 ID_FORMS = {"imdb": re.compile(r"tt\d+"), "tmdb": re.compile(r"\d+"), "tvdb": re.compile(r"\d+")}
 """Every kind of id SubMon uses. `media_title` has a column for each, such as `imdb_id`."""

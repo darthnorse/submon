@@ -159,7 +159,8 @@ def exchange(
         raise ServerError("unreachable", f"The certificate of {address} could not be verified.") from None
     except requests.exceptions.ReadTimeout:
         raise _too_slow(address) from None
-    except requests.exceptions.RequestException:
+    # urllib3 has an error of its own for a name that cannot exist, which requests lets through.
+    except requests.exceptions.RequestException, HTTPError:
         raise ServerError("unreachable", f"{address} could not be reached.") from None
     with response:
         _check_status(address, response.status_code, refusal, otherwise)

@@ -1,6 +1,6 @@
 import secrets
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import monotonic
@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from submon.api.auth import session_key
+from submon.api.auth import COOKIE, is_signed_in, session_key, signed_out
 from submon.api.errors import ApiError
 from submon.api.routes.servers import (
     ASK_LIMIT,
@@ -18,6 +18,8 @@ from submon.api.routes.servers import (
     FreeSessions,
     Sessions,
     asking,
+    cannot_ask,
+    changed_meanwhile,
     first_answer,
     is_server,
     meant_addresses,
@@ -76,16 +78,29 @@ class SignIns:
         self._entries: dict[str, _Entry] = {}
         """By session, the oldest first."""
 
-    def start(self, session: str, client_id: str, *, link: bool) -> PlexSignIn:
+    def start(
+        self, session: str, client_id: str, *, link: bool, is_signed_in: Callable[[], bool]
+    ) -> PlexSignIn:
         account = PlexAccount(client_id, self._hosts)
-        found = account.start(link=link)
-        entry = _Entry(secrets.token_urlsafe(24), account, found, found.expires_at, monotonic())
+        entry = _Entry(secrets.token_urlsafe(24), account, None, datetime.now(UTC), monotonic())
+        # Before Plex is asked, so that signing out meanwhile ends this one too.
         with self._lock:
             self._drop(session)
             while len(self._entries) >= _MOST_SIGN_INS:
                 self._drop(next(iter(self._entries)))
             self._entries[session] = entry
-            self._expire_at(entry, found.expires_at)
+        try:
+            if not is_signed_in():
+                raise signed_out()
+            found = account.start(link=link)
+            with self._lock:
+                if entry.expired:
+                    raise changed_meanwhile()
+                entry.sign_in = found
+                self._expire_at(entry, found.expires_at)
+        except BaseException:
+            self.end_one(session, entry)
+            raise
         return PlexSignIn(
             id=entry.id,
             window=found.window,
@@ -95,11 +110,20 @@ class SignIns:
 
     def get(self, session: str, id: str) -> _Entry:
         with self._lock:
-            entry = self._entries.get(session)
+            return self._current(session, id)
+
+    def look(self, session: str, id: str) -> tuple[list[PlexChoice] | None, datetime]:
+        """The servers, None while Plex has not given them, and until when. Both from one moment."""
+        with self._lock:
+            entry = self._current(session, id)
+            return entry.choices, entry.expires_at
+
+    def _current(self, session: str, id: str) -> _Entry:
+        entry = self._entries.get(session)
         if entry is None or not secrets.compare_digest(entry.id.encode(), id.encode()):
             raise ApiError(404, "not_found", "This sign-in does not exist, or it was used already.")
         if entry.expired:
-            raise _expired()
+            raise ApiError(410, "expired", "The time to sign in is over. Start again.")
         return entry
 
     def ask(self, entry: _Entry) -> None:
@@ -135,6 +159,12 @@ class SignIns:
     def end(self, session: str) -> None:
         with self._lock:
             self._drop(session)
+
+    def end_one(self, session: str, entry: _Entry) -> None:
+        """Leaves a later one of the same session alone."""
+        with self._lock:
+            if self._entries.get(session) is entry:
+                self._drop(session)
 
     def end_all(self) -> None:
         with self._lock:
@@ -179,22 +209,33 @@ KnownSignIns = Annotated[SignIns, Depends(_sign_ins)]
 def start_plex_sign_in(
     body: PlexSignInBody, request: Request, sign_ins: AskingPlex, sessions: FreeSessions
 ) -> PlexSignIn:
+    def is_still_signed_in() -> bool:
+        with sessions() as db:
+            return is_signed_in(db, request.cookies.get(COOKIE))
+
     client_id = _client_id(sessions)
     with asking():
-        return sign_ins.start(session_key(request), client_id, link=body.link)
+        return sign_ins.start(
+            session_key(request), client_id, link=body.link, is_signed_in=is_still_signed_in
+        )
 
 
 @router.get("/servers/plex/sign-in/{id}")
 def get_plex_sign_in(id: str, request: Request, sign_ins: AskingPlex) -> PlexSignInState:
-    entry = sign_ins.get(session_key(request), id)
-    with asking():
+    session = session_key(request)
+    entry = sign_ins.get(session, id)
+    problem = None
+    try:
         sign_ins.ask(entry)
-    if entry.expired:
-        raise _expired()
-    choices = entry.choices
+    except ServerError as error:
+        problem = error
+    # That it ended meanwhile matters more than the problem.
+    choices, expires_at = sign_ins.look(session, id)
+    if problem:
+        raise cannot_ask(problem)
     return PlexSignInState(
         state="waiting" if choices is None else "ready",
-        expires_at=entry.expires_at,
+        expires_at=expires_at,
         servers=[
             PlexServer(
                 server_id=each.server_id, name=each.name, owned=each.owned, addresses=list(each.addresses)
@@ -209,12 +250,19 @@ def choose_plex_server(
     body: PlexChoose, request: Request, sign_ins: KnownSignIns, sessions: Sessions, worker: Background
 ) -> ServerItem:
     session = session_key(request)
+
+    def must_go_on(db: Session) -> None:
+        # The caller has the write lock, which signing out needs first.
+        if not is_signed_in(db, request.cookies.get(COOKIE)):
+            raise signed_out()
+        sign_ins.get(session, body.sign_in)
+
     entry = sign_ins.get(session, body.sign_in)
     if not entry.busy.acquire(blocking=False):
         raise ApiError(409, "changed", "This sign-in is being used already. Try again.", retryable=True)
     try:
         # Another request may have used it up just before.
-        choices = sign_ins.get(session, body.sign_in).choices
+        choices, _ = sign_ins.look(session, body.sign_in)
         if choices is None:
             raise ApiError(409, "waiting", "Sign in at Plex first.", retryable=True)
         choice = next((each for each in choices if each.server_id == body.server_id), None)
@@ -227,8 +275,8 @@ def choose_plex_server(
             typed = meant_addresses(ServerKind.PLEX, body.address) if body.address else ()
             address, info = reach(choice, typed, within=ASK_LIMIT)
         found = Found(ServerKind.PLEX, address, choice.token, info)
-        item = store_server(sessions, worker, found, before, confirm=body.confirm)
-        sign_ins.end(session)
+        item = store_server(sessions, worker, found, before, confirm=body.confirm, check=must_go_on)
+        sign_ins.end_one(session, entry)
         return item
     finally:
         entry.busy.release()
@@ -254,17 +302,17 @@ def sign_in_with_password(body: UserSignIn, sessions: Sessions, worker: Backgrou
     return store_server(sessions, worker, found, before, confirm=body.confirm)
 
 
-def _expired() -> ApiError:
-    return ApiError(410, "expired", "The time to sign in is over. Start again.")
-
-
 def _client_id(sessions: sessionmaker[Session]) -> str:
     """How Plex tells this installation from others. Random, and made at the first sign-in."""
     name = "plex_client_id"
+    known = select(Setting.value).where(Setting.name == name)
+    with sessions() as db:
+        if stored := db.scalar(known):
+            return str(stored)
     with sessions.begin() as db:
         lock_writes(db)
-        stored = db.scalars(select(Setting).where(Setting.name == name)).one_or_none()
-        if stored is None:
-            stored = Setting(name=name, value=secrets.token_hex(16))
-            db.add(stored)
-        return str(stored.value)
+        if stored := db.scalar(known):
+            return str(stored)
+        made = secrets.token_hex(16)
+        db.add(Setting(name=name, value=made))
+        return made

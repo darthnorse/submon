@@ -180,10 +180,12 @@ def store_server(
     before: MediaServer | None,
     *,
     confirm: bool = False,
+    check: Callable[[Session], None] = lambda db: None,
 ) -> ServerItem:
-    """`before` is the row it takes the place of, as `replaced_server` gave it."""
+    """`before` is the row it takes the place of, as `replaced_server` gave it. `check` can still raise."""
     with sessions.begin() as db:
         lock_writes(db)
+        check(db)
         if before is None:
             _refuse_a_second(db)
             server = MediaServer()
@@ -194,7 +196,7 @@ def store_server(
         server = unchanged_server(db, before)
         if not found.is_same(server):
             if not confirm:
-                raise _cannot_ask(base.another_server())
+                raise cannot_ask(base.another_server())
             # Servers number their libraries alike. One with the same number would answer for the wrong files.
             unlinked = {"library_id": "", "server_folder": "", "library_gone": False}
             db.execute(update(Root).where(Root.server_id == server.id).values(unlinked))
@@ -264,7 +266,7 @@ def asking() -> Iterator[None]:
     try:
         yield
     except ServerError as error:
-        raise _cannot_ask(error) from None
+        raise cannot_ask(error) from None
 
 
 class Sample:
@@ -401,15 +403,15 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
 def first_answer(
     addresses: Sequence[str], ask: Callable[[str, float], ServerInfo], *, within: float
 ) -> tuple[str, ServerInfo]:
-    """One after another, until one works or refuses. `ask` gets the seconds that are left."""
+    """One after another, until one works or refuses. `ask` gets the seconds it may take."""
     problems: list[ServerError] = []
     end = monotonic() + within
-    for address in addresses:
+    for number, address in enumerate(addresses):
         left = end - monotonic()
         if problems and left <= 0:
             break
         try:
-            return address, ask(address, left)
+            return address, ask(address, left / (len(addresses) - number))
         except ServerError as error:
             problems.append(error)
             if error.code == "refused":
@@ -421,12 +423,13 @@ def meant_addresses(kind: ServerKind, typed: str) -> list[str]:
     typed = typed.strip()
     if "://" in typed:
         return [clean_address(typed)]
-    # Encrypted first, so that the token is not sent in the clear where that is not needed.
-    likely = [clean_address(f"{scheme}://{typed}") for scheme in ("https", "http")]
-    parts = urlsplit(likely[1])
-    if parts.port is None and not parts.path:
-        likely.insert(0, f"{likely[1]}:{USUAL_PORTS[kind]}")
-    return likely
+    clean_address(f"http://{typed}")
+    parts = urlsplit(f"http://{typed}")
+    hosts = [f"{parts.netloc}{parts.path}"]
+    if parts.port is None and not parts.path.strip("/"):
+        hosts.insert(0, f"{parts.netloc.removesuffix(':')}:{USUAL_PORTS[kind]}")
+    # Encrypted first, so that a password or token is not sent in the clear where that is not needed.
+    return [clean_address(f"{scheme}://{host}") for scheme in ("https", "http") for host in hosts]
 
 
 def _suggest(
@@ -478,7 +481,7 @@ def _refuse_a_second(db: Session) -> None:
         raise ApiError(409, "one_server", "A media server is connected already. Change that one instead.")
 
 
-def _cannot_ask(error: ServerError) -> ApiError:
+def cannot_ask(error: ServerError) -> ApiError:
     # A proxy may put its own page in place of a 502, and 401 means that the owner is signed out.
     status = 409 if error.code == "another_server" else 424
     return ApiError(status, error.code, str(error), retryable=error.code in ("unreachable", "busy"))
