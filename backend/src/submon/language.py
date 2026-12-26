@@ -78,6 +78,7 @@ _TAG = re.compile(r"<[^<>]{1,200}>")
 _LINK = re.compile(r"https?://|www\.|[\w-]\.(?:com|net|org|tv|io)\b", re.IGNORECASE)
 _SPEAKER = re.compile(r"\s*([^\W\d_][\w .'-]{0,40}):\s*")
 _DASH = re.compile(r"\s*[-–—]\s*")
+_KANA = re.compile(r"[\u3040-\u30ff]")
 # Chinese and Japanese say in one character what alphabets need several for.
 _DENSE = re.compile(r"[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
 
@@ -224,10 +225,12 @@ def _size(cue: _Cue) -> int:
 def _shortest(cues: list[_Cue], chars: int, limits: Thresholds) -> int:
     if chars >= limits.min_chars:
         return limits.min_chars
-    text = "".join(line for cue in cues for line in cue.lines)
-    letters = sum(map(str.isalpha, text))
-    # Some Latin text among Chinese is ranked as Chinese, so only text in one script may be shorter.
-    all_dense = len(_DENSE.findall(text)) > (1 - limits.mixed_share) * letters
+    lines = [line for cue in cues for line in cue.lines]
+    letters = sum(map(str.isalpha, "".join(lines)))
+    # Chinese with some English is ranked as Chinese, and with some Japanese as Japanese. Nearly all Japanese
+    # lines have kana, so where some lines have it the others count as another language.
+    dense = [line for line in lines if _KANA.search(line)] or lines
+    all_dense = len(_DENSE.findall("".join(dense))) > (1 - limits.mixed_share) * letters
     return limits.min_chars_dense if all_dense else limits.min_chars
 
 

@@ -233,7 +233,7 @@ def test_sample_covers_start_middle_and_end(monkeypatch: pytest.MonkeyPatch) -> 
     assert all(sampled & set(texts[start : start + 120]) for start in range(0, 1200, 120))
 
 
-def test_long_file_reads_at_most_sample_chars(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_distinct_lines_read_from_a_long_file_fit_the_sample(monkeypatch: pytest.MonkeyPatch) -> None:
     texts = numbered(lines("en", 1200, seed=1))
     sampled = ranked_lines(monkeypatch, texts)
     assert sampled <= set(texts)
@@ -340,6 +340,22 @@ def test_dense_scripts_need_fewer_characters(language: str, texts: list[str]) ->
 def test_short_chinese_with_english_is_too_short() -> None:
     english = "Where did you leave the keys?"
     result = detect_language(to_srt(with_texts([*CHINESE * 3, english])).encode())
+    assert Thresholds().min_chars_dense < result.chars < Thresholds().min_chars
+    assert result.reason is Reason.TOO_SHORT
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        CHINESE * 2 + JAPANESE * 2,
+        JAPANESE * 2 + CHINESE * 2,
+        BILINGUAL_LAYOUTS["alternating"](CHINESE * 2, JAPANESE * 2),
+        [f"{a}\n{b}" for a, b in zip(CHINESE * 2, JAPANESE * 2, strict=True)],
+    ],
+    ids=["chinese_first", "japanese_first", "alternating", "stacked"],
+)
+def test_short_chinese_with_japanese_is_too_short(texts: list[str]) -> None:
+    result = detect_language(to_srt(with_texts(texts)).encode())
     assert Thresholds().min_chars_dense < result.chars < Thresholds().min_chars
     assert result.reason is Reason.TOO_SHORT
 

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date
 from functools import cache
@@ -70,6 +71,8 @@ SAMPLES = 200
 MIXED_SAMPLES = 100
 FILM_SENTENCES = 1200
 FILM_SAMPLES = 30
+TWO_LINE_SHARE = 0.25
+SOUND_SHARE = 0.02
 FILM_CELL_SAMPLES = 100
 FILM_MIXED_SAMPLES = 40
 FILM_MIXES = [
@@ -89,6 +92,16 @@ CLOSE_BLOCKS = {
     f"{a} with {b} {place}" for a, b in (("hr", "sr-Latn"), ("sr-Latn", "hr")) for place in BLOCK_PLACES
 }
 CONFUSION_WINDOWS = 400
+THIN_SHARE = 0.12
+THIN_MIXES = [("en", "es"), ("sv", "en")]
+THIN_SAMPLES = 60
+DENSE_MIXES: dict[str, Callable[[list[str], list[str]], list[str]]] = {
+    "zh then ja": lambda a, b: a + b,
+    "ja then zh": lambda a, b: b + a,
+    "alternating zh first": BILINGUAL_LAYOUTS["alternating"],
+    "alternating ja first": lambda a, b: BILINGUAL_LAYOUTS["alternating"](b, a),
+    "stacked": lambda a, b: [f"{first}\n{second}" for first, second in zip(a, b, strict=True)],
+}
 WORKERS = 6
 
 type Case = tuple[str, str, bytes]
@@ -179,6 +192,43 @@ def build_films(pools: dict[str, list[str]], seed: int) -> list[Case]:
     return cases
 
 
+def build_thin_blocks(pools: dict[str, list[str]], seed: int) -> list[Case]:
+    rng = random.Random(seed)
+    cases = []
+    for main, block in THIN_MIXES:
+        size = block_size(pools[main], pools[block], THIN_SHARE)
+        for _ in range(THIN_SAMPLES):
+            texts = rng.sample(pools[main], FILM_SENTENCES - size)
+            before = rng.randint(0, len(texts))
+            texts[before:before] = rng.sample(pools[block], size)
+            cases.append((f"film_block_{THIN_SHARE:.0%}", f"{main} with {block} anywhere", subtitle(texts)))
+    return cases
+
+
+def build_dense(pools: dict[str, list[str]], seed: int) -> list[Case]:
+    rng = random.Random(seed)
+    limits = Thresholds()
+    cases: list[Case] = []
+
+    def add(kind: str, expected: str, draw: Callable[[], list[str]]) -> None:
+        found = 0
+        while found < SAMPLES:
+            texts = draw()
+            if limits.min_chars_dense <= sum(map(len, "".join(texts).split("\n"))) < limits.min_chars:
+                cases.append((kind, expected, subtitle(texts)))
+                found += 1
+
+    for code in ("zh", "ja"):
+        add("dense_short", code, lambda pool=pools[code]: rng.sample(pool, rng.randint(3, 15)))
+    for name, layout in DENSE_MIXES.items():
+        add(
+            "dense_short_mixed",
+            name,
+            lambda layout=layout: layout(*(rng.sample(pools[c], 5) for c in ("zh", "ja"))),
+        )
+    return cases
+
+
 def answers(content: bytes) -> tuple[str, str]:
     whole, sampled = (detect_language(content, sample=sample) for sample in (False, True))
     return whole.language or whole.reason, sampled.language or sampled.reason
@@ -203,11 +253,13 @@ def measure_modes(cases: list[Case], pool: ProcessPoolExecutor) -> tuple[dict, d
     for (kind, expected, _), pair in zip(
         cases, pool.map(answers, [content for *_, content in cases], chunksize=8), strict=True
     ):
-        mixed = kind == "mixed" or kind.startswith(("film_layout", "film_block"))
+        mixed = kind in ("mixed", "dense_short_mixed") or kind.startswith(("film_layout", "film_block"))
         length = "film" if kind.startswith("film") else "shorter"
         group = f"{'two_languages' if mixed else 'one_language'}_{length}"
         if expected.startswith("hr+sr") or expected in CLOSE_BLOCKS:
             group = "within_close_group"
+        if kind == f"film_block_{THIN_SHARE:.0%}":
+            group = f"outside_gate_blocks_of_{THIN_SHARE:.0%}"
         gate[f"{group}_cases"] += 1
         for mode, answer in zip(tables, pair, strict=True):
             tables[mode].setdefault(kind, {}).setdefault(expected, Counter())[answer] += 1
@@ -242,11 +294,25 @@ def tally(cases: list[tuple[str, str, bytes]], limits: Thresholds | None) -> dic
     return table
 
 
-def median_ms(pool: list[str], *, sample: bool) -> float:
+def as_released(texts: list[str], rng: random.Random) -> list[str]:
+    released = []
+    for text in texts:
+        words = text.split(" ")
+        if len(words) > 1 and rng.random() < TWO_LINE_SHARE:
+            half = len(words) // 2
+            text = " ".join(words[:half]) + "\n" + " ".join(words[half:])
+        released.append(text)
+        if rng.random() < SOUND_SHARE:
+            released.append("[DOOR SLAMS]")
+    return released
+
+
+def median_ms(pool: list[str], *, sample: bool, released: bool = False) -> float:
     rng = random.Random(3)
     times = []
     for _ in range(FILM_SAMPLES):
-        content = subtitle(rng.sample(pool, FILM_SENTENCES))
+        texts = rng.sample(pool, FILM_SENTENCES)
+        content = subtitle(as_released(texts, rng) if released else texts)
         started = time.perf_counter()
         detect_language(content, sample=sample)
         times.append(1000 * (time.perf_counter() - started))
@@ -282,6 +348,10 @@ def main() -> None:
     table = tally(cases, best)
     elapsed = time.perf_counter() - started
     film_length = {code: median_ms(evaluation[code], sample=False) for code in OWNER}
+    released = {
+        mode: {code: median_ms(evaluation[code], sample=sample, released=True) for code in OWNER}
+        for mode, sample in (("whole", False), ("sampled", True))
+    }
     film_length_sampled = {code: median_ms(evaluation[code], sample=True) for code in OWNER}
     wrong_owner, wrong, _ = score(table)
     passed = wrong_owner == 0
@@ -307,6 +377,7 @@ def main() -> None:
     films_from = by_script(evaluation | more | {"bs": halves["bs"][0] + halves["bs"][1]})
     windows_from = by_script(calibration | {code: half[0] for code, half in halves.items()})
     more_cases = build_single(more, SAMPLES, random.Random(5)) + build_films(films_from, seed=6)
+    more_cases += build_thin_blocks(evaluation, seed=7) + build_dense(more, seed=8)
     with ProcessPoolExecutor(WORKERS) as pool:
         confusion = dict(zip(windows_from, pool.map(confident_windows, windows_from.values()), strict=True))
         modes, gate = measure_modes(cases + more_cases, pool)
@@ -331,6 +402,13 @@ def main() -> None:
         "ms_median_film_length": {"sentences": FILM_SENTENCES, "files": FILM_SAMPLES} | film_length,
         "ms_median_film_length_sampled": {"sentences": FILM_SENTENCES, "files": FILM_SAMPLES}
         | film_length_sampled,
+        "ms_median_film_length_two_line_cues": {
+            "sentences": FILM_SENTENCES,
+            "files": FILM_SAMPLES,
+            "two_line_share": TWO_LINE_SHARE,
+            "sound_descriptions_per_sentence": SOUND_SHARE,
+        }
+        | released,
         "peak_memory_mb": int(peak),
         "sampling": {
             "sample_chars": SAMPLE_CHARS,
@@ -339,11 +417,13 @@ def main() -> None:
             "notes": {
                 "bs": "Too few sentences for halves at film length: those files draw on all of them.",
                 "sr": "Split by script at film length and in the windows.",
+                "dense_short": "Chinese and Japanese files of 100 to 199 characters.",
                 "blocks": "The share is of the characters in the file.",
             },
             "samples_per_cell": SAMPLES,
             "samples_per_film_cell": FILM_CELL_SAMPLES,
             "samples_per_film_mixed_cell": FILM_MIXED_SAMPLES,
+            "samples_per_thin_block_cell": THIN_SAMPLES,
             "sentences_per_film": FILM_SENTENCES,
             "gate": gate,
             "close_languages": [sorted(group) for group in CLOSE_LANGUAGES],

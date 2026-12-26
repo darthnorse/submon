@@ -304,22 +304,38 @@
       }
     }
   },
-  "ms_mean_all_samples": 40.7,
+  "ms_mean_all_samples": 40.3,
   "ms_median_film_length": {
     "sentences": 1200,
     "files": 30,
-    "en": 244.7,
-    "es": 304.7,
-    "sv": 242.2
+    "en": 254.8,
+    "es": 261.0,
+    "sv": 214.0
   },
   "ms_median_film_length_sampled": {
     "sentences": 1200,
     "files": 30,
-    "en": 127.8,
-    "es": 145.2,
-    "sv": 142.9
+    "en": 128.5,
+    "es": 142.5,
+    "sv": 140.8
   },
-  "peak_memory_mb": 195,
+  "ms_median_film_length_two_line_cues": {
+    "sentences": 1200,
+    "files": 30,
+    "two_line_share": 0.25,
+    "sound_descriptions_per_sentence": 0.02,
+    "whole": {
+      "en": 363.5,
+      "es": 432.4,
+      "sv": 314.5
+    },
+    "sampled": {
+      "en": 210.2,
+      "es": 241.6,
+      "sv": 225.2
+    }
+  },
+  "peak_memory_mb": 199,
   "sampling": {
     "sample_chars": 24000,
     "runs": 20,
@@ -351,17 +367,19 @@
     "notes": {
       "bs": "Too few sentences for halves at film length: those files draw on all of them.",
       "sr": "Split by script at film length and in the windows.",
+      "dense_short": "Chinese and Japanese files of 100 to 199 characters.",
       "blocks": "The share is of the characters in the file."
     },
     "samples_per_cell": 200,
     "samples_per_film_cell": 100,
     "samples_per_film_mixed_cell": 40,
+    "samples_per_thin_block_cell": 60,
     "sentences_per_film": 1200,
     "gate": {
-      "one_language_shorter_cases": 25600,
+      "one_language_shorter_cases": 26000,
       "one_language_shorter_wrong_whole": 1,
       "one_language_shorter_wrong_sampled": 1,
-      "two_languages_shorter_cases": 2400,
+      "two_languages_shorter_cases": 3400,
       "two_languages_shorter_wrong_whole": 0,
       "two_languages_shorter_wrong_sampled": 0,
       "one_language_film_cases": 3300,
@@ -374,7 +392,10 @@
       "blocks_from_25%_found_whole_missed_sampled": 0,
       "within_close_group_cases": 960,
       "within_close_group_wrong_whole": 0,
-      "within_close_group_wrong_sampled": 0
+      "within_close_group_wrong_sampled": 0,
+      "outside_gate_blocks_of_12%_cases": 120,
+      "outside_gate_blocks_of_12%_wrong_whole": 0,
+      "outside_gate_blocks_of_12%_wrong_sampled": 21
     },
     "close_languages": [
       [
@@ -835,7 +856,8 @@
             "vi": 200
           },
           "zh": {
-            "zh": 200
+            "zh": 199,
+            "too_short": 1
           }
         },
         "markup": {
@@ -1983,6 +2005,40 @@
           },
           "en with id end": {
             "mixed": 40
+          }
+        },
+        "film_block_12%": {
+          "en with es anywhere": {
+            "mixed": 60
+          },
+          "sv with en anywhere": {
+            "mixed": 60
+          }
+        },
+        "dense_short": {
+          "zh": {
+            "zh": 198,
+            "too_short": 2
+          },
+          "ja": {
+            "ja": 200
+          }
+        },
+        "dense_short_mixed": {
+          "zh then ja": {
+            "too_short": 200
+          },
+          "ja then zh": {
+            "too_short": 200
+          },
+          "alternating zh first": {
+            "too_short": 200
+          },
+          "alternating ja first": {
+            "too_short": 200
+          },
+          "stacked": {
+            "too_short": 200
           }
         }
       },
@@ -2319,7 +2375,8 @@
             "vi": 200
           },
           "zh": {
-            "zh": 200
+            "zh": 199,
+            "too_short": 1
           }
         },
         "markup": {
@@ -3467,6 +3524,42 @@
           },
           "en with id end": {
             "mixed": 40
+          }
+        },
+        "film_block_12%": {
+          "en with es anywhere": {
+            "en": 9,
+            "mixed": 51
+          },
+          "sv with en anywhere": {
+            "mixed": 48,
+            "sv": 12
+          }
+        },
+        "dense_short": {
+          "zh": {
+            "zh": 198,
+            "too_short": 2
+          },
+          "ja": {
+            "ja": 200
+          }
+        },
+        "dense_short_mixed": {
+          "zh then ja": {
+            "too_short": 200
+          },
+          "ja then zh": {
+            "too_short": 200
+          },
+          "alternating zh first": {
+            "too_short": 200
+          },
+          "alternating ja first": {
+            "too_short": 200
+          },
+          "stacked": {
+            "too_short": 200
           }
         }
       }
