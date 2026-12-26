@@ -6,6 +6,7 @@ import threading
 import unicodedata
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from ipaddress import IPv4Address, ip_address, ip_network
 from time import monotonic
 
 from fastapi import APIRouter, Request, Response
@@ -61,7 +62,7 @@ def _key(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
 
 
 class Attempts:
-    """Wrong passwords of each client address. After five there is one attempt every 30 seconds."""
+    """Wrong passwords of each client. After five there is one attempt every 30 seconds."""
 
     def __init__(self, clock: Callable[[], float] = monotonic, *, most: int = _MOST_ADDRESSES) -> None:
         self._clock = clock
@@ -75,6 +76,7 @@ class Attempts:
 
     def begin(self, address: str) -> None:
         """Counts as wrong until `clear`, so that attempts at the same time do not get around the limit."""
+        address = _device(address)
         with self._lock:
             count, last = self._found.get(address, (0, 0.0))
             wait = last + _DELAY - self._clock()
@@ -93,12 +95,25 @@ class Attempts:
 
     def clear(self, address: str) -> None:
         with self._lock:
-            self._found.pop(address, None)
+            self._found.pop(_device(address), None)
 
     def _forget_one(self) -> None:
         # One that is delayed goes last, or many addresses could free it.
         free = (address for address, (count, _) in self._found.items() if count < _FREE_ATTEMPTS)
         del self._found[next(free, next(iter(self._found)))]
+
+
+def _device(address: str) -> str:
+    """One device can use every IPv6 address of its /64 network."""
+    try:
+        found = ip_address(address.partition("%")[0])
+    except ValueError:
+        return address
+    if isinstance(found, IPv4Address):
+        return address
+    if found.ipv4_mapped:
+        return str(found.ipv4_mapped)
+    return str(ip_network((found, 64), strict=False))
 
 
 def is_signed_in(db: Session, token: str | None) -> bool:

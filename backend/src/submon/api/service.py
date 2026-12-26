@@ -19,6 +19,15 @@ _log = logging.getLogger(__name__)
 
 _STOP_LIMIT = 20.0
 
+MOST_SESSIONS = 10
+"""Requests that hold a `Database` at the same time. The others wait without a thread or a connection.
+
+FastAPI validates what a handler returns in one of AnyIO's 40 threads, while the session is still open. This
+must stay below those 40, or all of them wait for a connection that only a free thread can give back. It must
+also stay below the 15 connections of SQLAlchemy's pool, because the check for a session, the worker and
+`Worker.progress` use that pool too.
+"""
+
 
 class Service:
     """The database and the worker behind the API. They start while the API answers already."""
@@ -52,8 +61,9 @@ class Service:
             self.sessions.kw["bind"].dispose()
 
     def check_ready(self) -> None:
-        if self._problem:
-            code, message, retryable = self._problem
+        # Read once: the thread that starts SubMon can clear it at any time.
+        if problem := self._problem:
+            code, message, retryable = problem
             raise ApiError(503, code, message, retryable)
 
     def _run(self) -> None:
@@ -95,7 +105,8 @@ def _worker(request: Request) -> Worker:
 
 
 # The default scope would commit after the answer is sent, which could then report what was not stored.
-Database = Annotated[Session, Depends(_database, scope="function")]
+# Every route shares the limit because it shares this `Depends` object.
+Database = Annotated[Session, Depends(_database, scope="function", max_concurrency=MOST_SESSIONS)]
 """One for each request. It is committed when the handler returns and rolled back when it raises."""
 
 Background = Annotated[Worker, Depends(_worker)]

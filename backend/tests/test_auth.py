@@ -16,9 +16,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
+import anyio.to_thread
 import httpx2
 import pytest
-from fastapi import Body
+from fastapi import Body, WebSocket, WebSocketDisconnect
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -40,7 +41,8 @@ from submon.api import auth, service
 from submon.api.app import create_app
 from submon.api.auth import Attempts
 from submon.api.errors import ApiError
-from submon.api.service import Background, Database
+from submon.api.schemas import SessionState
+from submon.api.service import Background, Database, Service
 from submon.config import Config, ConfigError
 from submon.db.engine import lock_writes, open_database
 from submon.db.migrate import MigrationFailed, migrate
@@ -307,6 +309,30 @@ def test_attempts_at_the_same_time_all_count() -> None:
         attempts.begin("a")
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "same"),
+    [
+        ("2001:db8:1:2::1", "2001:db8:1:2:ffff::9", True),
+        ("fe80::1%eth0", "fe80::2%eth0", True),
+        ("2001:db8:1:2::1", "2001:db8:1:3::1", False),
+        ("192.0.2.1", "192.0.2.2", False),
+        ("::ffff:192.0.2.1", "::ffff:192.0.2.2", False),
+        ("::ffff:192.0.2.1", "192.0.2.1", True),
+    ],
+)
+def test_addresses_of_one_device_count_together(first: str, second: str, same: bool) -> None:
+    attempts = Attempts(Clock())
+    for _ in range(5):
+        attempts.begin(first)
+    if same:
+        with pytest.raises(ApiError):
+            attempts.begin(second)
+        attempts.clear(second)
+        attempts.begin(first)
+    else:
+        attempts.begin(second)
+
+
 def test_attempts_of_a_limited_number_of_addresses_are_kept() -> None:
     attempts = Attempts(Clock(), most=3)
     for _ in range(5):
@@ -459,6 +485,41 @@ def test_unexpected_error_shows_an_id_only(owner: TestClient, caplog: pytest.Log
         assert "s3cret" in str(record.exc_info[1])
 
 
+def test_log_does_not_repeat_what_a_handler_returned(
+    owner: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Not inside the handlers: a traceback shows their lines.
+    unfit: Any = {"state": "s3cret"}
+
+    def returns() -> SessionState:
+        return unfit  # type: ignore[no-any-return]
+
+    def builds() -> SessionState:
+        return SessionState.model_validate(unfit)
+
+    for handler in (returns, builds):
+        owner.app.get(f"/api/v1/{handler.__name__}")(handler)  # type: ignore[attr-defined]
+        caplog.clear()
+        found = error(owner.get(f"/api/v1/{handler.__name__}"), 500, "internal_error")
+        assert "s3cret" not in caplog.text
+        assert found["correlation_id"] in caplog.text
+        assert handler.__name__ in caplog.text
+        assert "literal_error" in caplog.text
+
+
+def test_websocket_is_refused(owner: TestClient) -> None:
+    reached = []
+
+    async def talk(websocket: WebSocket) -> None:
+        reached.append(True)
+        await websocket.accept()
+
+    owner.app.websocket("/api/v1/talk")(talk)  # type: ignore[attr-defined]
+    with pytest.raises(WebSocketDisconnect), owner.websocket_connect("/api/v1/talk"):
+        pass
+    assert reached == []
+
+
 def test_change_is_stored_before_the_answer_and_undone_by_an_error(owner: TestClient) -> None:
     def store(name: str, db: Database) -> str:
         db.add(Setting(name=name, value=1))
@@ -512,6 +573,106 @@ def test_busy_database(owner: TestClient) -> None:
     with sessions_of(owner)() as other:
         lock_writes(other)
         assert error(owner.post("/api/v1/write"), 503, "busy")["retryable"] is True
+
+
+def test_many_requests_at_once(owner: TestClient) -> None:
+    """The threads of the API and the connections to the database must not wait for each other."""
+    lock = threading.Lock()
+    now = most = 0
+
+    def slow(db: Database, worker: Background) -> dict[str, str]:
+        nonlocal now, most
+        db.scalar(select(func.count(Setting.id)))
+        with lock:
+            now += 1
+            most = max(most, now)
+        time.sleep(0.02)
+        worker.progress()
+        with lock:
+            now -= 1
+        return {"state": "seen"}
+
+    for path in ("one", "two"):
+        owner.app.get(f"/api/v1/{path}")(slow)  # type: ignore[attr-defined]
+    paths = [f"/api/v1/{name}" for name in ("session", "one", "two")] * 40
+    begin = time.monotonic()
+    with ThreadPoolExecutor(len(paths)) as pool:
+        answers = list(pool.map(owner.get, paths))
+    assert {answer.status_code for answer in answers} == {200}
+    assert time.monotonic() - begin < 15
+    assert most == service.MOST_SESSIONS
+
+
+def test_sessions_leave_connections_and_threads_for_others(owner: TestClient) -> None:
+    async def threads() -> float:
+        return anyio.to_thread.current_default_thread_limiter().total_tokens
+
+    assert owner.portal
+    pool = sessions_of(owner).kw["bind"].pool
+    # The session check, the worker's threads and `Worker.progress` take connections of their own.
+    assert pool.size() + pool._max_overflow >= service.MOST_SESSIONS + 5
+    assert owner.portal.call(threads) > service.MOST_SESSIONS
+
+
+@pytest.fixture
+def halted(config: Config, monkeypatch: pytest.MonkeyPatch) -> tuple[Service, threading.Event, list[str]]:
+    """One whose upgrade goes on until the event is set, and what its worker was told."""
+    go = threading.Event()
+    calls: list[str] = []
+
+    def slow(config: Config) -> None:
+        assert go.wait(20)
+        migrate(config)
+
+    class Fake:
+        def __init__(self, *_: object) -> None:
+            pass
+
+        def start(self) -> None:
+            calls.append("start")
+
+        def stop(self, timeout: float) -> None:
+            calls.append("stop")
+
+    monkeypatch.setattr(service, "migrate", slow)
+    monkeypatch.setattr(service, "Worker", Fake)
+    return Service(config, worker=True), go, calls
+
+
+def test_stop_while_starting(halted: tuple[Service, threading.Event, list[str]]) -> None:
+    starting, go, calls = halted
+    starting.start()
+    stopping = threading.Thread(target=starting.stop)
+    stopping.start()
+    stopping.join(0.3)
+    assert stopping.is_alive()
+    go.set()
+    stopping.join(20)
+    assert not stopping.is_alive()
+    assert calls == []
+    assert starting.sessions.kw["bind"].pool.checkedin() == 0
+
+
+def test_stop_does_not_wait_for_a_long_upgrade(
+    halted: tuple[Service, threading.Event, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starting, go, calls = halted
+    monkeypatch.setattr(service, "_STOP_LIMIT", 0.1)
+    starting.start()
+    begin = time.monotonic()
+    starting.stop()
+    assert time.monotonic() - begin < 5
+    go.set()
+    starting.wait(20)
+    assert calls == []
+
+
+def test_start_that_ends_during_the_look(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    looks = iter([("starting", "SubMon is starting.", True), None])
+    problem = property(lambda self: next(looks), lambda self, value: None)
+    monkeypatch.setattr(Service, "_problem", problem, raising=False)
+    with pytest.raises(ApiError):
+        Service(config, worker=False).check_ready()
 
 
 def test_starting(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.websockets import WebSocketClose
 
 from submon.api import auth
 from submon.api.errors import ApiError, error_response, handle_error
@@ -108,8 +109,11 @@ class _Gate:
         self._service = service
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             return await self._app(scope, receive, send)
+        if scope["type"] != "http":
+            # Nothing below would check a WebSocket.
+            return await WebSocketClose()(scope, receive, send)
         request = Request(scope)
         request.state.correlation_id = uuid4().hex
         answering = False

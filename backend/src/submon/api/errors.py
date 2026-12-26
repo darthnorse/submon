@@ -1,8 +1,10 @@
 import logging
 import sqlite3
+import traceback
 from collections.abc import Mapping
 
-from fastapi.exceptions import RequestValidationError
+from fastapi.exceptions import RequestValidationError, ResponseValidationError
+from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as NoFreeConnection
 from starlette.exceptions import HTTPException
@@ -68,7 +70,10 @@ def _answer(error: Exception, correlation_id: str) -> ApiError:
     if _is_busy(error):
         _log.warning("The database was busy for too long, correlation id %s", correlation_id)
         return ApiError(503, "busy", "SubMon is busy. Try again in a moment.", retryable=True)
-    _log.error("A request failed, correlation id %s", correlation_id, exc_info=error)
+    if isinstance(error, ResponseValidationError | ValidationError):
+        _log.error("A request failed, correlation id %s: %s", correlation_id, _without_values(error))
+    else:
+        _log.error("A request failed, correlation id %s", correlation_id, exc_info=error)
     return ApiError(500, "internal_error", "Something went wrong. The log of SubMon has the details.")
 
 
@@ -85,6 +90,16 @@ def _invalid(error: RequestValidationError) -> str:
     if not names:
         return "The request is not valid."
     return f"Missing or not valid: {', '.join(names)}."
+
+
+def _without_values(error: ResponseValidationError | ValidationError) -> str:
+    """The text of these repeats the data that did not fit, which could be a token."""
+    kinds = ", ".join(sorted({problem["type"] for problem in error.errors()}))
+    # FastAPI validates after the handler has returned, so the traceback does not show which one it was.
+    handler = getattr(error, "endpoint_function", None)
+    source = f" in the answer of {handler}" if handler else ""
+    trace = "".join(traceback.format_tb(error.__traceback__))
+    return f"{type(error).__name__}{source} ({kinds})\n{trace}"
 
 
 def _is_busy(error: Exception) -> bool:
