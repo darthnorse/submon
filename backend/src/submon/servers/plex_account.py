@@ -20,7 +20,6 @@ from submon.servers.base import (
     UntrustedCertificate,
     connect,
     identifier,
-    identify,
     most_telling,
     rows,
     text,
@@ -34,6 +33,7 @@ from submon.servers.http import (
     plain_forms,
     read_json,
 )
+from submon.servers.locate import locate
 
 _WINDOW = "https://app.plex.tv/auth"
 _PINS = "/api/v2/pins"
@@ -182,8 +182,8 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     """The best address at which the chosen server works, of those that Plex lists or that the owner typed.
 
     All are asked at once who they are, without the token, because most of those that Plex lists may never
-    answer. The token then goes to one after another, until one works or refuses it. The encrypted ones of
-    `typed` must come first.
+    answer. Each may send SubMon on to another address. The token then goes to one after another, until one
+    works or refuses it. The encrypted ones of `typed` must come first.
 
     A certificate that cannot be verified rules out the plain forms of its address."""
     if not choice.owned:
@@ -194,56 +194,57 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     begin = monotonic()
     end = begin + within
     addresses = (tuple(typed) or choice.addresses)[:_MOST_ADDRESSES]
-    if typed and choice.encrypted_only:
-        addresses = tuple(address for address in addresses if not _is_plain(address))
-        if not addresses:
-            raise ServerError(
-                "encryption_required",
-                "This server only allows encrypted connections. Enter an address with https://.",
-            )
-    answers: SimpleQueue[tuple[int, ServerError | None]] = SimpleQueue()
+    answers: SimpleQueue[tuple[int, str | ServerError]] = SimpleQueue()
 
     def ask(rank: int) -> None:
         try:
-            info = identify(ServerKind.PLEX, addresses[rank], within=end - monotonic())
-            _must_be(choice, addresses[rank], info)
+            address, info = locate(ServerKind.PLEX, addresses[rank], within=end - monotonic())
+            _must_be(choice, address, info)
+            if choice.encrypted_only and _is_plain(address):
+                raise ServerError(
+                    "encryption_required",
+                    "This server only allows encrypted connections. Enter an address with https://.",
+                )
         except ServerError as error:
             answers.put((rank, error))
         except Exception as error:
             _log.error("An address of a Plex server could not be asked", exc_info=error)
             answers.put((rank, ServerError("unreachable", f"{addresses[rank]} could not be asked.")))
         else:
-            answers.put((rank, None))
+            answers.put((rank, address))
 
     for rank in range(len(addresses)):
         Thread(target=ask, args=(rank,), name="plex-address", daemon=True).start()
     asked, right = set(range(len(addresses))), set[int]()
+    located: dict[int, str] = {}
+    ruled_out = set[str]()
     moment = end
     failed: list[ServerError] = []
     others: list[ServerError] = []
 
-    def rule_out(rank: int, error: ServerError) -> None:
+    def rule_out(error: ServerError) -> None:
         if not isinstance(error, UntrustedCertificate):
             return
         if typed:
             failed.append(error)
-        plain = {*plain_forms(addresses[rank]), choice.plain_forms.get(addresses[rank])}
-        out = {number for number, address in enumerate(addresses) if address in plain}
-        asked.difference_update(out)
-        right.difference_update(out)
+        ruled_out.update(plain_forms(error.address))
+        if listed := choice.plain_forms.get(error.address):
+            ruled_out.add(listed)
+        asked.difference_update([rank for rank in asked if addresses[rank] in ruled_out])
+        right.difference_update([rank for rank in right if located[rank] in ruled_out])
 
     while asked or right:
         best = min(right, default=None)
         better = [addresses[rank] for rank in asked if best is not None and rank < best]
         until = end
         if best is not None:
-            waits_for_encryption = _is_plain(addresses[best]) and not all(map(_is_plain, better))
+            waits_for_encryption = _is_plain(located[best]) and not all(map(_is_plain, better))
             until = min(end, begin + _PATIENCE) if waits_for_encryption else moment
             if not better:
                 until = monotonic()
         try:
             # Also when the time is over: a better one may have answered while another was checked.
-            rank, problem = answers.get(timeout=max(0.0, until - monotonic()))
+            rank, answer = answers.get(timeout=max(0.0, until - monotonic()))
         except Empty:
             if best is None:
                 break
@@ -251,10 +252,11 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
             if rank not in asked:
                 continue
             asked.remove(rank)
-            if problem:
-                others.append(problem)
-                rule_out(rank, problem)
-            else:
+            if isinstance(answer, ServerError):
+                others.append(answer)
+                rule_out(answer)
+            elif answer not in ruled_out:
+                located[rank] = answer
                 if not right:
                     moment = min(end, monotonic() + _MOMENT)
                 right.add(rank)
@@ -262,10 +264,10 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
         right.remove(best)
         share = (end - monotonic()) / (1 + len(right) + bool(asked))
         try:
-            server = connect(ServerKind.PLEX, addresses[best], choice.token, within=share)
-            return addresses[best], _must_be(choice, addresses[best], server.check())
+            server = connect(ServerKind.PLEX, located[best], choice.token, within=share)
+            return located[best], _must_be(choice, located[best], server.check())
         except ServerError as error:
-            rule_out(best, error)
+            rule_out(error)
             failed.append(error)
             if error.code == "refused":
                 break

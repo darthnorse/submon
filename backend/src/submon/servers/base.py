@@ -94,11 +94,16 @@ class UntrustedCertificate(ServerError):
 
     def __init__(self, address: str) -> None:
         super().__init__("unreachable", f"The certificate of {address} could not be verified.")
+        self.address = address
+        self.redirected = False
+        """Another address led there, so that typing it without encryption would not help."""
 
     def with_advice(self, *, encrypted_only: bool) -> ServerError:
         advice = (
             "Give the server a trusted one, or type the address with http:// to connect without encryption."
         )
+        if self.redirected:
+            advice = "Give the server a trusted one, or stop it from sending visitors to this address."
         if encrypted_only:
             advice = (
                 "This server only allows encrypted connections: give it a trusted one, or use the address "

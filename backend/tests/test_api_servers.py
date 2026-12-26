@@ -44,6 +44,7 @@ from submon.db.models import (
     SubtitleFile,
 )
 from submon.kinds import ServerKind
+from submon.library import connection
 from submon.library.folders import MOST_LOOKS
 from submon.library.roots import FolderProblem
 from submon.library.scan import run_scan
@@ -175,12 +176,13 @@ def tried(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The addresses that are asked."""
     addresses = []
 
-    def connect(kind: Any, address: str, token: str, *, within: float) -> Any:
+    def locate(kind: Any, address: str, **how: Any) -> Any:
         addresses.append(address)
-        return real(kind, address, token, within=within)
+        return real(kind, address, **how)
 
-    real = server_routes.connect
-    monkeypatch.setattr(server_routes, "connect", connect)
+    real = server_routes.locate
+    monkeypatch.setattr(server_routes, "locate", locate)
+    monkeypatch.setattr(connection, "locate", locate)
     return addresses
 
 
@@ -266,17 +268,18 @@ def test_what_an_address_can_mean(typed: str, meant: list[str]) -> None:
     assert server_routes.meant_addresses(ServerKind.EMBY, typed) == meant
 
 
-def test_an_address_that_does_not_answer_leaves_time_for_the_others() -> None:
+def test_an_address_that_does_not_answer_leaves_time_for_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
     shares = []
 
-    def ask(address: str, left: float) -> ServerInfo:
-        shares.append(left)
+    def locate(kind: Any, address: str, *, within: float) -> tuple[str, ServerInfo]:
+        shares.append(within)
         if address != "last":
-            time.sleep(left)
+            time.sleep(within)
             raise ServerError("unreachable", "")
-        return ServerInfo("", "")
+        return address, ServerInfo("", "")
 
-    found = server_routes.first_answer(["a", "b", "c", "last"], ask, within=0.8)
+    monkeypatch.setattr(server_routes, "locate", locate)
+    found = server_routes.first_answer(ServerKind.EMBY, ["a", "b", "c", "last"], within=0.8)
     assert found[0] == "last"
     assert min(shares) > 0.15
 

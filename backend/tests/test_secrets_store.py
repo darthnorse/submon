@@ -517,14 +517,14 @@ def test_what_the_worker_found_with_a_lost_token_does_not_hide_a_new_one(
 ) -> None:
     home.connect()
     put_raw(config_in(tmp_path), b"damaged")
-    connect = supervisor.connect
+    open_stored = supervisor.open_stored
 
     def replaced(*args: Any, **options: Any) -> Any:
         with sessions_of(home.client).begin() as db:
             db.execute(update(MediaServer).values(token=OTHER_TOKEN))
-        return connect(*args, **options)
+        return open_stored(*args, **options)
 
-    monkeypatch.setattr(supervisor, "connect", replaced)
+    monkeypatch.setattr(supervisor, "open_stored", replaced)
     read_server(home)
     [server] = home.get("/servers")["items"]
     assert (server["token_stored"], server["problem"]) == (True, None)

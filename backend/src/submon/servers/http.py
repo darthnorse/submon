@@ -4,7 +4,7 @@ import ssl
 from collections.abc import Callable, Iterator, Mapping
 from time import monotonic
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from urllib3.exceptions import HTTPError, ReadTimeoutError
@@ -28,6 +28,26 @@ _USUAL_PORTS = {"http": ":80", "https": ":443"}
 
 class NotFound(ServerError):
     """The server does not have this address."""
+
+
+class Moved(ServerError):
+    """The server sends visitors to another address."""
+
+    def __init__(self, code: ErrorCode, address: str, path: str, location: str | None) -> None:
+        super().__init__(code, f"{address} sends visitors to another address. Enter that one.")
+        self.to = _same_question(address, path, location) if location else None
+        """That address, when the same question can be asked there, and not such as a page to sign in."""
+
+
+def _same_question(address: str, path: str, location: str) -> str | None:
+    try:
+        target = urljoin(address + path, location)
+        parts = urlsplit(target)
+        if parts.query or parts.fragment or not parts.path.endswith(path):
+            return None
+        return clean_address(target.removesuffix(path))
+    except ValueError, ServerError:
+        return None
 
 
 def clean_token(token: str) -> str:
@@ -164,6 +184,8 @@ def exchange(
             raise UntrustedCertificate(address) from None
         raise ServerError("unreachable", f"{address} could not be reached.") from None
     with response:
+        if 300 <= response.status_code < 400:
+            raise Moved(otherwise, address, path, response.headers.get("location"))
         _check_status(address, response.status_code, refusal, otherwise)
         return _read(address, response, limit, deadline), response.headers
 
@@ -189,8 +211,6 @@ def _check_status(address: str, status: int, refusal: str | None, otherwise: Err
         raise ServerError("refused", f"{address} {refusal}.")
     if status == 429 or status >= 500:
         raise ServerError("busy", f"{address} cannot answer now (status {status}).")
-    if 300 <= status < 400:
-        raise ServerError(otherwise, f"{address} sends visitors to another address. Enter that one.")
     error = NotFound if status == 404 else ServerError
     raise error(otherwise, f"{address} did not answer as expected (status {status}).")
 

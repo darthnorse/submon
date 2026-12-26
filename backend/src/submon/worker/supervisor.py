@@ -30,6 +30,7 @@ from submon.db.models import (
 from submon.language import LanguageResult
 from submon.library.artwork import refresh_artwork
 from submon.library.catalog import read_catalog
+from submon.library.connection import open_stored
 from submon.library.languages import (
     CheckTask,
     count_checks,
@@ -43,7 +44,7 @@ from submon.library.walk import NotAsSeen
 from submon.media import MediaError, probe
 from submon.process import Cancelled
 from submon.profiles.coverage import forget_unused_facts, record_day, refresh
-from submon.servers.base import ServerError, connect, must_be
+from submon.servers.base import ServerError, must_be
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import end_scan, next_scan, queue_due, read_settings
 
@@ -372,7 +373,7 @@ class Worker:
         self._asked_in_vain = None
         answered = False
         try:
-            server = connect(row.kind, row.address, row.token)
+            server = open_stored(self._sessions, row)
             if ask_first:
                 must_be(server, row.server_id)
                 server.libraries()

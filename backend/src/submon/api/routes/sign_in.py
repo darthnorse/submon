@@ -39,7 +39,7 @@ from submon.api.service import Background
 from submon.db.engine import lock_writes
 from submon.db.models import Setting
 from submon.kinds import ServerKind
-from submon.servers.base import ServerError, connect, identify
+from submon.servers.base import ServerError, connect
 from submon.servers.plex_account import PlexAccount, PlexChoice, PlexHosts, SignIn, SignInExpired, reach
 from submon.servers.user_sign_in import sign_in
 
@@ -286,11 +286,7 @@ def sign_in_with_password(body: UserSignIn, sessions: Sessions, worker: Backgrou
     before = replaced_server(sessions, body.id)
     end = monotonic() + ASK_LIMIT
     with asking():
-        address, info = first_answer(
-            meant_addresses(body.kind, body.address),
-            lambda address, left: identify(body.kind, address, within=left),
-            within=ASK_LIMIT,
-        )
+        address, info = first_answer(body.kind, meant_addresses(body.kind, body.address), within=ASK_LIMIT)
         must_be_confirmed(before, body.kind, info.id, confirm=body.confirm)
         # Only at the one address, whatever comes of it: servers lock a user after a few wrong passwords.
         password = body.password.get_secret_value()

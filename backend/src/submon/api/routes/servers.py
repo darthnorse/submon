@@ -28,11 +28,13 @@ from submon.api.service import Background, Database, Service
 from submon.db.engine import lock_writes, write_if_free
 from submon.db.models import MediaServer, Root, shown
 from submon.kinds import ServerKind
+from submon.library.connection import locate_stored, open_stored
 from submon.library.folders import SAMPLE, Looks, TooSlow, suggest_folders, to_relative
 from submon.library.roots import FolderProblem, check_new_root
 from submon.servers import base
 from submon.servers.base import Library, ServerError, ServerInfo, UntrustedCertificate, connect
 from submon.servers.http import SAMPLE_PAGES, clean_address, plain_forms
+from submon.servers.locate import locate
 from submon.worker.supervisor import Worker
 
 USUAL_PORTS = {ServerKind.PLEX: 32400, ServerKind.JELLYFIN: 8096, ServerKind.EMBY: 8096}
@@ -234,7 +236,7 @@ def open_server(sessions: sessionmaker[Session], row: MediaServer) -> tuple[base
 
     How it went is stored, so that the page of the server does not show what was true before."""
     try:
-        server = connect(row.kind, row.address, row.token, within=ASK_LIMIT)
+        server = open_stored(sessions, row, within=ASK_LIMIT)
         base.must_be(server, row.server_id)
         libraries = server.libraries()
     except ServerError as error:
@@ -392,21 +394,31 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
             raise ApiError(422, "token_needed", message)
         if not row.token:
             raise ApiError(422, "token_needed", "SubMon can no longer read the stored token. Enter it again.")
-        addresses, token = [row.address], row.token
+        end = monotonic() + ASK_LIMIT
+        with asking():
+            try:
+                address = locate_stored(row, within=ASK_LIMIT)
+                info = connect(row.kind, address, row.token, within=end - monotonic()).check()
+            except UntrustedCertificate as error:
+                raise error.with_advice(encrypted_only=False) from None
+        return Found(row.kind, address, row.token, info)
     with asking():
         address, info = first_answer(
+            body.kind,
             addresses,
-            lambda address, left: connect(body.kind, address, token, within=left).check(),
             within=ASK_LIMIT,
+            token=token,
         )
     return Found(body.kind, address, token, info)
 
 
 def first_answer(
-    addresses: Sequence[str], ask: Callable[[str, float], ServerInfo], *, within: float
+    kind: ServerKind, addresses: Sequence[str], *, within: float, token: str | None = None
 ) -> tuple[str, ServerInfo]:
-    """One after another, until one works or refuses. `ask` gets the seconds it may take. A certificate that
-    cannot be verified rules out the plain forms of its address, which must come later."""
+    """One after another, until one works or refuses `token`. Without one they only say who they are. Each
+    may send SubMon on to another address, which is then the one given.
+
+    A certificate that cannot be verified rules out the plain forms of its address, which must come later."""
     problems: list[ServerError] = []
     ruled_out = set[str]()
     end = monotonic() + within
@@ -416,12 +428,19 @@ def first_answer(
             break
         if address in ruled_out:
             continue
+        share = left / (len(addresses) - number)
+        until = monotonic() + share
         try:
-            return address, ask(address, left / (len(addresses) - number))
+            final, info = locate(kind, address, within=share)
+            if final in ruled_out:
+                continue
+            if token is not None:
+                info = connect(kind, final, token, within=until - monotonic()).check()
+            return final, info
         except ServerError as error:
             problems.append(error)
             if isinstance(error, UntrustedCertificate):
-                ruled_out |= plain_forms(address)
+                ruled_out |= plain_forms(error.address)
             if error.code == "refused":
                 break
     raise base.most_telling(problems)

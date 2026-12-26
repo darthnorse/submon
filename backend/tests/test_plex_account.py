@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import requests.adapters
 from httpx2 import Response
 from sqlalchemy import func, select
 
@@ -471,8 +472,8 @@ def test_a_server_that_requires_encryption_never_gets_the_token_in_the_clear(hom
     message = home.refused("POST", "/servers/plex/choose", typed, 424, "encryption_required")
     assert "encrypt" in message
     host = home.fake.address.removeprefix("http://")
-    home.refused("POST", "/servers/plex/choose", home.choice(id, address=host), 424, "unreachable")
-    assert home.fake.asked == []
+    home.refused("POST", "/servers/plex/choose", home.choice(id, address=host), 424, "encryption_required")
+    assert TOKEN not in str(home.fake.asked)
 
 
 def test_an_account_without_servers(home: PlexHome) -> None:
@@ -531,6 +532,46 @@ def test_the_token_follows_no_redirect(home: PlexHome) -> None:
         id = home.signed_in()
         home.refused("POST", "/servers/plex/choose", home.choice(id), 424, "wrong_server")
         assert other.asked == []
+
+
+def test_the_token_goes_to_the_address_behind_a_redirect(home: PlexHome) -> None:
+    question = "/identity"
+    with (
+        serving(FakeMediaServer("plex")) as final,
+        serving(FakeMediaServer("plex", id="server-2")) as wrong,
+    ):
+        id = home.signed_in()
+        for typed in ({}, {"address": home.fake.address}):
+            home.fake.replies = {question: Reply(302, headers={"Location": wrong.address + question})}
+            code = "wrong_server" if typed else "unreachable"
+            home.refused("POST", "/servers/plex/choose", home.choice(id, **typed), 424, code)
+        home.fake.replies = {question: Reply(302, headers={"Location": final.address + question})}
+        assert home.choose(id)["address"] == final.address
+        assert TOKEN not in str((home.fake.asked, wrong.asked))
+
+
+def test_a_server_that_requires_encryption_may_send_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = own_certificate(tmp_path)
+    monkeypatch.setattr(requests.adapters, "DEFAULT_CA_BUNDLE_PATH", str(tmp_path / "certificate.pem"))
+    with serving(FakeMediaServer("plex")) as plain, serving(FakeMediaServer("plex"), context) as fake:
+        address = fake.address.replace("http://127.0.0.1", "https://localhost")
+        plain.replies = {"/identity": Reply(302, headers={"Location": f"{address}/identity"})}
+        assert reach(choice(encrypted_only=True), [plain.address], within=20)[0] == address
+        assert TOKEN not in str(plain.asked)
+
+
+def test_a_certificate_behind_a_redirect_rules_out_its_plain_form(tmp_path: Path) -> None:
+    with (
+        serving(FakeMediaServer("plex")) as first,
+        serving(FakeMediaServer("plex"), own_certificate(tmp_path)) as between,
+    ):
+        encrypted = between.address.replace("http:", "https:")
+        first.replies = {"/identity": Reply(302, headers={"Location": f"{encrypted}/identity"})}
+        with pytest.raises(ServerError, match="certificate"):
+            reach(choice(), [first.address, between.address], within=20)
+        assert TOKEN not in str((first.asked, between.asked))
 
 
 def test_a_second_server_is_refused_before_it_is_asked(home: PlexHome) -> None:
@@ -784,7 +825,9 @@ def test_a_certificate_that_fails_only_later_rules_out_its_plain_form_too(
         raise UntrustedCertificate(address)
 
     given: list[str] = []
-    monkeypatch.setattr(plex_account, "identify", lambda *_, **__: ServerInfo("", "server-1"))
+    monkeypatch.setattr(
+        plex_account, "locate", lambda _, address, **__: (address, ServerInfo("", "server-1"))
+    )
     monkeypatch.setattr(plex_account, "connect", fail)
     with pytest.raises(ServerError, match="http://"):
         reach(choice(), [LOCAL, PLAIN], within=2)
@@ -814,12 +857,12 @@ def tried(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[tuple[str, floa
         """`answers` has the seconds until each says who it is. None never does."""
         given = []
 
-        def identify(kind: Any, address: str, *, within: float) -> ServerInfo:
+        def locate(kind: Any, address: str, *, within: float) -> tuple[str, ServerInfo]:
             seconds = answers[address]
             time.sleep(within if seconds is None else seconds)
             if seconds is None:
                 raise ServerError("busy", "")
-            return ServerInfo("", "server-1")
+            return address, ServerInfo("", "server-1")
 
         class Server:
             def __init__(self, kind: Any, address: str, token: str, *, within: float) -> None:
@@ -832,7 +875,7 @@ def tried(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[tuple[str, floa
                     raise ServerError("busy", "")
                 return ServerInfo("", "server-1")
 
-        monkeypatch.setattr(plex_account, "identify", identify)
+        monkeypatch.setattr(plex_account, "locate", locate)
         monkeypatch.setattr(plex_account, "connect", Server)
         monkeypatch.setattr(plex_account, "_MOMENT", 0.1)
         monkeypatch.setattr(plex_account, "_PATIENCE", 0.6)
@@ -885,7 +928,7 @@ def test_every_address_reports_what_happened(
     def broken(*args: object, **options: object) -> ServerInfo:
         raise RuntimeError("unexpected")
 
-    monkeypatch.setattr(plex_account, "identify", broken)
+    monkeypatch.setattr(plex_account, "locate", broken)
     began = time.monotonic()
     with pytest.raises(ServerError):
         reach(choice(LOCAL), within=5)
