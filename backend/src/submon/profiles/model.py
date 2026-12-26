@@ -2,6 +2,7 @@ import hashlib
 import json
 from dataclasses import astuple, dataclass
 from enum import StrEnum
+from functools import cache
 from typing import Literal
 
 from submon.kinds import CoverageStatus, HearingImpaired
@@ -123,5 +124,6 @@ def all_choices(language: str) -> tuple[str, ...]:
     return language, *VARIANTS.get(language, {})
 
 
+@cache
 def _as_text(sub: Sub) -> str:
     return json.dumps(astuple(sub))

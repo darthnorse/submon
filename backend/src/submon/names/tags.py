@@ -228,13 +228,16 @@ def normalize(tag: str) -> str | None:
     return base
 
 
+def language_name(base: str) -> str:
+    return _ENGLISH.get(base, base)
+
+
 def display_name(tag: str) -> str:
+    """Of a subtitle's language, so that one without a region is told apart from its variants."""
     base = base_of(tag)
     if tag in VARIANTS.get(base, {}):
         return VARIANTS[base][tag].name
-    if tag not in _ENGLISH:
-        return tag
-    return f"{_ENGLISH[tag]}, region unknown" if tag in VARIANTS else _ENGLISH[tag]
+    return f"{language_name(tag)}, region unknown" if tag in VARIANTS else language_name(tag)
 
 
 class Kind(Enum):

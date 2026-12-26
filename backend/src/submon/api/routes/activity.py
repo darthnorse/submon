@@ -19,7 +19,7 @@ router = APIRouter()
 def list_activity(
     db: Snapshot,
     kind: EventKind | None = None,
-    type: Literal["video", "subtitle", "title"] | None = None,
+    type: Literal["video", "subtitle", "title", "profile", "settings"] | None = None,
     title: Id | None = None,
     q: SearchText = "",
     first: Annotated[Day | None, Query(alias="from")] = None,

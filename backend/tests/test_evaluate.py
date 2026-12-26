@@ -7,7 +7,7 @@ import pytest
 
 from submon.db import models
 from submon.kinds import CoverageStatus, HearingImpaired
-from submon.profiles.evaluate import evaluate
+from submon.profiles.evaluate import evaluate, what_matters
 from submon.profiles.model import Facts, Outcome, Policy, PolicyError, Reason, Rule, Status, Sub
 
 ENGLISH, SWEDISH = Rule("en", ("en",)), Rule("sv", ("sv",))
@@ -395,3 +395,20 @@ def test_the_database_stores_the_same_values_and_is_not_needed() -> None:
     assert models.HearingImpaired is HearingImpaired
     code = "import sys, submon.profiles.evaluate; sys.exit('sqlalchemy' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+
+
+def test_what_matters_decides_the_outcome() -> None:
+    rng = random.Random(4)
+    shared = 0
+    for _ in range(40):
+        policy = random_policy(rng)
+        found: dict[object, set[Outcome]] = {}
+        for _ in range(300):
+            audio = [rng.choice(["en", "sv", "es-419", None]) for _ in range(rng.randrange(3))]
+            subs = [random_sub(rng) for _ in range(rng.randrange(4))]
+            given = Facts(rng.random() < 0.8, tuple(audio), tuple(subs))
+            for rule, outcome in zip(policy.rules, evaluate(given, policy), strict=True):
+                found.setdefault((rule, what_matters(given, rule)), set()).add(outcome)
+        assert all(len(outcomes) == 1 for outcomes in found.values())
+        shared += 300 * len(policy.rules) - len(found)
+    assert shared > 1000

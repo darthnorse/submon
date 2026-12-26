@@ -252,31 +252,6 @@ def test_preview_that_fails_leaves_the_session_as_it_was(world: World, busy: boo
         assert in_transaction(db) is busy
 
 
-def test_preview_finds_files_by_their_facts(world: World) -> None:
-    """Through the index of the profile it reads all outcomes for each file, which takes half a minute."""
-    world.root()
-    profile = world.profile(FAMILY, default=True)
-    world.film()
-    world.refresh()
-    asked: list[tuple[str, Any]] = []
-
-    def listen(connection: Any, cursor: Any, statement: str, parameters: Any, *_: object) -> None:
-        asked.append((statement, parameters))
-
-    with world.sessions() as db:
-        engine = db.get_bind()
-        event.listen(engine, "before_cursor_execute", listen)
-        try:
-            preview(db, profile, OTHER)
-        finally:
-            event.remove(engine, "before_cursor_execute", listen)
-        [(statement, parameters)] = [entry for entry in asked if "json_each" in entry[0]]
-        plan = db.connection().exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)
-        [step] = [row[3] for row in plan if "media_file " in f"{row[3]} "]
-    assert "ix_media_file_facts_id" in step
-    assert "SCAN" not in step
-
-
 def test_preview_of_a_profile_that_is_not_used(world: World) -> None:
     world.root()
     world.profile(FAMILY, default=True)
@@ -801,7 +776,7 @@ def test_mark_stale(world: World) -> None:
     videos = [world.film(root=root), world.film(root=other), world.film(root=other, picked=picked)]
     world.refresh()
 
-    def marked(**which: int) -> list[int]:
+    def marked(**which: Any) -> list[int]:
         with world.sessions.begin() as db:
             mark_stale(db, **which)
             found = db.scalars(select(MediaFile.id).where(MediaFile.coverage_stale)).all()
@@ -813,6 +788,7 @@ def test_mark_stale(world: World) -> None:
     assert marked(root_id=other) == [1, 2]
     assert marked(title_id=videos[1].places[0][0]) == [1]
     assert marked(root_id=other, profile_id=profile) == [1]
+    assert marked(by_default=True) == [0, 1]
     assert marked() == [0, 1, 2]
 
 

@@ -1,3 +1,5 @@
+from collections.abc import Hashable
+
 from submon.kinds import Form, HearingImpaired
 from submon.language import Reason as LanguageReason
 from submon.names.tags import base_of
@@ -15,6 +17,13 @@ _MAY_BE_PRESENT = (Reason.FORMAT_UNKNOWN, Reason.LANGUAGE_UNKNOWN)
 def evaluate(facts: Facts, policy: Policy) -> tuple[Outcome, ...]:
     """One outcome for each rule, in the order of the rules."""
     return tuple(_evaluate(facts, rule, policy) for rule in policy.rules)
+
+
+def what_matters(facts: Facts, rule: Rule) -> Hashable:
+    """Equal for facts of which the rule makes the same under any one policy. Most differ only in subtitles
+    of other languages."""
+    subs = [sub for sub in facts.subs if sub.language is None or base_of(sub.language) == rule.language]
+    return facts.read, facts.audio if rule.unless_audio else None, *subs
 
 
 def _evaluate(facts: Facts, rule: Rule, policy: Policy) -> Outcome:

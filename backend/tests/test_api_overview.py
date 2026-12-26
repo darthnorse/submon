@@ -428,7 +428,10 @@ def test_every_kind_of_event_has_a_name(owner: Owner) -> None:
     source = Path(__file__).parents[1] / "src" / "submon"
     code = "".join(
         (source / name).read_text()
-        for name in ("library/scan.py", "library/catalog.py", "profiles/assign.py")
+        for name in (
+            *("library/scan.py", "library/catalog.py", "profiles/assign.py"),
+            *("api/routes/profiles.py", "worker/schedule.py"),
+        )
     )
     given = set(re.findall(r'_News\(\s*"(\w+)"', code))
     given |= set(re.findall(r'return \("(\w+)", "\w+", detail\)', code)) | {"renamed"}

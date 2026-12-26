@@ -16,7 +16,18 @@ from starlette.websockets import WebSocketClose
 
 from submon.api import auth
 from submon.api.errors import ApiError, error_response, handle_error
-from submon.api.routes import activity, overview, progress, review, roots, scans, servers, settings, titles
+from submon.api.routes import (
+    activity,
+    overview,
+    profiles,
+    progress,
+    review,
+    roots,
+    scans,
+    servers,
+    settings,
+    titles,
+)
 from submon.api.schemas import ErrorBody
 from submon.api.service import API, Service
 from submon.config import Config, ConfigError
@@ -80,7 +91,7 @@ def create_app(config: Config, *, worker: bool = True) -> FastAPI:
 
     for routes in (
         *(auth, servers, roots, scans, progress, settings),
-        *(titles, overview, activity, review),
+        *(titles, profiles, overview, activity, review),
     ):
         app.include_router(routes.router, prefix=API)
     _add_web(app, config)

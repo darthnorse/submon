@@ -829,6 +829,24 @@ def test_settings(home: Home) -> None:
         assert home.ask("PATCH", "/settings", {"schedule": schedule})["schedule"] == schedule
 
 
+def test_a_changed_setting_is_an_event(home: Home) -> None:
+    home.ask("PATCH", "/settings", {"schedule": "manual", "probe_workers": 4})
+    home.ask("PATCH", "/settings", {"schedule": "manual"})
+    home.ask("PATCH", "/settings", {"schedule": "nightly", "paused": True})
+    second, first = home.get("/activity", type="settings")["items"]
+    assert (first["kind"], first["actor"], first["reason"]) == ("settings_changed", "owner", None)
+    assert first["detail"] == {
+        "type": "settings",
+        "from": {"schedule": "nightly"},
+        "to": {"schedule": "manual"},
+    }
+    assert second["detail"] == {
+        "type": "settings",
+        "from": {"schedule": "manual", "paused": False},
+        "to": {"schedule": "nightly", "paused": True},
+    }
+
+
 @pytest.mark.parametrize(
     "change",
     [

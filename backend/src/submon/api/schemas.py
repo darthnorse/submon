@@ -23,7 +23,7 @@ from submon.db.models import (
     ScanState,
     TrackKind,
 )
-from submon.kinds import CoverageStatus, Form, Match, MediaKind, ServerKind
+from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
 from submon.library.review import Suggestion
 from submon.library.titles import LaneProblem, Place
 from submon.names.tags import known_languages
@@ -47,6 +47,9 @@ Name = Annotated[
     StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
     AfterValidator(_is_text),
 ]
+ProfileName = Annotated[Name, StringConstraints(max_length=100)]
+Tag = Annotated[str, StringConstraints(max_length=35), AfterValidator(_is_text)]
+"""A language, with or without its region. The policy decides whether it knows it."""
 Id = Annotated[int, Field(ge=1, lt=2**63)]
 """SQLite cannot compare with a larger number."""
 PageNumber = Annotated[int, Field(ge=1)]
@@ -378,6 +381,95 @@ class ListedTitle(TitleItem):
     """How many of its videos fit the filters."""
 
 
+class RuleItem(BaseModel):
+    language: Tag
+    choices: list[Tag]
+    """The variants that count, the most wanted first. The language itself stands for an unknown region."""
+    required: bool
+    unless_audio: bool
+    """Not needed when the video is spoken in this language."""
+
+
+class PolicyBody(BaseModel):
+    """Everything is needed, so that what a page forgets to send is not reset."""
+
+    rules: list[RuleItem]
+    """In the order they are shown. None at all wants nothing."""
+    count_text: bool
+    count_picture: bool
+    hearing_impaired: HearingImpaired
+
+
+class NewProfile(PolicyBody):
+    name: ProfileName
+
+
+class ProfileChange(NewProfile):
+    version: int
+    """The one that was read. Every change raises it."""
+    make_default: bool = False
+    """False changes nothing: another profile becomes the default instead."""
+
+
+class PreviewBody(PolicyBody):
+    title_id: Id | None = None
+
+
+class ProfileFolder(BaseModel):
+    root_id: Id
+    folder: Text
+    """Below the root, or "" for all of it."""
+
+
+class FoldersChange(BaseModel):
+    version: int
+    folders: Annotated[list[ProfileFolder], Field(max_length=500)]
+
+
+class AssignedFolder(ProfileFolder):
+    videos: int
+    """The present ones below it, whichever profile they have. 0 when there is no such folder."""
+
+
+class ProfileItem(PolicyBody):
+    id: int
+    name: str
+    version: int
+    is_default: bool
+    folders: list[AssignedFolder]
+    movies: int
+    """Those with a present file that has this profile in effect, as last calculated."""
+    series: int
+
+
+class TitlePreview(TitleLanguage):
+    reason: str | None
+    """Like `status`, only when it is about a single video."""
+    choice: str | None
+
+
+class PreviewItem(BaseModel):
+    """In the order of the rules, the optional ones too."""
+
+    now: list[LanguageCounts]
+    after: list[LanguageCounts]
+    title: list[TitlePreview] | None
+
+
+class VariantItem(BaseModel):
+    code: str
+    name: str
+
+
+class LanguageItem(BaseModel):
+    code: str
+    name: str
+    variants: list[VariantItem]
+    """What a new rule for this language accepts, in this order. The first is the one without a region."""
+    files: int
+    """The present ones that have it as audio or as a subtitle."""
+
+
 class KindCount(BaseModel):
     titles: int
     videos: int
@@ -666,6 +758,11 @@ type EventKind = Literal[
     "renamed",
     "corrected",
     "profile_picked",
+    "profile_created",
+    "profile_changed",
+    "profile_folders_changed",
+    "profile_deleted",
+    "settings_changed",
 ]
 EVENT_KINDS: tuple[EventKind, ...] = get_args(EventKind.__value__)
 
@@ -680,7 +777,7 @@ class EventItem(BaseModel):
     place: Place | None
     """The title it is about, as it is called now."""
     detail: dict[str, Any]
-    """As it was stored. `type` is `video`, `subtitle` or `title`."""
+    """As it was stored. `type` is `video`, `subtitle`, `title`, `profile` or `settings`."""
 
 
 class ReviewItem(BaseModel):

@@ -79,6 +79,7 @@ def world(owner: Owner, tmp_path: Path) -> World:
         "/titles/1/lanes", "/titles/2/lanes",
         "/overview", "/atlas?kind=movie&lang=sv", "/atlas?kind=series&lang=sv", "/activity?kind=replaced",
         "/activity?q=film", "/review?tab=language", "/review?tab=names", "/scans", "/roots",
+        "/profiles", "/languages",
     ],
 )  # fmt: skip
 def test_an_answer_is_of_one_moment(owner: Owner, world: World, path: str) -> None:
