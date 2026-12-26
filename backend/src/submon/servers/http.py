@@ -160,18 +160,18 @@ type Fetch = Callable[[int, int], tuple[list[dict[str, Any]], object]]
 
 
 def read_list[T](fetch: Fetch, id_name: str, convert: Callable[[dict[str, Any]], T]) -> tuple[list[T], int]:
-    """Also gives how many items the server counts but does not list.
+    """Reads a list to its end. Also gives how many items the server counts but does not list.
 
     Some servers miscount for good, so a second reading tells that from a list that was changing.
     """
     items, total = _read_once(fetch, id_name, convert)
-    if len(items) < total:
+    if len(items) != total:
         again, total_again = _read_once(fetch, id_name, lambda item: None)
         if total_again != total or again.keys() != items.keys():
             raise _changed()
         if not items:
             raise ServerError("bad_answer", "The media server counts items but shows none of them.")
-    return list(items.values()), total - len(items)
+    return list(items.values()), max(0, total - len(items))
 
 
 def _read_once[T](
@@ -179,7 +179,23 @@ def _read_once[T](
 ) -> tuple[dict[str, T], int]:
     items: dict[str, T] = {}
     total: int | None = None
-    start = 0
+
+    def keep(page: list[dict[str, Any]], reported: object) -> None:
+        nonlocal total
+        count = whole(reported)
+        if count is None or count > MOST_ITEMS:
+            raise ServerError("bad_answer", "The media server did not say how long its list is.")
+        if total is not None and count != total:
+            raise _changed()
+        total = count
+        for item in page:
+            id = identifier(item.get(id_name))
+            if id not in items:
+                items[id] = convert(item)
+        if len(items) > MOST_ITEMS:
+            raise ServerError("bad_answer", "The media server's list is longer than SubMon accepts.")
+
+    start = last = 0
     largest = step = 1
     while total is None or start < total:
         # Each range starts where it was planned, so an item left out of one does not shift the next. Inside
@@ -187,36 +203,28 @@ def _read_once[T](
         end, reached = start + PAGE_SIZE, start
         while reached < end and (total is None or reached < total):
             page, reported = fetch(reached, end - reached)
-            count = whole(reported)
-            if count is None or count > MOST_ITEMS:
-                raise ServerError("bad_answer", "The media server did not say how long its list is.")
-            if total is not None and count != total:
-                raise _changed()
-            total = count
+            keep(page, reported)
             if page:
                 largest = step = max(largest, len(page))
-                reached += len(page)
+                last = reached = reached + len(page)
             else:
                 # Everything on this page may be left out. How long the server's pages are is only known from
                 # the others. The steps grow, or a total far too high would cost thousands of requests.
                 reached += step
                 step *= 2
-                continue
-            if reached > total:
-                raise _longer()
-            for item in page:
-                id = identifier(item.get(id_name))
-                if id not in items:
-                    items[id] = convert(item)
         start = end
-    # A total that is too low would otherwise pass for the end.
-    if page and fetch(total, 1)[0]:
-        raise _longer()
+    # The total may be too low, so the end is where nothing new comes.
+    last = max(last, total)
+    while items or total:
+        page, reported = fetch(last, PAGE_SIZE)
+        if not page:
+            break
+        before = len(items)
+        keep(page, reported)
+        if len(items) == before:
+            break
+        last += len(page)
     return items, total
-
-
-def _longer() -> ServerError:
-    return ServerError("bad_answer", "The media server's list is longer than it says.")
 
 
 def _changed() -> ServerError:

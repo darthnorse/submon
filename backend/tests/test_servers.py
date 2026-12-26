@@ -195,10 +195,6 @@ def grows(asked: Asked, answer: Any) -> Any:
     return add_to_total(answer, 1) if later_page(asked) else answer
 
 
-def overflows(asked: Asked, answer: Any) -> Any:
-    return add_to_total(answer, -20)
-
-
 def shows_nothing(asked: Asked, answer: Any) -> Any:
     return leave_out(answer, *(f"e{n}" for n in range(25)))
 
@@ -220,13 +216,9 @@ def has_no_id(asked: Asked, answer: Any) -> Any:
     return answer
 
 
-def counts_too_few(asked: Asked, answer: Any) -> Any:
-    return add_to_total(answer, -5)
-
-
 @pytest.mark.parametrize(
     "change",
-    [grows, overflows, counts_too_few, shows_nothing, counts_too_many_to_read, has_no_total, has_no_id],
+    [grows, shows_nothing, counts_too_many_to_read, has_no_total, has_no_id],
 )
 def test_a_list_that_cannot_be_trusted_raises(
     fake: FakeMediaServer, change: Callable[[Asked, Any], Any]
@@ -296,6 +288,60 @@ def test_a_total_far_too_high_costs_few_requests(fake: FakeMediaServer) -> None:
     fake.change = lambda asked, answer: add_to_total(answer, 100_000)
     assert len(list(client(fake).titles(MOVIES))) == 3
     assert len(fake.asked) < 1000
+
+
+@pytest.mark.parametrize("missing", [5, 20, 24])
+@pytest.mark.parametrize("largest_page", [10, 1000])
+def test_a_total_that_is_always_too_low(fake: FakeMediaServer, missing: int, largest_page: int) -> None:
+    fake.libraries = many_episodes(25)
+    fake.largest_page = largest_page
+    fake.change = lambda asked, answer: add_to_total(answer, -missing)
+    server = client(fake)
+    assert [entry.episode for entry in server.entries(SHOWS)] == list(range(25))
+    assert server.unaccounted(SHOWS) == 0
+
+
+def test_items_after_a_total_that_is_too_low_and_an_empty_page(fake: FakeMediaServer) -> None:
+    fake.libraries = many_episodes(30)
+    fake.largest_page = 5
+    left_out = [f"e{n}" for n in range(10, 15)]
+    fake.change = lambda asked, answer: add_to_total(leave_out(answer, *left_out), -15)
+    entries = client(fake).entries(SHOWS)
+    assert [entry.episode for entry in entries] == [*range(10), *range(15, 30)]
+
+
+@pytest.mark.parametrize("later", ["other items", "other total"])
+def test_a_list_with_too_low_a_total_that_changes(fake: FakeMediaServer, later: str) -> None:
+    fake.libraries = many_episodes(25)
+    fake.change = in_each_pass(
+        lambda answer: add_to_total(answer, -5),
+        lambda answer: (
+            add_to_total(answer, -4) if later == "other total" else add_to_total(leave_out(answer, "e24"), -5)
+        ),
+    )
+    assert failure(lambda: next(client(fake).entries(SHOWS))).code == "bad_answer"
+
+
+def test_a_list_without_an_end(fake: FakeMediaServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(http, "MOST_ITEMS", 20)
+    fake.libraries = many_episodes(25)
+    fake.largest_page = 10
+    fake.change = lambda asked, answer: add_to_total(answer, -10)
+    assert failure(lambda: next(client(fake).entries(SHOWS))).code == "bad_answer"
+
+
+def test_a_server_that_repeats_its_last_page(fake: FakeMediaServer) -> None:
+    whole = None
+
+    def repeat(asked: Asked, answer: Any) -> Any:
+        nonlocal whole
+        whole = whole or answer
+        return whole
+
+    fake.libraries = many_episodes(25)
+    fake.change = repeat
+    assert len(list(client(fake).entries(SHOWS))) == 25
+    assert len(fake.asked) == 2
 
 
 def test_a_total_that_is_always_too_high(fake: FakeMediaServer) -> None:
