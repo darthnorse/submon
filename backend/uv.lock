@@ -460,6 +460,44 @@ wheels = [
 ]
 
 [[package]]
+name = "httpcore2"
+version = "2.18.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "h11" },
+    { name = "truststore" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b0/7d/326e14a6cefea596280dabd176cdd5c3dc81eb26e5df68105b74c6015661/httpcore2-2.18.2.tar.gz", hash = "sha256:a794e9d7aecebfa87b67cb0d1b4db07eb307ffb7775c6c95c7f9de2e7b1c791d", size = 72949, upload-time = "2026-12-23T19:01:52.039Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/83/18/be7c49a7aa79290e42d8458b6d011d6f10f08f5d2f610fe9a35ed973cf60/httpcore2-2.18.2-py3-none-any.whl", hash = "sha256:cd1679a427a9ae15145b8c5489d38f1a2e3eaf800c6172ad5047c4eb0fececf9", size = 87423, upload-time = "2026-12-23T19:01:49.031Z" },
+]
+
+[[package]]
+name = "httpx2"
+version = "2.18.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio", marker = "sys_platform != 'emscripten'" },
+    { name = "httpcore2", marker = "sys_platform != 'emscripten'" },
+    { name = "httpx2-jsfetch", marker = "sys_platform == 'emscripten'" },
+    { name = "idna" },
+    { name = "truststore", marker = "sys_platform != 'emscripten'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/87/14/df83a1a4c537d28c33ad5aaa023e3bfb8d30ba362b11786c13e3424dcf82/httpx2-2.18.2.tar.gz", hash = "sha256:2efbda213d2f2d3dc92516b7269b18f038fde2abdaaec9a57f14fa169fee22db", size = 107336, upload-time = "2026-12-23T19:01:53.317Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/89/cf/47238c5b6763fb4467dd13e2b5a2c17b95bf96838280421a8f9818655c9b/httpx2-2.18.2-py3-none-any.whl", hash = "sha256:fd5a5442460e9ee9ca8c20cb8a804353a6405b53ede0deb63eecc530e357acc9", size = 100319, upload-time = "2026-12-23T19:01:50.627Z" },
+]
+
+[[package]]
+name = "httpx2-jsfetch"
+version = "1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/c4/0e5636363151a2a1795e0a77617168b9ca438e1748ec05fc9b5687f93d64/httpx2_jsfetch-1.0.tar.gz", hash = "sha256:70a0e3eabfef7cce5ad9c629f7d01ca05e418f586646f4ddf14782e4c1454c60", size = 6872, upload-time = "2026-08-07T00:13:07.492Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9b/43/832f631d32e4f1211caa2ba368317739fe71f0b8530e4c9d15dc454bac2a/httpx2_jsfetch-1.0-py3-none-any.whl", hash = "sha256:cb916b707601e69a07721aabc8f3f6659be3a6893bc1ff5c6f9e02241df2da32", size = 6382, upload-time = "2026-08-07T00:13:06.567Z" },
+]
+
+[[package]]
 name = "idna"
 version = "3.22"
 source = { registry = "https://pypi.org/simple" }
@@ -1257,6 +1295,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "httpx2" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-timeout" },
@@ -1283,6 +1322,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "httpx2", specifier = ">=2.18.2" },
     { name = "mypy", specifier = ">=2.5.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-timeout", specifier = ">=2.4.0" },
@@ -1323,6 +1363,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/2b/5f/665c054a293f7e5c77bb9fa0ca2407091b1228edc154bf8cd6ab0f25f280/trakit-0.7.0.tar.gz", hash = "sha256:a6ea40d466683af5836e9e73f3326563edd8a56e0d25801e3a8b7ce8fad6e16f", size = 48854, upload-time = "2026-12-24T14:40:04.955Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/39/94/80561b96a2a71184d80f938f9c94828ed75edb993fc9b146a29d09fa36f8/trakit-0.7.0-py3-none-any.whl", hash = "sha256:2d48f6ea421b29b233c660a5cef60ff8624d3f85860e347425f5e033f599bb1c", size = 25243, upload-time = "2026-12-24T14:40:04.227Z" },
+]
+
+[[package]]
+name = "truststore"
+version = "0.10.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ee/9f/c5201d42a484c061e528825fc8e2d565f5abd50a4ced6fb7d29c4ec99b2b/truststore-0.10.5.tar.gz", hash = "sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd", size = 28091, upload-time = "2026-10-12T22:27:31.808Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl", hash = "sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c", size = 19017, upload-time = "2026-10-12T22:27:30.377Z" },
 ]
 
 [[package]]

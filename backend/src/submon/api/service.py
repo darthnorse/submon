@@ -1,0 +1,102 @@
+import logging
+import re
+import threading
+from collections.abc import Iterator
+from time import monotonic
+from typing import Annotated
+
+from fastapi import Depends, Request
+from sqlalchemy.orm import Session, sessionmaker
+
+from submon.api.errors import ApiError
+from submon.config import Config
+from submon.db.engine import open_database
+from submon.db.migrate import MigrationFailed, migrate
+from submon.profiles.assign import make_first_profile
+from submon.worker.supervisor import Worker
+
+_log = logging.getLogger(__name__)
+
+_STOP_LIMIT = 20.0
+
+
+class Service:
+    """The database and the worker behind the API. They start while the API answers already."""
+
+    sessions: sessionmaker[Session]
+    worker: Worker
+
+    def __init__(self, config: Config, *, worker: bool) -> None:
+        self._config = config
+        self._with_worker = worker
+        self._working = False
+        self._stopping = threading.Event()
+        # An upgrade can take long, and it is safe to end the process during one.
+        self._thread = threading.Thread(target=self._run, name="start", daemon=True)
+        self._problem: tuple[str, str, bool] | None = ("starting", "SubMon is starting.", True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def wait(self, timeout: float) -> None:
+        """Until it has started or failed."""
+        self._thread.join(timeout)
+
+    def stop(self) -> None:
+        deadline = monotonic() + _STOP_LIMIT
+        self._stopping.set()
+        self._thread.join(_STOP_LIMIT)
+        if self._working:
+            self.worker.stop(max(0.1, deadline - monotonic()))
+        if not self._thread.is_alive() and hasattr(self, "sessions"):
+            self.sessions.kw["bind"].dispose()
+
+    def check_ready(self) -> None:
+        if self._problem:
+            code, message, retryable = self._problem
+            raise ApiError(503, code, message, retryable)
+
+    def _run(self) -> None:
+        try:
+            migrate(self._config)
+            self.sessions = open_database(self._config.database)
+            with self.sessions.begin() as db:
+                make_first_profile(db)
+            self.worker = Worker(self.sessions, self._config)
+            if self._with_worker and not self._stopping.is_set():
+                self.worker.start()
+                self._working = True
+        except MigrationFailed as error:
+            _log.error("SubMon could not start: %s", error, exc_info=error)
+            self._problem = "migration_failed", _without_folder(str(error), self._config), False
+        except Exception as error:
+            _log.error("SubMon could not start", exc_info=error)
+            message = "SubMon could not start. Its log has the details."
+            self._problem = "start_failed", message, False
+        else:
+            self._problem = None
+
+
+def _without_folder(message: str, config: Config) -> str:
+    folder = re.escape(str(config.folder))
+    return re.sub(rf" {folder}(?=[:.\s])", "", re.sub(rf"{folder}/+", "", message))
+
+
+def _database(request: Request) -> Iterator[Session]:
+    service: Service = request.app.state.service
+    with service.sessions() as db:
+        yield db
+        db.commit()
+
+
+def _worker(request: Request) -> Worker:
+    service: Service = request.app.state.service
+    return service.worker
+
+
+# The default scope would commit after the answer is sent, which could then report what was not stored.
+Database = Annotated[Session, Depends(_database, scope="function")]
+"""One for each request. It is committed when the handler returns and rolled back when it raises."""
+
+Background = Annotated[Worker, Depends(_worker)]
+"""Call `db.commit()` before `wake()`, or the worker may look too early."""

@@ -63,6 +63,7 @@ ignore_missing_imports = true
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.2",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
     "pytest-timeout>=2.4.0",

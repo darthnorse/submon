@@ -16,6 +16,7 @@ from alembic.config import Config as AlembicConfig
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import URL, Connection, Engine, create_engine, event
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 from submon.config import Config
@@ -84,8 +85,10 @@ def _migrate(config: Config) -> None:
         if saved is None and isinstance(error, MigrationFailed):
             raise
         backup = f" A backup is at {saved}." if saved else ""
+        # SQLAlchemy would add the statement.
+        reason = error.orig if isinstance(error, DBAPIError) else error
         raise MigrationFailed(
-            f"Could not upgrade {database}: {error}. Nothing was changed.{backup}"
+            f"Could not upgrade {database}: {reason}. Nothing was changed.{backup}"
         ) from error
     finally:
         engine.dispose()

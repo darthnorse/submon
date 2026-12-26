@@ -14,6 +14,7 @@ def upgrade() -> None:
         "account",
         sa.Column("password_hash", sa.String(), nullable=False),
         sa.Column("id", sa.Integer(), nullable=False),
+        sa.CheckConstraint("id = 1", name=op.f("ck_account_only_one")),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_account")),
     )
     op.create_table(

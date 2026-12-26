@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 from sqlalchemy import (
     JSON,
     BigInteger,
+    CheckConstraint,
     DateTime,
     Dialect,
     Enum,
@@ -490,6 +491,8 @@ class Setting(Base):
 
 class Account(Base):
     __tablename__ = "account"
+    # There is one owner, also when two browsers set the password at the same time.
+    __table_args__ = (CheckConstraint("id = 1", name="only_one"),)
 
     password_hash: Mapped[str]
 

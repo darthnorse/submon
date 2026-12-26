@@ -1526,11 +1526,11 @@ def test_database_is_free_while_folders_are_read(
 
 def test_no_file_changing_code_is_loaded() -> None:
     code = (
-        "import importlib, pkgutil, sys, submon.library, submon.worker\n"
-        "packages = (submon.library, submon.worker)\n"
+        "import importlib, pkgutil, sys, submon.api, submon.library, submon.worker\n"
+        "packages = (submon.api, submon.library, submon.worker)\n"
         "names = [m.name for p in packages for m in pkgutil.walk_packages(p.__path__, p.__name__ + '.')]\n"
         "for name in names: importlib.import_module(name)\n"
-        "assert {'submon.library.scan', 'submon.worker.supervisor'} <= set(names)\n"
+        "assert {'submon.api.app', 'submon.library.scan', 'submon.worker.supervisor'} <= set(names)\n"
         "print([name for name in sys.modules if name.startswith('submon.files')])\n"
     )
     done = subprocess.run(

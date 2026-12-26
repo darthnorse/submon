@@ -541,6 +541,7 @@ def test_failed_migration_does_not_show_stored_values(
     message = fail_to_start(config)
     assert "NOT NULL" in message
     assert "s3cret" not in message
+    assert "INSERT" not in message
 
 
 def test_database_in_use_during_an_upgrade_keeps_what_is_written(
