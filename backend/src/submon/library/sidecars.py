@@ -7,7 +7,8 @@ from typing import Any
 from sqlalchemy import ColumnElement, Row, and_, delete, func, insert, literal, select, update
 from sqlalchemy.orm import Session
 
-from submon.db.models import CheckState, Form, Match, MediaFile, SubtitleFile, SubtitleVideo
+from submon.db.models import CheckState, MediaFile, SubtitleFile, SubtitleVideo
+from submon.kinds import Form, Match
 from submon.library.walk import Found
 from submon.names.subtitle import SubtitleName, parse_subtitle, stem_key
 
@@ -33,13 +34,17 @@ def join_pairs(files: Iterable[Found]) -> list[Found]:
 
 def inside(model: type[MediaFile | SubtitleFile], root_id: int, folder: bytes) -> ColumnElement[bool]:
     """Files directly in a folder, given as its path below the root; b"" is the root itself."""
-    below = folder + b"/" if folder else b""
-    conditions = [
-        model.root_id == root_id,
-        func.instr(func.substr(model.raw_path, len(below) + 1), literal(b"/")) == 0,
-    ]
+    begin = len(folder) + 2 if folder else 1
+    directly = func.instr(func.substr(model.raw_path, begin), literal(b"/")) == 0
+    return and_(_below(model, root_id, folder), directly)
+
+
+def _below(model: type[MediaFile | SubtitleFile], root_id: int, folder: bytes) -> ColumnElement[bool]:
+    """Files at any depth in a folder. As a range, because an index can answer that."""
+    conditions = [model.root_id == root_id]
     if folder:
-        conditions += [model.raw_path > below, model.raw_path < folder + b"0"]
+        # "0" is the character after "/".
+        conditions += [model.raw_path > folder + b"/", model.raw_path < folder + b"0"]
     return and_(*conditions)
 
 
@@ -68,7 +73,7 @@ def attach(db: Session, root_id: int, folder: bytes) -> None:
     stale: set[int] = set()
     for row, beside_video in rows:
         read = _parse(os.fsdecode(row.raw_path.rpartition(b"/")[2]), by_key, sizes, beside_video=beside_video)
-        values = {"name_language": read.language, "form": Form(read.form), "match": Match(read.match)}
+        values = {"name_language": read.language, "form": read.form, "match": read.match}
         before, after = linked.get(row.id, set()), {videos[name] for name in read.videos}
         renamed = (row.name_language, row.form, row.match) != tuple(values.values())
         if renamed:
@@ -115,13 +120,13 @@ def _parse(
     if len(by_key) == 1:
         [names] = by_key.values()
         read = parse_subtitle(name, names)
-        return SubtitleName("exact", tuple(names), read.language, read.form, ()) if beside_video else read
+        return SubtitleName(Match.EXACT, tuple(names), read.language, read.form, ()) if beside_video else read
     # parse_subtitle compares with every video, which takes minutes in a folder of thousands.
     key = stem_key(name)
     candidates = [video for size in sizes for video in by_key.get(key[:size], ())]
     read = parse_subtitle(name, candidates)
-    if read.match == "possible":
-        return SubtitleName("none", (), read.language, read.form, read.unread)
+    if read.match is Match.POSSIBLE:
+        return SubtitleName(Match.NONE, (), read.language, read.form, read.unread)
     return read
 
 
@@ -153,10 +158,8 @@ def _subtitle_folders(db: Session, root_id: int, folder: bytes) -> Iterator[byte
     """The folders named "Subs" or "Subtitles" directly in this one that hold subtitles."""
     below = folder + b"/" if folder else b""
     present = select(SubtitleFile.raw_path).where(
-        SubtitleFile.root_id == root_id, SubtitleFile.missing_since.is_(None)
+        _below(SubtitleFile, root_id, folder), SubtitleFile.missing_since.is_(None)
     )
-    if folder:
-        present = present.where(SubtitleFile.raw_path > below, SubtitleFile.raw_path < folder + b"0")
     names = {raw_path[len(below) :].partition(b"/")[0] for raw_path in db.scalars(present)}
     for name in sorted(names):
         if _is_for_subtitles(name):

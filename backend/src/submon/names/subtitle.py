@@ -1,22 +1,22 @@
-import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
 
 from babelfish import Language
 
-from submon.names.tags import COUNTRY_CODES, RELEASE_CODES, VARIANTS, Form, Kind, Word, form_from, read_words
+from submon.extensions import VIDEOS
+from submon.kinds import Form, Match
+from submon.names.fold import same_name
+from submon.names.tags import COUNTRY_CODES, RELEASE_CODES, VARIANTS, Kind, Word, form_from, read_words
 
-VIDEO_EXTENSIONS = frozenset("avi divx flv iso m2ts m4v mkv mov mp4 mpeg mpg ogm ogv ts vob webm wmv".split())  # noqa: SIM905
 _AFTER_STEM = ".-_ "
 
 
 @dataclass(frozen=True)
 class SubtitleName:
-    match: Literal["exact", "possible", "none"]
+    match: Match
     videos: tuple[str, ...]
     language: str | None
-    form: str
+    form: Form
     unread: tuple[str, ...]
 
 
@@ -29,19 +29,19 @@ def parse_subtitle(name: str, videos: Sequence[str]) -> SubtitleName:
     stem = name.rpartition(".")[0]
     if found := _videos_of(stem, videos):
         matched, tail = found
-        return SubtitleName("exact", matched, *_read(read_words(tail, file_name=True)))
+        return SubtitleName(Match.EXACT, matched, *_read(read_words(tail, file_name=True)))
     only = tuple(videos) if len({stem_key(video) for video in videos}) == 1 else ()
-    return SubtitleName("possible" if only else "none", only, *_read_end(stem))
+    return SubtitleName(Match.POSSIBLE if only else Match.NONE, only, *_read_end(stem))
 
 
-def suggest_name(video: str, language: str, form: str, extension: str) -> str:
+def suggest_name(video: str, language: str, form: Form, extension: str) -> str:
     """The name for a subtitle of `video`, given as a file name with or without its extension."""
     stem, _, suffix = video.rpartition(".")
-    if not stem or suffix.lower() not in VIDEO_EXTENSIONS:
+    if not stem or suffix.lower() not in VIDEOS:
         stem = video
     if language in COUNTRY_CODES:
         language = Language.fromalpha2(language).alpha3b
-    marker = "" if form == "full" else f".{form}"
+    marker = "" if form == Form.FULL else f".{form}"
     return f"{stem}.{language}{marker}{extension}"
 
 
@@ -49,7 +49,7 @@ def _videos_of(stem: str, videos: Sequence[str]) -> tuple[tuple[str, ...], str] 
     """The videos with the longest name that begins the subtitle's name, and what follows it."""
     ends = [len(stem), *(i for i in range(len(stem) - 1, 0, -1) if stem[i] in _AFTER_STEM)]
     for end in ends:
-        start = _same(stem[:end])
+        start = same_name(stem[:end])
         if matched := tuple(video for video in videos if stem_key(video) == start):
             return matched, stem[end:]
     return None
@@ -57,15 +57,11 @@ def _videos_of(stem: str, videos: Sequence[str]) -> tuple[tuple[str, ...], str] 
 
 def stem_key(name: str) -> str:
     """Equal for files whose names differ only in their extension, letter case or Unicode form."""
-    return _same(_stem(name))
+    return same_name(_stem(name))
 
 
 def _stem(video: str) -> str:
     return video.rpartition(".")[0] or video
-
-
-def _same(text: str) -> str:
-    return unicodedata.normalize("NFC", text).casefold()
 
 
 def _read_end(stem: str) -> tuple[str | None, Form, tuple[str, ...]]:
@@ -76,7 +72,7 @@ def _read_end(stem: str) -> tuple[str | None, Form, tuple[str, ...]]:
     markers = (Kind.SDH, Kind.FORCED, Kind.SIGNS, Kind.HI)
     stated = any(word.is_code or word.kind in markers for word in words[start:])
     whole = all("".join(word.text).isdigit() for word in words[:start])
-    return _read(words, start) if stated or whole else (None, "full", ())
+    return _read(words, start) if stated or whole else (None, Form.FULL, ())
 
 
 def _doubtful(words: Sequence[Word]) -> set[int]:

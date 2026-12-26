@@ -851,7 +851,6 @@ class Stub:
 def a_title(ref: str, name: str, *, poster: str | None = None, background: str | None = None) -> Title:
     return make_title(
         ref=ref,
-        kind="movie",
         name=name,
         year=None,
         ids={},
@@ -941,10 +940,7 @@ def test_fifty_thousand_entries(tmp_path: Path, sessions: Sessions) -> None:
         )
     server = Stub(
         Library("2", "Shows", "series", (SHOWS,)),
-        [
-            replace(a_title(str(n), f"Show {n}"), kind="series", ids={"tvdb": str(n)})
-            for n in range(count // 50)
-        ],
+        [replace(a_title(str(n), f"Show {n}"), ids={"tvdb": str(n)}) for n in range(count // 50)],
         [Entry(f"{SHOWS}/{name}", str(n // 50), 1, n % 50, f"Part {n}") for n, name in enumerate(names)],
     )
     start = time.monotonic()

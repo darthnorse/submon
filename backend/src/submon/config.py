@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_PORT = 8383
+DEFAULT_MEDIA = Path("/media")
 
 
 class ConfigError(SystemExit):
@@ -14,7 +15,7 @@ class Config:
     folder: Path
     port: int
     web: Path | None
-    media: Path = Path("/media")
+    media: Path = DEFAULT_MEDIA
 
     @property
     def database(self) -> Path:
@@ -32,7 +33,7 @@ def load_config(*, read_port: bool = True) -> Config:
         folder=Path(os.environ.get("SUBMON_CONFIG") or "/config"),
         port=_port() if read_port else DEFAULT_PORT,
         web=Path(web) if web else None,
-        media=Path(os.environ.get("SUBMON_MEDIA") or "/media"),
+        media=Path(os.environ.get("SUBMON_MEDIA") or DEFAULT_MEDIA),
     )
 
 

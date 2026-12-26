@@ -85,9 +85,7 @@ class Server:
 
 
 def title(ref: str, name: str, ids: dict[str, str]) -> Title:
-    return make_title(
-        ref=ref, kind="movie", name=name, year=None, ids=ids, summary=None, poster=None, background=None
-    )
+    return make_title(ref=ref, name=name, year=None, ids=ids, summary=None, poster=None, background=None)
 
 
 def add_files(sessions: Sessions, *names: str) -> None:
@@ -866,7 +864,6 @@ class ShowServer(Server):
                 ids = self.ids(show)
                 yield make_title(
                     ref=show.refs[library.id],
-                    kind="series",
                     name=show.name,
                     year=None,
                     ids=ids,

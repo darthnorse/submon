@@ -13,7 +13,8 @@ DATE = (2026, 1, 1, 0, 0, 0)
 
 def main() -> None:
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "fs_check.pyz"
-    members = {"__main__.py": HERE / "fs_check_main.py", "submon/__init__.py": PACKAGE / "__init__.py"}
+    members = {"__main__.py": HERE / "fs_check_main.py"}
+    members |= {f"submon/{name}": PACKAGE / name for name in ("__init__.py", "extensions.py")}
     members["crash_child.py"] = BACKEND / "tests" / "crash_child.py"
     members |= {f"submon/files/{path.name}": path for path in sorted((PACKAGE / "files").glob("*.py"))}
     with zipfile.ZipFile(target, "w") as archive:

@@ -19,10 +19,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
 
-
-class MediaKind(StrEnum):
-    MOVIE = "movie"
-    SERIES = "series"
+from submon.kinds import Form, Match, MediaKind, ServerKind
 
 
 class Health(StrEnum):
@@ -30,12 +27,6 @@ class Health(StrEnum):
     UNAVAILABLE = "unavailable"
     UNRECOGNIZED = "unrecognized"
     EMPTY = "empty"
-
-
-class ServerKind(StrEnum):
-    PLEX = "plex"
-    JELLYFIN = "jellyfin"
-    EMBY = "emby"
 
 
 class Identity(StrEnum):
@@ -60,18 +51,6 @@ class ProfileSource(StrEnum):
 class TrackKind(StrEnum):
     AUDIO = "audio"
     SUBTITLE = "subtitle"
-
-
-class Form(StrEnum):
-    FULL = "full"
-    SDH = "sdh"
-    FORCED = "forced"
-
-
-class Match(StrEnum):
-    EXACT = "exact"
-    POSSIBLE = "possible"
-    NONE = "none"
 
 
 class CheckState(StrEnum):

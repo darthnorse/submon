@@ -4,13 +4,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 from functools import cache
-from typing import Literal
 
 from babel import Locale, localedata
 from babelfish import COUNTRIES, LANGUAGE_MATRIX
 from lingua import Language as Detected
 
-type Form = Literal["full", "sdh", "forced"]
+from submon.kinds import Form
 
 
 @dataclass(frozen=True)
@@ -437,16 +436,16 @@ def _is_count(part: str) -> bool:
 def form_from(words: Sequence[Word], *, hi: bool) -> Form:
     kinds = {word.kind for word in words}
     if Kind.FORCED in kinds or (Kind.SIGNS in kinds and Kind.FULL not in kinds):
-        return "forced"
-    return "sdh" if hi or Kind.SDH in kinds else "full"
+        return Form.FORCED
+    return Form.SDH if hi or Kind.SDH in kinds else Form.FULL
 
 
 def form_of(title: str | None, *, forced: bool, hearing_impaired: bool) -> Form:
     words = read_words(title or "")
     stated = form_from(words, hi=any(word.kind is Kind.HI for word in words[len(words) > 1 :]))
-    if forced or stated == "forced":
-        return "forced"
-    return "sdh" if hearing_impaired else stated
+    if forced or stated == Form.FORCED:
+        return Form.FORCED
+    return Form.SDH if hearing_impaired else stated
 
 
 def region_from_title(language: str, title: str | None) -> str:

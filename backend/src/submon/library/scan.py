@@ -16,7 +16,6 @@ from submon.db.models import (
     CheckState,
     Event,
     Health,
-    Match,
     MediaFile,
     ProbeState,
     Root,
@@ -25,7 +24,8 @@ from submon.db.models import (
     SubtitleFile,
     shown,
 )
-from submon.library.folders import SAMPLE
+from submon.kinds import Match
+from submon.library.folders import SAMPLE, enough
 from submon.library.roots import check_health, known_files, look_for
 from submon.library.sidecars import attach, inside, join_pairs, links_of, mark_stale
 from submon.library.walk import Folder, Found, Rules, SecondLook, position_of, walk
@@ -166,7 +166,8 @@ class _Run:
                 for raw_path in db.scalars(select(model.raw_path).where(model.last_seen_scan == self._id))
             )
         present, absent = look_for(self._folder, seen)
-        return _WENT_AWAY if len(present) < len(absent) or (seen and not present) else None
+        kept = enough(len(present), len(present) + len(absent)) and (present or not seen)
+        return None if kept else _WENT_AWAY
 
     def _save(self, folder: Folder) -> None:
         if folder.error:

@@ -4,9 +4,9 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar
 from urllib.parse import quote
 
+from submon.kinds import MediaKind
 from submon.servers.base import (
     Entry,
-    Kind,
     Library,
     ServerError,
     ServerInfo,
@@ -24,7 +24,7 @@ from submon.servers.http import Connection, NotFound, clean_token, read_list
 
 _log = logging.getLogger(__name__)
 
-_KINDS: dict[object, Kind] = {"movies": "movie", "tvshows": "series"}
+_KINDS: dict[object, MediaKind] = {"movies": MediaKind.MOVIE, "tvshows": MediaKind.SERIES}
 _IMAGE = re.compile(r"([\w-]+)/(Primary|Backdrop)/([\w-]+)")
 _MOST_EPISODES_IN_A_FILE = 100
 _MOST_FILES_OF_AN_ITEM = 100
@@ -72,7 +72,6 @@ class Jellyfin:
             id = identifier(item.get("Id"))
             return make_title(
                 ref=id,
-                kind=library.kind,
                 name=text(item.get("Name")),
                 year=whole(item.get("ProductionYear"), least=1),
                 ids=_ids(item.get("ProviderIds")),
@@ -81,13 +80,13 @@ class Jellyfin:
                 background=_image_ref(id, "Backdrop", _first(item.get("BackdropImageTags"), 0)),
             )
 
-        type = "Movie" if library.kind == "movie" else "Series"
+        type = "Movie" if library.kind == MediaKind.MOVIE else "Series"
         query = {"Fields": self._title_fields}
         found, self._titles_left_out[library.id] = self._list(library, type, query, convert)
         yield from found
 
     def entries(self, library: Library) -> Iterator[Entry]:
-        movies = library.kind == "movie"
+        movies = library.kind == MediaKind.MOVIE
         parts_left_out = 0
 
         def convert(item: dict[str, Any]) -> list[Entry] | None:

@@ -29,7 +29,7 @@ def suggest_folder(server_folder: str, files: Sequence[str], media: Path) -> Pat
     if not wanted:
         return None
     same = Path(server_folder)
-    if same.is_absolute() and _enough(_count(same, wanted), wanted):
+    if same.is_absolute() and enough(_count(same, wanted), len(wanted)):
         return same
     counts: dict[Path, int] = {}
     level = [media]
@@ -38,18 +38,23 @@ def suggest_folder(server_folder: str, files: Sequence[str], media: Path) -> Pat
         for folder in level:
             names, folders = _list(folder)
             below += folders
-            if _enough(sum(path.parts[0] in names for path in wanted), wanted):
+            if enough(sum(path.parts[0] in names for path in wanted), len(wanted)):
                 counts[folder] = _count(folder, wanted)
         level = below
     best = max(counts.values(), default=0)
     holding = [folder for folder, count in counts.items() if count == best]
-    return holding[0] if len(holding) == 1 and _enough(best, wanted) else None
+    return holding[0] if len(holding) == 1 and enough(best, len(wanted)) else None
 
 
 def sample[T](items: Sequence[T]) -> list[T]:
     """At most 40 of the items, spread evenly."""
     count = min(len(items), SAMPLE)
     return [items[place * len(items) // count] for place in range(count)]
+
+
+def enough(found: int, looked_for: int) -> bool:
+    """Whether so much of a sample was found that it is the right folder."""
+    return found * 2 >= looked_for
 
 
 def exists(path: Path) -> bool:
@@ -68,10 +73,6 @@ def is_empty(folder: Path) -> bool:
 
 def _count(folder: Path, files: Sequence[PurePosixPath]) -> int:
     return sum(exists(folder / file) for file in files)
-
-
-def _enough(found: int, wanted: Sequence[object]) -> bool:
-    return found * 2 >= len(wanted)
 
 
 def _list(folder: Path) -> tuple[set[str], list[Path]]:

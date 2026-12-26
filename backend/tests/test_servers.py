@@ -90,14 +90,14 @@ def test_libraries_are_movies_and_shows_only(fake: FakeMediaServer) -> None:
 
 def test_titles(fake: FakeMediaServer) -> None:
     movie, plain, announced = client(fake).titles(MOVIES)
-    assert (movie.ref, movie.kind, movie.name, movie.year) == ("10", "movie", "Amélie", 2001)
+    assert (movie.ref, movie.name, movie.year) == ("10", "Amélie", 2001)
     assert movie.ids == {"imdb": "tt0211915", "tmdb": "194"}
     assert movie.summary == "A <b>shy</b> &amp; kind waitress."
     assert (plain.year, plain.ids, plain.summary) == (None, {}, None)
     assert (plain.poster, plain.background) == (None, None)
     assert announced.name == "Announced"
     [show] = client(fake).titles(SHOWS)
-    assert (show.ref, show.kind, show.name, show.ids) == ("20", "series", "Harbor", {"tvdb": "555"})
+    assert (show.ref, show.name, show.ids) == ("20", "Harbor", {"tvdb": "555"})
 
 
 def test_movie_entries(fake: FakeMediaServer) -> None:

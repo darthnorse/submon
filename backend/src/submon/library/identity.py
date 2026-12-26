@@ -5,7 +5,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 
-from submon.db.models import MediaKind
+from submon.kinds import MediaKind
 from submon.names.fold import fold
 from submon.servers.base import Title
 

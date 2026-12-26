@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from submon.db.models import Health, MediaFile, Root, SubtitleFile, shown
-from submon.library.folders import exists, is_empty, sample, to_relative
+from submon.library.folders import enough, exists, is_empty, sample, to_relative
 
 _EXAMPLES = 3
 
@@ -34,10 +34,10 @@ def check_new_root(
     wanted = sample([file for name in files if (file := to_relative(server_folder, name))])
     absent = [file for file in wanted if not exists(path / file)]
     found = len(wanted) - len(absent)
-    enough = found * 2 >= len(wanted)
+    ok = enough(found, len(wanted))
     return RootCheck(
-        ok=enough,
-        problem=None if enough else "few_files_found",
+        ok=ok,
+        problem=None if ok else "few_files_found",
         sampled=len(wanted),
         found=found,
         examples=tuple(shown(os.fsencode(file)) for file in absent[:_EXAMPLES]),
@@ -90,8 +90,8 @@ def _health(db: Session, root: Root) -> tuple[Health, str | None]:
     present, absent = look_for(root.raw_path, known)
     if not present and not absent:
         return Health.UNAVAILABLE, "None of the known files can be looked at."
-    if len(present) < len(absent):
-        looked_at = len(present) + len(absent)
+    looked_at = len(present) + len(absent)
+    if not enough(len(present), looked_at):
         return Health.UNRECOGNIZED, f"Only {len(present)} of {looked_at} known files were found."
     return Health.OK, None
 

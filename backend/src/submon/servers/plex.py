@@ -3,10 +3,10 @@ from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.parse import quote
 
+from submon.kinds import MediaKind
 from submon.servers.base import (
     Entry,
     ErrorCode,
-    Kind,
     Library,
     ServerError,
     ServerInfo,
@@ -22,7 +22,7 @@ from submon.servers.base import (
 )
 from submon.servers.http import Connection, clean_token, read_list
 
-_KINDS: dict[object, Kind] = {"movie": "movie", "show": "series"}
+_KINDS: dict[object, MediaKind] = {"movie": MediaKind.MOVIE, "show": MediaKind.SERIES}
 _MOVIE, _SHOW, _EPISODE = 1, 2, 4
 _IMAGE = re.compile(r"/library/\w+/\w+/\w+/\w+")
 _ID = re.compile(r"(?:com\.plexapp\.agents\.)?(imdb|tmdb|themoviedb|tvdb|thetvdb)://([^/?]+)")
@@ -65,7 +65,6 @@ class Plex:
         def convert(item: dict[str, Any]) -> Title:
             return make_title(
                 ref=identifier(item.get("ratingKey")),
-                kind=library.kind,
                 name=text(item.get("title")),
                 year=whole(item.get("year"), least=1),
                 ids=_ids(item),
@@ -75,12 +74,12 @@ class Plex:
                 updated=whole(item.get("updatedAt")),
             )
 
-        type = _MOVIE if library.kind == "movie" else _SHOW
+        type = _MOVIE if library.kind == MediaKind.MOVIE else _SHOW
         found, self._titles_left_out[library.id] = self._list(library, type, convert)
         yield from found
 
     def entries(self, library: Library) -> Iterator[Entry]:
-        movies = library.kind == "movie"
+        movies = library.kind == MediaKind.MOVIE
 
         def convert(item: dict[str, Any]) -> list[Entry] | None:
             title = item.get("ratingKey" if movies else "grandparentRatingKey")

@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from submon.extensions import SUBTITLES
 from submon.files.journal import Journal, Kind, Operation, State
 from submon.files.primitives import (
     FileOpError,
@@ -26,8 +27,6 @@ from submon.files.primitives import (
     take_aside,
     write_new,
 )
-
-EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".sup", ".idx"}
 
 
 class FileService:
@@ -95,7 +94,7 @@ class FileService:
             raise FileOpError("the folder does not exist") from None
         if not folder.is_relative_to(self._root):
             raise OutsideRoot("the path is outside the library folder")
-        if path.suffix.lower() not in EXTENSIONS or path.name.startswith(".submon-"):
+        if path.suffix.lower().removeprefix(".") not in SUBTITLES or path.name.startswith(".submon-"):
             raise UnsafeName(f"{path.name} is not a subtitle file name")
         return folder / path.name
 

@@ -1,14 +1,12 @@
 import os
-import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-VIDEOS = frozenset("mkv mp4 m4v avi mov ts m2ts webm wmv mpg mpeg flv ogm".split())  # noqa: SIM905
-# The same as in submon.files.service, which nothing here may import.
-SUBTITLES = frozenset("srt ass ssa vtt sub sup idx".split())  # noqa: SIM905
+from submon.extensions import SUBTITLES, VIDEOS
+from submon.names.fold import same_name
 
 _SYSTEM_NAMES = frozenset({"@eadir", "#recycle", "$recycle.bin", "lost+found", "plex versions"})
 _UNFINISHED = (".part", ".partial", ".!qb")
@@ -54,13 +52,13 @@ class Rules:
     """Decides by name alone what a scan leaves out."""
 
     def __init__(self, exclusions: Sequence[str]) -> None:
-        patterns = [_fold(pattern.strip()) for pattern in exclusions]
+        patterns = [same_name(pattern.strip()) for pattern in exclusions]
         self._names = [p.rstrip("/") for p in patterns if p.rstrip("/") and "/" not in p.rstrip("/")]
         self._paths = [p.strip("/") for p in patterns if "/" in p.rstrip("/")]
 
     def skip(self, position: Position, *, folder: bool) -> bool:
         """Judges the last name of a path below the root, not the folders above it."""
-        parts = [_fold(os.fsdecode(part)) for part in position]
+        parts = [same_name(os.fsdecode(part)) for part in position]
         name = parts[-1]
         if skipped_everywhere(name):
             return True
@@ -149,7 +147,7 @@ def _read(root: bytes, position: Position, rules: Rules) -> tuple[Folder, list[P
                             inside.append(child)
                     elif kind := _kind(name):
                         if rules.skip(child, folder=False):
-                            if _fold(_stem(name)).endswith(_EXTRA_ENDINGS):
+                            if same_name(_stem(name)).endswith(_EXTRA_ENDINGS):
                                 extras.append(_stem(name))
                         elif entry.is_file(follow_symlinks=False):
                             status = entry.stat(follow_symlinks=False)
@@ -175,7 +173,7 @@ def _of_extras(files: Sequence[Found], extras: Sequence[str], *, unsure: bool) -
 
     `unsure` says that the folder may hold a film that is not in `files`.
     """
-    beside = {stem for file in files if _fold(stem := _stem(file.name)).endswith(_ENDINGS_BESIDE_A_FILM)}
+    beside = {stem for file in files if same_name(stem := _stem(file.name)).endswith(_ENDINGS_BESIDE_A_FILM)}
     if not (unsure or any(file.kind == "video" and _stem(file.name) not in beside for file in files)):
         beside = set()
     # "Film-trailer.en.srt" would otherwise count for "Film".
@@ -200,7 +198,3 @@ def _stem(name: str) -> str:
 
 def _reason(error: OSError) -> str:
     return error.strerror or "unknown error"
-
-
-def _fold(text: str) -> str:
-    return unicodedata.normalize("NFC", text).casefold()

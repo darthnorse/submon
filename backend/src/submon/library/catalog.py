@@ -18,15 +18,16 @@ from submon.db.models import (
     Identity,
     MediaFile,
     MediaFileTitle,
-    MediaKind,
     MediaTitle,
     Profile,
     Root,
     TitleKey,
 )
+from submon.extensions import VIDEOS
+from submon.kinds import MediaKind
 from submon.library.folders import to_relative
 from submon.library.identity import Group, Known, Offer, Spot, id_keys, resolve
-from submon.library.walk import VIDEOS, Rules
+from submon.library.walk import Rules
 from submon.names.fold import fold
 from submon.servers.base import ID_FORMS, Entry, Library, MediaServer, ServerError, Title
 

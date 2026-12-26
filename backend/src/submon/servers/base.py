@@ -5,8 +5,8 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-type Kind = Literal["movie", "series"]
-type ServerKind = Literal["plex", "jellyfin", "emby"]
+from submon.kinds import MediaKind, ServerKind
+
 type ErrorCode = Literal["unreachable", "refused", "wrong_server", "bad_answer", "busy"]
 
 ID_FORMS = {"imdb": re.compile(r"tt\d+"), "tmdb": re.compile(r"\d+"), "tvdb": re.compile(r"\d+")}
@@ -29,14 +29,13 @@ class ServerInfo:
 class Library:
     id: str
     name: str
-    kind: Kind
+    kind: MediaKind
     folders: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class Title:
     ref: str
-    kind: Kind
     name: str
     year: int | None
     ids: Mapping[str, str]
@@ -98,14 +97,13 @@ def connect(kind: ServerKind, address: str, token: str) -> MediaServer:
     from submon.servers.plex import Plex
 
     servers: dict[ServerKind, Callable[[str, str], MediaServer]]
-    servers = {"plex": Plex, "jellyfin": Jellyfin, "emby": Emby}
+    servers = {ServerKind.PLEX: Plex, ServerKind.JELLYFIN: Jellyfin, ServerKind.EMBY: Emby}
     return servers[kind](address, token)
 
 
 def make_title(
     *,
     ref: str,
-    kind: Kind,
     name: str | None,
     year: int | None,
     ids: Mapping[str, str],
@@ -117,7 +115,7 @@ def make_title(
     ids = {name: ids[name] for name, form in ID_FORMS.items() if name in ids and form.fullmatch(ids[name])}
     content = json.dumps([name, year, ids, summary, poster, background, updated])
     version = hashlib.sha256(content.encode()).hexdigest()
-    return Title(ref, kind, name or "", year, ids, summary, poster, background, version)
+    return Title(ref, name or "", year, ids, summary, poster, background, version)
 
 
 def rows(container: Mapping[str, Any], name: str) -> list[dict[str, Any]]:
@@ -147,7 +145,7 @@ def with_a_title(found: list[list[Entry] | None]) -> Iterator[Entry]:
 
 def count_unaccounted(library: Library, titles: int, entries: int) -> int:
     """Both lists of a movie library have the same items, those of a show library do not."""
-    return max(titles, entries) if library.kind == "movie" else titles + entries
+    return max(titles, entries) if library.kind == MediaKind.MOVIE else titles + entries
 
 
 def text(value: object) -> str | None:

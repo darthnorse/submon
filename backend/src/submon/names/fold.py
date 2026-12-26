@@ -19,6 +19,11 @@ def fold(text: str) -> str:
     return folded or " ".join(text.casefold().split())
 
 
+def same_name(text: str) -> str:
+    """Equal for file names that differ only in letter case or Unicode form."""
+    return unicodedata.normalize("NFC", text).casefold()
+
+
 def _is_accent(character: str) -> bool:
     """Not every combining mark: in Hindi, Thai and Japanese some make another letter."""
     place = unicodedata.combining(character)
