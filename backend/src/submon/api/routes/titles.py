@@ -273,7 +273,8 @@ def _no_file() -> ApiError:
 
 def _note_opened(sessions: sessionmaker[Session], worker: Worker, id: int) -> None:
     """After the answer. It only decides what is read first, so it need not succeed."""
-    write_if_free(sessions, update(MediaTitle).where(MediaTitle.id == id).values(opened_at=datetime.now(UTC)))
+    opened = update(MediaTitle).where(MediaTitle.id == id).values(opened_at=datetime.now(UTC))
+    write_if_free(sessions, lambda db: db.execute(opened))
     worker.wake()
 
 

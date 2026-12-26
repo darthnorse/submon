@@ -13,13 +13,14 @@ from submon.config import Config
 from submon.db.engine import open_database
 from submon.db.migrate import migrate
 from submon.db.models import MediaKind, MediaServer, Root, ServerKind
+from submon.secrets_store import Vault, read_key
 
 
 @contextmanager
 def opened(config_folder: Path) -> Iterator[sessionmaker[Session]]:
     config = Config(folder=config_folder, port=8383, web=None)
     migrate(config)
-    sessions = open_database(config.database)
+    sessions = open_database(config.database, Vault(read_key(config)))
     try:
         yield sessions
     finally:

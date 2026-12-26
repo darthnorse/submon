@@ -21,6 +21,7 @@ from sqlalchemy.pool import NullPool
 
 from submon.config import Config
 from submon.db.engine import make_private
+from submon.secrets_store import prepare_key
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 _LOCK_WAIT = 30.0
@@ -40,8 +41,10 @@ def head_revision() -> str:
 
 
 def migrate(config: Config) -> None:
+    """Makes everything in the config folder ready. Raises MigrationFailed or KeyUnusable."""
     _check_writable(config.folder)
     with _alone(config.folder):
+        prepare_key(config)
         _remove_half_made(config)
         _migrate(config)
 

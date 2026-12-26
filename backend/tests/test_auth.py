@@ -754,7 +754,7 @@ def test_failed_migration(
 def test_start_that_fails_for_another_reason(
     config: Config, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def fail(path: Path) -> None:
+    def fail(path: Path, vault: object) -> None:
         raise PermissionError(13, "s3cret", str(path))
 
     monkeypatch.setattr(service, "open_database", fail)

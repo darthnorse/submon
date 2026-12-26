@@ -1,13 +1,15 @@
 import contextlib
 import json
 import os
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import URL, ColumnElement, Executable, create_engine, event, func, select, text
+from sqlalchemy import URL, ColumnElement, create_engine, event, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
+
+from submon.secrets_store import Vault, give_vault
 
 _WAIT = "busy_timeout=30000"
 _PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", _WAIT, "synchronous=NORMAL")
@@ -25,10 +27,13 @@ def make_private(database: Path) -> None:
                 path.chmod(0o600)
 
 
-def open_database(path: Path) -> sessionmaker[Session]:
+def open_database(path: Path, vault: Vault | None = None) -> sessionmaker[Session]:
+    """Without a vault, credentials can be neither read nor stored."""
     make_private(path)
     # Without hide_parameters an error would show the values of its statement, such as the server's token.
     engine = create_engine(URL.create("sqlite", database=str(path)), hide_parameters=True)
+    if vault:
+        give_vault(engine, vault)
 
     @event.listens_for(engine, "connect")
     def configure(connection: Any, record: object) -> None:
@@ -57,13 +62,18 @@ def one_moment(db: Session) -> Iterator[None]:
         reading.commit()
 
 
-def write_if_free(sessions: sessionmaker[Session], statement: Executable) -> None:
-    """For what is not worth waiting for: does nothing when somebody else writes for more than a moment."""
+def write_if_free(sessions: sessionmaker[Session], write: Callable[[Session], object]) -> None:
+    """For what is not worth waiting for: does nothing when somebody else writes for more than a moment.
+
+    What `write` reads stays true until it is stored."""
     with contextlib.suppress(SQLAlchemyError), sessions.kw["bind"].connect() as connection:
         connection.exec_driver_sql("PRAGMA busy_timeout=200")
         try:
-            connection.execute(statement)
-            connection.commit()
+            with sessions(bind=connection) as db:
+                lock_writes(db)
+                write(db)
+                db.flush()
+                connection.commit()
         finally:
             connection.rollback()
             connection.exec_driver_sql(f"PRAGMA {_WAIT}")

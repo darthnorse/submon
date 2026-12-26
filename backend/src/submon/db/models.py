@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
 
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
+from submon.secrets_store import Encrypted
 from submon.servers.base import ErrorCode
 
 
@@ -172,7 +173,8 @@ class MediaServer(Base):
 
     kind: Mapped[ServerKind] = mapped_column(_one_of(ServerKind))
     address: Mapped[str]
-    token: Mapped[str]
+    token: Mapped[str | None] = mapped_column(Encrypted("media_server.token"), nullable=False)
+    """None when the stored one cannot be decrypted. It is only sent to the address stored with it."""
     name: Mapped[str]
     server_id: Mapped[str]
     last_read: Mapped[datetime | None]
@@ -180,6 +182,13 @@ class MediaServer(Base):
     """The message of the last reading, when it failed."""
     problem_code: Mapped[ErrorCode | None] = mapped_column(String)
     """Set and cleared together with the message."""
+
+    @property
+    def connection(self) -> tuple[str | None, ...]:
+        """What was learned from a server holds only as long as this stays the same.
+
+        Compared here, because equal tokens are not equal in the database."""
+        return self.kind, self.address, self.token, self.server_id
 
 
 class Root(_HasPath, Base):

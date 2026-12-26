@@ -6,13 +6,17 @@ from time import monotonic
 from typing import Annotated
 
 from fastapi import Depends, Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.api.errors import ApiError
 from submon.config import Config
 from submon.db.engine import one_moment, open_database
 from submon.db.migrate import MigrationFailed, migrate
+from submon.db.models import MediaServer
 from submon.profiles.assign import make_first_profile
+from submon.secrets_store import KeyUnusable, Vault, read_key
+from submon.servers.base import lost_token
 from submon.worker.supervisor import Worker
 
 _log = logging.getLogger(__name__)
@@ -71,9 +75,10 @@ class Service:
     def _run(self) -> None:
         try:
             migrate(self._config)
-            self.sessions = open_database(self._config.database)
+            self.sessions = open_database(self._config.database, Vault(read_key(self._config)))
             with self.sessions.begin() as db:
                 make_first_profile(db)
+                _note_lost_tokens(db)
             self.worker = Worker(self.sessions, self._config)
             if self._with_worker and not self._stopping.is_set():
                 self.worker.start()
@@ -81,12 +86,24 @@ class Service:
         except MigrationFailed as error:
             _log.error("SubMon could not start: %s", error, exc_info=error)
             self._problem = "migration_failed", _without_folder(str(error), self._config), False
+        except KeyUnusable as error:
+            _log.error("SubMon could not start: %s", error, exc_info=error)
+            self._problem = "key_unusable", _without_folder(str(error), self._config), False
         except Exception as error:
             _log.error("SubMon could not start", exc_info=error)
             message = "SubMon could not start. Its log has the details."
             self._problem = "start_failed", message, False
         else:
             self._problem = None
+
+
+def _note_lost_tokens(db: Session) -> None:
+    """Otherwise the owner would only learn of them when the server is read the next time."""
+    for server in db.scalars(select(MediaServer)):
+        if server.token is None:
+            error = lost_token()
+            server.problem, server.problem_code = str(error), error.code
+            _log.warning("%s", error)
 
 
 def _without_folder(message: str, config: Config) -> str:

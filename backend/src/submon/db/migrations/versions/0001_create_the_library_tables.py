@@ -25,7 +25,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("address", sa.String(), nullable=False),
-        sa.Column("token", sa.String(), nullable=False),
+        sa.Column("token", sa.LargeBinary(), nullable=False),
         sa.Column("name", sa.String(), nullable=False),
         sa.Column("server_id", sa.String(), nullable=False),
         sa.Column("last_read", sa.DateTime(), nullable=True),

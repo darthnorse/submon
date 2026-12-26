@@ -54,6 +54,12 @@ def _backup() -> int:
         print(backup(config.database, config.backups))
     except (OSError, sqlite3.Error) as error:
         return _failed(str(error))
+    # Apart from the path, which a script may read.
+    print(
+        f"The key for stored credentials is not in it. Keep {config.key_path} too, "
+        f"or sign in to the media server again after restoring.",
+        file=sys.stderr,
+    )
     return 0
 
 

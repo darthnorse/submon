@@ -24,6 +24,7 @@ from submon.db import migrate as migrations
 from submon.db import models
 from submon.db.engine import open_database
 from submon.db.migrate import MigrationFailed, backup, migrate
+from submon.secrets_store import Vault, read_key
 
 
 @pytest.fixture
@@ -34,7 +35,7 @@ def config(tmp_path: Path) -> Config:
 @pytest.fixture
 def sessions(config: Config) -> Iterator[sessionmaker[Session]]:
     migrate(config)
-    factory = open_database(config.database)
+    factory = open_database(config.database, Vault(read_key(config)))
     yield factory
     factory.kw["bind"].dispose()
 
@@ -371,7 +372,7 @@ def backups(config: Config) -> list[Path]:
 
 def with_a_row(config: Config) -> None:
     migrate(config)
-    factory = open_database(config.database)
+    factory = open_database(config.database, Vault(read_key(config)))
     with factory.begin() as db:
         add_root(db)
     factory.kw["bind"].dispose()
@@ -405,14 +406,14 @@ def test_only_the_owner_can_read_the_database(
         with_next_revision(watching, tmp_path, 'op.execute("CREATE TABLE later (id INTEGER)")')
         migrate(config)
         backup(config.database, config.backups)
-        factory = open_database(config.database)
+        factory = open_database(config.database, Vault(read_key(config)))
         with factory() as db:
             add_root(db)
             db.commit()
             found = modes(config.folder)
         factory.kw["bind"].dispose()
     assert {"submon.db", "submon.db-wal", "submon.db-shm"} < set(found)
-    assert len(found) == 6
+    assert len(found) == 7
     assert set(found.values()) == {"0o600"}
     assert set(created) == {"0o600"}
 
@@ -608,7 +609,7 @@ def test_processes_that_start_together_upgrade_once(
     assert "CREATE TABLE later (id INTEGER);" in dump(config.database)
     assert len(backups(config)) == existing
     if existing:
-        factory = open_database(config.database)
+        factory = open_database(config.database, Vault(read_key(config)))
         with factory() as db:
             assert count(db, models.Root) == 1
         factory.kw["bind"].dispose()
@@ -688,7 +689,7 @@ def test_config_folder_that_cannot_be_written(config: Config, monkeypatch: pytes
 
 def test_backup_holds_what_is_only_in_the_write_ahead_log(config: Config) -> None:
     migrate(config)
-    factory = open_database(config.database)
+    factory = open_database(config.database, Vault(read_key(config)))
     with factory() as db:
         add_root(db)
         db.commit()
@@ -748,7 +749,7 @@ def test_file_that_is_not_a_database(config: Config) -> None:
 
 
 def test_config_from_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    for name in ("SUBMON_CONFIG", "SUBMON_PORT", "SUBMON_WEB", "SUBMON_MEDIA"):
+    for name in ("SUBMON_CONFIG", "SUBMON_PORT", "SUBMON_WEB", "SUBMON_MEDIA", "SUBMON_KEY_FILE"):
         monkeypatch.delenv(name, raising=False)
     assert load_config() == Config(folder=Path("/config"), port=8383, web=None, media=Path("/media"))
     monkeypatch.setenv("SUBMON_CONFIG", str(tmp_path))

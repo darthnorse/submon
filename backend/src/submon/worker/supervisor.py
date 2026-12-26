@@ -6,13 +6,14 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from time import monotonic
-from typing import Any, Protocol
+from typing import Protocol
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.config import Config
+from submon.db.engine import lock_writes
 from submon.db.models import (
     ACTIVE_SCANS,
     Actor,
@@ -405,18 +406,15 @@ class Worker:
 
     def _store_outcome(self, row: MediaServer, problem: ServerError | None) -> None:
         with self._sessions.begin() as db:
+            lock_writes(db)
+            now = db.get(MediaServer, row.id)
             # The owner may have entered another one meanwhile.
-            same = (
-                *(MediaServer.id == row.id, MediaServer.server_id == row.server_id),
-                *(MediaServer.address == row.address, MediaServer.token == row.token),
-            )
-            values: dict[str, Any] = {
-                "problem": str(problem) if problem else None,
-                "problem_code": problem.code if problem else None,
-            }
+            if now is None or now.connection != row.connection:
+                return
+            now.problem = str(problem) if problem else None
+            now.problem_code = problem.code if problem else None
             if not problem:
-                values["last_read"] = self._clock()
-            db.execute(update(MediaServer).where(*same).values(values))
+                now.last_read = self._clock()
 
     def _probe(self, task: ProbeTask) -> Reading | MediaError:
         def read(path: Path) -> Reading | MediaError:

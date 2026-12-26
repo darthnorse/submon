@@ -16,6 +16,8 @@ class Config:
     port: int
     web: Path | None
     media: Path = DEFAULT_MEDIA
+    key_file: Path | None = None
+    """Where the owner keeps the key for stored credentials, when it is not in the config folder."""
 
     @property
     def database(self) -> Path:
@@ -29,15 +31,21 @@ class Config:
     def backups(self) -> Path:
         return self.folder / "backups"
 
+    @property
+    def key_path(self) -> Path:
+        return self.key_file or self.folder / "secret.key"
+
 
 def load_config(*, read_port: bool = True) -> Config:
     """Commands that serve nothing pass read_port=False, so a bad port cannot stop them."""
     web = os.environ.get("SUBMON_WEB")
+    key_file = os.environ.get("SUBMON_KEY_FILE")
     return Config(
         folder=Path(os.environ.get("SUBMON_CONFIG") or "/config"),
         port=_port() if read_port else DEFAULT_PORT,
         web=Path(web) if web else None,
         media=Path(os.environ.get("SUBMON_MEDIA") or DEFAULT_MEDIA),
+        key_file=Path(key_file) if key_file else None,
     )
 
 

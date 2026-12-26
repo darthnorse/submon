@@ -78,6 +78,10 @@ def another_server() -> ServerError:
     return ServerError("another_server", "A different media server answers at this address.")
 
 
+def lost_token() -> ServerError:
+    return ServerError("refused", "SubMon can no longer read the stored token of this server. Sign in again.")
+
+
 class MediaServer(Protocol):
     """Every method raises ServerError. A list is read to its end before its first item is given."""
 
@@ -113,8 +117,12 @@ class MediaServer(Protocol):
         ...
 
 
-def connect(kind: ServerKind, address: str, token: str, *, within: float | None = None) -> MediaServer:
-    """`within` is for a page that waits: so many seconds from now, every request ends and none is sent."""
+def connect(kind: ServerKind, address: str, token: str | None, *, within: float | None = None) -> MediaServer:
+    """`within` is for a page that waits: so many seconds from now, every request ends and none is sent.
+
+    Raises ServerError without a usable token. None is a stored one that cannot be decrypted."""
+    if token is None:
+        raise lost_token()
     from submon.servers.jellyfin import Emby, Jellyfin
     from submon.servers.plex import Plex
 

@@ -1,7 +1,7 @@
 import os
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 from typing import Annotated
@@ -201,7 +201,7 @@ def get_server(db: Session, id: int) -> MediaServer:
 def unchanged_server(db: Session, before: MediaServer) -> MediaServer:
     """What a server was asked holds for the connection it was asked with. The caller has the write lock."""
     server = db.get(MediaServer, before.id)
-    if server is None or _identity(server) != _identity(before):
+    if server is None or server.connection != before.connection:
         raise changed_meanwhile()
     return server
 
@@ -227,16 +227,17 @@ def open_server(sessions: sessionmaker[Session], row: MediaServer) -> tuple[base
 
 
 def _note(sessions: sessionmaker[Session], row: MediaServer, error: ServerError | None) -> None:
-    same = (
-        *(MediaServer.id == row.id, MediaServer.kind == row.kind, MediaServer.address == row.address),
-        *(MediaServer.token == row.token, MediaServer.server_id == row.server_id),
-    )
     code = error.code if error else None
     if code == row.problem_code or (error is None and row.problem_code == "bad_answer"):
         # That one may be about the list of a library, which was not read now.
         return
-    values = {"problem": str(error) if error else None, "problem_code": code}
-    write_if_free(sessions, update(MediaServer).where(*same).values(values))
+
+    def write(db: Session) -> None:
+        now = db.get(MediaServer, row.id)
+        if now and now.connection == row.connection:
+            now.problem, now.problem_code = str(error) if error else None, code
+
+    write_if_free(sessions, write)
 
 
 @contextmanager
@@ -338,7 +339,7 @@ class _Found:
 
     kind: ServerKind
     address: str
-    token: str
+    token: str = field(repr=False)
     info: ServerInfo
 
     def is_same(self, server: MediaServer) -> bool:
@@ -362,6 +363,8 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> _Found:
         if (row := next(same, None)) is None:
             message = "Enter the token. A stored one is only used for the address it was entered for."
             raise ApiError(422, "token_needed", message)
+        if not row.token:
+            raise ApiError(422, "token_needed", "SubMon can no longer read the stored token. Enter it again.")
         addresses, token = [row.address], row.token
     problems: list[ServerError] = []
     end = monotonic() + ASK_LIMIT
@@ -446,10 +449,6 @@ def _cannot_ask(error: ServerError) -> ApiError:
     # A proxy may put its own page in place of a 502, and 401 means that the owner is signed out.
     status = 409 if error.code == "another_server" else 424
     return ApiError(status, error.code, str(error), retryable=error.code in ("unreachable", "busy"))
-
-
-def _identity(server: MediaServer) -> tuple[str, ...]:
-    return server.kind, server.address, server.token, server.server_id
 
 
 def _item(db: Session, server: MediaServer) -> ServerItem:
