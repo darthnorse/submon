@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 import chardet
 import pysubs2
-from lingua import LanguageDetector, LanguageDetectorBuilder
+from lingua import Language, LanguageDetector, LanguageDetectorBuilder
 
 DETECTOR_VERSION = 2
 WINDOW_CHARS = 300
@@ -82,6 +82,12 @@ _DASH = re.compile(r"\s*[-–—]\s*")
 _KANA = re.compile(r"[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff]")
 # Chinese and Japanese say in one character what alphabets need several for.
 _DENSE = re.compile(rf"{_KANA.pattern}|[\u3005\u3400-\u4dbf\u4e00-\u9fff]")
+
+
+@cache
+def detectable_languages() -> frozenset[str]:
+    """The base languages the detector knows. It takes any other for one of these."""
+    return frozenset(language.iso_code_639_1.name.lower() for language in Language.all())
 
 
 def decode(content: bytes) -> str | None:

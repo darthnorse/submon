@@ -62,18 +62,16 @@ class _News:
     raw_path: bytes
 
 
-def run_scan(
-    sessions: sessionmaker[Session], scan_id: int, *, stop: Callable[[], bool], accept_changes: bool = False
-) -> None:
+def run_scan(sessions: sessionmaker[Session], scan_id: int, *, stop: Callable[[], bool]) -> None:
     """Brings what is known about a root up to date with its folders, which are only read.
 
-    A scan that was stopped or killed continues after its last folder; any other starts from the beginning.
-    `accept_changes` is the owner's word that the folder is the right one and that files are meant to be gone.
-    When the root is removed or the scan is no longer `running` in the database, it ends there. When `stop`
-    raises, the scan stays `running`, to be continued. Raises RootBusy, changing nothing.
+    A `queued` scan starts from the beginning, a `running` one continues after its last folder, as after a
+    crash. Any other is left alone. When the root is removed or the scan is no longer `running` in the
+    database, it ends there. When `stop` raises, the scan stays `running`, to be continued. Raises RootBusy,
+    changing nothing.
     """
     try:
-        _Run(sessions, scan_id).run(stop, accept_changes)
+        _Run(sessions, scan_id).run(stop)
     except _Ended:
         _log.info("Scan %d ended because it was stopped or its folder was removed", scan_id)
 
@@ -88,12 +86,12 @@ class _Run:
         except IntegrityError:
             raise RootBusy from None
 
-    def run(self, stop: Callable[[], bool], accept_changes: bool) -> None:
+    def run(self, stop: Callable[[], bool]) -> None:
         with self._sessions() as db:
             known_before = known_files(db, self._root(db))
         witnesses, _ = look_for(self._folder, known_before)
         before, problem = self._health()
-        if before is not Health.OK and not (accept_changes and before is Health.UNRECOGNIZED):
+        if before is not Health.OK and not (self._accept_changes and before is Health.UNRECOGNIZED):
             return self._end(ScanState.FAILED, problem)
 
         for folder in walk(Path(os.fsdecode(self._folder)), self._kind, self._exclusions, after=self._after):
@@ -119,7 +117,7 @@ class _Run:
         if lost_meanwhile and len(known_before) > SAMPLE and (gone or self._first):
             return self._end(ScanState.FAILED, _WENT_AWAY)
         lost = sum(reason == "not_found" for files in gone.values() for reason in files.values())
-        if not accept_changes and _is_sharp_drop(lost, known):
+        if not self._accept_changes and _is_sharp_drop(lost, known):
             return self._end(ScanState.NEEDS_CONFIRMATION, f"{lost} of {known} known files were not found.")
         # A folder inside another goes first, while its subtitles are still linked to the videos above them.
         last = self._second_look()
@@ -136,7 +134,7 @@ class _Run:
         self._end(ScanState.DONE)
 
     def _claim(self, db: Session) -> None:
-        scan = _locked(db, Scan.id == self._id)
+        scan = _locked(db, Scan.id == self._id, Scan.state.in_((ScanState.QUEUED, ScanState.RUNNING)))
         root = db.get_one(Root, scan.root_id)
         self._root_id = root.id
         self._folder = root.raw_path
@@ -144,6 +142,7 @@ class _Run:
         self._exclusions = tuple(root.exclusions)
         self._rules = Rules(self._exclusions)
         self._actor = scan.started_by
+        self._accept_changes = scan.accept_changes
         self._first = root.last_complete_scan is None
         self._after = _begin(db, scan)
 
@@ -391,8 +390,7 @@ def _is_sharp_drop(lost: int, known: int) -> bool:
 
 def _begin(db: Session, scan: Scan) -> PurePosixPath | None:
     """Prepares the scan, and gives the folder to continue after."""
-    resumable = (ScanState.RUNNING, ScanState.STOPPED)
-    resumed = scan.state in resumable and scan.last_folder is not None
+    resumed = scan.state is ScanState.RUNNING
     scan.state, scan.error, scan.finished = ScanState.RUNNING, None, None
     if resumed and scan.last_folder is not None:
         return PurePosixPath(scan.last_folder)
@@ -402,7 +400,7 @@ def _begin(db: Session, scan: Scan) -> PurePosixPath | None:
     # Each file remembers only the last scan that saw it, so an older one cannot continue after this.
     db.execute(
         update(Scan)
-        .where(Scan.root_id == scan.root_id, Scan.id != scan.id, Scan.state.in_(resumable))
+        .where(Scan.root_id == scan.root_id, Scan.id != scan.id, Scan.state == ScanState.STOPPED)
         .values(last_folder=None)
     )
     for model in (MediaFile, SubtitleFile):

@@ -1,6 +1,5 @@
 import os
 import shutil
-import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,7 +33,6 @@ from submon.kinds import Form, MediaKind
 from submon.language import DETECTOR_VERSION, LanguageResult, Reason
 from submon.library import languages, tracks
 from submon.library.languages import (
-    Checkers,
     Resolved,
     pending_checks,
     resolve_language,
@@ -138,6 +136,11 @@ SOUTH_SLAVIC = found(None, Reason.CLOSE_LANGUAGES, "sr")
         (None, UNREADABLE, Resolved(None, None, True, "unreadable")),
         ("en", UNREADABLE, Resolved(None, None, True, "unreadable")),
         ("en", None, Resolved("en", "name", False, None)),
+        ("gl", found("pt"), Resolved("gl", "name", False, None)),
+        ("gl", MIXED, Resolved("gl", "name", False, None)),
+        ("gl", SOUTH_SLAVIC, Resolved("gl", "name", False, None)),
+        ("gl", SHORT, Resolved("gl", "name", False, None)),
+        ("gl", UNREADABLE, Resolved(None, None, True, "unreadable")),
         (None, None, Resolved(None, None, False, "not_text")),
     ],
 )
@@ -205,6 +208,8 @@ def test_partial_probe_is_shown(films: Path, sessions: Sessions) -> None:
     assert (file.probe_state, file.tracks_version) == (ProbeState.PARTIAL, 1)
     assert file.probe_message
     assert str(films) not in file.probe_message
+    assert "matroska" in file.probe_message
+    assert "0x" not in file.probe_message
     with sessions() as db:
         assert db.scalars(select(Track.language).where(Track.kind == TrackKind.SUBTITLE)).all()
 
@@ -398,7 +403,7 @@ def test_new_name_is_settled_without_reading_again(
         [task] = pending_checks(db, 10)
         assert not task.needs_reading
         (films / "Film/Film.srt").unlink()
-        save_check(db, task, Checkers(threading.Event()).check(task))
+        save_check(db, task, task.known)
     row = subtitle(sessions)
     assert (row.check_state, row.language) == (CheckState.DONE, result.language or "hr")
 
@@ -423,7 +428,7 @@ def test_pictures_are_not_read(films: Path, sessions: Sessions) -> None:
         }
         for task in tasks:
             if not task.needs_reading:
-                save_check(db, task, Checkers(threading.Event()).check(task))
+                save_check(db, task, task.known)
     pair, lone = subtitle(sessions, ".idx"), subtitle(sessions, ".SUP")
     assert (pair.check_state, pair.language, pair.language_from) == (
         CheckState.NOT_TEXT,
@@ -467,70 +472,3 @@ def test_subtitle_of_two_videos_marks_both(films: Path, sessions: Sessions) -> N
     with sessions() as db:
         stale = db.scalars(select(MediaFile.path).where(MediaFile.coverage_stale).order_by(MediaFile.path))
         assert stale.all() == ["F/F.mkv", "F/F.mp4"]
-
-
-@pytest.fixture
-def checkers() -> Iterator[Checkers]:
-    pool = Checkers(threading.Event())
-    yield pool
-    pool.close_idle()
-
-
-def task_for(sessions: Sessions, films: Path, content: bytes) -> languages.CheckTask:
-    make_library(films, {"F/F.mkv": b"x", "F/F.srt": content})
-    scan(sessions, add_root(sessions, films))
-    with sessions() as db:
-        [task] = pending_checks(db, 10)
-    return task
-
-
-def test_language_is_detected_in_another_process(films: Path, sessions: Sessions, checkers: Checkers) -> None:
-    task = task_for(sessions, films, to_srt(make_cues("sv", count=40, seed=1)).encode())
-    result = checkers.check(task)
-    assert result
-    assert (result.language, result.reason) == ("sv", Reason.DETECTED)
-
-
-def test_process_that_died_while_idle_is_replaced(
-    films: Path, sessions: Sessions, checkers: Checkers, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        languages, "_PROGRAM", _answering('LanguageResult("en", Reason.DETECTED, 1, None, 9)')
-    )
-    task = task_for(sessions, films, b"text")
-    assert checkers.check(task)
-    [idle] = checkers._idle
-    idle._process.kill()
-    idle._process.wait()
-    result = checkers.check(task)
-    assert result
-    assert result.language == "en"
-
-
-def test_process_that_cannot_start_blames_no_file(
-    films: Path, sessions: Sessions, checkers: Checkers, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(languages, "_PROGRAM", "raise SystemExit(1)")
-    with pytest.raises(languages.CheckerFailed):
-        checkers.check(task_for(sessions, films, b"text"))
-
-
-def test_file_without_permission_is_unreadable(
-    films: Path, sessions: Sessions, checkers: Checkers, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    task = task_for(sessions, films, b"text")
-
-    def refuse(*args: object) -> None:
-        raise PermissionError
-
-    monkeypatch.setattr(Path, "open", refuse)
-    result = checkers.check(task)
-    assert result
-    assert result.reason is Reason.UNREADABLE
-
-
-def _answering(answer: str) -> str:
-    return (
-        "import sys; from submon.library import languages; from submon.language import *; "
-        f"languages.detect_language = lambda content: {answer}; languages.serve(int(sys.argv[1]))"
-    )

@@ -24,11 +24,11 @@ from submon.db.models import (
     ScanState,
     SubtitleFile,
 )
+from submon.language import LanguageResult
 from submon.library.artwork import refresh_artwork
 from submon.library.catalog import read_catalog
 from submon.library.languages import (
-    CheckerFailed,
-    Checkers,
+    CheckTask,
     count_checks,
     pending_checks,
     save_check,
@@ -40,6 +40,7 @@ from submon.library.walk import NotAsSeen
 from submon.media import MediaError, MediaInfo, probe
 from submon.process import Cancelled
 from submon.servers.base import ServerError, connect
+from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import end_scan, next_scan, queue_due, read_settings
 
 _log = logging.getLogger(__name__)
@@ -51,6 +52,10 @@ _AFTER_ERROR = 10.0
 """Seconds before anything is tried again that failed for a reason other than its file."""
 _ROOT_LOOK_EVERY = 60.0
 _SERVER_EVERY = timedelta(minutes=10)
+_PICTURES_AT_LEAST = 10.0
+"""Seconds for pictures after each reading, so that they are finished however often one is due."""
+_CHECKERS_STAY = timedelta(seconds=30)
+"""Subtitles come in one by one during a scan, and a process takes seconds to start."""
 _RECENT = timedelta(hours=24)
 """How long the media server gets to notice a new file. Jellyfin looks by itself every 12 hours."""
 
@@ -90,9 +95,7 @@ class Worker:
         self._thread = threading.Thread(target=self._run, name="worker", daemon=True)
         self._checkers = Checkers(self._stopping)
         self._probes = _Lane(pending_probes, self._reading(self._probe), save_probe, MediaFile, self._wake)
-        self._checks = _Lane(
-            pending_checks, self._reading(self._checkers.check), save_check, SubtitleFile, self._wake
-        )
+        self._checks = _Lane(pending_checks, self._reading(self._check), save_check, SubtitleFile, self._wake)
         self._scan: _Job[None] | None = None
         self._scan_root = 0
         self._no_scan_before = 0.0
@@ -102,6 +105,7 @@ class Worker:
         self._server_asked: datetime | None = None
         self._root_looks: dict[int, float] = {}
         self._saved = monotonic()
+        self._checked = clock()
 
     def start(self) -> None:
         self._thread.start()
@@ -117,6 +121,8 @@ class Worker:
         self._thread.join(timeout)
         if self._scan:
             self._scan.join(max(0.0, deadline - monotonic()))
+        # The thread that does this too may still be waiting for the database.
+        self._checkers.close_idle()
 
     def wake(self) -> None:
         """Tells it that there may be something new to do. Without this it looks every 30 seconds."""
@@ -143,6 +149,9 @@ class Worker:
     def _run(self) -> None:
         while not self._stopping.is_set():
             self._wake.clear()
+            # `stop` may have set both just before that.
+            if self._stopping.is_set():
+                break
             try:
                 wait = self._step()
             except Exception as error:
@@ -161,6 +170,7 @@ class Worker:
             queue_due(db, settings, self._clock())
         self._follow_scan()
         self._follow_server()
+        checking = bool(self._checks.running)
         for lane, workers in (
             (self._probes, settings.probe_workers),
             (self._checks, settings.language_workers),
@@ -168,7 +178,10 @@ class Worker:
             lane.collect(self._sessions)
             if not settings.paused:
                 lane.fill(self._sessions, workers)
-        if not self._checks.running:
+        now = self._clock()
+        if checking or self._checks.running:
+            self._checked = now
+        elif not timedelta() <= now - self._checked < _CHECKERS_STAY:
             self._checkers.close_idle()
         return self._save_when_due()
 
@@ -231,7 +244,7 @@ class Worker:
             return False
 
         try:
-            run_scan(self._sessions, scan.id, stop=stop, accept_changes=scan.accept_changes)
+            run_scan(self._sessions, scan.id, stop=stop)
         except _Interrupted, OperationalError, RootBusy:
             raise
         except Exception:
@@ -283,8 +296,15 @@ class Worker:
             _log.warning("The media server could not be read: %s", problem)
             if problem.code != "bad_answer":
                 return
+        begin = monotonic()
+
+        def stop() -> bool:
+            # New videos come first. The reading that is due continues with the pictures that are left.
+            enough = monotonic() - begin >= _PICTURES_AT_LEAST
+            return self._stopping.is_set() or (self._server_due and enough)
+
         try:
-            refresh_artwork(self._sessions, server, self._artwork, stop=self._stopping.is_set)
+            refresh_artwork(self._sessions, server, self._artwork, stop=stop)
         except (ServerError, OSError) as error:
             _log.warning("Pictures could not be fetched: %s", error)
 
@@ -296,6 +316,9 @@ class Worker:
                 return error
 
         return task.file.read(read)
+
+    def _check(self, task: CheckTask) -> LanguageResult | None:
+        return task.file.read(self._checkers.check) if task.needs_reading else task.known
 
     def _reading[Task: _Task, Outcome](self, read: Callable[[Task], Outcome]) -> Callable[[Task], Outcome]:
         def reading(task: Task) -> Outcome:

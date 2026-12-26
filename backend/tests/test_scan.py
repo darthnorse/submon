@@ -74,7 +74,15 @@ def queue(sessions: Sessions, root_id: int, actor: Actor = Actor.SCHEDULE) -> in
 def finish(
     sessions: Sessions, scan_id: int, *, stop: Callable[[], bool] = never, accept_changes: bool = False
 ) -> Scan:
-    run_scan(sessions, scan_id, stop=stop, accept_changes=accept_changes)
+    with sessions.begin() as db:
+        scan = db.get_one(Scan, scan_id)
+        scan.accept_changes = accept_changes
+        if scan.state is ScanState.STOPPED:
+            # As a shutdown leaves it.
+            scan.state = ScanState.RUNNING
+        elif scan.state is ScanState.NEEDS_CONFIRMATION:
+            scan.state = ScanState.QUEUED
+    run_scan(sessions, scan_id, stop=stop)
     with sessions() as db:
         return db.get_one(Scan, scan_id)
 
@@ -1291,6 +1299,17 @@ def test_scan_that_is_no_longer_running_writes_nothing(
         on_folder(monkeypatch, lambda folder: end() if folder.path.name == moment else None)
     run_scan(sessions, scan_id, stop=never)
     assert [everything_about(sessions)] == after
+
+
+@pytest.mark.parametrize("state", sorted(set(ScanState) - {ScanState.QUEUED, ScanState.RUNNING}))
+def test_scan_that_has_ended_does_not_begin_again(films: Path, sessions: Sessions, state: ScanState) -> None:
+    make_library(films, many(2))
+    scan_id = queue(sessions, add_root(sessions, films))
+    with sessions.begin() as db:
+        db.get_one(Scan, scan_id).state = state
+    before = everything_about(sessions)
+    run_scan(sessions, scan_id, stop=never)
+    assert everything_about(sessions) == before
 
 
 def test_two_running_scans_of_one_root_are_impossible(films: Path, sessions: Sessions) -> None:

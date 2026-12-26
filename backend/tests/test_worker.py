@@ -1,6 +1,7 @@
 import logging
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -12,12 +13,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from fake_media_server import TOKEN, FakeLibrary, FakeMediaServer, FakeTitle, Reply, serving
+from fake_media_server import JPEG, TOKEN, Asked, FakeLibrary, FakeMediaServer, FakeTitle, Reply, serving
 from gen.library import die_hard, make_library
+from gen.subtitles import make_cues, to_srt
 from library_db import add_root, opened
 from submon.config import Config
 from submon.db import models
@@ -28,6 +30,7 @@ from submon.db.models import (
     Identity,
     MediaFile,
     MediaServer,
+    MediaTitle,
     ProbeState,
     Root,
     Scan,
@@ -35,11 +38,12 @@ from submon.db.models import (
     Setting,
     SubtitleFile,
 )
-from submon.library import languages
+from submon.language import Reason
 from submon.library import scan as scanning
 from submon.library.walk import Folder
 from submon.media import MediaError, MediaInfo
-from submon.worker import supervisor
+from submon.worker import checkers, supervisor
+from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import (
     Settings,
     end_scan,
@@ -110,7 +114,11 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @contextmanager
 def working(
-    sessions: Sessions, tmp_path: Path, clock: Clock | None = None, *, schedule: str = "manual"
+    sessions: Sessions,
+    tmp_path: Path,
+    clock: Callable[[], datetime] | None = None,
+    *,
+    schedule: str = "manual",
 ) -> Iterator[Worker]:
     set_to(sessions, schedule=schedule)
     config = Config(folder=tmp_path / "config", port=8383, web=None)
@@ -177,8 +185,8 @@ def state_of(sessions: Sessions, scan_id: int) -> ScanState:
 
 def set_to(sessions: Sessions, **values: object) -> None:
     with sessions.begin() as db:
-        for name, value in values.items():
-            db.merge(Setting(id=1 + len(name), name=name, value=value))
+        db.execute(delete(Setting).where(Setting.name.in_(values)))
+        db.add_all(Setting(name=name, value=value) for name, value in values.items())
 
 
 def probe_states(sessions: Sessions) -> dict[str, ProbeState]:
@@ -207,7 +215,6 @@ def test_die_hard(films: Path, sessions: Sessions, tmp_path: Path) -> None:
             assert db.scalar(select(func.count(models.Track.id))) == 3
         progress = worker.progress()
         assert (progress.waiting, progress.evaluations) == (1, 1)
-        until(lambda: not worker._checkers._idle)
 
 
 def test_restart_continues(films: Path, sessions: Sessions, probes: Probes, tmp_path: Path) -> None:
@@ -289,13 +296,14 @@ def test_stop_during_a_scan_leaves_it_to_be_continued(
     assert sorted(probes.asked) == [f"Film {n:03}.mkv" for n in range(6)]
 
 
+ENGLISH = 'LanguageResult("en", Reason.DETECTED, 1.0, None, 9)'
 HANGS = "LanguageResult(None, Reason.MIXED, None, None, 0) if time.sleep(600) else None"
 
 
 def answering(answer: str) -> str:
     return (
-        "import os, sys, time; from submon.library import languages; from submon.language import *; "
-        f"languages.detect_language = lambda content: {answer}; languages.serve(int(sys.argv[1]))"
+        "import os, sys, time; from submon.worker import checkers; from submon.language import *; "
+        f"checkers.detect_language = lambda content: {answer}; checkers.serve(int(sys.argv[1]))"
     )
 
 
@@ -308,7 +316,7 @@ def test_stop_is_prompt(
     (tools / "ffprobe").write_text(f"#!/bin/sh\nsleep 600 &\necho $! >> '{started}'\nwait\n")
     (tools / "ffprobe").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
-    monkeypatch.setattr(languages, "_PROGRAM", answering(HANGS))
+    monkeypatch.setattr(checkers, "_PROGRAM", answering(HANGS))
     make_library(films, {**many(3), "Film 000/Film 000.srt": b"x"})
     root_id = add_root(sessions, films)
     with working(sessions, tmp_path) as worker:
@@ -336,12 +344,11 @@ def is_gone(process: int) -> bool:
 def test_crashing_check_process(
     films: Path, sessions: Sessions, probes: Probes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    good = 'LanguageResult("en", Reason.DETECTED, 1.0, None, 9)'
     program = answering(
-        f"os._exit(1) if content == b'crash' else time.sleep(600) if content == b'hang' else {good}"
+        f"os._exit(1) if content == b'crash' else time.sleep(600) if content == b'hang' else {ENGLISH}"
     )
-    monkeypatch.setattr(languages, "_PROGRAM", program)
-    monkeypatch.setattr(languages, "_CHECK_LIMIT", 1.0)
+    monkeypatch.setattr(checkers, "_PROGRAM", program)
+    monkeypatch.setattr(checkers, "_CHECK_LIMIT", 1.0)
     make_library(films, {**many(8), **{f"Film {n:03}/Film {n:03}.srt": b"text" for n in range(8)}})
     (films / "Film 003/Film 003.srt").write_bytes(b"crash")
     (films / "Film 005/Film 005.srt").write_bytes(b"hang")
@@ -358,16 +365,14 @@ def test_crashing_check_process(
 def test_check_process_that_cannot_start_is_tried_again(
     films: Path, sessions: Sessions, probes: Probes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(languages, "_PROGRAM", "raise SystemExit(1)")
+    monkeypatch.setattr(checkers, "_PROGRAM", "raise SystemExit(1)")
     make_library(films, {**many(1), "Film 000/Film 000.srt": b"text"})
     root_id = add_root(sessions, films)
     with working(sessions, tmp_path) as worker:
         ask(sessions, worker, root_id)
         until(lambda: worker._checks.not_before)
         assert worker.progress().checks == 1
-        monkeypatch.setattr(
-            languages, "_PROGRAM", answering('LanguageResult("en", Reason.DETECTED, 1.0, None, 9)')
-        )
+        monkeypatch.setattr(checkers, "_PROGRAM", answering(ENGLISH))
 
         def checked() -> bool:
             worker.wake()
@@ -376,6 +381,146 @@ def test_check_process_that_cannot_start_is_tried_again(
         until(checked)
     with sessions() as db:
         assert db.scalars(select(SubtitleFile.language)).one() == "en"
+
+
+def test_language_processes_stay_for_a_while(
+    films: Path, sessions: Sessions, probes: Probes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checkers, "_PROGRAM", answering(ENGLISH))
+    make_library(films, {**many(1), "Film 000/Film 000.srt": b"text"})
+    scan_before(sessions, add_root(sessions, films))
+    set_to(sessions, schedule="manual")
+    clock = Clock()
+    config = Config(folder=tmp_path / "config", port=8383, web=None)
+    worker = Worker(sessions, config, clock=clock)
+
+    def step() -> list[Any]:
+        worker._step()
+        return list(worker._checkers._idle)
+
+    try:
+        until(lambda: step() and idle(worker)())
+        [process] = step()
+        clock.now += timedelta(seconds=29)
+        assert step() == [process]
+        clock.now += timedelta(seconds=2)
+        assert step() == []
+    finally:
+        worker._stopping.set()
+        worker._finish()
+
+
+@pytest.fixture
+def pool() -> Iterator[Checkers]:
+    processes = Checkers(threading.Event())
+    yield processes
+    processes.close_idle()
+
+
+@pytest.fixture
+def text(tmp_path: Path) -> Path:
+    path = tmp_path / "text.srt"
+    path.write_bytes(to_srt(make_cues("sv", count=40, seed=1)).encode())
+    return path
+
+
+def test_language_is_detected_in_another_process(pool: Checkers, text: Path) -> None:
+    result = pool.check(text)
+    assert (result.language, result.reason) == ("sv", Reason.DETECTED)
+
+
+def test_process_that_died_while_idle_is_replaced(
+    pool: Checkers, text: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checkers, "_PROGRAM", answering(ENGLISH))
+    assert pool.check(text).language == "en"
+    [process] = pool._idle
+    process._process.kill()
+    process._process.wait()
+    assert pool.check(text).language == "en"
+
+
+def test_process_that_cannot_start_blames_no_file(
+    pool: Checkers, text: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checkers, "_PROGRAM", "raise SystemExit(1)")
+    with pytest.raises(CheckerFailed):
+        pool.check(text)
+
+
+def test_file_without_permission_is_unreadable(
+    pool: Checkers, text: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object) -> None:
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", refuse)
+        assert pool.check(text).reason is Reason.UNREADABLE
+
+
+def test_language_process_loads_no_database() -> None:
+    code = f"import sys; sys.argv[1:] = ['-1']\n{checkers._PROGRAM.partition('serve(')[0]}pass\n"
+    code += "print('submon.language' in sys.modules, 'sqlalchemy' in sys.modules)"
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert done.stdout.split() == ["True", "False"]
+
+
+def test_language_processes_end_when_submon_is_killed(text: Path) -> None:
+    code = (
+        "import sys, threading; from pathlib import Path; from submon.worker.checkers import Checkers\n"
+        "pool = Checkers(threading.Event()); pool.check(Path(sys.argv[1]))\n"
+        "print(pool._idle[0]._process.pid, flush=True); threading.Event().wait()"
+    )
+    submon = subprocess.Popen([sys.executable, "-c", code, str(text)], stdout=subprocess.PIPE, text=True)
+    assert submon.stdout
+    with submon.stdout:
+        process = int(submon.stdout.readline())
+        assert not is_gone(process)
+        submon.kill()
+        submon.wait()
+    until(lambda: is_gone(process))
+
+
+def test_stop_while_the_database_is_locked(
+    films: Path, sessions: Sessions, probes: Probes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checkers, "_PROGRAM", answering(ENGLISH))
+    make_library(films, {**many(1), "Film 000/Film 000.srt": b"text"})
+    scan_before(sessions, add_root(sessions, films))
+    before = children()
+    database = sqlite3.connect(tmp_path / "config/submon.db", timeout=30, check_same_thread=False)
+    probes.act = lambda path: database.execute("BEGIN IMMEDIATE") and None
+    try:
+        with working(sessions, tmp_path) as worker:
+            until(lambda: worker._probes.finished and worker._checkers._idle)
+            begin = time.monotonic()
+            worker.stop(timeout=0.5)
+            assert time.monotonic() - begin < 5
+            assert worker._thread.is_alive()
+            assert children() <= before
+            database.rollback()
+    finally:
+        database.close()
+    assert set(probe_states(sessions).values()) == {ProbeState.OK}
+
+
+def test_stop_between_two_rounds_is_noticed(sessions: Sessions, tmp_path: Path) -> None:
+    worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None))
+    steps: list[None] = []
+
+    class Wake(threading.Event):
+        def clear(self) -> None:
+            worker._stopping.set()
+            self.set()
+            super().clear()
+
+    worker._wake = Wake()
+    worker._step = lambda: steps.append(None) or 0.0  # type: ignore[method-assign, func-returns-value]
+    worker._run()
+    assert steps == []
 
 
 @contextmanager
@@ -429,6 +574,62 @@ def test_owner_can_have_the_server_asked_again(
         server.replies.clear()
         worker.read_server()
         until(lambda: worker.progress().waiting == 0)
+
+
+def test_new_videos_do_not_wait_for_pictures(
+    films: Path, sessions: Sessions, probes: Probes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(supervisor, "_PICTURES_AT_LEAST", 0.0, raising=False)
+    root_id = add_root(sessions, make_library(films, many(3)))
+    more = make_library(tmp_path / "more", {"New/New.mkv": b"video"})
+    other = add_root(sessions, more, library_id="2", server_folder="/data/more")
+    first_asked, second_due, all_known = threading.Event(), threading.Event(), threading.Event()
+    with media_server(sessions, *many(3)) as server:
+        for title in server.libraries[0].titles:
+            title.poster = "p"
+            server.images[f"/library/metadata/{title.id}/thumb/p"] = JPEG
+        new = FakeTitle("9", "New", files=("/data/more/New/New.mkv",))
+        server.libraries.append(FakeLibrary("2", "More", "movie", ("/data/more",), [new]))
+        real = server.answer
+        in_time: list[bool] = []
+
+        def answer(asked: Asked) -> Reply:
+            if "photo" in asked.path or "/thumb/" in asked.path:
+                first = not first_asked.is_set()
+                first_asked.set()
+                in_time.append((second_due if first else all_known).wait(10))
+            return real(asked)
+
+        monkeypatch.setattr(server, "answer", answer)
+        with working(sessions, tmp_path) as worker:
+            scan_once(sessions, worker, root_id)
+            assert first_asked.wait(60)
+            scan_once(sessions, worker, other)
+            until(lambda: worker._server_due)
+            second_due.set()
+            until(lambda: worker.progress().waiting == 0)
+            all_known.set()
+            until(lambda: pictures(sessions) == 3)
+        assert all(in_time)
+
+
+def pictures(sessions: Sessions) -> int:
+    with sessions() as db:
+        return db.scalar(select(func.count(MediaTitle.poster_file))) or 0
+
+
+def test_pictures_are_finished_though_readings_are_always_due(
+    films: Path, sessions: Sessions, tmp_path: Path
+) -> None:
+    scan_before(sessions, add_root(sessions, make_library(films, many(3))))
+    with media_server(sessions, *many(3)) as server:
+        for title in server.libraries[0].titles:
+            title.poster = "p"
+            server.images[f"/library/metadata/{title.id}/thumb/p"] = JPEG
+        worker = Worker(sessions, Config(folder=tmp_path / "config", port=8383, web=None))
+        worker._server_due = True
+        worker._ask_server()
+    assert pictures(sessions) == 3
 
 
 def test_stop_does_not_wait_for_the_server(
@@ -876,13 +1077,22 @@ def test_schedule(films: Path, sessions: Sessions, zone: Callable[[str], None]) 
             assert len(db.scalars(select(Scan).where(Scan.state.in_(("queued", "running")))).all()) == 1
 
 
+def test_scan_from_the_future_does_not_silence_the_schedule(films: Path, sessions: Sessions) -> None:
+    root_id = add_root(sessions, films)
+    with sessions.begin() as db:
+        future = NOON + timedelta(days=300)
+        db.add(Scan(root_id=root_id, started_by=Actor.OWNER, state=ScanState.DONE, started=future))
+        db.flush()
+        queue_due(db, Settings(), NOON)
+        assert db.scalars(select(Scan.state).order_by(Scan.id)).all() == [ScanState.DONE, ScanState.QUEUED]
+
+
 def test_scan_stopped_before_it_began_does_not_come_back(films: Path, sessions: Sessions) -> None:
     add_root(sessions, films)
-    now = datetime.now(UTC)
     with sessions.begin() as db:
-        queue_due(db, Settings(), now)
+        queue_due(db, Settings(), datetime.now(UTC))
         end_scan(db, db.scalars(select(Scan.id)).one(), ScanState.STOPPED)
-        queue_due(db, Settings(), now)
+        queue_due(db, Settings(), datetime.now(UTC))
         assert db.scalars(select(Scan.state)).all() == [ScanState.STOPPED]
 
 
@@ -893,7 +1103,7 @@ def test_last_due_of_a_manual_schedule() -> None:
 def test_scheduled_scan_runs(films: Path, sessions: Sessions, probes: Probes, tmp_path: Path) -> None:
     make_library(films, many(2))
     add_root(sessions, films)
-    with working(sessions, tmp_path, schedule="nightly") as worker:
+    with working(sessions, tmp_path, lambda: datetime.now(UTC), schedule="nightly") as worker:
         until(lambda: probe_states(sessions))
         until(idle(worker))
     with sessions() as db:

@@ -1,5 +1,6 @@
 import contextlib
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ from typing import IO
 
 MAX_OUTPUT_BYTES = 20_000_000
 _CANCEL_CHECK = 0.1
+_ADDRESS = re.compile(r" @ 0x[0-9a-f]+")
 
 
 class ToolError(Exception):
@@ -32,7 +34,7 @@ def run_tool(
     warnings_are_errors: bool = True,
     cancel: threading.Event | None = None,
 ) -> str:
-    """Returns what the tool complained about, without the paths it was given."""
+    """Returns what the tool complained about, without the paths it was given and its memory addresses."""
     with tempfile.TemporaryFile() as errors:
         limited = ["prlimit", f"--fsize={MAX_OUTPUT_BYTES}", *command]
         name = Path(command[0]).name
@@ -58,7 +60,7 @@ def run_tool(
         for part in command:
             if part.startswith("file:"):
                 output = output.replace(os.fsencode(part.removeprefix("file:")), b"<file>")
-        detail = output.decode(errors="replace").strip()[-500:]
+        detail = _ADDRESS.sub("", output.decode(errors="replace")).strip()[-500:]
         # FFmpeg exits 0 after losing data to a truncated or damaged file; only stderr shows it.
         if status or (warnings_are_errors and size):
             raise ToolError(f"{name} failed: {detail}")

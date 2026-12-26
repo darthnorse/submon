@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from submon.db.models import Actor, Root, Scan, ScanState, Setting
@@ -59,7 +59,9 @@ def queue_due(db: Session, settings: Settings, now: datetime) -> None:
     due = None if settings.paused else last_due(settings.schedule, now)
     if due is None:
         return
-    recent = select(Scan.id).where(Scan.root_id == Root.id, or_(Scan.state.in_(_ACTIVE), Scan.started >= due))
+    # One in the future, from before a clock was put right, says nothing.
+    since = and_(Scan.started >= due, Scan.started <= now)
+    recent = select(Scan.id).where(Scan.root_id == Root.id, or_(Scan.state.in_(_ACTIVE), since))
     for root_id in db.scalars(select(Root.id).where(~recent.exists())).all():
         request_scan(db, root_id, Actor.SCHEDULE)
 

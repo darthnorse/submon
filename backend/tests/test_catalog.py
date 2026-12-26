@@ -99,11 +99,11 @@ def episode(ref: str, season: int | None, number: int | None, file: str, *names:
 
 def scan(sessions: Sessions, root_id: int) -> None:
     with sessions.begin() as db:
-        row = Scan(root_id=root_id, started_by=Actor.SCHEDULE)
+        row = Scan(root_id=root_id, started_by=Actor.SCHEDULE, accept_changes=True)
         db.add(row)
         db.flush()
         scan_id = row.id
-    run_scan(sessions, scan_id, stop=never, accept_changes=True)
+    run_scan(sessions, scan_id, stop=never)
 
 
 def add_films(sessions: Sessions, tmp_path: Path, *files: str, **values: Any) -> int:

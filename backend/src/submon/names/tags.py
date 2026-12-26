@@ -7,9 +7,9 @@ from functools import cache
 
 from babel import Locale, localedata
 from babelfish import COUNTRIES, LANGUAGE_MATRIX
-from lingua import Language as Detected
 
 from submon.kinds import Form
+from submon.language import detectable_languages
 
 
 @dataclass(frozen=True)
@@ -167,7 +167,7 @@ def _codes() -> tuple[dict[str, str], frozenset[str]]:
 
 
 _ANY_CODE, _KNOWN = _codes()
-_DETECTED = frozenset(language.iso_code_639_1.name.lower() for language in Detected.all())
+_DETECTED = detectable_languages()
 _ENGLISH = {
     base: _ENGLISH_NAMES.get(base) or language.name.partition(" (")[0]
     for language in LANGUAGE_MATRIX
