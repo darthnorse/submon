@@ -213,6 +213,7 @@ class Root(_HasPath, Base):
     __tablename__ = "root"
     __table_args__ = (UniqueConstraint("raw_path"), _NEVER_REUSED)
 
+    server_id: Mapped[int] = _ref("media_server.id", ondelete="RESTRICT", index=True)
     name: Mapped[str]
     media_type: Mapped[MediaKind] = mapped_column(_one_of(MediaKind))
     library_id: Mapped[str]

@@ -44,10 +44,17 @@ def add[T: models.Base](db: Session, row: T) -> T:
     return row
 
 
+def add_server(db: Session, **values: Any) -> models.MediaServer:
+    server = {"kind": models.ServerKind.PLEX, "address": "http://nas", "token": "s3cret", "name": "Home"}
+    return add(db, models.MediaServer(**server | {"server_id": "1"} | values))
+
+
 def add_root(db: Session, path: bytes = b"/media/movies") -> models.Root:
+    server = db.scalars(select(models.MediaServer)).first() or add_server(db)
     return add(
         db,
         models.Root(
+            server_id=server.id,
             raw_path=path,
             name="Movies",
             media_type=models.MediaKind.MOVIE,
@@ -286,9 +293,13 @@ def test_coverage_day_is_unique(sessions: sessionmaker[Session]) -> None:
         db.rollback()
 
 
-def add_server(db: Session, **values: Any) -> models.MediaServer:
-    server = {"kind": models.ServerKind.PLEX, "address": "http://nas", "token": "s3cret", "name": "Home"}
-    return add(db, models.MediaServer(**server | {"server_id": "1"} | values))
+def test_server_that_a_root_uses_cannot_be_deleted(sessions: sessionmaker[Session]) -> None:
+    with sessions() as db:
+        add_root(db)
+        with pytest.raises(IntegrityError, match="FOREIGN KEY"):
+            db.execute(text("DELETE FROM media_server"))
+        with pytest.raises(IntegrityError, match="NOT NULL"):
+            db.execute(text("UPDATE root SET server_id = NULL"))
 
 
 def test_new_videos_wait_for_the_media_server(sessions: sessionmaker[Session]) -> None:
@@ -379,7 +390,7 @@ def test_only_the_owner_can_read_the_database(
             found = modes(config.folder)
         factory.kw["bind"].dispose()
     assert {"submon.db", "submon.db-wal", "submon.db-shm"} < set(found)
-    assert len(found) == 5
+    assert len(found) == 6
     assert set(found.values()) == {"0o600"}
     assert set(created) == {"0o600"}
 
@@ -443,26 +454,13 @@ def test_successful_upgrade_prunes_only_upgrade_backups(
     assert backups(config) == sorted([*manual, *old[2:], new])
 
 
-BROKEN = ('raise RuntimeError("broken step")',)
-# The commit leaves damage that a rollback cannot undo, so only the backup can.
-DAMAGING = ('op.execute("DELETE FROM root")', 'op.execute("COMMIT")', *BROKEN)
+BROKEN = ('op.execute("DELETE FROM root")', 'raise RuntimeError("broken step")')
 
 
 def fail_to_start(config: Config) -> str:
     with pytest.raises(MigrationFailed) as failure:
         migrate(config)
     return str(failure.value)
-
-
-def break_restoring(monkeypatch: pytest.MonkeyPatch, config: Config) -> None:
-    copy = migrations._copy
-
-    def full_disk(source: Path, destination: Path) -> None:
-        if destination == config.database:
-            raise sqlite3.OperationalError("database or disk is full")
-        copy(source, destination)
-
-    monkeypatch.setattr(migrations, "_copy", full_disk)
 
 
 def rename_root(config: Config, name: str) -> None:
@@ -476,7 +474,7 @@ def test_repeated_failures_pile_up_nothing(
     with_a_row(config)
     manual = backup(config.database, config.backups)
     old = dump(config.database)
-    with_next_revision(monkeypatch, tmp_path, *DAMAGING)
+    with_next_revision(monkeypatch, tmp_path, *BROKEN)
     messages = {fail_to_start(config) for _ in range(6)}
     assert len(messages) == 1
     [saved] = set(backups(config)) - {manual}
@@ -502,63 +500,95 @@ def test_database_used_between_failures_is_backed_up_again(
     assert (dump(first), dump(second), dump(config.database)) == (before, changed, changed)
 
 
-def test_failed_restore_stops_every_start_until_the_backup_is_back(
-    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    "commit",
+    [
+        'op.execute("COMMIT")',
+        "op.get_bind().connection.commit()",
+        'op.get_bind().connection.driver_connection.executescript("SELECT 1")',
+        'op.execute("ROLLBACK")',
+    ],
+)
+def test_migration_that_ends_its_transaction_is_refused(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, commit: str
 ) -> None:
     with_a_row(config)
     old = dump(config.database)
     with monkeypatch.context() as broken:
-        with_next_revision(broken, tmp_path, *DAMAGING)
-        break_restoring(broken, config)
-        message = fail_to_start(config)
-    [saved] = backups(config)
-    assert "Restoring it failed too: database or disk is full" in message
-    assert str(saved) in message
-    damaged = dump(config.database)
-    assert damaged != old
-
-    # The disk has room again and the upgrade would now run, but it must not run on the damaged data.
-    for _ in range(6):
-        assert str(saved) in fail_to_start(config)
-    assert backups(config) == [saved]
-    assert dump(config.database) == damaged
-    assert dump(saved) == old
-
-    for suffix in ("-wal", "-shm", "-journal"):
-        Path(f"{config.database}{suffix}").unlink(missing_ok=True)
-    shutil.copy(saved, config.database)
-    migrate(config)
+        with_next_revision(broken, tmp_path, 'op.execute("DELETE FROM root")', commit)
+        assert "not authorized" in fail_to_start(config)
     assert dump(config.database) == old
-    assert not (config.folder / "restore-needed").exists()
     migrate(config)
 
 
-def test_failed_restore_of_an_undamaged_database_does_not_block(
+def test_failed_migration_does_not_show_stored_values(
     config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     with_a_row(config)
-    with monkeypatch.context() as broken:
-        with_next_revision(broken, tmp_path, *BROKEN)
-        break_restoring(broken, config)
-        fail_to_start(config)
-    migrate(config)
-    assert not (config.folder / "restore-needed").exists()
+    copy = """op.get_bind().exec_driver_sql("INSERT INTO media_server (token) VALUES (?)", ("s3cret",))"""
+    with_next_revision(monkeypatch, tmp_path, copy)
+    message = fail_to_start(config)
+    assert "NOT NULL" in message
+    assert "s3cret" not in message
 
 
-def test_failed_restore_whose_backup_is_gone(
+def test_database_in_use_during_an_upgrade_keeps_what_is_written(
     config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     with_a_row(config)
-    with monkeypatch.context() as broken:
-        with_next_revision(broken, tmp_path, *DAMAGING)
-        break_restoring(broken, config)
-        fail_to_start(config)
-    [saved] = backups(config)
-    saved.unlink()
-    marker = config.folder / "restore-needed"
-    assert str(marker) in fail_to_start(config)
-    marker.unlink()
+    with_next_revision(monkeypatch, tmp_path, 'op.execute("CREATE TABLE later (id INTEGER)")')
+    monkeypatch.setattr(migrations, "_LOCK_WAIT", 0.1)
+    with closing(sqlite3.connect(config.database, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        other.execute("UPDATE root SET name = 'Films'")
+        assert "database is locked" in fail_to_start(config)
+        other.execute("COMMIT")
+    assert backups(config) == []
     migrate(config)
+    changed = dump(config.database)
+    assert any("'Films'" in line for line in changed)
+    assert "CREATE TABLE later (id INTEGER);" in changed
+
+
+MIGRATE = """
+import sys
+from pathlib import Path
+from submon.config import Config
+from submon.db import migrate
+migrate.MIGRATIONS = Path(sys.argv[2])
+print("ready", flush=True)
+sys.stdin.readline()
+migrate.migrate(Config(folder=Path(sys.argv[1]), port=8383, web=None))
+"""
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_processes_that_start_together_upgrade_once(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, existing: bool
+) -> None:
+    if existing:
+        with_a_row(config)
+    slow = ("import time", "time.sleep(0.5)", 'op.execute("CREATE TABLE later (id INTEGER)")')
+    with_next_revision(monkeypatch, tmp_path, *slow)
+    command = [sys.executable, "-c", MIGRATE, str(config.folder), str(migrations.MIGRATIONS)]
+    pipes: dict[str, Any] = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
+    starting = [subprocess.Popen(command, text=True, **pipes) for _ in range(3)]
+    for process in starting:
+        assert process.stdout
+        assert process.stdout.readline() == "ready\n"
+    for process in starting:
+        assert process.stdin
+        process.stdin.write("\n")
+        process.stdin.flush()
+    results = [process.communicate(timeout=60)[1] for process in starting]
+    assert [process.returncode for process in starting] == [0, 0, 0], results
+    assert "CREATE TABLE later (id INTEGER);" in dump(config.database)
+    assert len(backups(config)) == existing
+    if existing:
+        factory = open_database(config.database)
+        with factory() as db:
+            assert count(db, models.Root) == 1
+        factory.kw["bind"].dispose()
 
 
 def test_upgrade_that_breaks_a_reference_is_undone(
@@ -611,10 +641,12 @@ def test_backup_of_a_missing_database_creates_nothing(config: Config) -> None:
     assert backups(config) == []
 
 
-def test_failed_migration_restores(config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_failed_migration_changes_nothing(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     with_a_row(config)
     old = dump(config.database)
-    with_next_revision(monkeypatch, tmp_path, *DAMAGING)
+    with_next_revision(monkeypatch, tmp_path, *BROKEN)
     message = fail_to_start(config)
     [saved] = backups(config)
     assert str(saved) in message

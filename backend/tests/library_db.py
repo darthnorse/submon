@@ -5,12 +5,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.config import Config
 from submon.db.engine import open_database
 from submon.db.migrate import migrate
-from submon.db.models import MediaKind, Root
+from submon.db.models import MediaKind, MediaServer, Root, ServerKind
 
 
 @contextmanager
@@ -34,7 +35,15 @@ def add_root(
     server_folder: str = "/data/films",
 ) -> int:
     with sessions.begin() as db:
+        server = db.scalars(select(MediaServer)).first()
+        if server is None:
+            server = MediaServer(
+                kind=ServerKind.PLEX, address="http://nas", token="token", name="Home", server_id="server-1"
+            )
+            db.add(server)
+            db.flush()
         root = Root(
+            server_id=server.id,
             raw_path=os.fsencode(folder),
             name="Films",
             media_type=kind,

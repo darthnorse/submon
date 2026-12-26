@@ -58,6 +58,7 @@ def upgrade() -> None:
     )
     op.create_table(
         "root",
+        sa.Column("server_id", sa.Integer(), nullable=False),
         sa.Column("name", sa.String(), nullable=False),
         sa.Column(
             "media_type",
@@ -86,10 +87,19 @@ def upgrade() -> None:
         sa.Column("raw_path", sa.LargeBinary(), nullable=False),
         sa.Column("path", sa.String(), nullable=False),
         sa.Column("id", sa.Integer(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["server_id"],
+            ["media_server.id"],
+            name=op.f("fk_root_server_id"),
+            ondelete="RESTRICT",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_root")),
         sa.UniqueConstraint("raw_path", name=op.f("uq_root_raw_path")),
         sqlite_autoincrement=True,
     )
+    with op.batch_alter_table("root", schema=None) as batch_op:
+        batch_op.create_index(batch_op.f("ix_root_server_id"), ["server_id"], unique=False)
+
     op.create_table(
         "session",
         sa.Column("token_hash", sa.String(), nullable=False),
