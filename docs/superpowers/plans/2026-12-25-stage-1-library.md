@@ -72,7 +72,7 @@ backend/src/submon/
   servers/{base,http,plex,jellyfin}.py
   library/{folders,roots,walk,scan,sidecars,identity,catalog,artwork,tracks,languages,review,titles}.py
   profiles/{model,evaluate,coverage,assign}.py
-  worker/{supervisor,schedule}.py
+  worker/{supervisor,schedule,checkers}.py
   api/{app,auth,schemas,errors}.py, api/routes/{roots,scans,titles,profiles,overview,activity,review,settings,server}.py
   language.py             modified: sampling, DETECTOR_VERSION
 backend/tests/gen/library.py          synthetic library trees
@@ -342,6 +342,7 @@ Settings read by the worker: `probe_workers` (default 4, 1 to 16), `language_wor
 | nothing | mixed, low confidence, or cannot be read | unknown, review, with that reason |
 | en | a text format that cannot be read | unknown, review, `unreadable` |
 | en | picture format, not checked | en, `name` |
+| gl, a language the detector does not know | anything it can read | gl, `name` |
 
 - [ ] **Step 1: Write failing tests:**
   - the table above; saved tracks for `die_hard` match its specification, including title-based region, form and `is_text`.
