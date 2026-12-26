@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
 from itertools import accumulate
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import chardet
 import pysubs2
@@ -111,16 +111,19 @@ def _decode_any(content: bytes) -> str | None:
     return text
 
 
-def cue_times(content: bytes) -> list[tuple[float, float]] | None:
-    """From when to when each line is shown, in seconds. None when this is not a subtitle SubMon can read.
+def cue_times(content: bytes) -> list[tuple[float, float]] | Literal["unreadable", "no_times"]:
+    """From when to when each line is shown, in seconds. Lines that never are, are left out.
 
-    Empty when the file counts in frames and does not say how many there are in a second.
+    `unreadable`: this is not a subtitle SubMon can read. `no_times`: it counts in frames and does not say how
+    many there are in a second.
     """
     try:
         spoken = _spoken(content, fps=None)
     except pysubs2.exceptions.UnknownFPSError:
-        return []
-    return None if spoken is None else [(event.start / 1000, event.end / 1000) for event in spoken]
+        return "no_times"
+    if spoken is None:
+        return "unreadable"
+    return [(event.start / 1000, event.end / 1000) for event in spoken if event.end > event.start]
 
 
 def _spoken(content: bytes, *, fps: float | None) -> list[pysubs2.SSAEvent] | None:

@@ -665,6 +665,32 @@ def test_a_folder_of_an_unknown_root(owner: Owner, simple: World) -> None:
     assert answer["error"]["code"] == "root_not_found"
 
 
+def test_folders_are_counted_together(owner: Owner, simple: World) -> None:
+    films, shows = simple.kinds
+    paths = ("A/1.mkv", "A/B/2.mkv", "A.mkv", "A0/3.mkv", "A b/4.mkv", "Ünï_%/5.mkv", "x.mkv")
+    for path in paths:
+        simple.film(path=path)
+    simple.film(path="A/gone.mkv", gone=True)
+    with simple.sessions.begin() as db:
+        db.execute(update(MediaFile).where(MediaFile.path == "x.mkv").values(raw_path=b"\xff/6.mkv"))
+
+    def statements() -> int:
+        with before_statement(simple.sessions, 0, lambda: None) as seen:
+            owner.get("/profiles")
+        return len(seen)
+
+    put_folders(owner, simple.default, (films, "A"))
+    before = statements()
+    wanted = {"": 7, "A": 2, "A/B": 1, "A b": 1, "Ünï_%": 1, "A/B/2.mkv": 0, "B": 0}
+    put_folders(owner, simple.default, *((films, folder) for folder in wanted), (shows, ""), (shows, "A"))
+    folders = item(owner, simple.default)["folders"]
+    found = {(each["root_id"], each["folder"]): each["videos"] for each in folders}
+    assert found == {(films, name): count for name, count in wanted.items()} | {
+        (shows, ""): 0, (shows, "A"): 0,
+    }  # fmt: skip
+    assert statements() == before
+
+
 def test_a_folder_that_another_profile_has(owner: Owner, simple: World) -> None:
     films, shows = simple.kinds
     kids = simple.profile(OTHER)

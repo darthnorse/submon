@@ -2,7 +2,7 @@ import errno
 import os
 import stat
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -40,10 +40,6 @@ type LaneProblem = Literal["gone", "changed", "link", "too_large", "unreadable",
 
 MOST_STRETCHES = 5000
 UNREADABLE = MediaFile.probe_state.in_((ProbeState.FAILED, ProbeState.PARTIAL))
-
-_SEGMENTS: Mapping[Show, Segment] = {
-    "missing": "missing", "unknown": "unknown", "embedded": "embedded", "external": "external",
-}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -175,10 +171,8 @@ def read_lane(root: bytes, raw_path: bytes, size: int, mtime_ns: int) -> Lane:
     except _NotRead as error:
         return Lane(error.problem)
     times = cue_times(content)
-    if times is None:
-        return Lane("unreadable")
-    if not times:
-        return Lane("no_times")
+    if isinstance(times, str):
+        return Lane(times)
     stretches = _joined(times)
     kept = tuple(stretches[:MOST_STRETCHES])
     return Lane(None, len(times), kept, complete=len(kept) == len(stretches))
@@ -236,15 +230,16 @@ def _joined(times: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
 
 def _fitting(filters: Filters, kind: MediaKind | None) -> Subquery:
     """The titles with a video that fits, and how many do."""
-    segment = _SEGMENTS.get(filters.show)
+    show = filters.show
+    segment: Segment | None = None if show in ("all", "unreadable") else show
     fits = []
     if segment or filters.language:
         of = per_video(*in_scope(kind, filters.language, filters.profile_id)).subquery().c
         needed = of.status.not_in(SEGMENTS["not_needed"])
         fits.append(_videos(of).where(of.status.in_(SEGMENTS[segment]) if segment else needed))
-    if not segment and (filters.show == "unreadable" or not filters.language):
+    if not segment and (show == "unreadable" or not filters.language):
         where: list[ColumnElement[bool]] = []
-        if filters.show == "unreadable":
+        if show == "unreadable":
             where.append(UNREADABLE)
         if filters.profile_id is not None:
             where.append(MediaFile.profile_id == filters.profile_id)

@@ -179,8 +179,10 @@ class Worker:
     def is_reading(self, media_file_id: int) -> bool:
         """Also when its result is about to be stored."""
         # Copied, because the thread of the worker can change it at any time.
-        read = [task.id for task, _ in list(self._probes.finished)]
-        return media_file_id in self._probes.running or media_file_id in read
+        # `running` first: a file is in `finished` before it leaves that.
+        return media_file_id in self._probes.running or media_file_id in [
+            task.id for task, _ in list(self._probes.finished)
+        ]
 
     def _run(self) -> None:
         while not self._stopping.is_set():
@@ -347,7 +349,9 @@ class Worker:
                 # Never lowered here: `read_server` can raise it at the same time.
                 if _server_may_know_more(db, now):
                     self._server_due = True
-                elif _has_short_problem(db, except_for=self._asked_in_vain):
+                elif (problem := _short_problem(db)) is None:
+                    self._asked_in_vain = None
+                elif problem != self._asked_in_vain:
                     self._question_due = True
         if self._server or not (self._server_due or self._question_due):
             return
@@ -532,13 +536,13 @@ class _Lane[Task: _Task, Outcome]:
 
     def collect(self, sessions: sessionmaker[Session]) -> None:
         for task, job in [entry for entry in self.running.values() if entry[1].done]:
-            del self.running[task.id]
             if job.error is None:
                 self.finished.append((task, job.result))
-            elif isinstance(job.error, CheckerFailed):
+            del self.running[task.id]
+            if isinstance(job.error, CheckerFailed):
                 _report("Starting a process", job.error)
                 self.not_before = monotonic() + _AFTER_ERROR
-            elif not isinstance(job.error, Cancelled):
+            elif job.error and not isinstance(job.error, Cancelled):
                 if not isinstance(job.error, NotAsSeen):
                     _report("Reading a file", job.error)
                 self._hold(sessions, task)
@@ -595,11 +599,13 @@ def _server_may_know_more(db: Session, now: datetime) -> bool:
     return db.scalar(file) is not None
 
 
-def _has_short_problem(db: Session, *, except_for: _Problem | None) -> bool:
-    """Whether there is a problem of which a short question can show that it is over. Otherwise it would be
-    shown until the next scan. `bad_answer` is not one: it takes reading all lists again."""
-    problems = db.execute(select(MediaServer.problem, MediaServer.problem_code))
-    return any(code not in (None, "bad_answer") and (text, code) != except_for for text, code in problems)
+def _short_problem(db: Session) -> _Problem | None:
+    """The problem, if a short question can show that it is over. Otherwise it would be shown until the next
+    scan. `bad_answer` is not one: it takes reading all lists again."""
+    for text, code in db.execute(select(MediaServer.problem, MediaServer.problem_code)):
+        if text and code and code != "bad_answer":
+            return text, code
+    return None
 
 
 def _report(what: str, error: Exception) -> None:

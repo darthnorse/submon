@@ -275,6 +275,11 @@ class NewRoot(Link):
     """The owner wants the folder although few or no videos of the server were found there."""
 
 
+class ScanToAccept(BaseModel):
+    scan_id: Id
+    """The latest one that the owner saw. What a newer one found must be seen first."""
+
+
 class RootChange(BaseModel):
     """What is left out or null stays."""
 
@@ -457,7 +462,8 @@ class NewProfile(PolicyBody):
 
 class ProfileChange(NewProfile):
     version: int
-    """The one that was read. Every change raises it."""
+    """The one that was read. Every change of this profile raises it, but not that another one becomes the
+    default."""
     make_default: bool = False
     """False changes nothing: another profile becomes the default instead."""
 

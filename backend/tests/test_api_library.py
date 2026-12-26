@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -11,8 +12,10 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import pysubs2
 import pytest
 from sqlalchemy import func, insert, select, update
 
@@ -359,6 +362,17 @@ def test_a_title_in_the_list(owner: Owner, world: World) -> None:
     ]  # fmt: skip
     [item] = owner.get("/titles", kind="series", show="external")["items"]
     assert item["matching"] == 1
+
+
+def test_a_file_with_several_episodes_counts_its_audio_once(owner: Owner, world: World) -> None:
+    title, episodes = world.title(MediaKind.SERIES, 3)
+    shows = world.root(MediaKind.SERIES)
+    world.add(
+        Video("A/1-3.mkv", shows, [(title, each) for each in episodes], audio=[("ja", None)]),
+        Video("A/x.mkv", shows, [(title, None)]),
+        Video("A/y.mkv", shows, [(title, None)]),
+    )
+    assert owner.get("/titles", kind="series")["items"][0]["audio"] == ["en", "ja"]
 
 
 def test_optional_languages_are_told_apart(owner: Owner, world: World) -> None:
@@ -729,6 +743,23 @@ def test_lanes_that_cannot_be_drawn(house: Home) -> None:
     assert found["Film.pt.sub"]["cues"] == [[0.0, 2.0], [2.4, 3.6]]
 
 
+def test_lanes_leave_out_what_nobody_sees(house: Home) -> None:
+    folder = house.media / "films" / "Film"
+    silent = pysubs2.SSAFile()
+    silent.append(pysubs2.SSAEvent(1000, 2000, "Note", type="Comment"))
+    silent.append(pysubs2.SSAEvent(3000, 4000, "{\\p1}m 0 0 l 1 1{\\p0}"))
+    silent.save(str(folder / "Film.de.ass"))
+    (folder / "Film.fr.srt").write_text(
+        "1\n00:00:09,000 --> 00:00:05,000\nBack\n\n2\n00:00:12,000 --> 00:00:12,000\nNever\n\n"
+        "3\n00:00:20,000 --> 00:00:21,000\nSeen\n"
+    )
+    house.ask("POST", "/scans", {"root_id": 1})
+    house.scan()
+    found = lanes(house)
+    assert [found["Film.de.ass"][name] for name in ("problem", "lines", "cues")] == [None, 0, []]
+    assert [found["Film.fr.srt"][name] for name in ("problem", "lines", "cues")] == [None, 1, [[20.0, 21.0]]]
+
+
 def test_lanes_are_bounded(house: Home, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("submon.library.titles.MOST_STRETCHES", 5)
     swedish = lanes(house)["Film.sv.srt"]
@@ -738,7 +769,17 @@ def test_lanes_are_bounded(house: Home, monkeypatch: pytest.MonkeyPatch) -> None
     assert house.get("/titles/1/lanes")["total"] == 2
 
 
-def test_a_slow_file_leaves_the_other_lanes(house: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_slow_file_leaves_the_lanes_of_other_roots(
+    house: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(house.media / "films", elsewhere)
+    with sessions_of(house.client).begin() as db:
+        first = db.scalars(select(Root)).one()
+        about = {"server_id": first.server_id, "media_type": first.media_type, "server_folder": "/x"}
+        db.add(Root(raw_path=os.fsencode(elsewhere), name="More", library_id="9", **about))
+        db.flush()
+        db.execute(update(SubtitleFile).where(SubtitleFile.path.contains(".sv.")).values(root_id=2))
     limits: list[float] = []
 
     class SlowFirst(Looks):
@@ -755,9 +796,18 @@ def test_a_slow_file_leaves_the_other_lanes(house: Home, monkeypatch: pytest.Mon
     }  # fmt: skip
     assert found["Film.sv.srt"]["lines"] == 40
     # One file cannot use up the time of all.
+    assert len(limits) == 2
     assert max(limits) <= titles_routes._LANE_LIMIT < titles_routes._LANES_LIMIT
-    monkeypatch.setattr(titles_routes, "_LANES_LIMIT", 0.0)
+    with monkeypatch.context() as patched:
+        patched.setattr(titles_routes, "_LANES_LIMIT", 0.0)
+        assert {lane["problem"] for lane in lanes(house).values()} == {"too_slow"}
+
+    # The disk that did not answer is not tried again for the next file.
+    with sessions_of(house.client).begin() as db:
+        db.execute(update(SubtitleFile).values(root_id=1))
+    limits.clear()
     assert {lane["problem"] for lane in lanes(house).values()} == {"too_slow"}
+    assert len([within for within in limits if within > 0]) == 1
 
 
 def test_no_connection_waits_for_a_file(house: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -783,6 +833,32 @@ def test_lanes_of_a_disk_that_does_not_answer(house: Home) -> None:
     house.client.app.state.looks = Looks(0)  # type: ignore[attr-defined]
     assert {lane["problem"] for lane in lanes(house).values()} == {"too_slow"}
     house.refused("POST", "/files/1/retry", None, 424, "too_slow")
+
+
+def test_a_video_that_is_just_read_is_never_taken_for_a_waiting_one(house: Home) -> None:
+    worker = service_of(house.client).worker
+    lane: Any = worker._probes
+    task: Any = SimpleNamespace(id=1, root_id=1, version=1)
+
+    class Finished(list[Any]):
+        def __iter__(self) -> Iterator[Any]:
+            now = self[:]
+            if lane.running:
+                self.append((lane.running.pop(1), None))
+            return iter(now)
+
+    lane.running, lane.finished = {1: task}, Finished()
+    assert worker.is_reading(1)
+
+    class Running(dict[int, Any]):
+        def __delitem__(self, id: int) -> None:
+            super().__delitem__(id)
+            assert worker.is_reading(id)
+
+    job = SimpleNamespace(done=True, error=None, result=None)
+    lane.running, lane.finished = Running({1: (task, job)}), []
+    lane.collect(sessions_of(house.client))
+    assert (lane.running, lane.finished) == ({}, [(task, None)])
 
 
 def read_all(home: Home) -> None:

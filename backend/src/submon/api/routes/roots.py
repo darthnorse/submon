@@ -36,6 +36,7 @@ from submon.api.schemas import (
     Page,
     RootChange,
     RootItem,
+    ScanToAccept,
 )
 from submon.api.service import Background, Database, Snapshot
 from submon.db.engine import lock_writes
@@ -193,12 +194,15 @@ def remove_root(id: Id, db: Database, worker: Background) -> None:
 
 
 @router.post("/roots/{id}/accept")
-def accept_root(id: Id, db: Database, worker: Background) -> RootItem:
+def accept_root(id: Id, body: ScanToAccept, db: Database, worker: Background) -> RootItem:
     lock_writes(db)
     root = _get(db, id)
     scan = latest_scans(db, [id]).get(id)
-    # A second click must not accept what a later scan finds.
+    # After a second click the scan that accepts is there already.
     if not (scan and scan.state in ACTIVE_SCANS and scan.accept_changes):
+        if scan and scan.id != body.scan_id:
+            message = "This folder was scanned again. Look at the result of the last scan first."
+            raise ApiError(409, "newer_scan", message)
         if not needs_accept(root, scan):
             raise ApiError(409, "nothing_to_accept", "There is nothing to confirm for this folder.")
         request_scan(db, id, Actor.OWNER, accept_changes=True)

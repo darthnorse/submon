@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import func, insert, select, text, update
+from sqlalchemy import delete, event, func, insert, select, text, update
 
 from api import service_of, sessions_of
 from fake_media_server import (
@@ -58,6 +58,11 @@ def home(tmp_path: Path) -> Iterator[Home]:
 def stored(home: Home) -> MediaServer:
     with sessions_of(home.client)() as db:
         return db.scalars(select(MediaServer)).one()
+
+
+def last_scan(home: Home) -> dict[str, int]:
+    """As the page sends it to accept what that scan found."""
+    return {"scan_id": home.get("/scans")["items"][0]["id"]}
 
 
 def asks(home: Home) -> list[str]:
@@ -819,7 +824,7 @@ def test_a_sharp_drop_is_accepted(home: Home) -> None:
     home.connect()
     root = home.add()
     home.scan()
-    home.refused("POST", f"/roots/{root}/accept", None, 409, "nothing_to_accept")
+    home.refused("POST", f"/roots/{root}/accept", last_scan(home), 409, "nothing_to_accept")
     for name in FILMS[:4]:
         (home.media / "films" / name).unlink()
     home.ask("POST", "/scans", {"root_id": root})
@@ -832,13 +837,15 @@ def test_a_sharp_drop_is_accepted(home: Home) -> None:
     )
 
     asks(home)
-    queued = home.ask("POST", f"/roots/{root}/accept")
+    seen = last_scan(home)
+    home.refused("POST", f"/roots/{root}/accept", None, 422, "invalid_request")
+    queued = home.ask("POST", f"/roots/{root}/accept", seen)
     assert (queued["needs_accept"], queued["scan"]["state"]) == (False, "queued")
     assert asks(home) == ["wake"]
     # A second click does not accept what a later scan finds.
     with sessions_of(home.client).begin() as db:
         db.execute(update(Scan).where(Scan.id == queued["scan"]["id"]).values(state=ScanState.RUNNING))
-    again = home.ask("POST", f"/roots/{root}/accept")
+    again = home.ask("POST", f"/roots/{root}/accept", seen)
     assert again["scan"]["id"] == queued["scan"]["id"]
     run_scan(sessions_of(home.client), queued["scan"]["id"], stop=lambda: False)
     [found] = home.ask("GET", "/roots")["items"]
@@ -856,11 +863,59 @@ def test_an_unrecognized_folder_is_accepted(home: Home) -> None:
     [found] = home.ask("GET", "/roots")["items"]
     assert (found["health"], found["needs_accept"]) == ("unrecognized", True)
     assert "0 of 10" in found["health_message"]
-    home.ask("POST", f"/roots/{root}/accept")
+    home.ask("POST", f"/roots/{root}/accept", last_scan(home))
     home.scan()
     [found] = home.ask("GET", "/roots")["items"]
     assert (found["health"], found["videos"], found["needs_accept"]) == ("ok", 1, False)
-    home.refused("POST", "/roots/99/accept", None, 404, "not_found")
+    home.refused("POST", "/roots/99/accept", {"scan_id": 1}, 404, "not_found")
+
+
+def test_only_the_drop_that_the_owner_saw_is_accepted(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    seen = []
+    for gone in (FILMS[:4], FILMS[4:8]):
+        for name in gone:
+            (home.media / "films" / name).unlink()
+        home.ask("POST", "/scans", {"root_id": root})
+        home.scan()
+        seen.append(last_scan(home))
+    before = home.get("/scans")
+    message = home.refused("POST", f"/roots/{root}/accept", seen[0], 409, "newer_scan")
+    assert "scan" in message
+    assert home.get("/scans") == before
+    assert home.get("/roots")["items"][0]["videos"] == 10
+    home.ask("POST", f"/roots/{root}/accept", seen[1])
+    home.scan()
+    assert home.get("/roots")["items"][0]["videos"] == 2
+
+
+@pytest.mark.parametrize("what", ["start", "stop"])
+def test_a_root_that_goes_just_before_its_scan_is_changed(home: Home, what: str) -> None:
+    home.connect()
+    root = home.add()
+    sessions = sessions_of(home.client)
+    gone = []
+
+    def remove(connection: Any, cursor: Any, statement: str, *_: object) -> None:
+        if statement.startswith("UPDATE") and not gone:
+            gone.append(statement)
+            with sessions.begin() as db:
+                db.execute(delete(Root).where(Root.id == root))
+
+    engine = sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", remove)
+    path, body = (
+        ("/scans", {"root_id": root})
+        if what == "start"
+        else (f"/scans/{last_scan(home)['scan_id']}/stop", None)
+    )
+    try:
+        home.refused("POST", path, body, 404, "not_found")
+    finally:
+        event.remove(engine, "before_cursor_execute", remove)
+    assert gone
 
 
 def test_progress(home: Home) -> None:

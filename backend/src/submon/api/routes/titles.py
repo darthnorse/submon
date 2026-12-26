@@ -181,10 +181,15 @@ def get_lanes(id: Id, sessions: FolderSessions, looks: Looking, file: Id | None 
         ).all()
     texts = [row for row in rows if not is_picture(PurePath(row.path))]
     lanes = []
+    slow = set[bytes]()
     end = monotonic() + _LANES_LIMIT
     for row in texts[:_MOST_LANES]:
         read = partial(read_lane, row.root, row.raw_path, row.size, row.mtime_ns)
-        lane = _in_time(looks, read, min(_LANE_LIMIT, end - monotonic()))
+        # Each try at a disk that hangs would take one of the few places there are for looking at folders.
+        within = 0.0 if row.root in slow else min(_LANE_LIMIT, end - monotonic())
+        lane = _in_time(looks, read, within)
+        if lane.problem == "too_slow":
+            slow.add(row.root)
         lanes.append(
             LaneItem(
                 subtitle_id=row.id,

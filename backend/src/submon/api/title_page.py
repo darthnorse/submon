@@ -138,7 +138,8 @@ def _audio(db: Session, of_these: Any) -> defaultdict[int, Counter[str | None]]:
         *(MediaFile.probe_state, MediaFile.version, MediaFile.tracks_version),
     )
     tracks = (
-        select(*columns, func.count().label("tracks"))
+        # A file with two episodes is linked twice.
+        select(*columns, func.count(Track.id.distinct()).label("tracks"))
         .join(MediaFile, MediaFile.id == MediaFileTitle.media_file_id)
         .join(Track, and_(Track.media_file_id == MediaFile.id, Track.kind == TrackKind.AUDIO))
         .where(of_these, MediaFile.missing_since.is_(None))

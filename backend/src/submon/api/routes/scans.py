@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from submon.api.errors import ApiError
 from submon.api.schemas import Id, NewScan, Page, PageNumber, ScanItem, turn_to
 from submon.api.service import Background, Database, Snapshot
+from submon.db.engine import lock_writes
 from submon.db.models import Actor, Root, Scan, shown
 from submon.worker.schedule import request_scan, stop_scan
 
@@ -35,6 +36,7 @@ def list_scans(db: Snapshot, root_id: Id | None = None, page: PageNumber = 1) ->
 @router.post("/scans")
 def add_scan(body: NewScan, db: Database, worker: Background) -> ScanItem:
     """Gives the one that is waiting or running when there is one."""
+    lock_writes(db)
     root = db.get(Root, body.root_id)
     if root is None:
         raise ApiError(404, "not_found", "This folder does not exist.")
@@ -47,6 +49,7 @@ def add_scan(body: NewScan, db: Database, worker: Background) -> ScanItem:
 @router.post("/scans/{id}/stop")
 def end_scan(id: Id, db: Database, worker: Background) -> ScanItem:
     """One that has ended already stays as it is."""
+    lock_writes(db)
     scan = db.get(Scan, id)
     if scan is None:
         raise ApiError(404, "not_found", "This scan does not exist.")

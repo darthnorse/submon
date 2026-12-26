@@ -1,11 +1,10 @@
-import os
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
 from fastapi import APIRouter
-from sqlalchemy import ColumnElement, delete, func, select, tuple_, update
+from sqlalchemy import ColumnElement, LargeBinary, case, cast, delete, func, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from submon.api.errors import ApiError
@@ -283,9 +282,8 @@ def _items(db: Session, profiles: Collection[Profile]) -> list[ProfileItem]:
         rules[rule.profile_id].append(RuleItem.model_validate(rule, from_attributes=True))
     folders = defaultdict(list)
     columns = (ProfileAssignment.profile_id, ProfileAssignment.root_id, ProfileAssignment.folder)
-    assigned = select(*columns).where(ProfileAssignment.profile_id.in_(ids)).order_by(*columns)
-    for profile_id, root_id, folder in db.execute(assigned):
-        videos = db.scalar(select(func.count(MediaFile.id)).where(*_present_below(root_id, folder))) or 0
+    assigned = select(*columns, _present_below()).where(ProfileAssignment.profile_id.in_(ids))
+    for profile_id, root_id, folder, videos in db.execute(assigned.order_by(*columns)):
         folders[profile_id].append(AssignedFolder(root_id=root_id, folder=folder, videos=videos))
     titles = (
         select(MediaFile.profile_id, MediaTitle.kind, func.count(MediaTitle.id.distinct()))
@@ -313,10 +311,17 @@ def _items(db: Session, profiles: Collection[Profile]) -> list[ProfileItem]:
     ]
 
 
-def _present_below(root_id: int, folder: str) -> list[ColumnElement[bool]]:
-    where = [MediaFile.root_id == root_id, MediaFile.missing_since.is_(None)]
-    if folder:
-        # A range can use the index. "0" is the character after "/".
-        path = os.fsencode(folder)
-        where += [MediaFile.raw_path > path + b"/", MediaFile.raw_path < path + b"0"]
-    return where
+def _present_below() -> ColumnElement[int]:
+    """How many present videos are below the folder of an assignment."""
+    folder = ProfileAssignment.folder
+    of_root = select(func.count(MediaFile.id)).where(
+        MediaFile.root_id == ProfileAssignment.root_id, MediaFile.missing_since.is_(None)
+    )
+    # A range can use the index. "0" is the character after "/". Joining bytes gives text in SQLite, which
+    # would come before all bytes.
+    begin, end = (cast(folder.concat(mark), LargeBinary) for mark in ("/", "0"))
+    below = of_root.where(MediaFile.raw_path > begin, MediaFile.raw_path < end)
+    return case(
+        (folder == "", of_root.correlate(ProfileAssignment).scalar_subquery()),
+        else_=below.correlate(ProfileAssignment).scalar_subquery(),
+    )

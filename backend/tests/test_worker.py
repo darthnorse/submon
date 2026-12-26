@@ -639,6 +639,34 @@ def test_a_problem_is_looked_at_again_with_a_short_question(
         assert connection(sessions).problem_code is None
 
 
+def test_the_same_problem_is_asked_about_again_when_it_was_over_meanwhile(
+    films: Path, sessions: Sessions, stepping: Stepping
+) -> None:
+    worker, clock, work = stepping
+    add_root(sessions, films)
+
+    def later(**values: object) -> None:
+        with sessions.begin() as db:
+            db.execute(update(MediaServer).values(values))
+        clock.now += timedelta(minutes=11)
+        work()
+
+    with media_server(sessions, *many(1)) as server:
+        server.replies = {LISTS: Reply(503)}
+        worker.read_server()
+        work()
+        clock.now += timedelta(minutes=11)
+        work()
+        row = connection(sessions)
+        problem = {"problem": row.problem, "problem_code": row.problem_code}
+        assert problem["problem_code"] == "busy"
+        server.replies = {}
+        # As a page does that asks the server.
+        later(problem=None, problem_code=None)
+        later(**problem)
+    assert connection(sessions).problem_code is None
+
+
 def test_a_busy_database_does_not_end_the_questions(
     films: Path, sessions: Sessions, stepping: Stepping, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -919,7 +947,7 @@ def test_reading_asked_for_while_a_question_begins_is_not_forgotten(
     def ask(self: Worker, *, ask_first: bool) -> None:
         asked.append(ask_first)
 
-    monkeypatch.setattr(supervisor, "_has_short_problem", lambda db, **how: True)
+    monkeypatch.setattr(supervisor, "_short_problem", lambda db: ("No.", "refused"))
     monkeypatch.setattr(Worker, "_ask_server", ask)
     entered: list[str] = []
     real = Worker.__setattr__
