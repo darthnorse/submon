@@ -19,7 +19,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
 
-from submon.kinds import Form, Match, MediaKind, ServerKind
+from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
 
 
 class Health(StrEnum):
@@ -63,21 +63,6 @@ class LanguageFrom(StrEnum):
     NAME = "name"
     TEXT = "text"
     BOTH = "both"
-
-
-class HearingImpaired(StrEnum):
-    ACCEPT = "accept"
-    REQUIRE = "require"
-    REJECT = "reject"
-
-
-class CoverageStatus(StrEnum):
-    EMBEDDED = "embedded"
-    EXTERNAL = "external"
-    BOTH = "both"
-    MISSING = "missing"
-    UNKNOWN = "unknown"
-    NOT_NEEDED = "not_needed"
 
 
 class ScanState(StrEnum):

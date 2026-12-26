@@ -24,3 +24,18 @@ class Match(StrEnum):
     EXACT = "exact"
     POSSIBLE = "possible"
     NONE = "none"
+
+
+class HearingImpaired(StrEnum):
+    ACCEPT = "accept"
+    REQUIRE = "require"
+    REJECT = "reject"
+
+
+class CoverageStatus(StrEnum):
+    EMBEDDED = "embedded"
+    EXTERNAL = "external"
+    BOTH = "both"
+    MISSING = "missing"
+    UNKNOWN = "unknown"
+    NOT_NEEDED = "not_needed"
