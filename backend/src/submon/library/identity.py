@@ -96,7 +96,7 @@ def resolve(offers: Sequence[Offer], known: Sequence[Known], *, certain: bool, p
     for group in groups:
         for offer in group.offers:
             offer.group = group
-        group.homes.sort(key=lambda title: title.id)
+        group.homes.sort(key=lambda title: (not _share_id(title.ids, group.ids), title.id))
         waiting = set(group.homes[1:])
         for offer in group.offers:
             home = claims.home_of(offer.key)

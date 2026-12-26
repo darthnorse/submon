@@ -131,6 +131,22 @@ def titles(sessions: Sessions) -> dict[str, int]:
     return {file: next(iter(ids)) for file, ids in found.items()}
 
 
+def title_ids(sessions: Sessions) -> dict[int, set[tuple[str, str]]]:
+    kinds = ("imdb", "tmdb", "tvdb")
+    with sessions() as db:
+        return {
+            film.id: {(kind, id) for kind in kinds if (id := getattr(film, f"{kind}_id"))}
+            for film in db.scalars(select(MediaTitle))
+        }
+
+
+def found_by_reference(sessions: Sessions, server: Server) -> set[int]:
+    """The titles that a reference in the server's list leads to."""
+    listed = {f"server:{server.id}:{item.ref}" for one in server.libraries() for item in server.titles(one)}
+    with sessions() as db:
+        return {row.title_id for row in db.scalars(select(TitleKey)) if row.key in listed}
+
+
 def pin(sessions: Sessions, title_id: int, name: str | None) -> None:
     """Picks a profile for all files the title has now, also missing ones. None removes it."""
     with sessions.begin() as db:
@@ -653,9 +669,25 @@ def expected_pins(
     pinned: dict[str, str | None],
     after: Mapping[str, Collection[int]],
     names: dict[str, str | None],
+    ids_before: dict[int, set[tuple[str, str]]],
+    ids: dict[int, set[tuple[str, str]]],
+    referenced: set[int],
 ) -> dict[str, str | None]:
     """Every file keeps its own. One without gets what most of the others have in the titles it joins."""
-    joined = {file: set(after[file]) - set(before.get(file, ())) for file in after}
+    # The film was not at a title that was another one until now, when files come from a title that had its id
+    # and could be used: it still has the id, a reference that the server lists, and no file.
+    free = referenced.difference(*after.values())
+    was = {title: title for title in ids}
+    for title in ids:
+        if not ids_before.get(title, set()) & ids[title]:
+            come_from = {old for file in after if title in after[file] for old in before.get(file, ())}
+            come_from &= free
+            was[title] = min(
+                (old for old in come_from if ids_before[old] & ids[old] & ids[title]), default=title
+            )
+    joined = {
+        file: {title for title in after[file] if was[title] not in before.get(file, ())} for file in after
+    }
     wanted = dict(pinned)
     for file in after:
         if not joined[file] or pinned[file]:
@@ -778,11 +810,13 @@ class World:
             if film
         ]
         if listed:
-            before, pinned = all_titles(self.sessions), pins(self.sessions)
+            before, pinned, ids = all_titles(self.sessions), pins(self.sessions), title_ids(self.sessions)
             read(self.sessions, self.server)
             self.check_files(before)
             now = pins(self.sessions)
-            assert now == expected_pins(before, pinned, all_titles(self.sessions), now)
+            after, ids_now = all_titles(self.sessions), title_ids(self.sessions)
+            referenced = found_by_reference(self.sessions, self.server)
+            assert now == expected_pins(before, pinned, after, now, ids, ids_now, referenced)
 
     def check_files(self, before: Mapping[str, Collection[int]]) -> None:
         found = all_titles(self.sessions)
@@ -1040,12 +1074,14 @@ class Shows:
         self.shuffler.shuffle(self.server.shows)
         if self.folder_changes:
             self.server.before_the_end = lambda: self.map_root(self.folder_changes, "/changed")
-        before, pinned = all_titles(self.sessions), pins(self.sessions)
+        before, pinned, ids = all_titles(self.sessions), pins(self.sessions), title_ids(self.sessions)
         read_catalog(self.sessions, self.server, stop=never)
         self.server.before_the_end = lambda: None
         self.check_files()
         now = pins(self.sessions)
-        assert now == expected_pins(before, pinned, all_titles(self.sessions), now)
+        after, ids_now = all_titles(self.sessions), title_ids(self.sessions)
+        referenced = found_by_reference(self.sessions, self.server)
+        assert now == expected_pins(before, pinned, after, now, ids, ids_now, referenced)
         if self.folder_changes:
             elsewhere = self.folder_changes == "2" and self.elsewhere
             self.map_root(self.folder_changes, "/elsewhere" if elsewhere else f"/data/{self.folder_changes}")
@@ -1294,6 +1330,30 @@ def test_version_first_listed_without_ids_gets_the_picked_profile(
         read(sessions, server, a, ("b", {"imdb": "tt1"}))
         assert named(sessions) == {"a": "a", "b": "a"}
         assert pins(sessions) == {"a": "a", "b": own or "a"}
+
+
+@pytest.mark.parametrize("older", ["w", "y"])
+@pytest.mark.parametrize("picked", ["w", "y"])
+@pytest.mark.parametrize("wrong", [{"imdb": "tt8"}, {}], ids=["wrong ids", "no ids"])
+def test_fix_match_to_a_film_that_is_there(
+    sessions: Sessions, tmp_path: Path, older: str, picked: str, wrong: dict[str, str]
+) -> None:
+    """y was always right, so it never gets a profile picked for the film that w was taken for."""
+    server = library(sessions, tmp_path, "w", "y")
+    films = {"w": wrong, "y": {"imdb": "tt1"}}
+    read(sessions, server, (older, films[older]))
+    read(sessions, server, *films.items())
+    before = titles(sessions)
+    pick(sessions, "picked", picked)
+    wanted = {"w": "picked", "y": "picked" if picked == "y" else None}
+    for _ in range(2):
+        read(sessions, server, ("w", films["y"]), ("y", films["y"]))
+        assert titles(sessions) == dict.fromkeys("wy", before["y"])
+        assert pins(sessions) == wanted
+    for _ in range(2):
+        read(sessions, server, *films.items())
+        assert named(sessions) == {"w": "w", "y": "y"}
+        assert pins(sessions) == wanted
 
 
 def test_episode_sorted_into_the_wrong_show_first(sessions: Sessions, tmp_path: Path) -> None:
