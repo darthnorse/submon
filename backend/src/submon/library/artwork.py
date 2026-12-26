@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import MediaFile, MediaFileTitle, MediaTitle
 from submon.library.catalog import server_prefix
-from submon.servers.base import MediaServer, ServerError
+from submon.servers.base import MediaServer, ServerError, image_ending
 
 _log = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ class _Refresh:
             _log.warning("A picture could not be fetched: %s", error)
             return None
         self._failures = 0
-        name = stem + _extension(content)
+        name = stem + image_ending(content)
         temporary = self._folder / f"{name}.tmp"
         with temporary.open("wb") as file:
             file.write(content)
@@ -127,12 +127,6 @@ class _Refresh:
 
 def _version(title: MediaTitle) -> str:
     return hashlib.sha256(f"{title.source} {title.source_version}".encode()).hexdigest()[:16]
-
-
-def _extension(content: bytes) -> str:
-    if content.startswith(b"\xff\xd8"):
-        return ".jpg"
-    return ".png" if content.startswith(b"\x89PNG") else ".webp"
 
 
 def _remove_unused(sessions: sessionmaker[Session], folder: Path) -> None:

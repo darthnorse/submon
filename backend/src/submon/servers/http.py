@@ -7,12 +7,12 @@ from urllib.parse import urlsplit
 import requests
 from urllib3.exceptions import HTTPError, ReadTimeoutError
 
-from submon.servers.base import ErrorCode, ServerError, identifier, whole
+from submon.servers.base import ErrorCode, ServerError, identifier, image_ending, whole
 
 PAGE_SIZE = 500
 MOST_ITEMS = 1_000_000
 JSON_LIMIT = 64 * 1024 * 1024
-IMAGE_LIMIT = 10 * 1024 * 1024
+IMAGE_LIMIT = 5 * 1024 * 1024
 CONNECT_LIMIT = 10.0
 SILENCE_LIMIT = 60.0
 TIME_LIMIT = 180.0
@@ -30,13 +30,20 @@ def clean_token(token: str) -> str:
     return token
 
 
+class _Session(requests.Session):
+    """Leaves redirects alone. Without this, requests reads a redirect's whole body and address on its own."""
+
+    def get_redirect_target(self, resp: requests.Response) -> None:
+        return None
+
+
 class Connection:
     """Reads from one media server. It can only send GET."""
 
     def __init__(self, address: str, sign_in: Mapping[str, str]) -> None:
         self.address = _clean_address(address)
         self._sign_in = sign_in
-        self._session = requests.Session()
+        self._session = _Session()
         # A netrc file on this machine would replace the sign-in header, and a proxy would see it.
         self._session.trust_env = False
         self._session.headers.update({"User-Agent": "SubMon", "Accept-Encoding": "gzip"})
@@ -81,11 +88,7 @@ class Connection:
                 raise
             self.json(ordinary)
             raise ServerError("bad_answer", f"{self.address} did not give an image it listed.") from None
-        if not (
-            content.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n"))
-            or (content.startswith(b"RIFF") and content[8:12] == b"WEBP")
-        ):
-            raise ServerError("bad_answer", f"{self.address} sent something that is not an image.")
+        image_ending(content)
         return content
 
     def _get(
@@ -177,6 +180,7 @@ def _read_once[T](
     items: dict[str, T] = {}
     total: int | None = None
     start = 0
+    largest = step = 1
     while total is None or start < total:
         # Each range starts where it was planned, so an item left out of one does not shift the next. Inside
         # a range the rest is asked for again, because the server may give less at a time than was asked.
@@ -189,17 +193,30 @@ def _read_once[T](
             if total is not None and count != total:
                 raise _changed()
             total = count
-            reached += len(page)
+            if page:
+                largest = step = max(largest, len(page))
+                reached += len(page)
+            else:
+                # Everything on this page may be left out. How long the server's pages are is only known from
+                # the others. The steps grow, or a total far too high would cost thousands of requests.
+                reached += step
+                step *= 2
+                continue
             if reached > total:
-                raise ServerError("bad_answer", "The media server's list is longer than it says.")
+                raise _longer()
             for item in page:
                 id = identifier(item.get(id_name))
                 if id not in items:
                     items[id] = convert(item)
-            if not page:
-                break
         start = end
+    # A total that is too low would otherwise pass for the end.
+    if page and fetch(total, 1)[0]:
+        raise _longer()
     return items, total
+
+
+def _longer() -> ServerError:
+    return ServerError("bad_answer", "The media server's list is longer than it says.")
 
 
 def _changed() -> ServerError:

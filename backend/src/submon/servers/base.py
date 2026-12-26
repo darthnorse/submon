@@ -12,6 +12,12 @@ type ErrorCode = Literal["unreachable", "refused", "wrong_server", "bad_answer",
 ID_FORMS = {"imdb": re.compile(r"tt\d+"), "tmdb": re.compile(r"\d+"), "tvdb": re.compile(r"\d+")}
 """Every kind of id SubMon uses. `media_title` has a column for each, such as `imdb_id`."""
 
+_IMAGES = {
+    ".jpg": re.compile(rb"\xff\xd8\xff"),
+    ".png": re.compile(rb"\x89PNG\r\n\x1a\n"),
+    ".webp": re.compile(rb"RIFF.{4}WEBP", re.DOTALL),
+}
+
 
 @dataclass(frozen=True)
 class ServerInfo:
@@ -121,6 +127,14 @@ def rows(container: Mapping[str, Any], name: str) -> list[dict[str, Any]]:
     if not isinstance(found, list) or not all(isinstance(row, dict) for row in found):
         raise ServerError("bad_answer", "The media server sent a list SubMon does not understand.")
     return found
+
+
+def image_ending(content: bytes) -> str:
+    """The ending for the file name of an image, by its first bytes."""
+    for ending, signature in _IMAGES.items():
+        if signature.match(content):
+            return ending
+    raise ServerError("bad_answer", "The media server sent something that is not an image.")
 
 
 def with_a_title(found: list[list[Entry] | None]) -> Iterator[Entry]:

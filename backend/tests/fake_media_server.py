@@ -26,6 +26,8 @@ class FakeEpisode:
     files: tuple[str, ...]
     later_parts: tuple[str, ...] = ()
     """The rest of a video that is split over several files."""
+    parts_left_out: int = 0
+    """How many more of these the server counts than it lists."""
 
 
 @dataclass
@@ -40,6 +42,7 @@ class FakeTitle:
     updated: int = 1
     files: tuple[str, ...] = ()
     later_parts: tuple[str, ...] = ()
+    parts_left_out: int = 0
     episodes: list[FakeEpisode] = field(default_factory=list)
 
 
@@ -166,6 +169,8 @@ class FakeMediaServer:
         if found := re.fullmatch(r"/Videos/([^/]+)/AdditionalParts", path):
             return self._later_parts(found[1])
         if found := re.fullmatch(r"/Items/([^/]+)/Images/(Primary|Backdrop)", path):
+            if (asked.query.get("Format") == "Jpg") != (self.kind == "jellyfin"):
+                return 400
             return self.images.get(f"{found[1]}/{found[2]}/{asked.query['Tag']}", 404)
         return 404
 
@@ -248,6 +253,11 @@ def _emby_media(files: tuple[str, ...]) -> list[dict[str, Any]]:
     return [{"Id": str(n), "Protocol": "File", "Path": file} for n, file in enumerate(files)]
 
 
+def _part_count(video: FakeTitle | FakeEpisode) -> int | None:
+    later = len(video.later_parts) + video.parts_left_out
+    return later + 1 if later else None
+
+
 def _emby_titles(library: FakeLibrary) -> list[dict[str, Any]]:
     return [
         _given(
@@ -256,7 +266,7 @@ def _emby_titles(library: FakeLibrary) -> list[dict[str, Any]]:
             ImageTags={"Primary": title.poster} if title.poster else {},
             BackdropImageTags=[title.background] if title.background else [],
             MediaSources=_emby_media(title.files),
-            PartCount=len(title.later_parts) + 1 if title.later_parts else None,
+            PartCount=_part_count(title),
         )
         for title in library.titles
     ]  # fmt: skip
@@ -269,7 +279,7 @@ def _emby_episodes(library: FakeLibrary) -> list[dict[str, Any]]:
             IndexNumber=episode.number,
             IndexNumberEnd=(episode.number or 0) + len(episode.names) - 1 if episode.names[1:] else None,
             MediaSources=_emby_media(episode.files),
-            PartCount=len(episode.later_parts) + 1 if episode.later_parts else None,
+            PartCount=_part_count(episode),
         )
         for title in library.titles
         for episode in title.episodes

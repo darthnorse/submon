@@ -37,9 +37,8 @@ class Plex:
 
     def check(self) -> ServerInfo:
         # Asked without the token first, so that another kind of server never receives it.
-        identity = self._container("/identity", signed=False)
-        info = self._container("/", signed=True)
-        id = text(identity.get("machineIdentifier"))
+        id = text(self._container("/identity", signed=False).get("machineIdentifier"))
+        info = self._container("/", signed=True) if id else {}
         if id is None or id != text(info.get("machineIdentifier")):
             raise ServerError("wrong_server", f"{self._server.address} is not a Plex server.")
         return ServerInfo(text(info.get("friendlyName")) or "Plex", id)

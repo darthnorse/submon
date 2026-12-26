@@ -630,9 +630,14 @@ def test_entry_without_its_title(tmp_path: Path, sessions: Sessions, fake: FakeM
                 ("Metadata", "ratingKey", "totalSize"),
                 ("Items", "Id", "TotalRecordCount"),
             ):
-                if rows in container:
-                    container[rows] = [row for row in container[rows] if row[id] != "1"]
-                    container[total] = len(container[rows])
+                if total in container:
+                    # What is left is all on the first page.
+                    is_first = "0" in (
+                        asked.query.get("X-Plex-Container-Start"),
+                        asked.query.get("StartIndex"),
+                    )
+                    left = [row for row in container.get(rows, ()) if is_first and row[id] != "1"]
+                    container |= {rows: left, total: 1}
         return answer
 
     fake.change = lost

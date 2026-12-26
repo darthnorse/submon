@@ -1,3 +1,4 @@
+import logging
 import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar
@@ -21,9 +22,12 @@ from submon.servers.base import (
 )
 from submon.servers.http import Connection, NotFound, clean_token, read_list
 
+_log = logging.getLogger(__name__)
+
 _KINDS: dict[object, Kind] = {"movies": "movie", "tvshows": "series"}
 _IMAGE = re.compile(r"([\w-]+)/(Primary|Backdrop)/([\w-]+)")
 _MOST_EPISODES_IN_A_FILE = 100
+_MOST_FILES_OF_AN_ITEM = 100
 
 
 class Jellyfin:
@@ -31,6 +35,8 @@ class Jellyfin:
     _title_fields = "ProviderIds,Overview"
     _entry_fields = "MediaSources"
     _no_collections: ClassVar = {"CollapseBoxSetItems": "false"}
+    # Jellyfin would send a lossless WebP, two to three times as large.
+    _image_format: ClassVar = {"Format": "Jpg"}
 
     def __init__(self, address: str, token: str) -> None:
         self._server = Connection(address, self._sign_in(clean_token(token)))
@@ -82,11 +88,15 @@ class Jellyfin:
 
     def entries(self, library: Library) -> Iterator[Entry]:
         movies = library.kind == "movie"
+        parts_left_out = 0
 
         def convert(item: dict[str, Any]) -> list[Entry] | None:
+            nonlocal parts_left_out
             title = item.get("Id" if movies else "SeriesId")
             if title is None:
                 return None
+            files, left_out = self._files(item)
+            parts_left_out += left_out
             return [
                 Entry(
                     file=file,
@@ -95,13 +105,14 @@ class Jellyfin:
                     episode=number,
                     episode_name=name,
                 )
-                for file in self._files(item)
+                for file in files
                 for number, name in ([(None, None)] if movies else _episodes(item))
             ]
 
         query = {"Fields": self._entry_fields, "EnableImages": "false"}
         type = "Movie" if movies else "Episode"
-        found, self._entries_left_out[library.id] = self._list(library, type, query, convert)
+        found, left_out = self._list(library, type, query, convert)
+        self._entries_left_out[library.id] = left_out + parts_left_out
         # Each version of a video can be an item of its own that lists the files of all the others.
         given: set[object] = set()
         for entry in with_a_title(found):
@@ -119,17 +130,23 @@ class Jellyfin:
         if not found:
             raise ServerError("bad_answer", f"This image is not from this {self._name} server.")
         id, type, tag = found.groups()
-        query = {"MaxWidth": width, "Tag": tag}
+        query = {"MaxWidth": width, "Tag": tag, **self._image_format}
         return self._server.image(f"/Items/{quote(id)}/Images/{type}", query, ordinary="/System/Info")
 
-    def _files(self, item: Mapping[str, Any]) -> list[str]:
-        files = _source_files(item)
+    def _files(self, item: Mapping[str, Any]) -> tuple[list[str], int]:
+        """Also gives how many later parts the server counts but does not list."""
+        files, left_out = _source_files(item), 0
         # The list has only the first part of a video that is split over several files.
-        if (whole(item.get("PartCount")) or 1) > 1:
+        if (count := whole(item.get("PartCount")) or 1) > 1:
             id = quote(identifier(item.get("Id")), safe="")
-            for part in self._rows(self._server.json(f"/Videos/{id}/AdditionalParts")):
+            parts = self._rows(self._server.json(f"/Videos/{id}/AdditionalParts"))
+            left_out = max(0, count - 1 - len(parts))
+            for part in parts:
                 files += _source_files(part)
-        return files
+        files = list(dict.fromkeys(files))
+        if len(files) > _MOST_FILES_OF_AN_ITEM:
+            raise ServerError("bad_answer", "The media server lists too many files for one video.")
+        return files, left_out
 
     def _sign_in(self, token: str) -> dict[str, str]:
         # Jellyfin 12 no longer accepts X-Emby-Token.
@@ -194,19 +211,23 @@ class Emby(Jellyfin):
     _title_fields = "ProviderIds,Overview,ProductionYear"
     _entry_fields = "MediaSources,SeriesId,PartCount"
     _no_collections: ClassVar = {"GroupItemsIntoCollections": "false"}
+    _image_format: ClassVar = {}
 
     def _sign_in(self, token: str) -> dict[str, str]:
         return {"X-Emby-Token": token}
 
     def _is_right(self, product: str) -> bool:
-        return "jellyfin" not in product
+        return not product or "emby" in product
 
     def _folders(self) -> list[dict[str, Any]]:
         try:
-            return self._read("/Library/VirtualFolders/Query", {}, "ItemId", dict)[0]
+            folders, left_out = self._read("/Library/VirtualFolders/Query", {}, "ItemId", dict)
         except NotFound:
             # Older versions have only this address, which the current documentation no longer lists.
             return super()._folders()
+        if left_out:
+            _log.warning("Emby counts %d libraries that it does not list", left_out)
+        return folders
 
 
 def _source_files(item: Mapping[str, Any]) -> list[str]:

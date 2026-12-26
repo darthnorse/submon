@@ -1,6 +1,7 @@
 import logging
 import traceback
 from collections.abc import Callable, Iterator
+from time import monotonic
 from typing import Any
 
 import pytest
@@ -144,7 +145,8 @@ def many_episodes(count: int) -> list[FakeLibrary]:
 def test_a_large_library_is_read_in_pages(fake: FakeMediaServer) -> None:
     fake.libraries = many_episodes(1201)
     assert [entry.episode for entry in client(fake).entries(SHOWS)] == list(range(1201))
-    assert len(fake.asked) == 3
+    # The last one finds nothing after the end.
+    assert len(fake.asked) == 4
 
 
 def test_a_server_that_gives_shorter_pages_is_read_to_the_end(fake: FakeMediaServer) -> None:
@@ -218,8 +220,13 @@ def has_no_id(asked: Asked, answer: Any) -> Any:
     return answer
 
 
+def counts_too_few(asked: Asked, answer: Any) -> Any:
+    return add_to_total(answer, -5)
+
+
 @pytest.mark.parametrize(
-    "change", [grows, overflows, shows_nothing, counts_too_many_to_read, has_no_total, has_no_id]
+    "change",
+    [grows, overflows, counts_too_few, shows_nothing, counts_too_many_to_read, has_no_total, has_no_id],
 )
 def test_a_list_that_cannot_be_trusted_raises(
     fake: FakeMediaServer, change: Callable[[Asked, Any], Any]
@@ -274,6 +281,21 @@ def test_items_the_server_always_leaves_out_are_counted(
     fake.change = lambda asked, answer: answer
     assert len(list(server.entries(SHOWS))) == count
     assert server.unaccounted(SHOWS) == 0
+
+
+def test_an_empty_page_does_not_hide_the_rest_of_its_range(fake: FakeMediaServer) -> None:
+    fake.libraries = many_episodes(30)
+    fake.largest_page = 5
+    fake.change = lambda asked, answer: leave_out(answer, *(f"e{n}" for n in range(10, 15)))
+    server = client(fake)
+    assert [entry.episode for entry in server.entries(SHOWS)] == [*range(10), *range(15, 30)]
+    assert server.unaccounted(SHOWS) == 5
+
+
+def test_a_total_far_too_high_costs_few_requests(fake: FakeMediaServer) -> None:
+    fake.change = lambda asked, answer: add_to_total(answer, 100_000)
+    assert len(list(client(fake).titles(MOVIES))) == 3
+    assert len(fake.asked) < 1000
 
 
 def test_a_total_that_is_always_too_high(fake: FakeMediaServer) -> None:
@@ -370,6 +392,28 @@ def test_address_of_another_kind_of_server(fake: FakeMediaServer, other: str) ->
 
 
 @pytest.mark.parametrize(
+    ("kind", "path", "answer"),
+    [
+        ("plex", "/identity", b'{"MediaContainer": {"size": 0}}'),
+        ("emby", "/System/Info/Public", b'{"ServerName": "A", "Id": "1", "ProductName": "Other"}'),
+    ],
+)
+def test_token_is_not_sent_to_a_server_of_no_known_kind(kind: str, path: str, answer: bytes) -> None:
+    with serving(FakeMediaServer(kind, library(), replies={path: Reply(body=answer)})) as fake:
+        assert failure(client(fake).check).code == "wrong_server"
+        assert len(fake.asked) == 1
+
+
+@pytest.mark.parametrize("product", ["", "Emby Server"])
+def test_product_names_of_emby(product: str) -> None:
+    def named(asked: Asked, answer: Any) -> Any:
+        return answer | {"ProductName": product}
+
+    with serving(FakeMediaServer("emby", library(), change=named)) as fake:
+        assert client(fake).check().id == SERVER_ID
+
+
+@pytest.mark.parametrize(
     "reply",
     [
         Reply(body=PAGE, type="text/html"),
@@ -388,6 +432,23 @@ def test_redirects_are_not_followed(fake: FakeMediaServer) -> None:
     fake.replies[LIST_PATH[fake.kind]] = Reply(307, headers={"Location": fake.address + "/elsewhere"})
     assert failure(lambda: list(client(fake).titles(MOVIES))).code == "bad_answer"
     assert len(fake.asked) == 1
+
+
+def test_the_body_of_a_redirect_is_not_read(fake: FakeMediaServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(http, "JSON_LIMIT", 100)
+    body = b" " * 1000
+    fake.replies[LIST_PATH[fake.kind]] = Reply(302, body, headers={"Location": "/elsewhere"}, pause=0.01)
+    start = monotonic()
+    error = failure(lambda: list(client(fake).titles(MOVIES)))
+    assert monotonic() - start < 3
+    assert error.code == "bad_answer"
+    assert "another address" in str(error)
+
+
+@pytest.mark.parametrize("location", ["http://[::1", "/caf\xe9", ""])
+def test_a_redirect_to_no_address(fake: FakeMediaServer, location: str) -> None:
+    fake.replies[LIST_PATH[fake.kind]] = Reply(302, headers={"Location": location})
+    assert "another address" in str(failure(lambda: list(client(fake).titles(MOVIES))))
 
 
 @pytest.mark.parametrize("status", [429, 500, 503])
@@ -495,7 +556,7 @@ def test_a_refused_image_is_not_a_refused_token(fake: FakeMediaServer) -> None:
 
 def test_image_that_is_too_large(fake: FakeMediaServer) -> None:
     ref, _ = pictures(fake, JPEG + bytes(http.IMAGE_LIMIT - len(JPEG)))
-    assert len(client(fake).image(ref, width=300)) == 10 * 1024 * 1024
+    assert len(client(fake).image(ref, width=300)) == 5 * 1024 * 1024
     pictures(fake, JPEG + bytes(http.IMAGE_LIMIT))
     assert failure(lambda: client(fake).image(ref, width=300)).code == "bad_answer"
 
@@ -552,7 +613,8 @@ def test_text_that_cannot_be_stored_is_repaired(fake: FakeMediaServer) -> None:
 
 def plex_change(name: str, value: object) -> Callable[[Asked, Any], Any]:
     def change(asked: Asked, answer: Any) -> Any:
-        answer["MediaContainer"]["Metadata"][0][name] = value
+        for item in rows(answer)[:1]:
+            item[name] = value
         return answer
 
     return change
@@ -632,9 +694,9 @@ def test_items_without_a_file_are_skipped(kind: str, values: dict[str, object]) 
 
 def without_a_show(*numbers: int) -> Callable[[Asked, Any], Any]:
     def change(asked: Asked, answer: Any) -> Any:
-        for number in numbers:
-            for name in ("SeriesId", "grandparentRatingKey"):
-                rows(answer)[number].pop(name, None)
+        for number, item in enumerate(rows(answer)):
+            for name in ("SeriesId", "grandparentRatingKey") if number in numbers else ():
+                item.pop(name, None)
         return answer
 
     return change
@@ -659,6 +721,39 @@ def test_videos_in_parts(fake: FakeMediaServer) -> None:
         found = [(entry.title_ref, entry.season, entry.episode) for entry in episodes if entry.file == file]
         assert found == [("20", 1, 2), ("20", 1, 3)]
     assert len(episodes) == 11
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_parts_the_server_counts_but_does_not_list(kind: str) -> None:
+    with serving(FakeMediaServer(kind, library())) as fake:
+        film = fake.libraries[0].titles[0]
+        film.later_parts, film.parts_left_out = ("/data/movies/Amelie/a-cd2.mkv",), 2
+        fake.libraries[1].titles[0].episodes[0].parts_left_out = 1
+        server = client(fake)
+        for each, missing in ((MOVIES, 2), (SHOWS, 1)):
+            assert list(server.entries(each))
+            assert server.unaccounted(each) == missing
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_files_of_one_item(kind: str) -> None:
+    libraries = many_episodes(1)
+    [episode] = libraries[0].titles[0].episodes
+    with serving(FakeMediaServer(kind, libraries)) as fake:
+        episode.files = tuple(f"/data/shows/{n % 100}.mkv" for n in range(5000))
+        entries = list(client(fake).entries(SHOWS))
+        assert [entry.file for entry in entries] == [f"/data/shows/{n}.mkv" for n in range(100)]
+        episode.files += ("/data/shows/100.mkv",)
+        assert failure(lambda: list(client(fake).entries(SHOWS))).code == "bad_answer"
+
+
+def test_a_library_emby_counts_but_does_not_list_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    with serving(FakeMediaServer("emby", library())) as fake:
+        assert client(fake).libraries() == [MOVIES, SHOWS]
+        assert caplog.records == []
+        fake.change = lambda asked, answer: add_to_total(answer, 2)
+        assert client(fake).libraries() == [MOVIES, SHOWS]
+    assert "2 libraries" in caplog.text
 
 
 def test_libraries_of_mixed_content_are_named(fake: FakeMediaServer) -> None:
