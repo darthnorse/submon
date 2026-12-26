@@ -227,8 +227,8 @@ def _now(sessions: sessionmaker[Session], server_id: int) -> tuple[MediaServer, 
 def _ask(sessions: sessionmaker[Session], row: MediaServer, link: Link) -> tuple[Library, list[str], bool]:
     """The library, some files of the folder, and whether these are all."""
     with asking():
-        server = open_server(sessions, row)
-        library = next((each for each in server.libraries() if each.id == link.library_id), None)
+        server, libraries = open_server(sessions, row)
+        library = next((each for each in libraries if each.id == link.library_id), None)
         if library is None:
             raise ApiError(422, "library_not_found", "The media server does not have this library.")
         if link.server_folder not in library.folders:

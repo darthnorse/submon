@@ -5,10 +5,12 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import URL, ColumnElement, create_engine, event, func, select, text
+from sqlalchemy import URL, ColumnElement, Executable, create_engine, event, func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-_PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=30000", "synchronous=NORMAL")
+_WAIT = "busy_timeout=30000"
+_PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", _WAIT, "synchronous=NORMAL")
 
 
 def make_private(database: Path) -> None:
@@ -40,6 +42,18 @@ def lock_writes(db: Session) -> None:
     """Until the transaction ends nobody else can write, so what is read from here on stays true."""
     # Changes no row. BEGIN IMMEDIATE would fail in a transaction that has begun already.
     db.execute(text("UPDATE root SET id = id WHERE 0"))
+
+
+def write_if_free(sessions: sessionmaker[Session], statement: Executable) -> None:
+    """For what is not worth waiting for: does nothing when somebody else writes for more than a moment."""
+    with contextlib.suppress(SQLAlchemyError), sessions.kw["bind"].connect() as connection:
+        connection.exec_driver_sql("PRAGMA busy_timeout=200")
+        try:
+            connection.execute(statement)
+            connection.commit()
+        finally:
+            connection.rollback()
+            connection.exec_driver_sql(f"PRAGMA {_WAIT}")
 
 
 def among(column: Any, values: Collection[int] | Collection[str]) -> ColumnElement[bool]:

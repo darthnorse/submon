@@ -55,6 +55,7 @@ from submon.media import MediaError, MediaInfo
 from submon.profiles.assign import make_first_profile
 from submon.profiles.coverage import save_policy
 from submon.profiles.model import Policy, Rule, all_choices
+from submon.servers.plex import Plex
 from submon.worker import checkers, supervisor
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import (
@@ -148,6 +149,16 @@ def working(
     finally:
         worker.stop()
         assert not worker._thread.is_alive()
+
+
+@contextmanager
+def releasing(*held: threading.Event) -> Iterator[None]:
+    """A worker that waits for one of these could not stop when the test fails."""
+    try:
+        yield
+    finally:
+        for event in held:
+            event.set()
 
 
 def until(happened: Callable[[], object]) -> None:
@@ -576,23 +587,79 @@ def test_server_away(films: Path, sessions: Sessions, probes: Probes, tmp_path: 
             assert set(db.scalars(select(MediaFile.identity))) == {Identity.KNOWN}
 
 
-def test_a_problem_of_the_server_goes_away_by_itself(
-    films: Path, sessions: Sessions, probes: Probes, tmp_path: Path
+LISTS, LIBRARIES = "/library/sections/1/all", "/library/sections"
+
+
+@pytest.mark.parametrize(
+    ("path", "reply", "code", "lists"),
+    [
+        ("/", Reply(401), "refused", [0, 0, 0]),
+        ("/identity", Reply(503), "busy", [0, 0, 0]),
+        ("/identity", Reply(404), "wrong_server", [0, 0, 0]),
+        (LIBRARIES, Reply(403), "refused", [0, 0, 0]),
+        # A short question cannot tell, so the lists are tried once more and then left to the next scan.
+        (LISTS, Reply(503), "busy", [1, 0, 0]),
+        (LISTS, Reply(body=b"no"), "bad_answer", [0, 0, 0]),
+    ],
+)
+def test_a_problem_is_looked_at_again_with_a_short_question(
+    films: Path, sessions: Sessions, stepping: Stepping, path: str, reply: Reply, code: str, lists: list[int]
 ) -> None:
-    make_library(films, many(1))
-    root_id = add_root(sessions, films)
-    clock = Clock()
-    with media_server(sessions, *many(1)) as server, working(sessions, tmp_path, clock) as worker:
-        scan_once(sessions, worker, root_id)
-        until(lambda: worker.progress().waiting == 0)
-        for reply, code in ((Reply(401), "refused"), (None, None)):
-            server.replies = {"/": reply} if reply else {}
-            if reply:
-                worker.read_server()
-            else:
-                clock.now += timedelta(hours=25)
-                worker.wake()
-            until(lambda code=code: connection(sessions).problem_code == code)  # type: ignore[misc]
+    worker, clock, work = stepping
+    add_root(sessions, films)
+    with media_server(sessions, *many(1)) as server:
+
+        def asked() -> int:
+            count = sum(asked.path == LISTS for asked in server.asked)
+            server.asked.clear()
+            return count
+
+        server.replies = {path: reply}
+        worker.read_server()
+        work()
+        assert connection(sessions).problem_code == code
+        server.asked.clear()
+        found = []
+        for _ in range(3):
+            clock.now += timedelta(minutes=11)
+            work()
+            found.append(asked())
+        assert found == lists
+        assert connection(sessions).problem_code == code
+
+        server.replies = {}
+        clock.now += timedelta(minutes=11)
+        work()
+        is_over = path != LISTS
+        assert connection(sessions).problem_code == (None if is_over else code)
+        # Both lists of the library, and the page after the end of each.
+        assert asked() == (4 if is_over else 0)
+        worker.read_server()
+        work()
+        assert connection(sessions).problem_code is None
+
+
+def test_pictures_of_another_server_are_a_problem(
+    films: Path, sessions: Sessions, stepping: Stepping
+) -> None:
+    worker, _, work = stepping
+    scan_before(sessions, add_root(sessions, make_library(films, many(2))))
+    with media_server(sessions, *many(2)) as server:
+        for title in server.libraries[0].titles:
+            title.poster = "p"
+        real = server.answer
+
+        def answer(asked: Asked) -> Reply:
+            if "photo" in asked.path:
+                server.id = "server-2"
+                return Reply(body=JPEG, type="image/jpeg")
+            return real(asked)
+
+        server.answer = answer  # type: ignore[method-assign]
+        worker.read_server()
+        work()
+    assert connection(sessions).problem_code == "another_server"
+    assert pictures(sessions) == 0
 
 
 def test_owner_can_have_the_server_asked_again(
@@ -623,18 +690,17 @@ def test_new_videos_do_not_wait_for_pictures(
             server.images[f"/library/metadata/{title.id}/thumb/p"] = JPEG
         new = FakeTitle("9", "New", files=("/data/more/New/New.mkv",))
         server.libraries.append(FakeLibrary("2", "More", "movie", ("/data/more",), [new]))
-        real = server.answer
-        in_time: list[bool] = []
+        real = Plex.image
 
-        def answer(asked: Asked) -> Reply:
-            if "photo" in asked.path or "/thumb/" in asked.path:
-                first = not first_asked.is_set()
-                first_asked.set()
-                in_time.append((second_due if first else all_known).wait(10))
-            return real(asked)
+        def image(self: Plex, ref: str, *, width: int) -> bytes:
+            # Not in the fake server, whose answer the client awaits only for some time.
+            first = not first_asked.is_set()
+            first_asked.set()
+            (second_due if first else all_known).wait()
+            return real(self, ref, width=width)
 
-        monkeypatch.setattr(server, "answer", answer)
-        with working(sessions, tmp_path) as worker:
+        monkeypatch.setattr(Plex, "image", image)
+        with working(sessions, tmp_path) as worker, releasing(second_due, all_known):
             scan_once(sessions, worker, root_id)
             assert first_asked.wait(60)
             scan_once(sessions, worker, other)
@@ -643,7 +709,6 @@ def test_new_videos_do_not_wait_for_pictures(
             until(lambda: worker.progress().waiting == 0)
             all_known.set()
             until(lambda: pictures(sessions) == 3)
-        assert all(in_time)
 
 
 def pictures(sessions: Sessions) -> int:
@@ -712,7 +777,7 @@ def test_when_the_server_is_asked_again(
         changed = clock.now - timedelta(hours=age)
         db.execute(update(MediaFile).values(identity=identity, version_changed_at=changed))
     asked: list[datetime] = []
-    monkeypatch.setattr(Worker, "_ask_server", lambda self: asked.append(clock.now))
+    monkeypatch.setattr(Worker, "_ask_server", lambda self, **how: asked.append(clock.now))
     worker = make_worker(sessions, tmp_path, clock)
 
     def follow() -> int:
@@ -777,11 +842,39 @@ def test_new_address_is_not_forgotten(
         return False
 
     monkeypatch.setattr(supervisor, "_server_may_know_more", look)
-    monkeypatch.setattr(Worker, "_ask_server", lambda self: asked.append(True))
+    monkeypatch.setattr(Worker, "_ask_server", lambda self, **how: asked.append(True))
     worker._follow_server()
     if worker._server:
         worker._server.join()
     assert asked == [True]
+
+
+def test_reading_asked_for_while_a_question_begins_is_not_forgotten(
+    sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = make_worker(sessions, tmp_path)
+    asked: list[bool] = []
+
+    def ask(self: Worker, *, ask_first: bool) -> None:
+        asked.append(ask_first)
+
+    monkeypatch.setattr(supervisor, "_has_short_problem", lambda db: True)
+    monkeypatch.setattr(Worker, "_ask_server", ask)
+    entered: list[str] = []
+    real = Worker.__setattr__
+
+    def enter(self: Worker, name: str, value: Any) -> None:
+        if name in ("_server_due", "_question_due") and not value and not entered:
+            entered.append(name)
+            worker.read_server()
+        real(self, name, value)
+
+    monkeypatch.setattr(Worker, "__setattr__", enter)
+    for _ in range(2):
+        worker._follow_server()
+        if worker._server:
+            worker._server.join()
+    assert asked == [True, False]
 
 
 def test_log_names_no_path_when_pictures_cannot_be_stored(

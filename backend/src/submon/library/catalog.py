@@ -55,7 +55,8 @@ def read_catalog(
 
     Raises ServerError when a library could not be read, after storing what the others say. What was known
     about the videos of that library stays as it was. When the server is not the connected one, nothing is
-    stored: another server may use the same numbers for other libraries.
+    stored: another server may use the same numbers for other libraries. That is asked before and after
+    everything is read, so only one that answers in between and is gone again would not be noticed.
 
     Everything is stored in one transaction, so nobody else can write meanwhile and stopping leaves nothing
     half done.
@@ -65,11 +66,13 @@ def read_catalog(
         _refuse_another(db, id)
         wanted = set(db.scalars(select(Root.library_id)))
     libraries = server.libraries()
-    _note_gone(sessions, id, {library.id for library in libraries})
     answer = _read(server, [library for library in libraries if library.id in wanted], stop)
     not_on_disk = 0
-    if answer.lists and not stop():
-        not_on_disk = _store(sessions, id, answer, stop)
+    if not stop():
+        _confirm(server, id, answer)
+        _note_gone(sessions, id, {library.id for library in libraries})
+        if answer.lists:
+            not_on_disk = _store(sessions, id, answer, stop)
     if answer.problem:
         raise answer.problem
     with sessions() as db:
@@ -94,12 +97,8 @@ def is_about(title_id: int) -> ColumnElement[bool]:
     return or_(Event.title_id == title_id, Event.media_file_id.in_(files))
 
 
-def server_prefix(server: MediaServer) -> str:
+def server_prefix(server_id: str) -> str:
     """Begins the keys of this server's own references, which another server may use for something else."""
-    return _prefix(server.check().id)
-
-
-def _prefix(server_id: str) -> str:
     return f"server:{server_id}:"
 
 
@@ -121,6 +120,16 @@ class _List:
 class _Answer:
     lists: list[_List] = field(default_factory=list)
     problem: ServerError | None = None
+
+
+def _confirm(server: MediaServer, id: str, answer: _Answer) -> None:
+    """Raises ServerError when it is not certain that `answer` came from the server with this id."""
+    try:
+        now = server.check().id
+    except ServerError as error:
+        raise answer.problem or error from None
+    if now != id:
+        raise another_server()
 
 
 def _note_gone(sessions: sessionmaker[Session], server_id: str, there: set[str]) -> None:
@@ -168,7 +177,7 @@ def _store(sessions: sessionmaker[Session], server_id: str, answer: _Answer, sto
         db.execute(text("BEGIN IMMEDIATE"))
         # The owner may have connected another one while this one was read.
         _refuse_another(db, server_id)
-        change = _Update(db, _prefix(server_id), answer)
+        change = _Update(db, server_prefix(server_id), answer)
         if change.store(stop):
             db.commit()
     return change.not_on_disk

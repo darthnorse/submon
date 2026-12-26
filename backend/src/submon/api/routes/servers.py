@@ -26,7 +26,7 @@ from submon.api.schemas import (
     ServerTest,
 )
 from submon.api.service import Background, Database, Service
-from submon.db.engine import lock_writes
+from submon.db.engine import lock_writes, write_if_free
 from submon.db.models import MediaServer, Root, shown
 from submon.kinds import ServerKind
 from submon.library.folders import SAMPLE, Looks, TooSlow, suggest_folders, to_relative
@@ -142,7 +142,9 @@ def remove_server(id: Id, db: Database) -> None:
 
 
 @router.get("/servers/{id}/libraries")
-def list_libraries(id: Id, request: Request, sessions: FolderSessions, looks: Looking) -> Page[LibraryItem]:
+def list_libraries(
+    id: Id, request: Request, sessions: FolderSessions, looks: Looking, worker: Background
+) -> Page[LibraryItem]:
     with sessions() as db:
         row = get_server(db, id)
         roots = db.scalars(select(Root).where(Root.server_id == id)).all()
@@ -150,8 +152,11 @@ def list_libraries(id: Id, request: Request, sessions: FolderSessions, looks: Lo
     # One that needs its library again is suggested like a new one.
     taken = [folder_of(root) for root in linked.values()]
     with asking():
-        server = open_server(sessions, row)
-        libraries, left_out = server.libraries(), server.left_out()
+        server, libraries = open_server(sessions, row)
+        if row.problem_code == "bad_answer":
+            # Only another reading can show that it is over.
+            worker.read_server()
+        left_out = server.left_out()
         samples = take_samples(
             server,
             {
@@ -205,19 +210,20 @@ def changed_meanwhile() -> ApiError:
     return ApiError(409, "changed", "Something else was changed at the same time. Try again.", retryable=True)
 
 
-def open_server(sessions: sessionmaker[Session], row: MediaServer) -> base.MediaServer:
-    """The stored connection, as long as the same server answers there. Raises ServerError.
+def open_server(sessions: sessionmaker[Session], row: MediaServer) -> tuple[base.MediaServer, list[Library]]:
+    """The stored connection, as long as the same server answers there, and its libraries. Raises ServerError.
 
     How it went is stored, so that the page of the server does not show what was true before."""
     try:
         server = connect(row.kind, row.address, row.token, within=ASK_LIMIT)
         if server.check().id != row.server_id:
             raise base.another_server()
+        libraries = server.libraries()
     except ServerError as error:
         _note(sessions, row, error)
         raise
     _note(sessions, row, None)
-    return server
+    return server, libraries
 
 
 def _note(sessions: sessionmaker[Session], row: MediaServer, error: ServerError | None) -> None:
@@ -227,11 +233,10 @@ def _note(sessions: sessionmaker[Session], row: MediaServer, error: ServerError 
     )
     code = error.code if error else None
     if code == row.problem_code or (error is None and row.problem_code == "bad_answer"):
-        # That one is about a list, which was not read now.
+        # That one may be about the list of a library, which was not read now.
         return
-    with sessions.begin() as db:
-        values = {"problem": str(error) if error else None, "problem_code": code}
-        db.execute(update(MediaServer).where(*same).values(values))
+    values = {"problem": str(error) if error else None, "problem_code": code}
+    write_if_free(sessions, update(MediaServer).where(*same).values(values))
 
 
 @contextmanager

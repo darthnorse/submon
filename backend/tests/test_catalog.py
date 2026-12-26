@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import func, select, update
@@ -821,11 +822,14 @@ class Stub:
         self.pictures: Callable[[str], bytes] = lambda ref: JPEG + ref.encode()
         self.asked: list[str] = []
         self.is_away = False
+        self.id = "server-1"
+        self.checks = 0
 
     def check(self) -> ServerInfo:
+        self.checks += 1
         if self.is_away:
             raise ServerError("busy", "No")
-        return ServerInfo("Stub", "server-1")
+        return ServerInfo("Stub", self.id)
 
     def libraries(self) -> list[Library]:
         return [self._library]
@@ -869,6 +873,48 @@ def stub(*names: str, poster: str | None = None) -> Stub:
         [a_title(name, name, poster=poster and f"{poster}{name}") for name in names],
         [Entry(f"{FILMS}/{name}.mkv", name, None, None, None) for name in names],
     )
+
+
+@pytest.mark.parametrize("problem", [None, "refused"])
+def test_another_server_answers_in_the_middle_of_a_reading(
+    tmp_path: Path, sessions: Sessions, problem: Any
+) -> None:
+    add_films(sessions, tmp_path, "a.mkv", "b.mkv")
+    server = stub("a", "b")
+    read_catalog(sessions, server, stop=never)
+    before = dump(sessions)
+    server._titles[0] = a_title("a", "Something else")
+
+    def switch() -> None:
+        server.id = "other"
+
+    server.meanwhile = switch
+    if problem:
+        # The first library can be read, the second no longer.
+        server.libraries = lambda: [server._library] * 2  # type: ignore[method-assign]
+        lists = [iter(server._titles), ServerError(problem, "No")]
+        server.titles = Mock(side_effect=lists)  # type: ignore[method-assign]
+    server.checks = 0
+    with pytest.raises(ServerError) as error:
+        read_catalog(sessions, server, stop=never)
+    assert error.value.code == "another_server"
+    assert dump(sessions) == before
+    assert server.checks == 2
+
+
+def test_a_library_is_not_called_gone_by_another_server(tmp_path: Path, sessions: Sessions) -> None:
+    add_films(sessions, tmp_path, "a.mkv")
+    server = stub("a")
+
+    def others() -> list[Library]:
+        server.id = "other"
+        return []
+
+    server.libraries = others  # type: ignore[method-assign]
+    with pytest.raises(ServerError):
+        read_catalog(sessions, server, stop=never)
+    with sessions() as db:
+        assert not db.scalars(select(Root.library_gone)).one()
 
 
 def test_database_changes_while_the_server_is_read(tmp_path: Path, sessions: Sessions) -> None:
@@ -1043,6 +1089,58 @@ def test_artwork_gives_up_when_the_server_does(
         with pytest.raises(ServerError):
             refresh_artwork(sessions, server, pictures, stop=never)
     assert len(server.asked) == tried
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_pictures_of_another_server_are_not_kept(
+    tmp_path: Path, sessions: Sessions, pictures: Path, fails: bool
+) -> None:
+    names = [f"{number:02}" for number in range(50)]
+    add_films(sessions, tmp_path, *(f"{name}.mkv" for name in names))
+    server = stub(*names, poster="p")
+    read_catalog(sessions, server, stop=never)
+    working = server.pictures
+
+    def switched(ref: str) -> bytes:
+        if ref >= "p25":
+            server.id = "other"
+            if fails:
+                raise ServerError("unreachable", "No")
+        return working(ref)
+
+    server.pictures = switched
+    server.checks = 0
+    with pytest.raises(ServerError) as error:
+        refresh_artwork(sessions, server, pictures, stop=never)
+    assert error.value.code == "another_server"
+    kept = [name for title in titles(sessions) if (name := title.poster_file)]
+    assert files(pictures) == sorted(kept)
+    assert 0 < len(kept) <= 25
+    assert len(server.asked) <= 45
+
+    server.id, server.pictures, server.checks = "server-1", working, 0
+    assert refresh_artwork(sessions, server, pictures, stop=never) == 50 - len(kept)
+    assert len(files(pictures)) == 50
+    assert server.checks <= 4
+
+
+def test_a_lost_picture_is_not_replaced_by_that_of_another_server(
+    tmp_path: Path, sessions: Sessions, pictures: Path
+) -> None:
+    add_films(sessions, tmp_path, "a.mkv")
+    server = stub("a", poster="p")
+    read_catalog(sessions, server, stop=never)
+    refresh_artwork(sessions, server, pictures, stop=never)
+    (pictures / files(pictures)[0]).unlink()
+
+    def switched(ref: str) -> bytes:
+        server.id = "other"
+        return JPEG + b"wrong"
+
+    server.pictures = switched
+    with pytest.raises(ServerError):
+        refresh_artwork(sessions, server, pictures, stop=never)
+    assert files(pictures) == []
 
 
 def test_artwork_names_are_safe_and_strays_are_removed(

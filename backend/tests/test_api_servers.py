@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, select, text, update
 
 from api import config_in, service_of, sessions_of, signed_in
 from fake_media_server import (
@@ -1170,11 +1170,43 @@ def test_asking_for_the_libraries_updates_the_problem(home: Home) -> None:
     home.fake.id = "server-1"
     home.ask("GET", "/servers/1/libraries")
     assert problem() is None
-    # A list that could not be read is no matter of the connection.
+    # Only another reading shows whether the films can be listed again.
     with sessions_of(home.client).begin() as db:
         db.execute(update(MediaServer).values(problem_code="bad_answer", problem="No"))
+    asks(home)
     home.ask("GET", "/servers/1/libraries")
-    assert problem() == "bad_answer"
+    assert (problem(), asks(home)) == ("bad_answer", ["server"])
+
+
+@pytest.mark.parametrize("known", [None, "refused"])
+def test_a_refused_library_list_is_the_problem_of_the_server(home: Home, known: str | None) -> None:
+    home.connect()
+    home.fake.replies["/Library/VirtualFolders"] = Reply(403)
+    if known:
+        read_server(home)
+    for method, path, body in (
+        ("GET", "/servers/1/libraries", None),
+        ("POST", "/roots/check", home.folder()),
+    ):
+        home.refused(method, path, body, 424, "refused")
+        assert home.ask("GET", "/servers")["items"][0]["problem"] == "refused"
+    del home.fake.replies["/Library/VirtualFolders"]
+    home.ask("POST", "/roots/check", home.folder())
+    assert home.ask("GET", "/servers")["items"][0]["problem"] is None
+
+
+def test_a_busy_database_does_not_hold_up_what_the_server_said(home: Home, tmp_path: Path) -> None:
+    home.connect()
+    home.fake.replies["/System/Info"] = Reply(401)
+    with closing(sqlite3.connect(tmp_path / "config/submon.db", isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert took(lambda: home.refused("GET", "/servers/1/libraries", None, 424, "refused")) < 2
+        other.execute("ROLLBACK")
+    assert home.ask("GET", "/servers")["items"][0]["problem"] is None
+    home.refused("GET", "/servers/1/libraries", None, 424, "refused")
+    assert home.ask("GET", "/servers")["items"][0]["problem"] == "refused"
+    with sessions_of(home.client)() as db:
+        assert db.scalar(text("PRAGMA busy_timeout")) == 30_000
 
 
 def test_the_problem_of_a_connection_that_was_replaced_is_not_stored(home: Home) -> None:

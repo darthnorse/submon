@@ -42,7 +42,7 @@ from submon.library.walk import NotAsSeen
 from submon.media import MediaError, probe
 from submon.process import Cancelled
 from submon.profiles.coverage import forget_unused_facts, record_day, refresh
-from submon.servers.base import ServerError, connect
+from submon.servers.base import ServerError, another_server, connect
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import end_scan, next_scan, queue_due, read_settings
 
@@ -109,6 +109,10 @@ class Worker:
         self._paused = False
         self._server: _Job[None] | None = None
         self._server_due = False
+        self._question_due = False
+        """Whether to find out if a problem of the server is over."""
+        self._can_ask = True
+        """False once the lists failed although the question was answered: it then shows nothing."""
         self._server_asked: datetime | None = None
         self._in_pictures = False
         """The media server was read, and what is left of `_server` can be interrupted."""
@@ -328,38 +332,39 @@ class Worker:
                 # Never lowered here: `read_server` can raise it at the same time.
                 if _server_may_know_more(db, now):
                     self._server_due = True
-        if self._server or not self._server_due:
+                elif self._can_ask and _has_short_problem(db):
+                    self._question_due = True
+        if self._server or not (self._server_due or self._question_due):
             return
-        self._server_due = self._in_pictures = False
+        ask_first = not self._server_due
+        if not ask_first:
+            self._server_due = False
+        self._question_due = self._in_pictures = False
         self._server_asked = now
-        self._server = _Job(self._ask_server, self._wake)
+        self._server = _Job(partial(self._ask_server, ask_first=ask_first), self._wake)
 
-    def _ask_server(self) -> None:
+    def _ask_server(self, *, ask_first: bool = False) -> None:
+        """`ask_first`: reads the lists only when a short question shows that the server is back."""
         with self._sessions() as db:
             row = db.scalars(select(MediaServer).order_by(MediaServer.id).limit(1)).first()
         if row is None:
             return
         problem: ServerError | None = None
+        self._can_ask = True
         try:
             server = connect(row.kind, row.address, row.token)
+            if ask_first:
+                if server.check().id != row.server_id:
+                    raise another_server()
+                server.libraries()
+                self._can_ask = False
             read_catalog(self._sessions, server, stop=self._stopping.is_set)
+            self._can_ask = True
         except ServerError as error:
             problem = error
         if self._stopping.is_set():
             return
-        with self._sessions.begin() as db:
-            # The owner may have entered another one meanwhile.
-            same = (
-                *(MediaServer.id == row.id, MediaServer.server_id == row.server_id),
-                *(MediaServer.address == row.address, MediaServer.token == row.token),
-            )
-            values: dict[str, Any] = {
-                "problem": str(problem) if problem else None,
-                "problem_code": problem.code if problem else None,
-            }
-            if not problem:
-                values["last_read"] = self._clock()
-            db.execute(update(MediaServer).where(*same).values(values))
+        self._store_outcome(row, problem)
         if problem:
             _log.warning("The media server could not be read: %s", problem)
             if problem.code != "bad_answer":
@@ -376,9 +381,26 @@ class Worker:
             refresh_artwork(self._sessions, server, self._artwork, stop=stop)
         except ServerError as error:
             _log.warning("Pictures could not be fetched: %s", error)
+            if error.code == "another_server":
+                self._store_outcome(row, error)
         except OSError as error:
             # The error itself names the path.
             _log.warning("Pictures could not be stored: %s", error.strerror)
+
+    def _store_outcome(self, row: MediaServer, problem: ServerError | None) -> None:
+        with self._sessions.begin() as db:
+            # The owner may have entered another one meanwhile.
+            same = (
+                *(MediaServer.id == row.id, MediaServer.server_id == row.server_id),
+                *(MediaServer.address == row.address, MediaServer.token == row.token),
+            )
+            values: dict[str, Any] = {
+                "problem": str(problem) if problem else None,
+                "problem_code": problem.code if problem else None,
+            }
+            if not problem:
+                values["last_read"] = self._clock()
+            db.execute(update(MediaServer).where(*same).values(values))
 
     def _probe(self, task: ProbeTask) -> Reading | MediaError:
         def read(path: Path) -> Reading | MediaError:
@@ -556,9 +578,13 @@ def _server_may_know_more(db: Session, now: datetime) -> bool:
     recent = and_(MediaFile.identity == Identity.UNKNOWN, MediaFile.version_changed_at > now - _RECENT)
     waiting = or_(MediaFile.identity == Identity.PENDING, recent)
     file = select(MediaFile.id).where(MediaFile.missing_since.is_(None), waiting).limit(1)
-    # Otherwise a problem would be shown until the next scan, long after it was solved.
-    failed = select(MediaServer.id).where(MediaServer.problem_code.is_not(None)).limit(1)
-    return db.scalar(failed) is not None or db.scalar(file) is not None
+    return db.scalar(file) is not None
+
+
+def _has_short_problem(db: Session) -> bool:
+    """Whether there is a problem of which a short question can show that it is over. Otherwise it would be
+    shown until the next scan. `bad_answer` is not one: it takes reading all lists again."""
+    return db.scalar(select(MediaServer.id).where(MediaServer.problem_code != "bad_answer")) is not None
 
 
 def _report(what: str, error: Exception) -> None:
