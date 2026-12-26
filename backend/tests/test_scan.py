@@ -193,9 +193,6 @@ def many(count: int) -> dict[str, bytes]:
     return {f"Film {n:03}/Film {n:03}.mkv": b"x" for n in range(count)}
 
 
-# Walking
-
-
 def found(folder: Path, *exclusions: str, kind: MediaKind = MediaKind.MOVIE) -> list[str]:
     return [str(f.path / file.name) for f in walk(folder, kind, exclusions) for file in f.files]
 
@@ -378,9 +375,6 @@ def test_walk_reports_a_parent_it_can_no_longer_read(films: Path, monkeypatch: p
     assert [(str(f.path), f.error is not None) for f in left] == [("A", True), ("B", False)]
 
 
-# One scan
-
-
 def test_die_hard(films: Path, sessions: Sessions) -> None:
     die_hard(films)
     done = scan(sessions, add_root(sessions, films))
@@ -534,9 +528,6 @@ def test_renamed_file(films: Path, sessions: Sessions) -> None:
     ]
 
 
-# Subtitles and their videos
-
-
 def test_subtitle_of_two_videos(films: Path, sessions: Sessions) -> None:
     make_library(films, {"A/A.mkv": b"x", "A/A.sv.srt": b"x", "B/B.mkv": b"x"})
     root_id = add_root(sessions, films)
@@ -617,9 +608,6 @@ def test_many_videos_in_one_folder(films: Path, sessions: Sessions) -> None:
     make_library(films, {f"Show/{name}{end}": b"x" for name in names for end in (".mkv", ".en.srt")})
     scan(sessions, add_root(sessions, films))
     assert links(sessions) == {f"Show/{name}.en.srt": (Match.EXACT, [f"Show/{name}.mkv"]) for name in names}
-
-
-# Interruptions
 
 
 def changed_library(base: Path) -> None:
@@ -726,9 +714,6 @@ def test_older_scan_does_not_continue_after_a_newer_one(films: Path, sessions: S
         done = finish(sessions, scan_id)
         assert (done.state, done.files_seen) == (ScanState.DONE, 4)
         assert paths(sessions, missing=True) == []
-
-
-# When the disk is not what it was
 
 
 def broken(films: Path, how: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1115,9 +1100,6 @@ def test_file_that_is_back_before_it_is_marked(
     assert paths(sessions, missing=True) == ["Film 004/Film 004.mkv"]
 
 
-# Scans that lose their place
-
-
 def replace_root(sessions: Sessions, root_id: int, folder: Path) -> tuple[int, int]:
     with sessions.begin() as db:
         db.delete(db.get_one(Root, root_id))
@@ -1275,9 +1257,6 @@ def test_overlapping_scans_of_one_root(
     assert paths(sessions, missing=True) == ["Film 004/Film 004.mkv"]
 
 
-# Odd files
-
-
 def test_link_loop_and_link_out_of_root(films: Path, sessions: Sessions) -> None:
     make_library(films, {"A/A.mkv": b"x"})
     outside = make_library(films.parent / "outside", {"B.mkv": b"x"})
@@ -1346,9 +1325,6 @@ def test_empty_file_and_strange_times(films: Path, sessions: Sessions) -> None:
     assert video(sessions, "B/B.mkv").mtime_ns == 100 * year
     done = scan(sessions, root_id)
     assert (done.added, done.changed) == (0, 0)
-
-
-# Promises
 
 
 def test_scan_writes_nothing(films: Path, sessions: Sessions) -> None:
