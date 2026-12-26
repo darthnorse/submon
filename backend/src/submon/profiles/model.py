@@ -95,7 +95,7 @@ class Facts:
     """What is known of one video. Equal for equal tracks, in whatever order they are given."""
 
     read: bool
-    """Whether the tracks inside the video are known."""
+    """When false, the tracks given here are proven, but there may be more inside the video."""
     audio: tuple[str | None, ...]
     subs: tuple[Sub, ...]
 

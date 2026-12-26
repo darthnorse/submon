@@ -81,6 +81,49 @@ def test_normalize(tag: str, expected: str | None) -> None:
     assert normalize(tag) == expected
 
 
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        ("arb", "ar"),
+        ("arb-EG", "ar"),
+        ("ARB", "ar"),
+        ("azj", "az"),
+        ("ekk", "et"),
+        ("pes", "fa"),
+        ("pes-IR", "fa"),
+        ("gug", "gn"),
+        ("lvs", "lv"),
+        ("plt", "mg"),
+        ("khk", "mn"),
+        ("zsm", "ms"),
+        ("npi", "ne"),
+        ("ory", "or"),
+        ("als", "sq"),
+        ("swh", "sw"),
+        ("uzn", "uz"),
+        ("ydd", "yi"),
+        ("nob", "nb"),
+        ("nno", "nn"),
+        ("srp", "sr"),
+        ("hrv", "hr"),
+        ("bos", "bs"),
+        ("ind", "id"),
+        ("cmn", "zh"),
+        ("yue", "yue"),
+        ("prs", "prs"),
+        ("ckb", "ckb"),
+        ("arz", "arz"),
+    ],
+)
+def test_normalize_reads_the_standard_form_as_its_language(tag: str, expected: str) -> None:
+    assert normalize(tag) == expected
+
+
+@pytest.mark.parametrize("tail", [".als", ".als-DE", ".pes", ".arb-EG"])
+def test_codes_of_standard_forms_are_read_only_from_tags(tail: str) -> None:
+    assert read(tail).language is None
+
+
 def test_detector_codes_survive_normalize() -> None:
     codes = {language.iso_code_639_1.name.lower() for language in Language.all()} - {"no"}
     assert {code: normalize(code) for code in codes} == {code: code for code in codes}

@@ -18,14 +18,14 @@ def evaluate(facts: Facts, policy: Policy) -> tuple[Outcome, ...]:
 
 def _evaluate(facts: Facts, rule: Rule, policy: Policy) -> Outcome:
     if rule.unless_audio:
-        if not facts.read:
-            return Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
         if any(language and base_of(language) == rule.language for language in facts.audio):
             return Outcome(Status.NOT_NEEDED, Reason.AUDIO, None)
+        if not facts.read:
+            return Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
         if None in facts.audio:
             return Outcome(Status.UNKNOWN, Reason.AUDIO_UNKNOWN, None)
 
-    checked = [(sub, _check(sub, rule, policy)) for sub in facts.subs if facts.read or sub.external]
+    checked = [(sub, _check(sub, rule, policy)) for sub in facts.subs]
     present = [sub for sub, reason in checked if reason is Reason.PRESENT]
     for choice in rule.choices:
         if sources := {sub.external for sub in present if sub.language == choice}:

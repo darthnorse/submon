@@ -101,11 +101,11 @@ CASES = [
         id="both sources",
     ),
     pytest.param(
-        facts(inside("en"), inside("sv"), read=False),
+        facts(audio=(), read=False),
         FAMILY,
         ["unknown not_read None"] * 3,
         "0/3",
-        id="old records of an unread video",
+        id="old records left out",
     ),
 ]
 
@@ -156,11 +156,30 @@ def test_unread_video_keeps_what_files_beside_it_prove() -> None:
     assert evaluate(found, FAMILY) == (Outcome(Status.EXTERNAL, Reason.PRESENT, "en"), unknown, unknown)
 
 
-def test_conditional_rule_of_an_unread_video_is_unknown() -> None:
+@pytest.mark.parametrize(
+    ("subs", "expected"),
+    [
+        ([inside("es")], "embedded present es"),
+        ([inside("es"), beside("es")], "both present es"),
+        ([inside("es-419"), beside("es")], "embedded present es-419"),
+        ([inside("es-ES")], "unknown not_read None"),
+        ([inside("es", "forced")], "unknown not_read None"),
+        ([inside(None)], "unknown not_read None"),
+        ([inside("en")], "unknown not_read None"),
+    ],
+)
+def test_tracks_seen_in_a_partly_read_video_are_proven(subs: list[Sub], expected: str) -> None:
+    (outcome,) = evaluate(facts(*subs, read=False), Policy((Rule("es", ("es-419", "es")),)))
+    assert f"{outcome.status} {outcome.reason} {outcome.choice}" == expected
+
+
+def test_conditional_rule_of_a_partly_read_video() -> None:
     policy = Policy((SWEDISH_UNLESS_AUDIO,))
-    for audio in ((), ("sv",), ("en",)):
+    for audio in ((), ("en",), (None,)):
         (outcome,) = evaluate(facts(beside("sv"), audio=audio, read=False), policy)
         assert outcome == Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
+    (outcome,) = evaluate(facts(beside("sv"), audio=(None, "sv"), read=False), policy)
+    assert outcome == Outcome(Status.NOT_NEEDED, Reason.AUDIO, None)
 
 
 @pytest.mark.parametrize(
@@ -360,6 +379,12 @@ def test_order_never_matters_and_adding_a_subtitle_never_loses_one() -> None:
                 assert new == old
             else:
                 assert better[new.status] >= better[old.status]
+        partly = evaluate(Facts(False, tuple(audio), tuple(subs)), policy)
+        fully = evaluate(Facts(True, tuple(audio), tuple(subs)), policy)
+        for part, full in zip(partly, fully, strict=True):
+            assert part.status != Status.MISSING
+            if part.status in PRESENT | {Status.NOT_NEEDED}:
+                assert full == part
     assert seen == set(Status)
 
 

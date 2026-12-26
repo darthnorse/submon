@@ -97,6 +97,25 @@ _CODE_ALIASES = {
 }
 # Retired codes, read only from tags: in a file name "mo" is more likely a word.
 _TAG_ALIASES = {"mo": "ro", "mol": "ro"}
+# ISO 639-3 codes of the standard or dominant form of a language that has a code of its own, by SIL's table
+# of macrolanguages. Read only from tags. Where no form stands for the whole, as in Kurdish, there is none.
+_STANDARD_FORMS = {
+    "als": "sq",
+    "arb": "ar",
+    "azj": "az",
+    "ekk": "et",
+    "gug": "gn",
+    "khk": "mn",
+    "lvs": "lv",
+    "npi": "ne",
+    "ory": "or",
+    "pes": "fa",
+    "plt": "mg",
+    "swh": "sw",
+    "uzn": "uz",
+    "ydd": "yi",
+    "zsm": "ms",
+}
 _NOT_A_LANGUAGE = frozenset({"und", "mul", "mis", "zxx"})
 # Small languages whose two-letter code release names use for a country: Sweden, Brazil, Korea, Taiwan,
 # Estonia, Slovenia, Belgium, Switzerland, Ireland, Saudi Arabia, Latin America, Colombia, Costa Rica,
@@ -186,7 +205,7 @@ def normalize(tag: str) -> str | None:
     if not _TAG.fullmatch(tag):
         return None
     code, *subtags = re.split("[-_]", tag.lower())
-    base = _ANY_CODE.get(code)
+    base = _STANDARD_FORMS.get(code) or _ANY_CODE.get(code)
     if base is None:
         return None
     variants = VARIANTS.get(base, {})
@@ -373,13 +392,13 @@ def _read_at(parts: Sequence[str], folded: list[str], joiners: list[str], start:
     code = parts[start].lower()
     if _is_count(code):
         return Word(Kind.NOISE, ()), start + 1
-    if base := _ANY_CODE.get(code):
-        base = base.partition("-")[0]
+    base = _ANY_CODE.get(code, "").partition("-")[0]
+    if base in _KNOWN:
         end = start + 1
         while end < len(parts) and _is_subtag(base, folded[end], joiners[end]):
             end += 1
         tag = normalize("-".join(parts[start:end])) if end > start + 1 else None
-        if tag and (base := tag.partition("-")[0]) in _KNOWN:
+        if tag:
             return Word(Kind.LANGUAGE, (), base, (tag,) if tag != base else (), paired=True), end
 
     for end in range(min(len(parts), start + _PHRASE_WORDS), start, -1):
