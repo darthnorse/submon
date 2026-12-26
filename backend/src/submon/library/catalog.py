@@ -25,7 +25,7 @@ from submon.db.models import (
 from submon.extensions import VIDEOS
 from submon.kinds import MediaKind
 from submon.library.folders import to_relative
-from submon.library.identity import Group, Known, Offer, Spot, id_keys, resolve
+from submon.library.identity import Group, Known, Offer, Spot, resolve
 from submon.library.walk import Rules, extras_beside_films
 from submon.names.fold import fold
 from submon.servers.base import ID_FORMS, Entry, Library, MediaServer, ServerError, Title
@@ -157,8 +157,8 @@ class _Update:
         self._doubtful: set[int] = set()
         """Files of which the server also names a title it did not list."""
         self._episodes: dict[tuple[int, Spot], int] = {}
-        self._newcomers: set[int] = set()
-        """Files that had no title until now."""
+        self._joined: dict[int, set[int]] = {}
+        """The titles that each file was not at before."""
         self.not_on_disk = 0
 
         offers: dict[str, Offer] = {}
@@ -346,8 +346,8 @@ class _Update:
                 after = before
             if after != before:
                 news.append((id, path, before, after))
-                if not before:
-                    self._newcomers.add(id)
+                if joined := {title for title, _ in after} - {title for title, _ in before}:
+                    self._joined[id] = joined
             elif not after and not place.waits and identity is not Identity.UNKNOWN:
                 nameless.append(id)
         self._change_links(news, links)
@@ -357,31 +357,32 @@ class _Update:
         _record(self._db, [new for new in news if new[2] or not self._places[new[0]].first])
 
     def _pick_profiles(self) -> None:
-        """A new file gets the profile picked for most of its title's other files, also missing ones.
+        """A file without a profile gets the one of most files in the titles it joins, also missing ones.
 
-        No profile counts too, but a tie goes to a profile."""
-        if not self._newcomers:
-            return
+        No profile counts too, but a tie goes to a profile. Files that join now are not counted."""
         linked = select(MediaFileTitle.title_id, MediaFile.id, MediaFile.pinned_profile_id).join(
             MediaFile, MediaFile.id == MediaFileTitle.media_file_id
         )
-        picked = linked.where(MediaFile.pinned_profile_id.is_not(None)).with_only_columns(
-            MediaFileTitle.title_id
-        )
-        votes: defaultdict[int, Counter[int | None]] = defaultdict(Counter)
-        undecided: defaultdict[int, set[int]] = defaultdict(set)
-        rows = self._db.execute(linked.where(MediaFileTitle.title_id.in_(picked)).distinct())
-        for title, file, profile in rows:
-            if profile is None and file in self._newcomers:
-                undecided[file].add(title)
-            else:
-                votes[title][profile] += 1
+        others: defaultdict[int, dict[int, int | None]] = defaultdict(dict)
+        """The profile of each, by title."""
+        undecided: defaultdict[frozenset[int], set[int]] = defaultdict(set)
+        for titles in batched(set().union(*self._joined.values()), _ROWS_AT_ONCE, strict=False):
+            for title, file, profile in self._db.execute(linked.where(MediaFileTitle.title_id.in_(titles))):
+                joined = self._joined.get(file, set())
+                if title not in joined:
+                    others[title][file] = profile
+                elif profile is None:
+                    undecided[frozenset(joined)].add(file)
         changes = []
-        for file, titles in undecided.items():
-            count = sum((votes[title] for title in titles), Counter[int | None]())
-            most = max(count, key=lambda profile: (count[profile], profile is not None, -(profile or 0)))
+        for joined_now, files in undecided.items():
+            count = Counter({file: id for title in joined_now for file, id in others[title].items()}.values())
+            most = max(
+                count,
+                key=lambda profile: (count[profile], profile is not None, -(profile or 0)),
+                default=None,
+            )
             if most:
-                changes.append({"id": file, "pinned_profile_id": most})
+                changes += [{"id": file, "pinned_profile_id": most} for file in files]
         if changes:
             self._db.execute(update(MediaFile), changes)
 
@@ -444,8 +445,7 @@ def _known_titles(db: Session) -> list[Known]:
             ids={name: id for name, id in ids.items() if id},
         )
     for key, title in db.execute(select(TitleKey.key, TitleKey.title_id)):
-        if key.startswith("server:"):
-            titles[title].refs.add(key)
+        titles[title].refs.add(key)
     present = select(MediaFileTitle.title_id, MediaFileTitle.media_file_id).join(
         MediaFile, MediaFile.id == MediaFileTitle.media_file_id
     )
@@ -491,20 +491,14 @@ def _event(kind: str, reason: str, detail: dict[str, Any], **about: int | None) 
 
 def _store_keys(db: Session, groups: Sequence[Group]) -> None:
     wanted = {(group.offers[0].kind, key): group.title_id for group in groups for key in group.keys}
-    ids = {group.title_id: id_keys(group.ids) for group in groups}
     columns = select(TitleKey.id, TitleKey.kind, TitleKey.key, TitleKey.title_id)
-    found = list(db.execute(columns.where(TitleKey.title_id.in_(ids))))
+    old: list[int] = []
     for keys in batched({key for _, key in wanted}, _ROWS_AT_ONCE, strict=False):
-        found += db.execute(columns.where(TitleKey.key.in_(keys)))
-    old: set[int] = set()
-    for id, kind, key, title in found:
-        if (kind, key) in wanted:
-            if wanted[kind, key] == title:
+        for id, kind, key, title in db.execute(columns.where(TitleKey.key.in_(keys))).all():
+            if wanted.get((kind, key)) == title:
                 del wanted[kind, key]
-            else:
-                old.add(id)
-        elif title in ids and not key.startswith("server:") and key not in ids[title]:
-            old.add(id)
+            elif (kind, key) in wanted:
+                old.append(id)
     for rows in batched(old, _ROWS_AT_ONCE, strict=False):
         db.execute(delete(TitleKey).where(TitleKey.id.in_(rows)))
     if wanted:

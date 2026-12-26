@@ -60,7 +60,7 @@ class Group:
     in case the server was wrong."""
     absorbed: bool = False
     keys: set[str] = field(default_factory=set)
-    """What should lead to the title of this group from now on."""
+    """The references that lead to the title of this group from now on."""
     corrected: bool = False
     """Whether the title was another film until now. A file the server does not list must not follow it."""
     title_id: int | None = None
@@ -93,12 +93,9 @@ def resolve(offers: Sequence[Offer], known: Sequence[Known], *, certain: bool, p
     groups = [group for group in groups if group.homes or group.files]
     listed = {offer.key for offer in offers}
     given = {item for offer in offers for item in offer.ids.items()}
-    owned: set[str] = set()
     for group in groups:
         for offer in group.offers:
             offer.group = group
-        ids = id_keys(group.ids) - owned
-        owned |= ids
         group.homes.sort(key=lambda title: title.id)
         waiting = set(group.homes[1:])
         for offer in group.offers:
@@ -106,19 +103,13 @@ def resolve(offers: Sequence[Offer], known: Sequence[Known], *, certain: bool, p
             # It is found again by its reference when the server parts the two.
             if not (home in waiting and _share_id(home.ids, offer.ids)):
                 group.keys.add(offer.key)
-        group.keys |= ids
-        if group.homes and certain:
-            group.corrected = _contradict(group.homes[0].ids, group.ids)
-        group.source = _source(group, listed, certain, prefix)
+        group.corrected = bool(group.homes) and _contradict(group.homes[0].ids, group.ids)
+        group.source = _source(group, listed, not certain and claims.is_waiting(group.homes), prefix)
         # An id the server took back would claim the film that really has it.
-        if group.homes and not certain:
+        if group.homes and not certain and not group.corrected:
             stored = group.homes[0].ids.items()
             group.ids = {name: id for name, id in stored if (name, id) not in given} | group.ids
     return groups
-
-
-def id_keys(ids: Mapping[str, str]) -> set[str]:
-    return {f"{name}:{id}" for name, id in ids.items()}
 
 
 def _widespread_ids(offers: Sequence[Offer]) -> set[tuple[str, str]]:
@@ -171,6 +162,9 @@ class _Claims:
     def home_of(self, ref: str) -> Known | None:
         return self._by_ref.get(ref)
 
+    def is_waiting(self, homes: Sequence[Known]) -> bool:
+        return bool(homes) and homes[0] in self._waiting
+
     def by_ref(self) -> None:
         """A title stays with the reference that last described it, also when an older one comes back."""
         claims: defaultdict[Known, list[tuple[bool, Group]]] = defaultdict(list)
@@ -196,29 +190,26 @@ class _Claims:
             shared = Counter(group for file in title.files for group in by_file[file])
             # Without a common id, one file sorted wrongly must not take the title of a show along.
             fitting = [
-                (not _share_id(title.ids, group.ids), group.rank, group)
+                group
                 for group, count in shared.items()
-                if _share_id(title.ids, group.ids)
-                or (_agree(title.ids, group.ids) and 2 * count > len(title.files))
+                if _share_id(title.ids, group.ids) or 2 * count > len(title.files)
             ]
             if fitting:
-                self._give(title, min(fitting)[-1])
+                self._give(title, min(fitting, key=lambda group: group.rank))
 
     def by_id(self) -> None:
-        homeless: defaultdict[tuple[str, str], list[Group]] = defaultdict(list)
+        """Also for an item that got a title of its own while the server had no ids for it."""
+        holding: defaultdict[tuple[str, str], list[Group]] = defaultdict(list)
         for group in self._groups:
-            if not group.homes:
+            if not any(home.ids for home in group.homes):
                 for item in group.ids.items():
                     if item not in self._widespread:
-                        homeless[item].append(group)
+                        holding[item].append(group)
         for title in self._known:
             if title in self._claimed or title in self._waiting:
                 continue
             shared = [
-                group
-                for item in title.ids.items()
-                for group in homeless[item]
-                if _agree(title.ids, group.ids)
+                group for item in title.ids.items() for group in holding[item] if _agree(title.ids, group.ids)
             ]
             if shared:
                 self._give(title, min(shared, key=lambda group: group.rank))
@@ -237,7 +228,7 @@ def _confirms(title: Known, offer: Offer) -> bool:
     )
 
 
-def _source(group: Group, listed: set[str], certain: bool, prefix: str) -> Offer | None:
+def _source(group: Group, listed: set[str], waits: bool, prefix: str) -> Offer | None:
     home = group.homes[0] if group.homes else None
     if home and home.source:
         for offer in group.offers:
@@ -245,7 +236,7 @@ def _source(group: Group, listed: set[str], certain: bool, prefix: str) -> Offer
                 return offer
         # Otherwise a library that cannot be read for a while would change the name back and forth.
         gone = home.source.startswith(prefix) and home.source not in listed
-        if gone and not certain and _share_id(home.ids, group.ids):
+        if gone and waits and _share_id(home.ids, group.ids):
             return None
     return min(group.offers, key=lambda offer: offer.rank)
 

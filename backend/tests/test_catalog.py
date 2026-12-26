@@ -240,7 +240,7 @@ def test_die_hard(tmp_path: Path, sessions: Sessions, fake: FakeMediaServer) -> 
     assert title.summary == "A tower."
     assert (title.imdb_id, title.tmdb_id, title.tvdb_id) == ("tt0095016", "562", None)
     assert title.search_name == "die hard"
-    assert keys(sessions) == dict.fromkeys(["server:server-1:7", "imdb:tt0095016", "tmdb:562"], title.id)
+    assert keys(sessions) == {"server:server-1:7": title.id}
 
     folder = tmp_path / "config/artwork"
     assert refresh_artwork(sessions, client(fake), folder, stop=never) == 2
@@ -601,7 +601,8 @@ def test_items_the_server_counts_but_does_not_list(
     def miscount(asked: Any, answer: Any) -> Any:
         container = answer.get("MediaContainer", answer) if isinstance(answer, dict) else {}
         for name in ("totalSize", "TotalRecordCount"):
-            if name in container:
+            # Emby's 0 after the end is not a count.
+            if container.get(name):
                 container[name] += 1
         return answer
 
@@ -716,7 +717,7 @@ def test_id_corrected_on_the_server(tmp_path: Path, sessions: Sessions, fake: Fa
     [title] = titles(sessions)
     assert (title.id, title.name) == (1, "Right")
     assert (title.imdb_id, title.tmdb_id) == ("tt2", None)
-    assert set(keys(sessions)) == {"server:server-1:1", "imdb:tt2"}
+    assert set(keys(sessions)) == {"server:server-1:1"}
     assert events(sessions) == [("corrected", "ids_changed")]
 
     make_library(tmp_path / "films", {"b.mkv": b"video"})
@@ -751,9 +752,6 @@ def test_titles_that_turn_out_to_be_one(tmp_path: Path, sessions: Sessions, fake
     with sessions() as db:
         assert set(db.scalars(select(MediaFileTitle.title_id))) == {1}
     assert stale(sessions) == ["b.mkv"]
-    assert {key: id for key, id in keys(sessions).items() if not key.startswith("server:")} == {
-        "imdb:tt1": 1, "tmdb:5": 1
-    }  # fmt: skip
 
 
 def test_second_server_replaces_the_first(tmp_path: Path, sessions: Sessions) -> None:
