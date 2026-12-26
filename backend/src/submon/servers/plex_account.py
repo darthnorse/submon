@@ -1,0 +1,257 @@
+"""Signing in at plex.tv, which gives the servers of an account with a token for each."""
+
+import logging
+import re
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
+from queue import Empty, SimpleQueue
+from threading import Thread
+from time import monotonic
+from typing import Any, Literal
+from urllib.parse import urlencode
+
+from submon.kinds import ServerKind
+from submon.servers.base import (
+    ServerError,
+    ServerInfo,
+    connect,
+    identifier,
+    identify,
+    most_telling,
+    rows,
+    text,
+    whole,
+)
+from submon.servers.http import NotFound, clean_address, exchange, open_session, read_json
+
+_WINDOW = "https://app.plex.tv/auth"
+_PINS = "/api/v2/pins"
+_ASK_LIMIT = 10.0
+"""Seconds for the requests to plex.tv together, each time it is asked."""
+_USUAL_LIFE, _LONGEST_LIFE = 900, 1800
+_MOST_ADDRESSES = 32
+_MOMENT = 1.0
+"""Seconds that better addresses get to answer too, after the first one did."""
+
+
+class _WithoutPins(logging.Filter):
+    """The address of a PIN is as good as a password until the owner has chosen a server."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return f"{_PINS}/" not in record.getMessage()
+
+
+logging.getLogger("urllib3.connectionpool").addFilter(_WithoutPins())
+
+
+@dataclass(frozen=True)
+class PlexHosts:
+    account: str = "https://plex.tv"
+    resources: str = "https://clients.plex.tv"
+
+
+class SignInExpired(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class SignIn:
+    id: str = field(repr=False)
+    """Plex's own. With it anyone can fetch the token, so it stays on the server."""
+    code: str = field(repr=False)
+    window: str | None = field(repr=False)
+    """The address to open. None for a code to type at plex.tv/link."""
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class PlexChoice:
+    name: str
+    server_id: str
+    addresses: tuple[str, ...]
+    """The best first."""
+    owned: bool
+    token: str = field(repr=False)
+
+
+class PlexAccount:
+    """One sign-in. It keeps the account's token for as long as it exists itself."""
+
+    def __init__(self, client_id: str, hosts: PlexHosts) -> None:
+        self._client_id = client_id
+        self._hosts = hosts
+        self._token: str | None = None
+
+    def start(self, *, link: bool) -> SignIn:
+        end = monotonic() + _ASK_LIMIT
+        query = {} if link else {"strong": "true"}
+        answer = self._ask("POST", self._hosts.account, _PINS, end=end, query=query)
+        pin = answer if isinstance(answer, dict) else {}
+        id, code = identifier(pin.get("id")), text(pin.get("code"))
+        if code is None or not re.fullmatch(r"[\w-]+", id):
+            raise ServerError("bad_answer", "Plex did not give a code to sign in with.")
+        seconds = min(whole(pin.get("expiresIn"), least=1) or _USUAL_LIFE, _LONGEST_LIFE)
+        window = {"clientID": self._client_id, "code": code, "context[device][product]": "SubMon"}
+        return SignIn(
+            id=id,
+            code=code,
+            window=None if link else f"{_WINDOW}#?{urlencode(window)}",
+            expires_at=datetime.now(UTC) + timedelta(seconds=seconds),
+        )
+
+    def finish(self, sign_in: SignIn) -> list[PlexChoice] | None:
+        """None while the owner has not signed in yet. Raises SignInExpired and ServerError."""
+        end = monotonic() + _ASK_LIMIT
+        if self._token is None:
+            try:
+                pin = self._ask("GET", self._hosts.account, f"{_PINS}/{sign_in.id}", end=end)
+            except NotFound:
+                raise SignInExpired from None
+            if not isinstance(pin, dict):
+                raise ServerError("bad_answer", "Plex did not answer as expected.")
+            self._token = text(pin.get("authToken"))
+            if self._token is None:
+                return None
+        answer = self._ask(
+            "GET",
+            self._hosts.resources,
+            "/api/v2/resources",
+            end=end,
+            query={"includeHttps": "1", "includeRelay": "1"},
+            token=self._token,
+        )
+        if not isinstance(answer, list):
+            raise ServerError("bad_answer", "Plex did not list the servers.")
+        return [
+            _choice(id, resource)
+            for resource in rows({"servers": answer}, "servers")
+            if "server" in (text(resource.get("provides")) or "").split(",")
+            and (id := text(resource.get("clientIdentifier")))
+        ]
+
+    def _ask(
+        self,
+        method: Literal["GET", "POST"],
+        host: str,
+        path: str,
+        *,
+        end: float,
+        query: Mapping[str, str] | None = None,
+        token: str | None = None,
+    ) -> Any:
+        headers = {
+            "Accept": "application/json",
+            "X-Plex-Product": "SubMon",
+            "X-Plex-Version": version("submon"),
+            "X-Plex-Client-Identifier": self._client_id,
+        }
+        if token is not None:
+            headers["X-Plex-Token"] = token
+        refusal = "did not accept the sign-in. Start again"
+        with open_session() as session:
+            content, _ = exchange(
+                session, method, host, path, query=query, headers=headers, end=end, refusal=refusal
+            )
+        return read_json(host, content)
+
+
+def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tuple[str, ServerInfo]:
+    """The best address at which the chosen server works, of those that Plex lists or that the owner typed.
+
+    All are asked at once who they are, without the token, because most of those that Plex lists may never
+    answer. The token then goes to one after another, until one works or refuses it."""
+    if not choice.owned:
+        raise ServerError(
+            "not_administrator",
+            "Somebody else owns this server. Plex shows where its files are only to its owner.",
+        )
+    end = monotonic() + within
+    addresses = (tuple(typed) or choice.addresses)[:_MOST_ADDRESSES]
+    answers: SimpleQueue[tuple[int, ServerError | None]] = SimpleQueue()
+
+    def ask(rank: int) -> None:
+        try:
+            info = identify(ServerKind.PLEX, addresses[rank], within=end - monotonic())
+            _must_be(choice, addresses[rank], info)
+        except ServerError as error:
+            answers.put((rank, error))
+        else:
+            answers.put((rank, None))
+
+    for rank in range(len(addresses)):
+        Thread(target=ask, args=(rank,), name="plex-address", daemon=True).start()
+    asked, right = set(range(len(addresses))), set[int]()
+    moment = end
+    failed: list[ServerError] = []
+    others: list[ServerError] = []
+    while asked or right:
+        best = min(right, default=None)
+        if best is not None and (monotonic() >= moment or best < min(asked, default=len(addresses))):
+            right.remove(best)
+            try:
+                server = connect(ServerKind.PLEX, addresses[best], choice.token, within=end - monotonic())
+                return addresses[best], _must_be(choice, addresses[best], server.check())
+            except ServerError as error:
+                failed.append(error)
+                if error.code == "refused":
+                    break
+                continue
+        until = end if best is None else moment
+        try:
+            rank, problem = answers.get(timeout=max(0.0, until - monotonic()))
+        except Empty:
+            if best is None:
+                break
+            continue
+        asked.remove(rank)
+        if problem:
+            others.append(problem)
+        else:
+            if not right:
+                moment = min(end, monotonic() + _MOMENT)
+            right.add(rank)
+    # What other machines answer at the addresses that Plex lists tells the owner nothing.
+    if problems := failed or (others if typed else []):
+        raise most_telling(problems)
+    raise ServerError(
+        "unreachable", "This server could not be reached. Enter the address at which SubMon can reach it."
+    )
+
+
+def _must_be(choice: PlexChoice, address: str, info: ServerInfo) -> ServerInfo:
+    if info.id != choice.server_id:
+        raise ServerError("wrong_server", f"The server at {address} is not the one you chose.")
+    return info
+
+
+def _choice(id: str, resource: Mapping[str, Any]) -> PlexChoice:
+    return PlexChoice(
+        name=text(resource.get("name")) or "Plex",
+        server_id=id,
+        addresses=_addresses(rows(resource, "connections"), plain=resource.get("httpsRequired") is False),
+        owned=resource.get("owned") is True,
+        token=text(resource.get("accessToken")) or "",
+    )
+
+
+def _addresses(connections: Sequence[Mapping[str, Any]], *, plain: bool) -> tuple[str, ...]:
+    """Local ones first and relays last, and in each group the encrypted ones before the plain ones."""
+    found: dict[str, tuple[bool, bool, bool]] = {}
+    for each in connections:
+        relay, local = each.get("relay") is True, each.get("local") is True
+        possible = [text(each.get("uri"))]
+        host, port = text(each.get("address")), whole(each.get("port"), least=1)
+        # The name in the encrypted address may not resolve at home. Across the internet, the token is not
+        # sent in the clear just because the encrypted address did not answer.
+        if local and not relay and host and port:
+            possible.append(f"http://{f'[{host}]' if ':' in host else host}:{port}")
+        for address in filter(None, possible):
+            with suppress(ServerError):
+                address = clean_address(address)
+                is_plain = address.startswith("http:")
+                if plain or not is_plain:
+                    found.setdefault(address, (relay, not local, is_plain))
+    return tuple(sorted(found, key=found.__getitem__))

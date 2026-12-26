@@ -7,12 +7,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
 TOKEN = "s3cret-T0ken"  # noqa: S105
 SERVER_ID = "server-1"
 JPEG = b"\xff\xd8\xff\xe0" + b"picture"
+USER_TOKEN = "us3r-T0ken"  # noqa: S105
+"""How every token begins that a user gets by signing in."""
 PAGE = b"<!doctype html><html><body>Welcome</body></html>"
 
 
@@ -61,6 +63,15 @@ class Asked:
     path: str
     query: dict[str, str]
     headers: dict[str, str]
+    body: bytes = b""
+
+
+@dataclass
+class FakeUser:
+    password: str
+    administrator: bool = True
+    all_folders: bool = True
+    disabled: bool = False
 
 
 @dataclass
@@ -92,6 +103,9 @@ class FakeMediaServer:
     asked: list[Asked] = field(default_factory=list)
     address: str = ""
     id: str = SERVER_ID
+    users: dict[str, FakeUser] = field(default_factory=dict)
+    issued: dict[tuple[str, str], str] = field(default_factory=dict)
+    """The tokens of signed-in users, by user and device. Signing in again on a device ends its last one."""
 
     def answer(self, asked: Asked) -> Reply:
         path = asked.path.removeprefix(self.prefix)
@@ -99,6 +113,8 @@ class FakeMediaServer:
             return self.replies[path]
         if TOKEN in str(asked.query) or not asked.path.startswith(self.prefix):
             return Reply(400)
+        if asked.method != "GET":
+            return self._sign_in(asked) if path == "/Users/AuthenticateByName" else Reply(405)
         result = self._plex(path, asked) if self.kind == "plex" else self._emby(path, asked)
         if isinstance(result, bytes):
             return Reply(body=result, type="image/jpeg")
@@ -179,10 +195,36 @@ class FakeMediaServer:
         return 404
 
     def _signed_in(self, headers: dict[str, str]) -> bool:
+        valid = {TOKEN, *self.issued.values()}
         if self.kind == "emby":
-            return headers.get("x-emby-token") == TOKEN
-        scheme, _, values = headers.get("authorization", "").partition(" ")
-        return scheme == "MediaBrowser" and dict(re.findall(r'(\w+)="([^"]*)"', values)).get("Token") == TOKEN
+            return headers.get("x-emby-token") in valid
+        scheme, values = _authorization(headers)
+        return scheme == "MediaBrowser" and values.get("Token") in valid
+
+    def _sign_in(self, asked: Asked) -> Reply:
+        scheme, values = _authorization(asked.headers)
+        named = all(values.get(name) for name in ("Client", "Device", "DeviceId", "Version"))
+        if self.kind == "plex" or scheme != ("Emby" if self.kind == "emby" else "MediaBrowser") or not named:
+            return Reply(400)
+        given = json.loads(asked.body)
+        user = self.users.get(given["Username"])
+        if user is None or user.password != given["Pw"]:
+            return Reply(401)
+        if user.disabled:
+            return Reply(403)
+        device = given["Username"], values["DeviceId"]
+        self.issued[device] = f"{USER_TOKEN}-{len(self.issued)}"
+        policy = {
+            "IsAdministrator": user.administrator,
+            "IsDisabled": False,
+            "EnableAllFolders": user.all_folders,
+        }
+        answer = {
+            "User": {"Name": given["Username"], "Id": "u1", "Policy": policy},
+            "AccessToken": self.issued[device],
+            "ServerId": self.id,
+        }
+        return Reply(body=json.dumps(self.change(asked, answer)).encode())
 
     def _folders(self) -> list[dict[str, Any]]:
         types = {"movie": "movies", "series": "tvshows"}
@@ -213,6 +255,11 @@ class FakeMediaServer:
 
     def _page(self, items: list[Any], start: int, size: int) -> list[Any]:
         return items[start : start + min(size, self.largest_page)]
+
+
+def _authorization(headers: dict[str, str]) -> tuple[str, dict[str, str]]:
+    scheme, _, values = headers.get("authorization", "").partition(" ")
+    return scheme, dict(re.findall(r'(\w+)="([^"]*)"', values))
 
 
 def _given(**values: Any) -> dict[str, Any]:
@@ -290,8 +337,16 @@ def _emby_episodes(library: FakeLibrary) -> list[dict[str, Any]]:
     ]  # fmt: skip
 
 
+class Answering(Protocol):
+    prefix: str
+    address: str
+    asked: list[Asked]
+
+    def answer(self, asked: Asked) -> Reply: ...
+
+
 @contextmanager
-def serving(server: FakeMediaServer) -> Iterator[FakeMediaServer]:
+def serving[Fake: Answering](server: Fake) -> Iterator[Fake]:
     stopping = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -307,7 +362,8 @@ def serving(server: FakeMediaServer) -> Iterator[FakeMediaServer]:
         def do_GET(self) -> None:
             url = urlsplit(self.path)
             headers = {name.lower(): value for name, value in self.headers.items()}
-            asked = Asked(self.command, url.path, dict(parse_qsl(url.query)), headers)
+            body = self.rfile.read(int(headers.get("content-length", 0)))
+            asked = Asked(self.command, url.path, dict(parse_qsl(url.query)), headers, body)
             server.asked.append(asked)
             self._send(server.answer(asked))
 

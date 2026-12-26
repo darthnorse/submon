@@ -6,10 +6,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from api import config_in, service_of, sessions_of, signed_in
+from api import NO_PLEX, config_in, service_of, sessions_of, signed_in
 from fake_media_server import (
     TOKEN,
     FakeEpisode,
@@ -24,6 +25,7 @@ from submon.db.models import (
     ScanState,
 )
 from submon.library.scan import run_scan
+from submon.servers.plex_account import PlexHosts
 
 API = "/api/v1"
 FILMS = tuple(f"Film {n}/Film {n}.mkv" for n in range(10))
@@ -92,7 +94,10 @@ class Home(Owner):
 
 @contextmanager
 def at_home(
-    tmp_path: Path, kind: str = "jellyfin", libraries: list[FakeLibrary] | None = None
+    tmp_path: Path,
+    kind: str = "jellyfin",
+    libraries: list[FakeLibrary] | None = None,
+    plex: PlexHosts = NO_PLEX,
 ) -> Iterator[Home]:
     """With other `libraries`, the test makes their files below `media`."""
     media = tmp_path / "media"
@@ -101,10 +106,16 @@ def at_home(
         make_library(media / "films", {name: name.encode() for name in FILMS})
         make_library(media / "tv", {f"A/{n}.mkv": b"%d" % n for n in range(4)})
     config = replace(config_in(tmp_path), media=media)
-    with serving(FakeMediaServer(kind, libraries)) as fake, signed_in(config) as client:
+    with serving(FakeMediaServer(kind, libraries)) as fake, signed_in(config, plex) as client:
         found = Home(client, fake, media)
         yield found
         assert not any(TOKEN in text or OTHER_TOKEN in text for text in found.answers)
+
+
+def logged(caplog: pytest.LogCaptureFixture) -> str:
+    """All of the test until now. After its end, `caplog.text` has only what came later."""
+    records = [record for phase in ("setup", "call") for record in caplog.get_records(phase)]
+    return "\n".join(caplog.handler.format(record) for record in records)
 
 
 def read_server(home: Home) -> None:

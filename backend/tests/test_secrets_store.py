@@ -410,7 +410,7 @@ def test_no_file_but_the_key_has_the_key_and_none_has_the_token(
 
 def test_what_was_found_does_not_show_its_token(home: Home) -> None:
     info = server_routes.ServerInfo(id="1", name="Home")
-    found = server_routes._Found(home.fake.kind, "http://nas", TOKEN, info)  # type: ignore[arg-type]
+    found = server_routes.Found(home.fake.kind, "http://nas", TOKEN, info)  # type: ignore[arg-type]
     assert TOKEN not in repr(found)
 
 

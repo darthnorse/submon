@@ -2,7 +2,7 @@ import json
 import math
 from collections.abc import Callable, Iterator, Mapping
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import requests
@@ -43,6 +43,14 @@ class _Session(requests.Session):
         return None
 
 
+def open_session() -> requests.Session:
+    session = _Session()
+    # A netrc file on this machine would replace the sign-in header, and a proxy would see it.
+    session.trust_env = False
+    session.headers.update({"User-Agent": "SubMon", "Accept-Encoding": "gzip"})
+    return session
+
+
 class Connection:
     """Reads from one media server. It can only send GET."""
 
@@ -50,10 +58,7 @@ class Connection:
         self.address = clean_address(address)
         self._sign_in = sign_in
         self._end = math.inf if within is None else monotonic() + within
-        self._session = _Session()
-        # A netrc file on this machine would replace the sign-in header, and a proxy would see it.
-        self._session.trust_env = False
-        self._session.headers.update({"User-Agent": "SubMon", "Accept-Encoding": "gzip"})
+        self._session = open_session()
 
     def __repr__(self) -> str:
         return f"Connection({self.address!r})"
@@ -78,10 +83,7 @@ class Connection:
         otherwise: ErrorCode = "bad_answer",
     ) -> tuple[Any, Mapping[str, str]]:
         content, headers = self._get(path, query, "application/json", JSON_LIMIT, signed, otherwise)
-        try:
-            return json.loads(content), headers
-        except ValueError, RecursionError:
-            raise ServerError(otherwise, f"{self.address} did not answer as expected.") from None
+        return read_json(self.address, content, otherwise), headers
 
     def image(
         self, path: str, query: Mapping[str, str | int] | None = None, *, ordinary: str | None = None
@@ -107,62 +109,102 @@ class Connection:
         signed: bool,
         otherwise: ErrorCode,
     ) -> tuple[bytes, Mapping[str, str]]:
-        deadline = min(monotonic() + TIME_LIMIT, self._end)
-        left = deadline - monotonic()
-        if left <= 0:
-            raise self._too_slow()
-        headers = {"Accept": accept, **(self._sign_in if signed else {})}
-        try:
-            response = self._session.get(
-                self.address + path,
-                params=query,
-                headers=headers,
-                timeout=(min(CONNECT_LIMIT, left), min(SILENCE_LIMIT, left)),
-                allow_redirects=False,
-                stream=True,
-            )
-        except requests.exceptions.SSLError:
-            raise ServerError(
-                "unreachable", f"The certificate of {self.address} could not be verified."
-            ) from None
-        except requests.exceptions.ReadTimeout:
-            raise self._too_slow() from None
-        except requests.exceptions.RequestException:
-            raise ServerError("unreachable", f"{self.address} could not be reached.") from None
-        with response:
-            self._check_status(response.status_code, signed, otherwise)
-            return self._read(response, limit, deadline), response.headers
+        return exchange(
+            self._session,
+            "GET",
+            self.address,
+            path,
+            query=query,
+            headers={"Accept": accept, **(self._sign_in if signed else {})},
+            limit=limit,
+            end=self._end,
+            refusal="did not accept the token" if signed else None,
+            otherwise=otherwise,
+        )
 
-    def _check_status(self, status: int, signed: bool, otherwise: ErrorCode) -> None:
-        if status == 200:
-            return
-        if signed and status in (401, 403):
-            raise ServerError("refused", f"{self.address} did not accept the token.")
-        if status == 429 or status >= 500:
-            raise ServerError("busy", f"{self.address} cannot answer now (status {status}).")
-        if 300 <= status < 400:
-            raise ServerError(otherwise, f"{self.address} sends visitors to another address. Enter that one.")
-        error = NotFound if status == 404 else ServerError
-        raise error(otherwise, f"{self.address} did not answer as expected (status {status}).")
 
-    def _read(self, response: requests.Response, limit: int, deadline: float) -> bytes:
-        content = bytearray()
-        try:
-            # iter_content waits until a whole chunk is there, however slowly it comes.
-            while chunk := response.raw.read1(65536, decode_content=True):
-                content += chunk
-                if len(content) > limit:
-                    raise ServerError("bad_answer", f"{self.address} sent more than SubMon accepts.")
-                if monotonic() > deadline:
-                    raise self._too_slow()
-        except ReadTimeoutError:
-            raise self._too_slow() from None
-        except HTTPError:
-            raise ServerError("bad_answer", f"{self.address} stopped in the middle of an answer.") from None
-        return bytes(content)
+def exchange(
+    session: requests.Session,
+    method: Literal["GET", "POST"],
+    address: str,
+    path: str,
+    *,
+    query: Mapping[str, str | int] | None = None,
+    headers: Mapping[str, str],
+    body: Mapping[str, str] | None = None,
+    limit: int = JSON_LIMIT,
+    end: float,
+    refusal: str | None,
+    otherwise: ErrorCode = "bad_answer",
+) -> tuple[bytes, Mapping[str, str]]:
+    """One request and its whole answer. Only signing in may POST; all else goes through `Connection`.
 
-    def _too_slow(self) -> ServerError:
-        return ServerError("busy", f"{self.address} took too long to answer.")
+    `refusal` says what a 401 or 403 means, None that it means nothing special."""
+    deadline = min(monotonic() + TIME_LIMIT, end)
+    left = deadline - monotonic()
+    if left <= 0:
+        raise _too_slow(address)
+    try:
+        response = session.request(
+            method,
+            address + path,
+            params=query,
+            headers=headers,
+            json=body,
+            timeout=(min(CONNECT_LIMIT, left), min(SILENCE_LIMIT, left)),
+            allow_redirects=False,
+            stream=True,
+        )
+    except requests.exceptions.SSLError:
+        raise ServerError("unreachable", f"The certificate of {address} could not be verified.") from None
+    except requests.exceptions.ReadTimeout:
+        raise _too_slow(address) from None
+    except requests.exceptions.RequestException:
+        raise ServerError("unreachable", f"{address} could not be reached.") from None
+    with response:
+        _check_status(address, response.status_code, refusal, otherwise)
+        return _read(address, response, limit, deadline), response.headers
+
+
+def read_json(address: str, content: bytes, otherwise: ErrorCode = "bad_answer") -> Any:
+    try:
+        return json.loads(content)
+    except ValueError, RecursionError:
+        raise ServerError(otherwise, f"{address} did not answer as expected.") from None
+
+
+def _check_status(address: str, status: int, refusal: str | None, otherwise: ErrorCode) -> None:
+    if status in (200, 201):
+        return
+    if refusal and status in (401, 403):
+        raise ServerError("refused", f"{address} {refusal}.")
+    if status == 429 or status >= 500:
+        raise ServerError("busy", f"{address} cannot answer now (status {status}).")
+    if 300 <= status < 400:
+        raise ServerError(otherwise, f"{address} sends visitors to another address. Enter that one.")
+    error = NotFound if status == 404 else ServerError
+    raise error(otherwise, f"{address} did not answer as expected (status {status}).")
+
+
+def _read(address: str, response: requests.Response, limit: int, deadline: float) -> bytes:
+    content = bytearray()
+    try:
+        # iter_content waits until a whole chunk is there, however slowly it comes.
+        while chunk := response.raw.read1(65536, decode_content=True):
+            content += chunk
+            if len(content) > limit:
+                raise ServerError("bad_answer", f"{address} sent more than SubMon accepts.")
+            if monotonic() > deadline:
+                raise _too_slow(address)
+    except ReadTimeoutError:
+        raise _too_slow(address) from None
+    except HTTPError:
+        raise ServerError("bad_answer", f"{address} stopped in the middle of an answer.") from None
+    return bytes(content)
+
+
+def _too_slow(address: str) -> ServerError:
+    return ServerError("busy", f"{address} took too long to answer.")
 
 
 type Fetch = Callable[[int, int], tuple[list[dict[str, Any]], object]]

@@ -40,14 +40,19 @@ class Jellyfin:
     # Jellyfin would send a lossless WebP, two to three times as large.
     _image_format: ClassVar = {"Format": "Jpg"}
 
-    def __init__(self, address: str, token: str, within: float | None = None) -> None:
-        self._server = Connection(address, self._sign_in(clean_token(token)), within)
+    def __init__(self, address: str, token: str | None, within: float | None = None) -> None:
+        """Without a token only `identify` works."""
+        sign_in = {} if token is None else self._sign_in(clean_token(token))
+        self._server = Connection(address, sign_in, within)
         self._titles_left_out: dict[str, int] = {}
         self._entries_left_out: dict[str, int] = {}
 
+    def identify(self) -> ServerInfo:
+        return self._identify("/System/Info/Public", signed=False)
+
     def check(self) -> ServerInfo:
         # Asked without the token first, so that another kind of server never receives it.
-        self._identify("/System/Info/Public", signed=False)
+        self.identify()
         return self._identify("/System/Info", signed=True)
 
     def libraries(self) -> list[Library]:
@@ -153,8 +158,7 @@ class Jellyfin:
 
     def _sign_in(self, token: str) -> dict[str, str]:
         # Jellyfin 12 no longer accepts X-Emby-Token.
-        client = 'Client="SubMon", Device="SubMon", DeviceId="submon", Version="1"'
-        return {"Authorization": f'MediaBrowser {client}, Token="{quote(token, safe="")}"'}
+        return {"Authorization": f'MediaBrowser {client_values("submon")}, Token="{quote(token, safe="")}"'}
 
     def _is_right(self, product: str) -> bool:
         return "jellyfin" in product
@@ -231,6 +235,11 @@ class Emby(Jellyfin):
         if left_out:
             _log.warning("Emby counts %d libraries that it does not list", left_out)
         return folders
+
+
+def client_values(device_id: str) -> str:
+    """How SubMon names itself in a header. The servers list it for the owner under this name."""
+    return f'Client="SubMon", Device="SubMon", DeviceId="{device_id}", Version="1"'
 
 
 def _source_files(item: Mapping[str, Any]) -> list[str]:

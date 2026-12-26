@@ -34,6 +34,7 @@ from submon.library.roots import check_new_root
 from submon.servers import base
 from submon.servers.base import Library, ServerError, ServerInfo, connect
 from submon.servers.http import SAMPLE_PAGES, clean_address
+from submon.worker.supervisor import Worker
 
 USUAL_PORTS = {ServerKind.PLEX: 32400, ServerKind.JELLYFIN: 8096, ServerKind.EMBY: 8096}
 ASK_LIMIT = 20.0
@@ -96,40 +97,16 @@ def test_server(body: ServerBody, sessions: Sessions) -> ServerTest:
 
 
 @router.post("/servers", status_code=201)
-def add_server(body: ServerBody, sessions: Sessions) -> ServerItem:
-    with sessions() as db:
-        _refuse_a_second(db)
-    found = _find(body, ())
-    with sessions.begin() as db:
-        lock_writes(db)
-        _refuse_a_second(db)
-        server = MediaServer()
-        found.store(server)
-        db.add(server)
-        db.flush()
-        return _item(db, server)
+def add_server(body: ServerBody, sessions: Sessions, worker: Background) -> ServerItem:
+    replaced_server(sessions, None)
+    return store_server(sessions, worker, _find(body, ()), None)
 
 
 @router.put("/servers/{id}")
 def change_server(id: Id, body: ServerChange, sessions: Sessions, worker: Background) -> ServerItem:
     with sessions() as db:
         before = get_server(db, id)
-    found = _find(body, [before])
-    with sessions.begin() as db:
-        lock_writes(db)
-        server = unchanged_server(db, before)
-        if not found.is_same(server):
-            if not body.confirm:
-                raise _cannot_ask(base.another_server())
-            # Servers number their libraries alike. One with the same number would answer for the wrong files.
-            unlinked = {"library_id": "", "server_folder": "", "library_gone": False}
-            db.execute(update(Root).where(Root.server_id == id).values(unlinked))
-            server.last_read = None
-        found.store(server)
-        db.flush()
-        item = _item(db, server)
-    worker.read_server()
-    return item
+    return store_server(sessions, worker, _find(body, [before]), before, confirm=body.confirm)
 
 
 @router.delete("/servers/{id}", status_code=204)
@@ -185,6 +162,48 @@ def list_libraries(
         LibraryItem(id=None, name=each.name, kind=None, problem=each.reason, folders=[]) for each in left_out
     ]
     return Page.whole(items)
+
+
+def replaced_server(sessions: sessionmaker[Session], id: int | None) -> MediaServer | None:
+    """The one that a new connection takes the place of. Without an `id` there must be none yet."""
+    with sessions() as db:
+        if id is not None:
+            return get_server(db, id)
+        _refuse_a_second(db)
+        return None
+
+
+def store_server(
+    sessions: sessionmaker[Session],
+    worker: Worker,
+    found: Found,
+    before: MediaServer | None,
+    *,
+    confirm: bool = False,
+) -> ServerItem:
+    """`before` is the row it takes the place of, as `replaced_server` gave it."""
+    with sessions.begin() as db:
+        lock_writes(db)
+        if before is None:
+            _refuse_a_second(db)
+            server = MediaServer()
+            found.store(server)
+            db.add(server)
+            db.flush()
+            return _item(db, server)
+        server = unchanged_server(db, before)
+        if not found.is_same(server):
+            if not confirm:
+                raise _cannot_ask(base.another_server())
+            # Servers number their libraries alike. One with the same number would answer for the wrong files.
+            unlinked = {"library_id": "", "server_folder": "", "library_gone": False}
+            db.execute(update(Root).where(Root.server_id == server.id).values(unlinked))
+            server.last_read = None
+        found.store(server)
+        db.flush()
+        item = _item(db, server)
+    worker.read_server()
+    return item
 
 
 def folder_of(root: Root) -> Path:
@@ -334,7 +353,7 @@ def check_folder(
 
 
 @dataclass(frozen=True)
-class _Found:
+class Found:
     """A server that answered, and how."""
 
     kind: ServerKind
@@ -343,7 +362,7 @@ class _Found:
     info: ServerInfo
 
     def is_same(self, server: MediaServer) -> bool:
-        return (self.kind, self.info.id) == (server.kind, server.server_id)
+        return is_server(server, self.kind, self.info.id)
 
     def store(self, server: MediaServer) -> None:
         server.kind, server.address, server.token = self.kind, self.address, self.token
@@ -351,10 +370,14 @@ class _Found:
         server.problem = server.problem_code = None
 
 
-def _find(body: ServerBody, stored: Iterable[MediaServer]) -> _Found:
+def is_server(server: MediaServer, kind: ServerKind, id: str) -> bool:
+    return (server.kind, server.server_id) == (kind, id)
+
+
+def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
     """The first address that what was typed can mean, and that answers as a server of this kind."""
     with asking():
-        addresses = _addresses(body.kind, body.address)
+        addresses = meant_addresses(body.kind, body.address)
     token = body.token.get_secret_value().strip()
     if not token:
         # Whoever can use this page could otherwise have the token sent to a server of their own. That one
@@ -366,25 +389,35 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> _Found:
         if not row.token:
             raise ApiError(422, "token_needed", "SubMon can no longer read the stored token. Enter it again.")
         addresses, token = [row.address], row.token
+    with asking():
+        address, info = first_answer(
+            addresses,
+            lambda address, left: connect(body.kind, address, token, within=left).check(),
+            within=ASK_LIMIT,
+        )
+    return Found(body.kind, address, token, info)
+
+
+def first_answer(
+    addresses: Sequence[str], ask: Callable[[str, float], ServerInfo], *, within: float
+) -> tuple[str, ServerInfo]:
+    """One after another, until one works or refuses. `ask` gets the seconds that are left."""
     problems: list[ServerError] = []
-    end = monotonic() + ASK_LIMIT
+    end = monotonic() + within
     for address in addresses:
         left = end - monotonic()
         if problems and left <= 0:
             break
         try:
-            info = connect(body.kind, address, token, within=left).check()
+            return address, ask(address, left)
         except ServerError as error:
             problems.append(error)
             if error.code == "refused":
                 break
-        else:
-            return _Found(body.kind, address, token, info)
-    # A server that answers is likelier the one that was meant.
-    raise _cannot_ask(min(problems, key=lambda error: (error.code != "refused", error.code == "unreachable")))
+    raise base.most_telling(problems)
 
 
-def _addresses(kind: ServerKind, typed: str) -> list[str]:
+def meant_addresses(kind: ServerKind, typed: str) -> list[str]:
     typed = typed.strip()
     if "://" in typed:
         return [clean_address(typed)]

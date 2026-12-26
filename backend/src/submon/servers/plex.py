@@ -31,17 +31,25 @@ _ID_NAMES = {"themoviedb": "tmdb", "thetvdb": "tvdb"}
 
 
 class Plex:
-    def __init__(self, address: str, token: str, within: float | None = None) -> None:
-        self._server = Connection(address, {"X-Plex-Token": clean_token(token)}, within)
+    def __init__(self, address: str, token: str | None, within: float | None = None) -> None:
+        """Without a token only `identify` works."""
+        sign_in = {} if token is None else {"X-Plex-Token": clean_token(token)}
+        self._server = Connection(address, sign_in, within)
         self._titles_left_out: dict[str, int] = {}
         self._entries_left_out: dict[str, int] = {}
 
+    def identify(self) -> ServerInfo:
+        id = text(self._container("/identity", signed=False).get("machineIdentifier"))
+        if id is None:
+            raise self._not_plex()
+        return ServerInfo("Plex", id)
+
     def check(self) -> ServerInfo:
         # Asked without the token first, so that another kind of server never receives it.
-        id = text(self._container("/identity", signed=False).get("machineIdentifier"))
-        info = self._container("/", signed=True) if id else {}
-        if id is None or id != text(info.get("machineIdentifier")):
-            raise ServerError("wrong_server", f"{self._server.address} is not a Plex server.")
+        id = self.identify().id
+        info = self._container("/", signed=True)
+        if id != text(info.get("machineIdentifier")):
+            raise self._not_plex()
         return ServerInfo(text(info.get("friendlyName")) or "Plex", id)
 
     def libraries(self) -> list[Library]:
@@ -125,6 +133,9 @@ class Plex:
             if error.code == "unreachable":
                 raise
         return self._server.image(ref, ordinary="/")
+
+    def _not_plex(self) -> ServerError:
+        return ServerError("wrong_server", f"{self._server.address} is not a Plex server.")
 
     def _container(self, path: str, *, signed: bool) -> dict[str, Any]:
         answer = self._server.json(path, signed=signed, otherwise="wrong_server")

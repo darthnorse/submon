@@ -123,6 +123,11 @@ def is_signed_in(db: Session, token: str | None) -> bool:
     return db.scalar(select(LoginSession.id).where(*valid)) is not None
 
 
+def session_key(request: Request) -> str:
+    """Names the login session, as what else belongs to it can be kept under."""
+    return _hashed(request.cookies.get(COOKIE, ""))
+
+
 def replace_password(db: Session, password_hash: str) -> None:
     """Ends all sessions too."""
     lock_writes(db)
@@ -176,6 +181,7 @@ def log_in(body: PasswordBody, request: Request, response: Response, db: Databas
 def log_out(request: Request, response: Response, db: Database) -> SessionState:
     if token := request.cookies.get(COOKIE):
         db.execute(delete(LoginSession).where(LoginSession.token_hash == _hashed(token)))
+    request.app.state.sign_ins.end(session_key(request))
     _set_cookie(request, response, "", timedelta())
     return SessionState(state="signed_out")
 

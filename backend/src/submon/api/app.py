@@ -26,12 +26,14 @@ from submon.api.routes import (
     scans,
     servers,
     settings,
+    sign_in,
     titles,
 )
 from submon.api.schemas import ErrorBody
 from submon.api.service import API, Service
 from submon.config import Config, ConfigError
 from submon.library.folders import Looks
+from submon.servers.plex_account import PlexHosts
 
 _OPEN = {
     ("GET", f"{API}/session"),
@@ -41,6 +43,7 @@ _OPEN = {
 }
 """All other addresses below `API` need a session, also those of routes that are added later."""
 
+_PLEX = PlexHosts()
 _LARGEST_REQUEST = 1_000_000
 _UNCHANGING = {"GET", "HEAD", "OPTIONS"}
 _HOST = r"(\[[0-9a-f:.]+\]|[^\s\[\]:/\\?#@]+)(?::([0-9]{1,5}))?"
@@ -54,14 +57,15 @@ _HEADERS = {
 }
 
 
-def create_app(config: Config, *, worker: bool = True) -> FastAPI:
-    """`worker=False` is for tests: the worker is there, but does nothing by itself."""
+def create_app(config: Config, *, worker: bool = True, plex: PlexHosts = _PLEX) -> FastAPI:
+    """`worker=False` is for tests: the worker is there, but does nothing by itself. So is another `plex`."""
     service = Service(config, worker=worker)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         service.start()
         yield
+        app.state.sign_ins.end_all()
         await run_in_threadpool(service.stop)
 
     app = FastAPI(
@@ -78,6 +82,7 @@ def create_app(config: Config, *, worker: bool = True) -> FastAPI:
     app.state.media = config.media
     app.state.artwork = config.artwork
     app.state.looks = Looks()
+    app.state.sign_ins = sign_in.SignIns(plex)
     app.add_middleware(_Gate, service=service)
 
     @app.get("/healthz", include_in_schema=False)
@@ -90,7 +95,7 @@ def create_app(config: Config, *, worker: bool = True) -> FastAPI:
         return {"status": "ok"}
 
     for routes in (
-        *(auth, servers, roots, scans, progress, settings),
+        *(auth, servers, sign_in, roots, scans, progress, settings),
         *(titles, profiles, overview, activity, review),
     ):
         app.include_router(routes.router, prefix=API)

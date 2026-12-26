@@ -29,6 +29,7 @@ from submon.library.titles import LaneProblem, Place
 from submon.names.tags import known_languages
 from submon.profiles.coverage import Tally
 from submon.servers.base import ErrorCode
+from submon.servers.user_sign_in import WithUsers
 from submon.worker.schedule import Schedule
 
 
@@ -147,6 +148,56 @@ class ServerItem(BaseModel):
     roots: int
     roots_to_link: list[RootToLink]
     """Those that need a library of this server, because another one was connected before."""
+
+
+class PlexSignInBody(BaseModel):
+    link: bool = False
+    """With a short code to type at plex.tv/link, for when a window cannot open."""
+
+
+class PlexSignIn(BaseModel):
+    id: str
+    window: str | None
+    """The address to open."""
+    code: str | None
+    """To type at plex.tv/link. One of the two is null."""
+    expires_at: datetime
+
+
+class PlexServer(BaseModel):
+    server_id: str
+    name: str
+    owned: bool
+    """Only those the owner has can be connected."""
+    addresses: list[str]
+
+
+class PlexSignInState(BaseModel):
+    state: Literal["waiting", "ready"]
+    expires_at: datetime
+    servers: list[PlexServer]
+
+
+class _Connecting(BaseModel):
+    id: Id | None = None
+    """The connected server that this takes the place of. Without it, one is added."""
+    confirm: bool = False
+    """As in `ServerChange`."""
+
+
+class PlexChoose(_Connecting):
+    sign_in: Text
+    server_id: Text
+    address: Text = ""
+    """Instead of those that Plex lists."""
+
+
+class UserSignIn(_Connecting):
+    kind: WithUsers
+    address: Text
+    username: Name
+    password: Secret
+    """May be empty: there are users without one."""
 
 
 type FolderProblem = Literal[

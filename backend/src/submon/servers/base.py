@@ -1,14 +1,27 @@
 import hashlib
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from submon.kinds import MediaKind, ServerKind
 
-type ErrorCode = Literal["unreachable", "refused", "wrong_server", "bad_answer", "busy", "another_server"]
-"""`wrong_server` is not one of the kind that was chosen. `another_server` is, but not the connected one."""
+if TYPE_CHECKING:
+    from submon.servers.jellyfin import Jellyfin
+    from submon.servers.plex import Plex
+
+type ErrorCode = Literal[
+    "unreachable",
+    "refused",
+    "wrong_server",
+    "bad_answer",
+    "busy",
+    "another_server",
+    "not_administrator",
+]
+"""`wrong_server` is not one of the kind that was chosen. `another_server` is, but not the connected one.
+`not_administrator` only comes from signing in: the user may not see every library or file path."""
 
 ID_FORMS = {"imdb": re.compile(r"tt\d+"), "tmdb": re.compile(r"\d+"), "tvdb": re.compile(r"\d+")}
 """Every kind of id SubMon uses. `media_title` has a column for each, such as `imdb_id`."""
@@ -123,12 +136,28 @@ def connect(kind: ServerKind, address: str, token: str | None, *, within: float 
     Raises ServerError without a usable token. None is a stored one that cannot be decrypted."""
     if token is None:
         raise lost_token()
+    return _client(kind, address, token, within)
+
+
+def identify(kind: ServerKind, address: str, *, within: float | None = None) -> ServerInfo:
+    """What the server says of itself to anyone, so nothing secret is sent. Raises ServerError.
+
+    Asked before a password or token goes there. Plex does not tell its name this way."""
+    return _client(kind, address, None, within).identify()
+
+
+def _client(kind: ServerKind, address: str, token: str | None, within: float | None) -> Plex | Jellyfin:
     from submon.servers.jellyfin import Emby, Jellyfin
     from submon.servers.plex import Plex
 
     servers: dict[ServerKind, type[Plex] | type[Jellyfin]]
     servers = {ServerKind.PLEX: Plex, ServerKind.JELLYFIN: Jellyfin, ServerKind.EMBY: Emby}
     return servers[kind](address, token, within)
+
+
+def most_telling(problems: Iterable[ServerError]) -> ServerError:
+    """Of those from several addresses. A server that answers is likelier the one that was meant."""
+    return min(problems, key=lambda error: (error.code != "refused", error.code == "unreachable"))
 
 
 def make_title(

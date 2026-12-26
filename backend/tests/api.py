@@ -13,8 +13,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from submon.api.app import create_app
 from submon.api.service import Service
 from submon.config import Config
+from submon.servers.plex_account import PlexHosts
 
 ORIGIN = "http://submon.test"
+NO_PLEX = PlexHosts("http://127.0.0.1:1", "http://127.0.0.1:1")
+"""So that no test can reach the real one."""
 PASSWORD = "correct horse battery"  # noqa: S105
 
 
@@ -30,16 +33,16 @@ def browser(app: FastAPI, *, origin: str = ORIGIN, address: str = "192.0.2.1") -
 
 
 @contextmanager
-def running(config: Config) -> Iterator[TestClient]:
+def running(config: Config, plex: PlexHosts = NO_PLEX) -> Iterator[TestClient]:
     """Before a password is set."""
-    with browser(create_app(config, worker=False)) as client:
+    with browser(create_app(config, worker=False, plex=plex)) as client:
         wait_until_ready(client)
         yield client
 
 
 @contextmanager
-def signed_in(config: Config) -> Iterator[TestClient]:
-    with running(config) as client:
+def signed_in(config: Config, plex: PlexHosts = NO_PLEX) -> Iterator[TestClient]:
+    with running(config, plex) as client:
         assert client.post("/api/v1/setup", json={"password": PASSWORD}).status_code == 200
         yield client
 
