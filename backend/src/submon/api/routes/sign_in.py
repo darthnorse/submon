@@ -37,7 +37,7 @@ from submon.api.schemas import (
 )
 from submon.api.service import Background
 from submon.db.engine import lock_writes
-from submon.db.models import Setting
+from submon.db.models import MediaServer, Setting
 from submon.kinds import ServerKind
 from submon.servers.base import ServerError, another_server, connect, identify
 from submon.servers.plex_account import PlexAccount, PlexChoice, PlexHosts, SignIn, SignInExpired, reach
@@ -270,8 +270,7 @@ def choose_plex_server(
             raise ApiError(422, "not_listed", "This server is not one of those of the account.")
         before = replaced_server(sessions, body.id)
         with asking():
-            if before and not body.confirm and not is_server(before, ServerKind.PLEX, choice.server_id):
-                raise another_server()
+            _must_be_confirmed(before, body, ServerKind.PLEX, choice.server_id)
             typed = meant_addresses(ServerKind.PLEX, body.address) if body.address else ()
             address, info = reach(choice, typed, within=ASK_LIMIT)
         found = Found(ServerKind.PLEX, address, choice.token, info)
@@ -292,14 +291,21 @@ def sign_in_with_password(body: UserSignIn, sessions: Sessions, worker: Backgrou
             lambda address, left: identify(body.kind, address, within=left),
             within=ASK_LIMIT,
         )
-        if before and not body.confirm and not is_server(before, body.kind, info.id):
-            raise another_server()
+        _must_be_confirmed(before, body, body.kind, info.id)
         # Only at the one address, whatever comes of it: servers lock a user after a few wrong passwords.
         password = body.password.get_secret_value()
         token = sign_in(body.kind, address, body.username, password, within=end - monotonic())
         info = connect(body.kind, address, token, within=end - monotonic()).check()
     found = Found(body.kind, address, token, info)
     return store_server(sessions, worker, found, before, confirm=body.confirm)
+
+
+def _must_be_confirmed(
+    before: MediaServer | None, body: PlexChoose | UserSignIn, kind: ServerKind, id: str
+) -> None:
+    """Before the other server gets a password or token."""
+    if before and not body.confirm and not is_server(before, kind, id):
+        raise another_server()
 
 
 def _client_id(sessions: sessionmaker[Session]) -> str:

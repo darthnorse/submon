@@ -4,7 +4,7 @@ import json
 import random
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import closing, suppress
 from dataclasses import asdict
 from functools import partial
@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from sqlalchemy import func, select, update
 
-from api import config_in, service_of, sessions_of, signed_in
+from api import service_of
 from home import API, Owner
 from library_db import before_statement
 from submon.db.models import (
@@ -51,29 +51,6 @@ from world import (
 
 ENGLISH_INSIDE = ("en", Form.FULL, True)
 WORST_FIRST = ["missing", "unknown", "external", "embedded", "both", "not_needed"]
-
-
-@pytest.fixture
-def owner(tmp_path: Path) -> Iterator[Owner]:
-    with signed_in(config_in(tmp_path)) as client:
-        yield Owner(client)
-
-
-@pytest.fixture
-def world(owner: Owner, tmp_path: Path) -> World:
-    world = World(sessions_of(owner.client), tmp_path)
-    with world.sessions.begin() as db:
-        db.execute(update(Profile).values(is_default=False))
-    return world
-
-
-@pytest.fixture
-def simple(world: World) -> World:
-    """A folder of films, one of shows, and the default profile for English and Swedish."""
-    world.root()
-    world.root(MediaKind.SERIES)
-    world.profile(Policy((ENGLISH, SWEDISH)), default=True)
-    return world
 
 
 def as_body(policy: Policy, **values: object) -> dict[str, Any]:

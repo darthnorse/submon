@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from sqlalchemy import delete, event, func, insert, select, text, update
@@ -26,8 +26,9 @@ from fake_media_server import (
     serving,
 )
 from gen.library import make_library
-from home import API, FILMS, OTHER_TOKEN, Home, at_home, films, read_server
+from home import API, FILMS, OTHER_TOKEN, Home, at_home, films, read_server, stored
 from library_db import before_statement
+from submon.api.routes import roots as root_routes
 from submon.api.routes import servers as server_routes
 from submon.db.models import (
     Actor,
@@ -44,6 +45,7 @@ from submon.db.models import (
 )
 from submon.kinds import ServerKind
 from submon.library.folders import MOST_LOOKS
+from submon.library.roots import FolderProblem
 from submon.library.scan import run_scan
 from submon.servers.base import ServerError, ServerInfo
 from submon.worker.schedule import SCHEDULES, read_settings
@@ -53,11 +55,6 @@ from submon.worker.schedule import SCHEDULES, read_settings
 def home(tmp_path: Path) -> Iterator[Home]:
     with at_home(tmp_path) as found:
         yield found
-
-
-def stored(home: Home) -> MediaServer:
-    with sessions_of(home.client)() as db:
-        return db.scalars(select(MediaServer)).one()
 
 
 def last_scan(home: Home) -> dict[str, int]:
@@ -918,6 +915,10 @@ def test_a_root_that_goes_just_before_its_scan_is_changed(home: Home, what: str)
     assert gone
 
 
+def test_every_problem_of_a_folder_has_a_message() -> None:
+    assert set(root_routes._PROBLEMS) == set(get_args(FolderProblem.__value__))
+
+
 def test_progress(home: Home) -> None:
     empty = home.ask("GET", "/progress")
     counts = dict.fromkeys(("scans", "waiting", "probes", "checks", "evaluations"), 0)
@@ -1331,16 +1332,16 @@ def test_a_path_is_stored_without_dots(home: Home, tmp_path: Path) -> None:
     (elsewhere / "inner").mkdir()
     (home.media / "link").symlink_to(elsewhere / "inner")
     media = home.media
-    for typed, stored in (
+    for typed, kept in (
         (f"{media}/tv/../films", media / "films"),
         (f"{media}/./films/", media / "films"),
         (f"/{media}/films", media / "films"),
         # `..` of a link is the folder above what it leads to.
         (f"{media}/link/../films", elsewhere / "films"),
     ):
-        assert home.ask("POST", "/roots/check", home.folder(path=typed))["path"] == str(stored)
+        assert home.ask("POST", "/roots/check", home.folder(path=typed))["path"] == str(kept)
         root = home.ask("POST", "/roots", home.folder(path=typed), status=201)
-        assert root["path"] == str(stored)
+        assert root["path"] == str(kept)
         home.ask("DELETE", f"/roots/{root['id']}", status=204)
     home.refused("POST", "/roots", home.folder(path=f"{media}/none/../films"), 409, "missing")
     # A link without `..` stays as it was entered.

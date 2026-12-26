@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from submon.api.errors import ApiError
+from submon.api.errors import ApiError, not_found
 from submon.api.routes.scans import scan_item
 from submon.api.routes.servers import (
     ASK_LIMIT,
@@ -28,7 +28,6 @@ from submon.api.routes.servers import (
 )
 from submon.api.schemas import (
     FolderCheck,
-    FolderProblem,
     FolderToCheck,
     Id,
     Link,
@@ -42,11 +41,11 @@ from submon.api.service import Background, Database, Snapshot
 from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Health, MediaFile, MediaServer, Root, Scan, ScanState
 from submon.library.folders import Looks
-from submon.library.roots import known_files, without_dots
+from submon.library.roots import FolderProblem, known_files, without_dots
 from submon.servers.base import Library
 from submon.worker.schedule import request_scan, stop_scan
 
-_PROBLEMS = {
+_PROBLEMS: dict[FolderProblem, str] = {
     "not_absolute": "Enter the whole path, beginning with a slash.",
     "missing": "SubMon does not see this folder. Is it mounted?",
     "not_a_folder": "This is not a folder.",
@@ -75,7 +74,7 @@ def list_roots(db: Snapshot) -> Page[RootItem]:
 def check_root(body: FolderToCheck, sessions: FolderSessions, looks: Looking) -> FolderCheck:
     server, roots = _now(sessions, body.server_id)
     if body.root_id is not None and body.root_id not in [root.id for root in roots]:
-        raise _no_root()
+        raise not_found("folder")
     library, files, complete = _ask(sessions, server, body)
     return _examine(looks, Path(body.path), roots, body.root_id, body, library, files, complete)[1]
 
@@ -215,12 +214,8 @@ def accept_root(id: Id, body: ScanToAccept, db: Database, worker: Background) ->
 def _get(db: Session, id: int) -> Root:
     root = db.get(Root, id)
     if root is None:
-        raise _no_root()
+        raise not_found("folder")
     return root
-
-
-def _no_root() -> ApiError:
-    return ApiError(404, "not_found", "This folder does not exist.")
 
 
 def _now(sessions: sessionmaker[Session], server_id: int) -> tuple[MediaServer, Sequence[Root]]:

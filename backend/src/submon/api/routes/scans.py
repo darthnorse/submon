@@ -3,7 +3,7 @@ import os
 from fastapi import APIRouter
 from sqlalchemy import func, select
 
-from submon.api.errors import ApiError
+from submon.api.errors import not_found
 from submon.api.schemas import Id, NewScan, Page, PageNumber, ScanItem, turn_to
 from submon.api.service import Background, Database, Snapshot
 from submon.db.engine import lock_writes
@@ -39,7 +39,7 @@ def add_scan(body: NewScan, db: Database, worker: Background) -> ScanItem:
     lock_writes(db)
     root = db.get(Root, body.root_id)
     if root is None:
-        raise ApiError(404, "not_found", "This folder does not exist.")
+        raise not_found("folder")
     item = scan_item(request_scan(db, root.id, Actor.OWNER), root.name)
     db.commit()
     worker.wake()
@@ -52,7 +52,7 @@ def end_scan(id: Id, db: Database, worker: Background) -> ScanItem:
     lock_writes(db)
     scan = db.get(Scan, id)
     if scan is None:
-        raise ApiError(404, "not_found", "This scan does not exist.")
+        raise not_found("scan")
     stop_scan(db, id)
     db.refresh(scan)
     item = scan_item(scan, db.get_one(Root, scan.root_id).name)

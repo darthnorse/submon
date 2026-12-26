@@ -19,6 +19,7 @@ from submon.db.engine import open_database
 from submon.db.models import (
     Actor,
     Event,
+    EventKind,
     Identity,
     MediaFile,
     MediaFileTitle,
@@ -171,14 +172,17 @@ def pins(sessions: Sessions) -> dict[str, str | None]:
         return {path.removesuffix(".mkv"): name for path, name in rows}
 
 
-def history(sessions: Sessions, title_id: int) -> list[str]:
+def history(sessions: Sessions, title_id: int) -> list[str | None]:
+    """The kinds of its events, and the text of those that `note` made."""
     with sessions() as db:
-        return list(db.scalars(select(Event.kind).where(is_about(title_id)).order_by(Event.id)))
+        events = db.scalars(select(Event).where(is_about(title_id)).order_by(Event.id))
+        return [event.reason if event.actor is Actor.OWNER else event.kind for event in events]
 
 
-def note(sessions: Sessions, title_id: int, kind: str) -> None:
+def note(sessions: Sessions, title_id: int, text: str) -> None:
+    about = {"kind": EventKind.PROFILE_PICKED, "reason": text, "title_id": title_id}
     with sessions.begin() as db:
-        db.add(Event(at=datetime.now(UTC), kind=kind, actor=Actor.OWNER, title_id=title_id))
+        db.add(Event(at=datetime.now(UTC), actor=Actor.OWNER, **about))
 
 
 def away(sessions: Sessions, name: str, *, gone: bool) -> None:

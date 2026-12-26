@@ -4,9 +4,9 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query
 from sqlalchemy import ColumnElement, func, or_, select
 
-from submon.api.schemas import Day, EventItem, EventKind, Id, Page, PageNumber, SearchText, turn_to
+from submon.api.schemas import Day, EventItem, Id, Page, PageNumber, SearchText, turn_to
 from submon.api.service import Snapshot
-from submon.db.models import Event, MediaFileTitle, MediaTitle
+from submon.db.models import Event, EventKind, MediaFileTitle, MediaTitle
 from submon.library.catalog import is_about
 from submon.library.titles import places_of_events, search
 

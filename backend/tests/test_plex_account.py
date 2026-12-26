@@ -18,10 +18,10 @@ from sqlalchemy import func, select
 from api import PASSWORD, browser, sessions_of
 from fake_media_server import TOKEN, USER_TOKEN, FakeMediaServer, Reply, own_certificate, serving
 from fake_plex_tv import ACCOUNT_TOKEN, FIRST_PIN, FakePlexTv, connection, resource
-from home import OTHER_TOKEN, Home, Owner, at_home, logged
+from home import OTHER_TOKEN, Home, Owner, at_home, logged, stored
 from submon.api.routes import sign_in as routes
 from submon.db.engine import lock_writes
-from submon.db.models import Event, MediaServer, Root, Setting
+from submon.db.models import Event, Root, Setting
 from submon.servers import plex_account
 from submon.servers.base import ServerError, ServerInfo
 from submon.servers.http import UntrustedCertificate
@@ -76,11 +76,6 @@ def home(
     for secret in SECRETS:
         assert secret not in log
         assert not any(secret in answer for answer in home.answers)
-
-
-def stored(home: Home) -> MediaServer | None:
-    with sessions_of(home.client)() as db:
-        return db.scalars(select(MediaServer)).one_or_none()
 
 
 def eventually(happened: Callable[[], object]) -> None:

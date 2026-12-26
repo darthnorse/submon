@@ -43,7 +43,7 @@ from submon.library.walk import NotAsSeen
 from submon.media import MediaError, probe
 from submon.process import Cancelled
 from submon.profiles.coverage import forget_unused_facts, record_day, refresh
-from submon.servers.base import ServerError, another_server, connect
+from submon.servers.base import ServerError, connect, must_be
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import end_scan, next_scan, queue_due, read_settings
 
@@ -374,8 +374,7 @@ class Worker:
         try:
             server = connect(row.kind, row.address, row.token)
             if ask_first:
-                if server.check().id != row.server_id:
-                    raise another_server()
+                must_be(server, row.server_id)
                 server.libraries()
                 answered = True
             read_catalog(self._sessions, server, stop=self._stopping.is_set)
@@ -411,14 +410,10 @@ class Worker:
     def _store_outcome(self, row: MediaServer, problem: ServerError | None) -> None:
         with self._sessions.begin() as db:
             lock_writes(db)
-            now = db.get(MediaServer, row.id)
-            # The owner may have entered another one meanwhile.
-            if now is None or now.connection != row.connection:
-                return
-            now.problem = str(problem) if problem else None
-            now.problem_code = problem.code if problem else None
-            if not problem:
-                now.last_read = self._clock()
+            if now := row.still(db):
+                now.note(problem)
+                if not problem:
+                    now.last_read = self._clock()
 
     def _probe(self, task: ProbeTask) -> Reading | MediaError:
         def read(path: Path) -> Reading | MediaError:

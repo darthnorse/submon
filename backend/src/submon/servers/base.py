@@ -93,6 +93,12 @@ def another_server() -> ServerError:
     return ServerError("another_server", "A different media server answers at this address.")
 
 
+def must_be(server: MediaServer, id: str) -> None:
+    """Raises ServerError unless the server with this id still answers there."""
+    if server.check().id != id:
+        raise another_server()
+
+
 def lost_token() -> ServerError:
     return ServerError("refused", "SubMon can no longer read the stored token of this server. Sign in again.")
 

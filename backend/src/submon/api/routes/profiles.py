@@ -7,7 +7,7 @@ from fastapi import APIRouter
 from sqlalchemy import ColumnElement, LargeBinary, case, cast, delete, func, select, tuple_, update
 from sqlalchemy.orm import Session
 
-from submon.api.errors import ApiError
+from submon.api.errors import ApiError, not_found
 from submon.api.schemas import (
     AssignedFolder,
     FoldersChange,
@@ -30,6 +30,7 @@ from submon.db.engine import lock_writes
 from submon.db.models import (
     Actor,
     Event,
+    EventKind,
     MediaFile,
     MediaFileTitle,
     MediaTitle,
@@ -91,7 +92,7 @@ def add_profile(body: NewProfile, db: Database, worker: Background) -> ProfileIt
     db.add(profile)
     db.flush()
     save_policy(db, profile.id, policy, version=0)
-    _record(db, profile, kind="profile_created")
+    _record(db, profile, kind=EventKind.PROFILE_CREATED)
     return _saved(db, profile, worker)
 
 
@@ -115,7 +116,7 @@ def change_profile(id: Id, body: ProfileChange, db: Database, worker: Background
         profile.is_default = True
         mark_stale(db, by_default=True)
     if changes:
-        _record(db, profile, kind="profile_changed", **changes)
+        _record(db, profile, kind=EventKind.PROFILE_CHANGED, **changes)
     return _saved(db, profile, worker)
 
 
@@ -135,7 +136,7 @@ def remove_profile(id: Id, db: Database, worker: Background) -> None:
     # Before the delete, which empties the column that says which files had it.
     mark_stale(db, profile_id=id)
     db.execute(update(MediaFile).where(picked).values(pinned_profile_id=None, coverage_stale=True))
-    _record(db, profile, kind="profile_deleted")
+    _record(db, profile, kind=EventKind.PROFILE_DELETED)
     db.execute(delete(Profile).where(Profile.id == id))
     db.commit()
     worker.wake()
@@ -147,7 +148,7 @@ def preview_profile(id: Id, body: PreviewBody, db: Snapshot) -> PreviewItem:
     policy = _policy(body)
     _get(db, id)
     if body.title_id is not None and db.get(MediaTitle, body.title_id) is None:
-        raise ApiError(404, "not_found", "This title does not exist.")
+        raise not_found("title")
     impact = preview(db, id, policy)
     return PreviewItem(
         now=_by_language(impact.now),
@@ -198,14 +199,16 @@ def change_folders(id: Id, body: FoldersChange, db: Database, worker: Background
         def named(places: Iterable[_Place]) -> list[dict[str, object]]:
             return [{"root_id": root, "root": roots[root], "folder": folder} for root, folder in places]
 
-        _record(db, profile, kind="profile_folders_changed", added=named(added), removed=named(removed))
+        _record(
+            db, profile, kind=EventKind.PROFILE_FOLDERS_CHANGED, added=named(added), removed=named(removed)
+        )
     return _saved(db, profile, worker)
 
 
 def _get(db: Session, id: int) -> Profile:
     profile = db.get(Profile, id)
     if profile is None:
-        raise ApiError(404, "not_found", "This profile does not exist.")
+        raise not_found("profile")
     return profile
 
 
@@ -257,7 +260,7 @@ def _differences(before: Policy, after: Policy) -> dict[str, object]:
     return {name: value for name, value in found.items() if value}
 
 
-def _record(db: Session, profile: Profile, *, kind: str, **detail: object) -> None:
+def _record(db: Session, profile: Profile, *, kind: EventKind, **detail: object) -> None:
     about = {"type": "profile", "profile_id": profile.id, "name": profile.name}
     db.add(Event(at=datetime.now(UTC), kind=kind, actor=Actor.OWNER, detail=about | detail))
 

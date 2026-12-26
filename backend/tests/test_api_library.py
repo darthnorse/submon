@@ -19,7 +19,7 @@ import pysubs2
 import pytest
 from sqlalchemy import func, insert, select, update
 
-from api import config_in, service_of, sessions_of, signed_in
+from api import config_in, service_of, sessions_of
 from fake_media_server import FakeLibrary, FakeTitle
 from gen.files import later
 from gen.library import die_hard, make_library
@@ -60,16 +60,8 @@ ENGLISH_INSIDE = ("en", Form.FULL, True)
 
 
 @pytest.fixture
-def owner(tmp_path: Path) -> Iterator[Owner]:
-    with signed_in(config_in(tmp_path)) as client:
-        yield Owner(client)
-
-
-@pytest.fixture
-def world(owner: Owner, tmp_path: Path) -> World:
-    world = World(sessions_of(owner.client), tmp_path)
-    with world.sessions.begin() as db:
-        db.execute(update(Profile).values(is_default=False))
+def world(world: World) -> World:
+    """A folder of films, and the default profile for English and Swedish."""
     world.root()
     world.profile(Policy((ENGLISH, SWEDISH)), default=True)
     return world

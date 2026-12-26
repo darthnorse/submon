@@ -2,6 +2,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -10,15 +11,31 @@ from submon.db.engine import lock_writes
 from submon.db.models import Health, MediaFile, Root, SubtitleFile, shown
 from submon.library.folders import enough, exists, is_empty, sample, to_relative
 
+type FolderProblem = Literal[
+    "not_absolute",
+    "missing",
+    "not_a_folder",
+    "unreadable",
+    "already_added",
+    "inside_another",
+    "contains_another",
+    "empty",
+    "few_files_found",
+    "few_compared",
+    "not_in_sample",
+    "nothing_to_compare",
+    "server_folder_added",
+    "other_kind",
+]
+"""Why a folder cannot be a root, or not without the owner's word. The API finds the last five."""
+
 _EXAMPLES = 3
 
 
 @dataclass(frozen=True)
 class RootCheck:
     ok: bool
-    problem: str | None
-    """"not_absolute", "missing", "not_a_folder", "unreadable", "already_added", "inside_another",
-    "contains_another", "empty" or "few_files_found"."""
+    problem: FolderProblem | None
     sampled: int
     found: int
     examples: tuple[str, ...]
@@ -122,7 +139,7 @@ def _health(db: Session, root: Root) -> tuple[Health, str | None]:
     return Health.OK, None
 
 
-def _problem(path: Path, existing: Sequence[Path]) -> str | None:
+def _problem(path: Path, existing: Sequence[Path]) -> FolderProblem | None:
     if not path.is_absolute():
         return "not_absolute"
     try:
@@ -137,7 +154,7 @@ def _problem(path: Path, existing: Sequence[Path]) -> str | None:
     return "empty" if empty else None
 
 
-def _overlap(path: Path, other: Path) -> str | None:
+def _overlap(path: Path, other: Path) -> FolderProblem | None:
     above, above_other = _lineage(path), _lineage(other)
     if _same(above[0], above_other[0]):
         return "already_added"

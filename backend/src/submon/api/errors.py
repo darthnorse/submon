@@ -41,6 +41,10 @@ class ApiError(HTTPException):
         self.retryable = retryable
 
 
+def not_found(what: str) -> ApiError:
+    return ApiError(404, "not_found", f"This {what} does not exist.")
+
+
 def error_response(request: Request, error: Exception) -> Response:
     correlation_id: str = request.state.correlation_id
     answer = _answer(error, correlation_id)

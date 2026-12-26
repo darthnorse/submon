@@ -7,7 +7,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from submon.db.engine import lock_writes
-from submon.db.models import ACTIVE_SCANS, Actor, Event, Root, Scan, ScanState, Setting
+from submon.db.models import ACTIVE_SCANS, Actor, Event, EventKind, Root, Scan, ScanState, Setting
 
 type Schedule = Literal["nightly", "six_hours", "manual"]
 SCHEDULES: tuple[str, ...] = get_args(Schedule.__value__)
@@ -53,7 +53,7 @@ def change_settings(db: Session, changes: Mapping[str, object]) -> None:
     before = asdict(read_settings(db))
     if changed := {name: value for name, value in changes.items() if value != before[name]}:
         detail = {"type": "settings", "from": {name: before[name] for name in changed}, "to": changed}
-        db.add(Event(at=datetime.now(UTC), kind="settings_changed", actor=Actor.OWNER, detail=detail))
+        db.add(Event(at=datetime.now(UTC), kind=EventKind.SETTINGS_CHANGED, actor=Actor.OWNER, detail=detail))
     stored = {row.name: row for row in db.scalars(select(Setting).where(Setting.name.in_(changes)))}
     for name, value in changes.items():
         if name in stored:

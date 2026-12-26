@@ -21,6 +21,7 @@ from fake_media_server import (
 )
 from gen.library import make_library
 from submon.db.models import (
+    MediaServer,
     Scan,
     ScanState,
 )
@@ -110,6 +111,11 @@ def at_home(
         found = Home(client, fake, media)
         yield found
         assert not any(TOKEN in text or OTHER_TOKEN in text for text in found.answers)
+
+
+def stored(home: Home) -> MediaServer | None:
+    with sessions_of(home.client)() as db:
+        return db.scalars(select(MediaServer)).one_or_none()
 
 
 def logged(caplog: pytest.LogCaptureFixture) -> str:

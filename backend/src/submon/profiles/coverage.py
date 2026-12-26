@@ -61,6 +61,8 @@ _WORST_FIRST = (
 
 _READ = (ProbeState.OK, ProbeState.PARTIAL)
 _COMMENTARY = "commentary"
+_COUNTS = and_(SubtitleFile.match == Match.EXACT, SubtitleFile.missing_since.is_(None))
+"""Which subtitle files can satisfy a rule."""
 
 type Counts = dict[Status, int]
 type Segment = Literal["embedded", "external", "missing", "unknown", "not_needed"]
@@ -171,7 +173,6 @@ def mark_stale(
     db: Session,
     *,
     profile_id: int | None = None,
-    title_id: int | None = None,
     root_id: int | None = None,
     by_default: bool = False,
 ) -> None:
@@ -180,9 +181,6 @@ def mark_stale(
     conditions: list[ColumnElement[bool]] = []
     if profile_id is not None:
         conditions.append(MediaFile.profile_id == profile_id)
-    if title_id is not None:
-        files = select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id == title_id)
-        conditions.append(MediaFile.id.in_(files))
     if root_id is not None:
         conditions.append(MediaFile.root_id == root_id)
     if by_default:
@@ -364,25 +362,19 @@ def count_languages(db: Session) -> dict[str, int]:
         return func.substr(tag, 1, func.instr(tag.concat("-"), "-") - 1).label("language")
 
     present = MediaFile.missing_since.is_(None)
-    commentary = and_(
-        Track.kind == TrackKind.AUDIO, func.coalesce(Track.title, "").icontains(_COMMENTARY, autoescape=True)
-    )
     inside = (
         select(MediaFile.id, base(Track.language))
         .join(Track, Track.media_file_id == MediaFile.id)
         .where(
-            *(present, Track.language.is_not(None), ~commentary),
-            *(MediaFile.probe_state.in_(_READ), MediaFile.tracks_version == MediaFile.version),
+            *(present, HAS_TRACKS, Track.language.is_not(None)),
+            or_(Track.kind != TrackKind.AUDIO, ~IS_COMMENTARY),
         )
     )
     beside = (
         select(MediaFile.id, base(SubtitleFile.language))
         .join(SubtitleVideo, SubtitleVideo.media_file_id == MediaFile.id)
         .join(SubtitleFile, SubtitleFile.id == SubtitleVideo.subtitle_file_id)
-        .where(
-            *(present, SubtitleFile.language.is_not(None), SubtitleFile.check_state != CheckState.PENDING),
-            *(SubtitleFile.match == Match.EXACT, SubtitleFile.missing_since.is_(None)),
-        )
+        .where(present, _COUNTS, LANGUAGE_IS_KNOWN)
     )
     # A union has each file once for a language.
     found = inside.union(beside).subquery()
@@ -454,8 +446,16 @@ def has_tracks(file: Any) -> bool:
     return file.probe_state in _READ and file.tracks_version == file.version
 
 
+HAS_TRACKS = and_(MediaFile.probe_state.in_(_READ), MediaFile.tracks_version == MediaFile.version)
+"""`has_tracks` for a query."""
+
+
 def is_commentary(title: str | None) -> bool:
     return _COMMENTARY in (title or "").casefold()
+
+
+IS_COMMENTARY = func.coalesce(Track.title, "").icontains(_COMMENTARY)
+"""`is_commentary` for a query."""
 
 
 def language_of(sub: Any) -> tuple[str | None, str | None]:
@@ -464,6 +464,10 @@ def language_of(sub: Any) -> tuple[str | None, str | None]:
         # Until it is checked it may still show the language it had before.
         return None, "pending"
     return sub.language, None if sub.language else sub.review_reason
+
+
+LANGUAGE_IS_KNOWN = and_(SubtitleFile.language.is_not(None), SubtitleFile.check_state != CheckState.PENDING)
+"""For a query: whether `language_of` gives a language."""
 
 
 def forget_unused_facts(db: Session) -> None:
@@ -613,8 +617,7 @@ def _find(db: Session, files: Sequence[Any]) -> dict[int, _Found]:
         .join(SubtitleFile, SubtitleFile.id == SubtitleVideo.subtitle_file_id)
         .where(
             among(SubtitleVideo.media_file_id, [file.id for file in files]),
-            SubtitleFile.match == Match.EXACT,
-            SubtitleFile.missing_since.is_(None),
+            _COUNTS,
         )
     )
     for row in db.execute(beside):

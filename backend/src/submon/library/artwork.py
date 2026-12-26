@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import MediaFile, MediaFileTitle, MediaTitle
 from submon.library.catalog import server_prefix
-from submon.servers.base import IMAGES, MediaServer, ServerError, another_server, image_ending
+from submon.servers.base import IMAGES, MediaServer, ServerError, image_ending, must_be
 
 _log = logging.getLogger(__name__)
 
@@ -108,8 +108,7 @@ class _Refresh:
         self._changes.clear()
 
     def _confirm_server(self) -> None:
-        if self._server.check().id != self._server_id:
-            raise another_server()
+        must_be(self._server, self._server_id)
 
     def _disk_is_nearly_full(self) -> bool:
         """The database is on the same disk."""

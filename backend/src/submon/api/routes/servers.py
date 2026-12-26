@@ -11,10 +11,9 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from submon.api.errors import ApiError
+from submon.api.errors import ApiError, not_found
 from submon.api.schemas import (
     FolderCheck,
-    FolderProblem,
     Id,
     LibraryFolder,
     LibraryItem,
@@ -30,7 +29,7 @@ from submon.db.engine import lock_writes, write_if_free
 from submon.db.models import MediaServer, Root, shown
 from submon.kinds import ServerKind
 from submon.library.folders import SAMPLE, Looks, TooSlow, suggest_folders, to_relative
-from submon.library.roots import check_new_root
+from submon.library.roots import FolderProblem, check_new_root
 from submon.servers import base
 from submon.servers.base import Library, ServerError, ServerInfo, connect
 from submon.servers.http import SAMPLE_PAGES, UntrustedCertificate, clean_address
@@ -215,14 +214,14 @@ def folder_of(root: Root) -> Path:
 def get_server(db: Session, id: int) -> MediaServer:
     server = db.get(MediaServer, id)
     if server is None:
-        raise ApiError(404, "not_found", "This media server does not exist.")
+        raise not_found("media server")
     return server
 
 
 def unchanged_server(db: Session, before: MediaServer) -> MediaServer:
     """What a server was asked holds for the connection it was asked with. The caller has the write lock."""
-    server = db.get(MediaServer, before.id)
-    if server is None or server.connection != before.connection:
+    server = before.still(db)
+    if server is None:
         raise changed_meanwhile()
     return server
 
@@ -237,8 +236,7 @@ def open_server(sessions: sessionmaker[Session], row: MediaServer) -> tuple[base
     How it went is stored, so that the page of the server does not show what was true before."""
     try:
         server = connect(row.kind, row.address, row.token, within=ASK_LIMIT)
-        if server.check().id != row.server_id:
-            raise base.another_server()
+        base.must_be(server, row.server_id)
         libraries = server.libraries()
     except ServerError as error:
         _note(sessions, row, error)
@@ -254,9 +252,8 @@ def _note(sessions: sessionmaker[Session], row: MediaServer, error: ServerError 
         return
 
     def write(db: Session) -> None:
-        now = db.get(MediaServer, row.id)
-        if now and now.connection == row.connection:
-            now.problem, now.problem_code = str(error) if error else None, code
+        if now := row.still(db):
+            now.note(error)
 
     write_if_free(sessions, write)
 
@@ -369,7 +366,7 @@ class Found:
     def store(self, server: MediaServer) -> None:
         server.kind, server.address, server.token = self.kind, self.address, self.token
         server.name, server.server_id = self.info.name, self.info.id
-        server.problem = server.problem_code = None
+        server.note(None)
 
 
 def is_server(server: MediaServer, kind: ServerKind, id: str) -> bool:

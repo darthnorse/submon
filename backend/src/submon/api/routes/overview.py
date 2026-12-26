@@ -34,6 +34,7 @@ from submon.db.models import (
     CoverageDay,
     Episode,
     Event,
+    EventKind,
     Health,
     MediaFileTitle,
     MediaServer,
@@ -225,7 +226,9 @@ def _attention(db: Session) -> list[AttentionItem]:
     since = _today() - timedelta(days=_REPLACED_DAYS - 1)
     replaced = db.scalar(
         select(func.count(Event.id)).where(
-            Event.at >= start_of(since), Event.kind == "replaced", Event.detail["type"].as_string() == "video"
+            Event.at >= start_of(since),
+            Event.kind == EventKind.REPLACED,
+            Event.detail["type"].as_string() == "video",
         )
     )
     items += [

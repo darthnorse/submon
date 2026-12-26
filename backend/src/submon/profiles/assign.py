@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from submon.db.models import (
     Actor,
     Event,
+    EventKind,
     MediaFile,
     MediaFileTitle,
     Profile,
@@ -91,7 +92,7 @@ def pick_profile(db: Session, title_id: int, profile_id: int | None) -> None:
     db.add(
         Event(
             at=datetime.now(UTC),
-            kind="profile_picked",
+            kind=EventKind.PROFILE_PICKED,
             actor=Actor.OWNER,
             reason="owner_picked",
             title_id=title_id,

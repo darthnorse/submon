@@ -14,9 +14,9 @@ from sqlalchemy import func, select
 
 from api import sessions_of
 from fake_media_server import TOKEN, USER_TOKEN, FakeMediaServer, FakeUser, Reply, own_certificate, serving
-from home import Home, at_home, logged, read_server
+from home import Home, at_home, logged, read_server, stored
 from submon.api.routes import servers as server_routes
-from submon.db.models import Event, Identity, MediaFile, MediaServer, Root
+from submon.db.models import Event, Identity, MediaFile, Root
 from submon.kinds import ServerKind
 from submon.servers.base import ServerError
 from submon.servers.user_sign_in import sign_in
@@ -54,11 +54,6 @@ def signed_in(home: Home, **values: object) -> Any:
 
 def refused(home: Home, status: int, code: str, **values: object) -> str:
     return home.refused("POST", "/servers/sign-in", body(home, **values), status, code)
-
-
-def stored(home: Home) -> MediaServer | None:
-    with sessions_of(home.client)() as db:
-        return db.scalars(select(MediaServer)).one_or_none()
 
 
 def attempts(fake: FakeMediaServer) -> int:

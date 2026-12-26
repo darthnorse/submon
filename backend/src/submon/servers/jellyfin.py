@@ -26,7 +26,7 @@ from submon.servers.http import Connection, Fetch, NotFound, clean_token, read_l
 
 _log = logging.getLogger(__name__)
 
-_KINDS: dict[object, MediaKind] = {"movies": MediaKind.MOVIE, "tvshows": MediaKind.SERIES}
+_KINDS: dict[str | None, MediaKind] = {"movies": MediaKind.MOVIE, "tvshows": MediaKind.SERIES}
 _IMAGE = re.compile(r"([\w-]+)/(Primary|Backdrop)/([\w-]+)")
 _MOST_EPISODES_IN_A_FILE = 100
 _MOST_FILES_OF_AN_ITEM = 100
@@ -60,18 +60,21 @@ class Jellyfin:
             Library(
                 id=identifier(folder.get("ItemId")),
                 name=text(folder.get("Name")) or "",
-                kind=_KINDS[folder["CollectionType"]],
+                kind=kind,
                 folders=_folder_paths(folder.get("Locations")),
             )
             for folder in self._folders()
-            if folder.get("CollectionType") in ("movies", "tvshows")
+            if (kind := _kind(folder))
         ]
 
     def left_out(self) -> list[LeftOut]:
         return [
-            LeftOut(text(folder.get("Name")) or "", "mixed" if type in (None, "", "mixed") else "other_kind")
+            LeftOut(
+                text(folder.get("Name")) or "",
+                "mixed" if folder.get("CollectionType") in (None, "", "mixed") else "other_kind",
+            )
             for folder in self._folders()
-            if (type := folder.get("CollectionType")) not in ("movies", "tvshows")
+            if not _kind(folder)
         ]
 
     def titles(self, library: Library) -> Iterator[Title]:
@@ -240,6 +243,11 @@ class Emby(Jellyfin):
 def client_values(device_id: str) -> str:
     """How SubMon names itself in a header. The servers list it for the owner under this name."""
     return f'Client="SubMon", Device="SubMon", DeviceId="{device_id}", Version="1"'
+
+
+def _kind(folder: Mapping[str, Any]) -> MediaKind | None:
+    """None for a library that is not read."""
+    return _KINDS.get(text(folder.get("CollectionType")))
 
 
 def _source_files(item: Mapping[str, Any]) -> list[str]:

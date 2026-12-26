@@ -16,6 +16,7 @@ from submon.db.models import (
     ACTIVE_SCANS,
     CheckState,
     Event,
+    EventKind,
     Health,
     MediaFile,
     ProbeState,
@@ -56,7 +57,7 @@ class _Ended(Exception):
 
 @dataclass(frozen=True)
 class _News:
-    kind: str
+    kind: EventKind
     reason: str
     model: _Model
     raw_path: bytes
@@ -195,8 +196,8 @@ class _Run:
                 attach(db, self._root_id, base)
                 self._mark_videos_of(db, base, news)
                 self._record(db, base, news)
-            scan.added += sum(item.kind != "replaced" for item in news)
-            scan.changed += sum(item.kind == "replaced" for item in news)
+            scan.added += sum(item.kind is not EventKind.REPLACED for item in news)
+            scan.changed += sum(item.kind is EventKind.REPLACED for item in news)
             if folder.vanished:
                 scan.vanished = [*scan.vanished, str(folder.path)]
             elif folder.error and str(folder.path) not in scan.unreadable:
@@ -226,7 +227,7 @@ class _Run:
                     | facts
                     | ({"version_changed_at": now} if model is MediaFile else {"match": Match.NONE})
                 )
-                news.append(_News("added", "new_file", model, raw_path))
+                news.append(_News(EventKind.ADDED, "new_file", model, raw_path))
                 continue
             changed = (row.size, row.mtime_ns) != (file.size, file.mtime_ns)
             values: dict[str, Any] = {"id": row.id, "last_seen_scan": self._id}
@@ -235,9 +236,9 @@ class _Run:
             if row.missing_since:
                 values["missing_since"] = None
                 reason = "found_again_changed" if changed else "found_again"
-                news.append(_News("back", reason, model, raw_path))
+                news.append(_News(EventKind.BACK, reason, model, raw_path))
             elif changed:
-                news.append(_News("replaced", "size_or_time_changed", model, raw_path))
+                news.append(_News(EventKind.REPLACED, "size_or_time_changed", model, raw_path))
             if model is MediaFile and (changed or row.missing_since):
                 values["coverage_stale"] = True
             seen.append(values)
@@ -351,7 +352,7 @@ class _Run:
             mark_stale(db, set(videos).union(*links.values()))
             if videos:
                 attach(db, self._root_id, base)
-            news = [_News("gone", reasons[file], file.model, file.raw_path) for file in files]
+            news = [_News(EventKind.GONE, reasons[file], file.model, file.raw_path) for file in files]
             self._record(db, base, news)
             scan.missing += len(files)
 

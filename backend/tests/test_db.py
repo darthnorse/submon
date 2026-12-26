@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import func, select, text
+from sqlalchemy import func, insert, select, text
 from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -437,6 +437,12 @@ def test_database_that_cannot_be_closed_to_others(config: Config, monkeypatch: p
 
     monkeypatch.setattr(Path, "chmod", refuse)
     assert f"{config.database} can be read by others" in fail_to_start(config)
+
+
+def test_an_event_of_an_unknown_kind_is_not_stored(sessions: sessionmaker[Session]) -> None:
+    """One would make the whole activity page fail."""
+    with sessions() as db, pytest.raises(StatementError, match="forgotten"):
+        db.execute(insert(models.Event), [{"at": datetime.now(UTC), "kind": "forgotten", "actor": "owner"}])
 
 
 def test_backup_before_migration(config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

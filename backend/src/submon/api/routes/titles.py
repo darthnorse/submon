@@ -12,7 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from submon.api.errors import ApiError
+from submon.api.errors import ApiError, not_found
 from submon.api.routes.servers import FolderSessions, FreeSessions, Looking, look
 from submon.api.schemas import (
     Id,
@@ -130,7 +130,7 @@ def change_title(id: Id, body: TitleChange, db: Database, worker: Background) ->
     lock_writes(db)
     _get(db, id)
     if body.profile_id is not None and db.get(Profile, body.profile_id) is None:
-        raise ApiError(404, "not_found", "This profile does not exist.")
+        raise not_found("profile")
     pick_profile(db, id, body.profile_id)
     pick = pick_of(db, id)
     db.commit()
@@ -160,7 +160,7 @@ def get_lanes(id: Id, sessions: FolderSessions, looks: Looking, file: Id | None 
         files = db.scalars(files_of(id, MediaFile.missing_since.is_(None)).order_by(MediaFile.path)).all()
         if file is not None:
             if file not in files:
-                raise _no_file()
+                raise not_found("file")
             files = [file]
         videos = defaultdict(list)
         links = select(SubtitleVideo.subtitle_file_id, SubtitleVideo.media_file_id)
@@ -261,19 +261,15 @@ def _difference(file: Seen) -> Literal["gone", "changed"] | None:
 def _get(db: Session, id: int) -> MediaTitle:
     title = db.get(MediaTitle, id)
     if title is None:
-        raise ApiError(404, "not_found", "This title does not exist.")
+        raise not_found("title")
     return title
 
 
 def _file_and_root(db: Session, id: int) -> tuple[MediaFile, Root]:
     file = db.get(MediaFile, id)
     if file is None:
-        raise _no_file()
+        raise not_found("file")
     return file, db.get_one(Root, file.root_id)
-
-
-def _no_file() -> ApiError:
-    return ApiError(404, "not_found", "This file does not exist.")
 
 
 def _note_opened(sessions: sessionmaker[Session], worker: Worker, id: int) -> None:

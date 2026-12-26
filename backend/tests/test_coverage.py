@@ -29,6 +29,8 @@ from submon.db.models import (
     ProfileRule,
     ProfileSource,
     Root,
+    SubtitleFile,
+    Track,
     TrackFacts,
 )
 from submon.kinds import CoverageStatus, Form, MediaKind
@@ -36,9 +38,15 @@ from submon.library.roots import set_health
 from submon.names.tags import VARIANTS
 from submon.profiles.assign import Pick, effective_profile, make_first_profile, pick_profile, picked_profile
 from submon.profiles.coverage import (
+    HAS_TRACKS,
+    IS_COMMENTARY,
+    LANGUAGE_IS_KNOWN,
     LeftOut,
     ProfileChanged,
     forget_unused_facts,
+    has_tracks,
+    is_commentary,
+    language_of,
     left_out,
     load_policy,
     mark_stale,
@@ -770,6 +778,41 @@ def test_save_policy(world: World) -> None:
         assert load_policy(db, profile) == policy
 
 
+def test_queries_follow_the_same_rules_as_python(world: World) -> None:
+    fill_at_random(world)
+    titles = (
+        None,
+        "",
+        "COMMENTARY",
+        "The Commentary by X",
+        "Comment",
+        "comm%entary",
+        "Kommentar",
+        "commentarý",
+    )
+    video = world.film(audio=[("en", title) for title in titles])
+
+    def chosen(model: Any, rule: Any) -> set[int]:
+        with world.sessions() as db:
+            return set(db.scalars(select(model.id).where(rule)))
+
+    with world.sessions() as db:
+        files = db.scalars(select(MediaFile)).all()
+        tracks = db.scalars(select(Track)).all()
+        subtitles = db.scalars(select(SubtitleFile)).all()
+        expected = [
+            {file.id for file in files if has_tracks(file)},
+            {track.id for track in tracks if is_commentary(track.title)},
+            {subtitle.id for subtitle in subtitles if language_of(subtitle)[0]},
+        ]
+        assert sum(is_commentary(track.title) for track in tracks if track.media_file_id == video.id) == 2
+        sizes = len(files), len(tracks), len(subtitles)
+    assert [
+        chosen(MediaFile, HAS_TRACKS), chosen(Track, IS_COMMENTARY), chosen(SubtitleFile, LANGUAGE_IS_KNOWN),
+    ] == expected  # fmt: skip
+    assert all(0 < len(each) < size for each, size in zip(expected, sizes, strict=True))
+
+
 def test_mark_stale(world: World) -> None:
     root, other = world.root(), world.root()
     profile, picked = world.profile(FAMILY, default=True), world.profile(OTHER)
@@ -786,7 +829,6 @@ def test_mark_stale(world: World) -> None:
     assert marked(profile_id=profile) == [0, 1]
     assert marked(profile_id=picked) == [2]
     assert marked(root_id=other) == [1, 2]
-    assert marked(title_id=videos[1].places[0][0]) == [1]
     assert marked(root_id=other, profile_id=profile) == [1]
     assert marked(by_default=True) == [0, 1]
     assert marked() == [0, 1, 2]

@@ -102,7 +102,7 @@ def _note_lost_tokens(db: Session) -> None:
     for server in db.scalars(select(MediaServer)):
         if server.token is None:
             error = lost_token()
-            server.problem, server.problem_code = str(error), error.code
+            server.note(error)
             _log.warning("%s", error)
 
 

@@ -23,7 +23,7 @@ from submon.servers.base import (
 )
 from submon.servers.http import Connection, Fetch, clean_token, read_list, read_spread
 
-_KINDS: dict[object, MediaKind] = {"movie": MediaKind.MOVIE, "show": MediaKind.SERIES}
+_KINDS: dict[str | None, MediaKind] = {"movie": MediaKind.MOVIE, "show": MediaKind.SERIES}
 _MOVIE, _SHOW, _EPISODE = 1, 2, 4
 _IMAGE = re.compile(r"/library/\w+/\w+/\w+/\w+")
 _ID = re.compile(r"(?:com\.plexapp\.agents\.)?(imdb|tmdb|themoviedb|tvdb|thetvdb)://([^/?]+)")
@@ -57,20 +57,20 @@ class Plex:
             Library(
                 id=identifier(section.get("key")),
                 name=text(section.get("title")) or "",
-                kind=_KINDS[section["type"]],
+                kind=kind,
                 folders=tuple(
                     folder for location in rows(section, "Location") if (folder := path(location.get("path")))
                 ),
             )
             for section in self._sections()
-            if section.get("type") in ("movie", "show")
+            if (kind := _kind(section))
         ]
 
     def left_out(self) -> list[LeftOut]:
         return [
             LeftOut(text(section.get("title")) or "", "other_kind")
             for section in self._sections()
-            if section.get("type") not in ("movie", "show")
+            if not _kind(section)
         ]
 
     def titles(self, library: Library) -> Iterator[Title]:
@@ -165,6 +165,11 @@ class Plex:
             return rows(container, "Metadata"), total
 
         return fetch
+
+
+def _kind(section: dict[str, Any]) -> MediaKind | None:
+    """None for a library that is not read."""
+    return _KINDS.get(text(section.get("type")))
 
 
 def _files(item: dict[str, Any]) -> list[str]:

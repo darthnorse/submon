@@ -16,6 +16,7 @@ from submon.db.models import (
     Actor,
     Episode,
     Event,
+    EventKind,
     Identity,
     MediaFile,
     MediaFileTitle,
@@ -30,7 +31,16 @@ from submon.library.folders import to_relative
 from submon.library.identity import Group, Known, Offer, Spot, resolve
 from submon.library.walk import Rules, extras_beside_films
 from submon.names.fold import fold
-from submon.servers.base import ID_FORMS, Entry, Library, MediaServer, ServerError, Title, another_server
+from submon.servers.base import (
+    ID_FORMS,
+    Entry,
+    Library,
+    MediaServer,
+    ServerError,
+    Title,
+    another_server,
+    must_be,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -125,11 +135,11 @@ class _Answer:
 def _confirm(server: MediaServer, id: str, answer: _Answer) -> None:
     """Raises ServerError when it is not certain that `answer` came from the server with this id."""
     try:
-        now = server.check().id
+        must_be(server, id)
     except ServerError as error:
+        if error.code == "another_server":
+            raise
         raise answer.problem or error from None
-    if now != id:
-        raise another_server()
 
 
 def _note_gone(sessions: sessionmaker[Session], server_id: str, there: set[str]) -> None:
@@ -510,7 +520,7 @@ def _describe(title: MediaTitle, group: Group) -> None:
     title.poster_ref, title.background_ref = given.poster, given.background
 
 
-def _change(before: dict[str, Any], after: dict[str, Any]) -> tuple[str, str, dict[str, Any]] | None:
+def _change(before: dict[str, Any], after: dict[str, Any]) -> tuple[EventKind, str, dict[str, Any]] | None:
     corrected = any(before[name] and before[name] != after[name] for name in before if name.endswith("_id"))
     if not corrected and all(before[name] == after[name] for name in ("name", "year")):
         return None
@@ -520,10 +530,12 @@ def _change(before: dict[str, Any], after: dict[str, Any]) -> tuple[str, str, di
         "from": {name: before[name] for name in shown},
         "to": {name: after[name] for name in shown},
     }
-    return ("corrected", "ids_changed", detail) if corrected else ("renamed", "name_changed", detail)
+    if corrected:
+        return EventKind.CORRECTED, "ids_changed", detail
+    return EventKind.RENAMED, "name_changed", detail
 
 
-def _event(kind: str, reason: str, detail: dict[str, Any], **about: int | None) -> Event:
+def _event(kind: EventKind, reason: str, detail: dict[str, Any], **about: int | None) -> Event:
     return Event(at=datetime.now(UTC), kind=kind, actor=Actor.SERVER, reason=reason, detail=detail, **about)
 
 
@@ -588,10 +600,10 @@ def _record(db: Session, news: Sequence[_News], *, corrected: bool = False) -> N
         if before:
             detail["from"] = shown(before)
         if corrected:
-            kind, reason = "moved" if after else "unidentified", "title_corrected"
+            kind, reason = EventKind.MOVED if after else EventKind.UNIDENTIFIED, "title_corrected"
         elif not before:
-            kind, reason = "identified", "found_on_server"
+            kind, reason = EventKind.IDENTIFIED, "found_on_server"
         else:
             same = {title for title, _ in before} == {title for title, _ in after}
-            kind, reason = "moved", "episode_changed" if same else "title_changed"
+            kind, reason = EventKind.MOVED, "episode_changed" if same else "title_changed"
         db.add(_event(kind, reason, detail, title_id=title, episode_id=episode, media_file_id=file))

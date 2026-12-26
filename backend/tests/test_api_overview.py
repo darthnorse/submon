@@ -1,15 +1,12 @@
 """Counts, squares, history and activity, as the web pages get them."""
 
 from collections import Counter
-from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
 from sqlalchemy import insert, select, update
 
-from api import config_in, sessions_of, signed_in
 from home import Owner
 from submon.db.models import (
     Actor,
@@ -30,34 +27,11 @@ from submon.kinds import Form, MediaKind
 from submon.library.roots import set_health
 from submon.profiles.assign import pick_profile
 from submon.profiles.coverage import Tally, record_day
-from submon.profiles.model import Policy, Status
-from world import ENGLISH, FAMILY, NOW, SWEDISH, Beside, Video, World, fill_at_random
+from submon.profiles.model import Status
+from world import FAMILY, NOW, Beside, Video, World, fill_at_random
 
 ENGLISH_INSIDE = ("en", Form.FULL, True)
 SEGMENTS = ("embedded", "external", "missing", "unknown")
-
-
-@pytest.fixture
-def owner(tmp_path: Path) -> Iterator[Owner]:
-    with signed_in(config_in(tmp_path)) as client:
-        yield Owner(client)
-
-
-@pytest.fixture
-def world(owner: Owner, tmp_path: Path) -> World:
-    world = World(sessions_of(owner.client), tmp_path)
-    with world.sessions.begin() as db:
-        db.execute(update(Profile).values(is_default=False))
-    return world
-
-
-@pytest.fixture
-def simple(world: World) -> World:
-    """One profile for English and Swedish, a folder of films and one of shows."""
-    world.root()
-    world.root(MediaKind.SERIES)
-    world.profile(Policy((ENGLISH, SWEDISH)), default=True)
-    return world
 
 
 def test_drill_down_matches_overview(owner: Owner, world: World) -> None:
@@ -417,23 +391,3 @@ def test_activity_in_pages(owner: Owner, simple: World) -> None:
     assert ids == sorted(ids, reverse=True)
     assert len(ids) == 60
     assert pages[3] == pages[2]
-
-
-def test_every_kind_of_event_has_a_name(owner: Owner) -> None:
-    """A kind that the API does not know would make the whole page fail."""
-    import re
-
-    from submon.api.schemas import EVENT_KINDS
-
-    source = Path(__file__).parents[1] / "src" / "submon"
-    code = "".join(
-        (source / name).read_text()
-        for name in (
-            *("library/scan.py", "library/catalog.py", "profiles/assign.py"),
-            *("api/routes/profiles.py", "worker/schedule.py"),
-        )
-    )
-    given = set(re.findall(r'_News\(\s*"(\w+)"', code))
-    given |= set(re.findall(r'return \("(\w+)", "\w+", detail\)', code)) | {"renamed"}
-    given |= {"moved", "unidentified", "identified"} | set(re.findall(r'kind="(\w+)"', code))
-    assert given == set(EVENT_KINDS)

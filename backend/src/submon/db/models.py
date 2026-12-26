@@ -19,11 +19,11 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, validates
 
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
 from submon.secrets_store import Encrypted
-from submon.servers.base import ErrorCode
+from submon.servers.base import ErrorCode, ServerError
 
 
 class Health(StrEnum):
@@ -89,6 +89,24 @@ class Actor(StrEnum):
     SERVER = "server"
 
 
+class EventKind(StrEnum):
+    ADDED = "added"
+    BACK = "back"
+    REPLACED = "replaced"
+    GONE = "gone"
+    IDENTIFIED = "identified"
+    MOVED = "moved"
+    UNIDENTIFIED = "unidentified"
+    RENAMED = "renamed"
+    CORRECTED = "corrected"
+    PROFILE_PICKED = "profile_picked"
+    PROFILE_CREATED = "profile_created"
+    PROFILE_CHANGED = "profile_changed"
+    PROFILE_FOLDERS_CHANGED = "profile_folders_changed"
+    PROFILE_DELETED = "profile_deleted"
+    SETTINGS_CHANGED = "settings_changed"
+
+
 class UTCDateTime(TypeDecorator[datetime]):
     """SQLite keeps no time zone, so every time is stored as UTC and given it back when read."""
 
@@ -119,12 +137,13 @@ class FileName(TypeDecorator[str]):
         return None if value is None else os.fsdecode(value)
 
 
-def _one_of(values: type[StrEnum]) -> Enum:
+def _one_of(values: type[StrEnum], *, constraint: bool = True) -> Enum:
     return Enum(
         values,
         name=values.__name__.lower(),
         native_enum=False,
-        create_constraint=True,
+        create_constraint=constraint,
+        validate_strings=not constraint,
         values_callable=lambda members: [member.value for member in members],
     )
 
@@ -181,7 +200,7 @@ class MediaServer(Base):
     problem: Mapped[str | None]
     """The message of the last reading, when it failed."""
     problem_code: Mapped[ErrorCode | None] = mapped_column(String)
-    """Set and cleared together with the message."""
+    """Set and cleared together with the message, by `note`."""
 
     @property
     def connection(self) -> tuple[str | None, ...]:
@@ -189,6 +208,15 @@ class MediaServer(Base):
 
         Compared here, because equal tokens are not equal in the database."""
         return self.kind, self.address, self.token, self.server_id
+
+    def note(self, error: ServerError | None) -> None:
+        """How the last use of it went."""
+        self.problem, self.problem_code = (str(error), error.code) if error else (None, None)
+
+    def still(self, db: Session) -> MediaServer | None:
+        """The row as it is now, or None when the owner entered something else since this one was read."""
+        now = db.get(MediaServer, self.id)
+        return now if now and now.connection == self.connection else None
 
 
 class Root(_HasPath, Base):
@@ -500,7 +528,7 @@ class Event(Base):
     __tablename__ = "event"
 
     at: Mapped[datetime] = mapped_column(index=True)
-    kind: Mapped[str]
+    kind: Mapped[EventKind] = mapped_column(_one_of(EventKind, constraint=False))
     actor: Mapped[Actor] = mapped_column(_one_of(Actor))
     reason: Mapped[str | None]
     title_id: Mapped[int | None] = _ref("media_title.id", ondelete="SET NULL", index=True)

@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from typing import Annotated, Any, Literal, Self, get_args
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -15,6 +15,7 @@ from pydantic import (
 from submon.db.models import (
     Actor,
     CheckState,
+    EventKind,
     Health,
     LanguageFrom,
     LanguageResult,
@@ -25,6 +26,7 @@ from submon.db.models import (
 )
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
 from submon.library.review import Suggestion
+from submon.library.roots import FolderProblem
 from submon.library.titles import LaneProblem, Place
 from submon.names.tags import known_languages
 from submon.profiles.coverage import Tally
@@ -198,24 +200,6 @@ class UserSignIn(_Connecting):
     username: Name
     password: Secret
     """May be empty: there are users without one."""
-
-
-type FolderProblem = Literal[
-    "not_absolute",
-    "missing",
-    "not_a_folder",
-    "unreadable",
-    "already_added",
-    "inside_another",
-    "contains_another",
-    "empty",
-    "few_files_found",
-    "few_compared",
-    "not_in_sample",
-    "nothing_to_compare",
-    "server_folder_added",
-    "other_kind",
-]
 
 
 class FolderCheck(BaseModel):
@@ -802,26 +786,6 @@ class HistoryItem(BaseModel):
     from_: date = Field(serialization_alias="from")
     to: date
     languages: list[HistoryLanguage]
-
-
-type EventKind = Literal[
-    "added",
-    "back",
-    "replaced",
-    "gone",
-    "identified",
-    "moved",
-    "unidentified",
-    "renamed",
-    "corrected",
-    "profile_picked",
-    "profile_created",
-    "profile_changed",
-    "profile_folders_changed",
-    "profile_deleted",
-    "settings_changed",
-]
-EVENT_KINDS: tuple[EventKind, ...] = get_args(EventKind.__value__)
 
 
 class EventItem(BaseModel):
