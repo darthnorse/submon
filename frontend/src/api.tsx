@@ -1,0 +1,178 @@
+import { QueryClient, queryOptions } from "@tanstack/react-query";
+import createClient, { type Middleware } from "openapi-fetch";
+import { useRef, useState } from "react";
+import type { components, paths } from "./api-types";
+
+type Schemas = components["schemas"];
+export type Session =
+  { state: Schemas["SessionState"]["state"] | "starting" } | { state: "failed"; problem: ApiProblem };
+export type Server = Schemas["ServerItem"];
+export type ServerKind = Schemas["ServerKind"];
+export type Library = Schemas["LibraryItem"];
+export type LibraryFolder = Schemas["LibraryFolder"];
+export type FolderCheck = Schemas["FolderCheck"];
+export type Root = Schemas["RootItem"];
+export type Progress = Schemas["ProgressItem"];
+export type Profile = Schemas["ProfileItem"];
+export type Rule = Schemas["RuleItem"];
+export type Language = Schemas["LanguageItem"];
+export type PlexSignInState = Schemas["PlexSignInState"];
+
+/** What went wrong, in words for the owner. */
+export class ApiProblem extends Error {
+  readonly code: string;
+  readonly retryable: boolean;
+  /** Seconds until it makes sense to try again. */
+  readonly wait: number;
+
+  constructor(code: string, message: string, { retryable = false, wait = 0 } = {}) {
+    super(message);
+    this.code = code;
+    this.retryable = retryable;
+    this.wait = wait;
+  }
+}
+
+/** While SubMon starts, or when it cannot, every request gets one of these. */
+const NOT_READY = ["starting", "migration_failed", "key_unusable", "start_failed"];
+
+const notAsExpected = () =>
+  new ApiProblem("not_as_expected", "SubMon did not answer as expected. Try again in a moment.", {
+    retryable: true,
+  });
+
+async function problemIn(response: Response): Promise<ApiProblem> {
+  const body: unknown = await response.json().catch(() => null);
+  const error = (body as Partial<Schemas["ErrorBody"]> | null)?.error;
+  if (typeof error?.code !== "string" || typeof error.message !== "string") return notAsExpected();
+  const wait = Number(response.headers.get("Retry-After")) || 0;
+  return new ApiProblem(error.code, error.message, { retryable: error.retryable, wait });
+}
+
+const notReady = (problem: ApiProblem): Session =>
+  problem.code === "starting" ? { state: "starting" } : { state: "failed", problem };
+
+const refusals: Middleware = {
+  async onResponse({ response }) {
+    if (response.ok) return;
+    const problem = await problemIn(response);
+    if (problem.code === "signed_out") {
+      queryClient.setQueryData<Session>(sessionQuery.queryKey, { state: "signed_out" });
+    } else if (NOT_READY.includes(problem.code)) {
+      queryClient.setQueryData(sessionQuery.queryKey, notReady(problem));
+    }
+    throw problem;
+  },
+  onError() {
+    return new ApiProblem("offline", "SubMon cannot be reached. Is it running?", { retryable: true });
+  },
+};
+
+export const api = createClient<paths>({
+  baseUrl: location.origin,
+  // Looked up for every request, so that tests can put their own in its place.
+  fetch: (request) => fetch(request),
+});
+api.use(refusals);
+
+/** The answer itself, or an ApiProblem is thrown. */
+export async function ok<Data>(asked: Promise<{ data?: Data }>): Promise<Data> {
+  try {
+    return (await asked).data as Data;
+  } catch (error) {
+    throw error instanceof SyntaxError ? notAsExpected() : error;
+  }
+}
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: (failures, error) => error instanceof ApiProblem && error.retryable && failures < 2,
+      staleTime: 5_000,
+    },
+  },
+});
+
+export const sessionQuery = queryOptions({
+  queryKey: ["session"],
+  queryFn: (): Promise<Session> =>
+    ok(api.GET("/api/v1/session")).catch((error) => {
+      if (NOT_READY.includes(error.code)) return notReady(error);
+      throw error;
+    }),
+  refetchInterval: ({ state }) => (state.data?.state === "starting" ? 2_000 : false),
+});
+
+export const serversQuery = queryOptions({
+  queryKey: ["servers"],
+  queryFn: async () => (await ok(api.GET("/api/v1/servers"))).items,
+});
+
+/** Slow: the media server is asked, and folders are looked at. */
+export const librariesQuery = (server: number) =>
+  queryOptions({
+    queryKey: ["libraries", server],
+    queryFn: async () =>
+      (await ok(api.GET("/api/v1/servers/{id}/libraries", { params: { path: { id: server } } }))).items,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
+  });
+
+export const rootsQuery = queryOptions({
+  queryKey: ["roots"],
+  queryFn: async () => (await ok(api.GET("/api/v1/roots"))).items,
+});
+
+/** The default one first. */
+export const profilesQuery = queryOptions({
+  queryKey: ["profiles"],
+  queryFn: async () => (await ok(api.GET("/api/v1/profiles"))).items,
+});
+
+export const languagesQuery = queryOptions({
+  queryKey: ["languages"],
+  queryFn: async () => (await ok(api.GET("/api/v1/languages"))).items,
+});
+
+export const isWorking = (progress: Progress | undefined): boolean =>
+  progress !== undefined &&
+  progress.scans + progress.waiting + progress.probes + progress.checks + progress.evaluations > 0;
+
+export const progressQuery = queryOptions({
+  queryKey: ["progress"],
+  queryFn: () => ok(api.GET("/api/v1/progress")),
+  staleTime: 1_000,
+  refetchInterval: ({ state }) => (isWorking(state.data) ? 2_000 : false),
+});
+
+export function forget(...queries: { queryKey: readonly unknown[] }[]) {
+  for (const { queryKey } of queries) queryClient.invalidateQueries({ queryKey });
+}
+
+/** For what a button does: one at a time, however often it is clicked, with the problem of the last try. */
+export function useAction<Args extends unknown[], Result>(run: (...args: Args) => Promise<Result>) {
+  const running = useRef(false);
+  const [state, setState] = useState<{ busy: boolean; problem: ApiProblem | null }>({
+    busy: false,
+    problem: null,
+  });
+
+  async function start(...args: Args): Promise<Result | undefined> {
+    if (running.current) return;
+    running.current = true;
+    setState({ busy: true, problem: null });
+    try {
+      const result = await run(...args);
+      setState({ busy: false, problem: null });
+      return result;
+    } catch (error) {
+      if (!(error instanceof ApiProblem)) console.error(error);
+      const problem = error instanceof ApiProblem ? error : notAsExpected();
+      setState({ busy: false, problem });
+    } finally {
+      running.current = false;
+    }
+  }
+
+  return { ...state, start, forgive: () => setState((now) => ({ ...now, problem: null })) };
+}

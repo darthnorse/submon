@@ -1,0 +1,138 @@
+"""The real SubMon for `frontend/e2e`, with fake media servers, a fake plex.tv and generated files.
+
+Started with its options as JSON. It prints its addresses as one line of JSON when it is ready, does what the
+lines on its standard input name, and ends when that is closed.
+"""
+
+import json
+import socket
+import sys
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import uvicorn
+
+from fake_media_server import TOKEN, FakeEpisode, FakeLibrary, FakeMediaServer, FakeTitle, FakeUser, serving
+from fake_plex_tv import FakePlexTv, connection, resource
+from gen.library import die_hard, make_library
+from submon.api.app import create_app
+from submon.api.errors import ApiError
+from submon.api.service import Service
+from submon.config import Config
+from submon.worker.schedule import change_settings
+
+USER, USER_PASSWORD = "pat-example", "r1ght password"
+
+
+@dataclass(frozen=True)
+class Options:
+    folder: str
+    web: str
+    films: int = 60
+    mounted: bool = True
+    """Without it, SubMon sees none of the folders."""
+    plex_expires_in: int = 900
+    plex_listed: bool = True
+    """Without it, Plex lists the server only with an address where nobody answers."""
+
+
+@dataclass(frozen=True)
+class Addresses:
+    submon: str
+    media: str
+    """The folder that the libraries are mounted below."""
+    plex: str
+    jellyfin: str
+    emby: str
+    token: str = TOKEN
+    user: str = USER
+    password: str = USER_PASSWORD
+
+
+def libraries(options: Options, media: Path) -> list[FakeLibrary]:
+    films = [f"Film {n} (2001)/Film {n} (2001).mkv" for n in range(options.films)]
+    lost = [f"Gone {n} (1999)/Gone {n} (1999).mkv" for n in range(options.films // 20)]
+    episodes = [f"Łódź/Season 1/Łódź S01E{n:02}.mkv" for n in range(1, 13)]
+    if options.mounted:
+        die_hard(media / "films")
+        make_library(media / "films", {name: name.encode() for name in films})
+        make_library(media / "tv", {name: name.encode() for name in episodes})
+    else:
+        media.mkdir()
+    listed = ["Die Hard (1988)/Die Hard (1988).mkv", *films, *lost]
+    movies = [
+        FakeTitle(f"f{n}", Path(name).stem, files=(f"/data/films/{name}",)) for n, name in enumerate(listed)
+    ]
+    shown = [
+        FakeEpisode(f"e{n}", 1, n, (f"Episode {n}",), (f"/data/shows/{name}",))
+        for n, name in enumerate(episodes, 1)
+    ]
+    anime = [FakeTitle(f"a{n}", f"Anime {n}", files=(f"/data/anime/{n}.mkv",)) for n in range(12)]
+    return [
+        FakeLibrary("1", "Films", "movie", ("/data/films",), movies),
+        FakeLibrary("2", "סדרות", "series", ("/data/shows",), [FakeTitle("s1", "Łódź", episodes=shown)]),
+        FakeLibrary("3", "Anime", "movie", ("/data/anime",), anime),
+        FakeLibrary("4", "Home videos", "movie", ("/data/home",)),
+        FakeLibrary("5", "Everything", "mixed", ("/data/everything",)),
+        FakeLibrary("6", "Music", "artist", ("/data/music",)),
+    ]
+
+
+def is_ready(service: Service) -> bool:
+    try:
+        service.check_ready()
+    except ApiError as error:
+        if not error.retryable:
+            raise
+        return False
+    return True
+
+
+def main() -> None:
+    options = Options(**json.loads(sys.argv[1]))
+    folder = Path(options.folder)
+    media = folder / "media"
+    found = libraries(options, media)
+    users = {USER: FakeUser(USER_PASSWORD)}
+    with (
+        serving(FakeMediaServer("plex", found)) as plex,
+        serving(FakeMediaServer("jellyfin", found, users=users)) as jellyfin,
+        serving(FakeMediaServer("emby", found, users=users)) as emby,
+        serving(FakePlexTv(expires_in=options.plex_expires_in)) as plex_tv,
+    ):
+        own = plex.address if options.plex_listed else "http://127.0.0.1:1"
+        plex_tv.resources = [
+            resource(connection("http://127.0.0.1:1"), id="server-9", name="Server of a friend", owned=False),
+            resource(connection(own)),
+        ]
+        config = Config(folder=folder / "config", port=0, web=Path(options.web), media=media)
+        app = create_app(config, plex=plex_tv.hosts)
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            port = listener.getsockname()[1]
+            settings = uvicorn.Config(app, ws="none", log_level="warning", access_log=False)
+            server = uvicorn.Server(settings)
+            addresses = Addresses(
+                f"http://127.0.0.1:{port}", str(media), plex.address, jellyfin.address, emby.address
+            )
+
+            def follow() -> None:
+                service: Service = app.state.service
+                while not is_ready(service):
+                    time.sleep(0.02)
+                with service.sessions.begin() as db:
+                    # The machine that tests may be small.
+                    change_settings(db, {"probe_workers": 1, "language_workers": 1})
+                print(json.dumps(asdict(addresses)), flush=True)
+                for line in sys.stdin:
+                    {"allow at Plex": plex_tv.allow}[line.strip()]()
+                    print("{}", flush=True)
+                server.should_exit = True
+
+            threading.Thread(target=follow, daemon=True).start()
+            server.run(sockets=[listener])
+
+
+if __name__ == "__main__":
+    main()

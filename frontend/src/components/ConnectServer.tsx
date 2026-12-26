@@ -1,0 +1,233 @@
+import { type FormEvent, useState } from "react";
+import {
+  type ApiProblem,
+  api,
+  forget,
+  librariesQuery,
+  ok,
+  progressQuery,
+  queryClient,
+  type Server,
+  type ServerKind,
+  serversQuery,
+  useAction,
+} from "../api";
+import { Button } from "./Button";
+import { Choice } from "./Choice";
+import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
+import { Field } from "./Field";
+import { PlexSignIn } from "./PlexSignIn";
+
+export const KINDS: Record<ServerKind, string> = { plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
+
+/** The server that a new connection takes the place of, and that the owner wants that. */
+interface Replaces {
+  id?: number;
+  confirm: boolean;
+}
+type Send = (replaces: Replaces) => Promise<Server>;
+
+/** What every way to connect gets. */
+export interface Connecting {
+  connect: (send: Send) => Promise<void>;
+  busy: boolean;
+  problem: ApiProblem | null;
+}
+
+type Way = "window" | "code" | "password" | "token";
+const WAYS: Record<ServerKind, readonly (readonly [Way, string])[]> = {
+  plex: [
+    ["window", "Sign in with Plex"],
+    ["code", "Code for plex.tv/link"],
+    ["token", "Address and token"],
+  ],
+  jellyfin: [
+    ["password", "User name and password"],
+    ["token", "API key"],
+  ],
+  emby: [
+    ["password", "User name and password"],
+    ["token", "API key"],
+  ],
+};
+
+interface Props {
+  /** The connected one, to sign in again, change its address or put another in its place. */
+  server?: Server | undefined;
+  onConnected: (server: Server) => void;
+}
+
+export function ConnectServer({ server, onConnected }: Props) {
+  const [kind, setKind] = useState<ServerKind | null>(server?.kind ?? null);
+  const [way, setWay] = useState<Way>(server ? (WAYS[server.kind][0]?.[0] ?? "token") : "token");
+  const [question, setQuestion] = useState<{ send: Send } | null>(null);
+
+  const action = useAction(async (send: Send, confirm: boolean) => {
+    try {
+      const connected = await send({ ...(server && { id: server.id }), confirm });
+      queryClient.setQueryData(serversQuery.queryKey, [connected]);
+      queryClient.removeQueries(librariesQuery(connected.id));
+      forget(serversQuery, progressQuery);
+      setQuestion(null);
+      onConnected(connected);
+    } catch (error) {
+      const { code } = error as ApiProblem;
+      if (code === "another_server" && !confirm) {
+        setQuestion({ send });
+        return;
+      }
+      setQuestion(null);
+      if (code === "one_server") forget(serversQuery);
+      throw error;
+    }
+  });
+  const connecting: Connecting = {
+    connect: (send) => action.start(send, false),
+    busy: action.busy,
+    problem: action.problem,
+  };
+
+  return (
+    <div className="connect">
+      <Choice
+        label="Kind"
+        value={kind}
+        options={Object.entries(KINDS) as [ServerKind, string][]}
+        onChange={(chosen) => {
+          setKind(chosen);
+          setWay(WAYS[chosen][0]?.[0] ?? "token");
+          action.forgive();
+        }}
+      />
+      {kind && (
+        <Choice
+          label="How to connect"
+          value={way}
+          options={WAYS[kind]}
+          onChange={(chosen) => {
+            setWay(chosen);
+            action.forgive();
+          }}
+        />
+      )}
+      {kind && (way === "window" || way === "code") && (
+        <PlexSignIn way={way} onBlocked={() => setWay("code")} {...connecting} />
+      )}
+      {kind && way === "password" && kind !== "plex" && (
+        <WithPassword key={kind} kind={kind} server={server} {...connecting} />
+      )}
+      {kind && way === "token" && <WithToken key={kind} kind={kind} server={server} {...connecting} />}
+      {question && server && (
+        <Dialog
+          title="This is another media server"
+          action={
+            <Button
+              primary
+              busy={action.busy}
+              waiting="Connecting…"
+              onClick={() => action.start(question.send, true)}
+            >
+              Use this server instead
+            </Button>
+          }
+          onClose={() => setQuestion(null)}
+        >
+          <p>
+            It takes the place of <bdi>{server.name}</bdi>.{" "}
+            {server.roots > 0
+              ? "What SubMon knows of your files stays, but each folder needs its library on the new server."
+              : "No folder was added yet, so nothing is lost."}
+          </p>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
+interface FormProps extends Connecting {
+  kind: ServerKind;
+  server?: Server | undefined;
+}
+
+const PORTS: Record<ServerKind, number> = { plex: 32400, jellyfin: 8096, emby: 8096 };
+const addressHint = (kind: ServerKind) => `Such as 192.168.1.10:${PORTS[kind]}`;
+const addressOf = (server: Server | undefined, kind: ServerKind) =>
+  server?.kind === kind ? server.address : "";
+
+function WithPassword({ kind, server, connect, busy, problem }: FormProps & { kind: "jellyfin" | "emby" }) {
+  const [address, setAddress] = useState(addressOf(server, kind));
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const body = { kind, address, username, password };
+    await connect((replaces) => ok(api.POST("/api/v1/servers/sign-in", { body: { ...body, ...replaces } })));
+    setPassword("");
+  }
+
+  return (
+    <form className="form" onSubmit={submit}>
+      <Field label="Address" value={address} onChange={setAddress} hint={addressHint(kind)} />
+      <Field
+        label="User name"
+        value={username}
+        onChange={setUsername}
+        hint={`An administrator of ${KINDS[kind]}`}
+      />
+      <Field
+        label="Password"
+        type="password"
+        value={password}
+        onChange={setPassword}
+        hint="Used once to sign in, and not stored"
+        optional
+      />
+      {problem && <Failure problem={problem} />}
+      <Button primary busy={busy} waiting="Connecting…">
+        Connect
+      </Button>
+    </form>
+  );
+}
+
+const TOKEN_HINTS: Record<ServerKind, string> = {
+  plex: "The X-Plex-Token of the account that owns the server",
+  jellyfin: "Made in the dashboard of Jellyfin, under API Keys",
+  emby: "Made in the settings of the Emby server, under API Keys",
+};
+
+function WithToken({ kind, server, connect, busy, problem }: FormProps) {
+  const [address, setAddress] = useState(addressOf(server, kind));
+  const [token, setToken] = useState("");
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const body = { kind, address, token };
+    connect(({ id, confirm }) =>
+      ok(
+        id === undefined
+          ? api.POST("/api/v1/servers", { body })
+          : api.PUT("/api/v1/servers/{id}", { params: { path: { id } }, body: { ...body, confirm } }),
+      ),
+    );
+  }
+
+  return (
+    <form className="form" onSubmit={submit}>
+      <Field label="Address" value={address} onChange={setAddress} hint={addressHint(kind)} />
+      <Field
+        label={kind === "plex" ? "Token" : "API key"}
+        type="password"
+        value={token}
+        onChange={setToken}
+        hint={TOKEN_HINTS[kind]}
+      />
+      {problem && <Failure problem={problem} />}
+      <Button primary busy={busy} waiting="Connecting…">
+        Connect
+      </Button>
+    </form>
+  );
+}
