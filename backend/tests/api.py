@@ -15,7 +15,7 @@ from submon.api.service import Service
 from submon.config import Config
 from submon.servers.plex_account import PlexHosts
 
-ORIGIN = "http://submon.test"
+ORIGIN = "http://submon.lan"
 NO_PLEX = PlexHosts("http://127.0.0.1:1", "http://127.0.0.1:1")
 """So that no test can reach the real one."""
 PASSWORD = "correct horse battery"  # noqa: S105

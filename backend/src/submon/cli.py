@@ -39,8 +39,9 @@ def _serve() -> int:
         ws="none",
         log_config=None,
         access_log=False,
-        # Any program on this machine could choose its address with them, and so avoid the delay at sign-in.
-        proxy_headers=False,
+        # Anybody else could choose their address with them, and so avoid the delay at sign-in.
+        proxy_headers=bool(config.trusted_proxies),
+        forwarded_allow_ips=list(config.trusted_proxies),
         server_header=False,
         # Together with the 20 seconds for the worker this stays under 30.
         timeout_graceful_shutdown=5,
@@ -49,7 +50,7 @@ def _serve() -> int:
 
 
 def _backup() -> int:
-    config = load_config(read_port=False)
+    config = load_config(serving=False)
     try:
         print(backup(config.database, config.backups))
     except (OSError, sqlite3.Error) as error:
@@ -66,7 +67,7 @@ def _backup() -> int:
 def _reset_password() -> int:
     from submon.api.auth import PASSWORD_RULE, has_right_length, hash_password, replace_password
 
-    config = load_config(read_port=False)
+    config = load_config(serving=False)
     no_account = "No password is set yet. Open SubMon in a browser and use the setup page."
     if not config.database.is_file():
         return _failed(no_account)

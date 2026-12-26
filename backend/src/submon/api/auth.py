@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import math
+import re
 import secrets
 import threading
 import unicodedata
@@ -28,6 +29,7 @@ _SESSION_STAYS = timedelta(days=30)
 _FREE_ATTEMPTS = 5
 _DELAY = 30.0
 _MOST_ADDRESSES = 1000
+_HOME_ENDINGS = (".local", ".lan", ".home", ".internal", ".home.arpa")
 
 # The first choice of OWASP's Password Storage Cheat Sheet, read in December 2026: 128 MiB for each password.
 _N, _R, _P = 2**17, 8, 1
@@ -151,6 +153,14 @@ def set_up(body: PasswordBody, request: Request, response: Response, db: Databas
     taken = ApiError(409, "already_set_up", "A password is set already. Sign in with it.")
     if _stored_password(db) is not None:
         raise taken
+    # Another website can have its own name lead to SubMon. Its page then passes the check of the origin, and
+    # could set the password before the owner does.
+    if not _is_at_home(request.headers["host"]):
+        raise ApiError(
+            403,
+            "setup_not_here",
+            "For the first setup, open SubMon by its IP address, such as http://192.168.1.10:8383.",
+        )
     password = body.password.get_secret_value()
     if not has_right_length(password):
         raise ApiError(422, "password_length", PASSWORD_RULE)
@@ -160,6 +170,16 @@ def set_up(body: PasswordBody, request: Request, response: Response, db: Databas
     except IntegrityError:
         raise taken from None
     return _sign_in(db, request, response)
+
+
+def _is_at_home(host: str) -> bool:
+    """Whether it is an address, or a name that nobody can register."""
+    name = re.sub(r":[0-9]+$", "", host).strip("[]").lower().removesuffix(".")
+    try:
+        ip_address(name)
+    except ValueError:
+        return "." not in name or name.endswith(_HOME_ENDINGS)
+    return True
 
 
 @router.post("/login")

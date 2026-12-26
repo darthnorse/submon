@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from ipaddress import ip_network
 from pathlib import Path
 
 DEFAULT_PORT = 8383
@@ -18,6 +19,8 @@ class Config:
     media: Path = DEFAULT_MEDIA
     key_file: Path | None = None
     """Where the owner keeps the key for stored credentials, when it is not in the config folder."""
+    trusted_proxies: tuple[str, ...] = ()
+    """Addresses and networks of proxies that say truly who their visitor is."""
 
     @property
     def database(self) -> Path:
@@ -36,16 +39,17 @@ class Config:
         return self.key_file or self.folder / "secret.key"
 
 
-def load_config(*, read_port: bool = True) -> Config:
-    """Commands that serve nothing pass read_port=False, so a bad port cannot stop them."""
+def load_config(*, serving: bool = True) -> Config:
+    """Commands that serve nothing pass serving=False, so a bad port or proxy cannot stop them."""
     web = os.environ.get("SUBMON_WEB")
     key_file = os.environ.get("SUBMON_KEY_FILE")
     return Config(
         folder=Path(os.environ.get("SUBMON_CONFIG") or "/config"),
-        port=_port() if read_port else DEFAULT_PORT,
+        port=_port() if serving else DEFAULT_PORT,
         web=Path(web) if web else None,
         media=Path(os.environ.get("SUBMON_MEDIA") or DEFAULT_MEDIA),
         key_file=Path(key_file) if key_file else None,
+        trusted_proxies=_trusted_proxies() if serving else (),
     )
 
 
@@ -54,3 +58,18 @@ def _port() -> int:
     if not (value.isascii() and value.isdigit() and 0 < int(value) < 65536):
         raise ConfigError(f"submon: SUBMON_PORT must be a number from 1 to 65535, not '{value}'")
     return int(value)
+
+
+def _trusted_proxies() -> tuple[str, ...]:
+    # Uvicorn would take what is not valid for the name of a socket, and trust nobody without a word.
+    value = os.environ.get("SUBMON_TRUSTED_PROXIES", "").strip()
+    proxies = tuple(part.strip() for part in value.split(",")) if value else ()
+    for proxy in proxies:
+        try:
+            ip_network(proxy)
+        except ValueError:
+            raise ConfigError(
+                "submon: SUBMON_TRUSTED_PROXIES must be addresses or networks separated by commas, "
+                f"such as 172.18.0.2 or 172.18.0.0/16, not '{proxy}'"
+            ) from None
+    return proxies

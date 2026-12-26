@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -43,7 +43,7 @@ from submon.api.auth import Attempts
 from submon.api.errors import ApiError
 from submon.api.schemas import SessionState
 from submon.api.service import Background, Database, Service
-from submon.config import Config, ConfigError
+from submon.config import Config, ConfigError, load_config
 from submon.db.engine import lock_writes, open_database
 from submon.db.migrate import MigrationFailed, migrate
 from submon.db.models import Account, LoginSession, Profile, Setting
@@ -242,7 +242,7 @@ def test_at_most_two_passwords_are_hashed_at_once(monkeypatch: pytest.MonkeyPatc
     assert most == 2
 
 
-@pytest.mark.parametrize("origin", ["http://submon.test", "https://submon.test"])
+@pytest.mark.parametrize("origin", ["http://submon.lan", "https://submon.lan"])
 def test_cookie(config: Config, origin: str) -> None:
     with running(config) as client:
         visitor = browser(client.app, origin=origin)  # type: ignore[arg-type]
@@ -355,15 +355,15 @@ def test_attempts_of_a_limited_number_of_addresses_are_kept() -> None:
         "null",
         "",
         "http://evil.test",
-        "http://submon.test:8383",
-        "http://submon.test.evil.test",
-        "http://submon.test@evil.test",
-        "http://evil.test#submon.test",
-        "http://submon.test/",
-        "submon.test",
-        "file://submon.test",
-        "http://submon.test:x",
-        "http://submon.test http://submon.test",
+        "http://submon.lan:8383",
+        "http://submon.lan.evil.test",
+        "http://submon.lan@evil.test",
+        "http://evil.test#submon.lan",
+        "http://submon.lan/",
+        "submon.lan",
+        "file://submon.lan",
+        "http://submon.lan:x",
+        "http://submon.lan http://submon.lan",
     ],
 )
 def test_changing_requests_need_the_origin(new: TestClient, origin: str | None) -> None:
@@ -393,6 +393,31 @@ def test_changing_requests_need_the_origin(new: TestClient, origin: str | None) 
 def test_origin_and_host(new: TestClient, origin: str, host: str, same: bool) -> None:
     answer = new.post("/api/v1/logout", headers={"Origin": origin, "Host": host})
     assert answer.status_code == (200 if same else 403)
+
+
+@pytest.mark.parametrize(
+    ("host", "accepted"),
+    [
+        *((host, True) for host in ("192.168.1.2:8383", "8.8.8.8", "[fd00::1]:8383", "192.168.1.2.")),
+        *((host, True) for host in ("localhost:8383", "LocalHost.", "NAS:8383", "nas.local", "Nas.LAN.")),
+        *((host, True) for host in ("nas.home", "nas.internal", "a.nas.home.arpa:8383")),
+        *((host, False) for host in ("evil.test", "evil.test:8383", "EVIL.test.", "nas.local.evil.test")),
+        *((host, False) for host in ("192.168.1.2.evil.test", "nas.arpa", "nas.home.arpa.test")),
+    ],
+)  # fmt: skip
+def test_first_setup_only_at_an_address_of_the_home(new: TestClient, host: str, accepted: bool) -> None:
+    """Another website can have its name lead to SubMon, and then Origin and Host are the same."""
+    visitor = browser(new.app, origin=f"http://{host}")  # type: ignore[arg-type]
+    headers = {"Host": host}
+    answer = visitor.post("/api/v1/setup", json={"password": PASSWORD}, headers=headers)
+    if accepted:
+        assert answer.status_code == 200
+        return
+    assert "IP address" in error(answer, 403, "setup_not_here")["message"]
+    assert state(new) == "setup"
+    assert new.post("/api/v1/setup", json={"password": PASSWORD}).status_code == 200
+    answer = visitor.post("/api/v1/login", json={"password": PASSWORD}, headers=headers)
+    assert answer.status_code == 200
 
 
 def test_two_origins_are_refused(new: TestClient) -> None:
@@ -905,15 +930,16 @@ def free_port() -> int:
 
 
 @pytest.fixture
-def serve(tmp_path: Path, web: Path) -> Iterator[Callable[[], tuple[subprocess.Popen[bytes], int]]]:
+def serve(tmp_path: Path, web: Path) -> Iterator[Callable[..., tuple[subprocess.Popen[bytes], int]]]:
     started: list[subprocess.Popen[bytes]] = []
 
-    def start() -> tuple[subprocess.Popen[bytes], int]:
+    def start(**more: str) -> tuple[subprocess.Popen[bytes], int]:
         port = free_port()
         environment = os.environ | {
             "SUBMON_CONFIG": str(tmp_path / "config"),
             "SUBMON_PORT": str(port),
             "SUBMON_WEB": str(web),
+            **more,
         }
         with (tmp_path / "log").open("wb") as log:
             command = [
@@ -992,6 +1018,52 @@ def test_real_program(serve: Callable[[], tuple[subprocess.Popen[bytes], int]], 
     assert process.returncode in (0, -signal.SIGTERM)
 
 
+def test_only_a_listed_proxy_says_who_the_visitor_is(
+    serve: Callable[..., tuple[subprocess.Popen[bytes], int]],
+) -> None:
+    _, port = serve(SUBMON_TRUSTED_PROXIES=" 127.0.0.2, fd00::/64 ")
+    host = "nas.example"
+
+    def visit(peer: str, path: str, password: str, **headers: str) -> Any:
+        headers = {name.replace("_", "-"): value for name, value in headers.items()}
+        with httpx2.Client(transport=httpx2.HTTPTransport(local_address=peer)) as client:
+            return client.post(
+                f"http://127.0.0.1:{port}/api/v1/{path}",
+                json={"password": password},
+                headers={"Host": host, "Origin": f"https://{host}"} | headers,
+            )
+
+    def codes(peer: str, visitors: Iterable[str]) -> list[int]:
+        return [visit(peer, "login", "wrong", X_Forwarded_For=each).status_code for each in visitors]
+
+    home = {"Host": "localhost", "Origin": "http://localhost"}
+    assert visit("127.0.0.1", "setup", PASSWORD, **home).status_code == 200
+    # The proxy adds the visitor at the end. What comes before is what the visitor sent.
+    forged = [f"198.51.100.{number}, 203.0.113.1" for number in range(6)]
+    assert codes("127.0.0.2", forged) == [401] * 5 + [429]
+    assert codes("127.0.0.2", ["203.0.113.2"]) == [401]
+    assert codes("127.0.0.1", [f"198.51.100.{number}" for number in range(6)]) == [401] * 5 + [429]
+
+    proxied = {"X_Forwarded_For": "203.0.113.3", "X_Forwarded_Proto": "https"}
+    answer = visit("127.0.0.2", "login", PASSWORD, **proxied)
+    assert answer.status_code == 200
+    assert "secure" in answer.headers["set-cookie"].lower()
+    evil = {"Origin": "https://evil.test", "X_Forwarded_Host": "evil.test"}
+    error(visit("127.0.0.2", "login", PASSWORD, **proxied, **evil), 403, "wrong_origin")
+
+
+@pytest.mark.parametrize("value", ["proxy", "*", "10.0.0.1/8", "10.0.0.1,,10.0.0.2", "10.0.0.1 10.0.0.2"])
+def test_trusted_proxies_that_are_no_addresses_stop_the_start(
+    monkeypatch: pytest.MonkeyPatch, config: Config, value: str
+) -> None:
+    monkeypatch.setenv("SUBMON_CONFIG", str(config.folder))
+    monkeypatch.setenv("SUBMON_TRUSTED_PROXIES", value)
+    monkeypatch.setattr("uvicorn.run", lambda app, **options: None)
+    with pytest.raises(ConfigError, match="SUBMON_TRUSTED_PROXIES"):
+        cli.main(["serve"])
+    load_config(serving=False)
+
+
 def test_forwarded_headers_are_not_trusted(monkeypatch: pytest.MonkeyPatch, config: Config) -> None:
     import uvicorn
 
@@ -1000,6 +1072,7 @@ def test_forwarded_headers_are_not_trusted(monkeypatch: pytest.MonkeyPatch, conf
     monkeypatch.setenv("SUBMON_CONFIG", str(config.folder))
     monkeypatch.setenv("SUBMON_PORT", "9000")
     monkeypatch.delenv("SUBMON_WEB", raising=False)
+    monkeypatch.delenv("SUBMON_TRUSTED_PROXIES", raising=False)
     assert cli.main(["serve"]) == 0
     assert given["port"] == 9000
     assert given["proxy_headers"] is False
