@@ -228,11 +228,7 @@ class MediaTitle(Base):
     background_file: Mapped[str | None]
     artwork_version: Mapped[str | None]
     """The source and its version for which every picture was fetched."""
-    profile_id: Mapped[int | None] = _ref("profile.id", ondelete="RESTRICT", index=True)
     opened_at: Mapped[datetime | None]
-    merged_into: Mapped[int | None] = _ref("media_title.id", ondelete="SET NULL", index=True)
-    """The title this one turned out to be. It keeps its ids and references in case the server was wrong."""
-    pin_before_merge: Mapped[int | None] = _ref("profile.id", ondelete="SET NULL", index=True)
 
 
 class TitleKey(Base):
@@ -271,8 +267,10 @@ class MediaFile(_HasPath, Base):
     missing_since: Mapped[datetime | None]
     identity: Mapped[Identity] = mapped_column(_one_of(Identity), default=Identity.PENDING)
     profile_id: Mapped[int | None] = _ref("profile.id", ondelete="SET NULL", index=True)
-    """The profile in effect, derived from the pins and folder assignments."""
+    """The profile in effect, derived from the picked ones and the folder assignments."""
     profile_source: Mapped[ProfileSource | None] = mapped_column(_one_of(ProfileSource))
+    pinned_profile_id: Mapped[int | None] = _ref("profile.id", ondelete="RESTRICT", index=True)
+    """The one the owner picked. Not on the title, because the media server merges and parts those."""
     facts_id: Mapped[int | None] = _ref("track_facts.id", ondelete="SET NULL", index=True)
     coverage_stale: Mapped[bool] = mapped_column(default=True, index=True)
 

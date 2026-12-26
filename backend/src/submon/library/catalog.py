@@ -1,14 +1,14 @@
 import logging
 import os
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import batched
 from typing import Any
 
-from sqlalchemy import ColumnElement, delete, func, insert, select, text, update
+from sqlalchemy import ColumnElement, delete, func, insert, or_, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import (
@@ -19,7 +19,6 @@ from submon.db.models import (
     MediaFile,
     MediaFileTitle,
     MediaTitle,
-    Profile,
     Root,
     TitleKey,
 )
@@ -82,10 +81,9 @@ def read_catalog(
 
 
 def is_about(title_id: int) -> ColumnElement[bool]:
-    """Events of a title and of those merged into it."""
-    family = select(MediaTitle.id).where(MediaTitle.id == title_id).cte(recursive=True)
-    family = family.union(select(MediaTitle.id).where(MediaTitle.merged_into == family.c.id))
-    return Event.title_id.in_(select(family.c.id))
+    """Events of a title and of the files it has now."""
+    files = select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id == title_id)
+    return or_(Event.title_id == title_id, Event.media_file_id.in_(files))
 
 
 def server_prefix(server: MediaServer) -> str:
@@ -159,8 +157,8 @@ class _Update:
         self._doubtful: set[int] = set()
         """Files of which the server also names a title it did not list."""
         self._episodes: dict[tuple[int, Spot], int] = {}
-        self._now_at: defaultdict[int, set[int]] = defaultdict(set)
-        """Where the files went that a title lost."""
+        self._newcomers: set[int] = set()
+        """Files that had no title until now."""
         self.not_on_disk = 0
 
         offers: dict[str, Offer] = {}
@@ -198,7 +196,7 @@ class _Update:
             if stop():
                 return False
             self._store_files(files)
-        self._follow_files()
+        self._pick_profiles()
         # Until a scan has seen the whole folder, most of it is still to be identified for the first time.
         scanned = Root.last_complete_scan.is_not(None)
         read = Root.id.in_(self._roots)
@@ -249,20 +247,14 @@ class _Update:
     def _store_titles(self, groups: Sequence[Group]) -> None:
         db = self._db
         # First, so that the history names the film as it was.
-        self._release_files({title.id for group in groups for title in group.corrected})
-        ids = [title.id for group in groups for title in group.homes]
-        titles: dict[int, MediaTitle] = {}
-        for some in batched(ids, _ROWS_AT_ONCE, strict=False):
-            rows = db.scalars(select(MediaTitle).where(MediaTitle.id.in_(some)))
-            titles |= {title.id: title for title in rows}
+        self._release_files({group.homes[0].id for group in groups if group.corrected})
+        ids = [group.homes[0].id for group in groups if group.homes]
+        titles = {title.id: title for title in db.scalars(select(MediaTitle).where(MediaTitle.id.in_(ids)))}
         stored: list[tuple[Group, MediaTitle]] = []
         for group in groups:
             if group.homes:
                 title = titles[group.homes[0].id]
                 before = _facts(title)
-                _part(db, title)
-                for other in group.merged:
-                    _merge(db, title, titles[other.id], "shared_id")
                 _describe(title, group)
                 if event := _change(before, _facts(title)):
                     kind, reason, detail = event
@@ -352,9 +344,8 @@ class _Update:
                 after = before
             if after != before:
                 news.append((id, path, before, after))
-                titles = {title for title, _ in after}
-                for title in {title for title, _ in before} - titles:
-                    self._now_at[title] |= titles
+                if not before:
+                    self._newcomers.add(id)
             elif not after and not place.waits and identity is not Identity.UNKNOWN:
                 nameless.append(id)
         self._change_links(news, links)
@@ -363,26 +354,34 @@ class _Update:
             self._db.execute(unknown.values(identity=Identity.UNKNOWN))
         _record(self._db, [new for new in news if new[2] or not self._places[new[0]].first])
 
-    def _follow_files(self) -> None:
-        """A pinned title that lost its last files to one other title becomes a part of that one.
+    def _pick_profiles(self) -> None:
+        """A new file gets the profile picked for most of its title's other files, also missing ones.
 
-        Not one the server still lists: it is a film of its own, and would part again in the next reading.
-        """
-        listed = {group.title_id for group in self._groups}
-        moved = sorted(id for id, now in self._now_at.items() if len(now) == 1 and id not in listed)
-        for ids in batched(moved, _ROWS_AT_ONCE, strict=False):
-            empty = MediaTitle.id.not_in(select(MediaFileTitle.title_id))
-            pinned = MediaTitle.profile_id.is_not(None)
-            rows = select(MediaTitle).where(MediaTitle.id.in_(ids), pinned, empty).order_by(MediaTitle.id)
-            for old in self._db.scalars(rows).all():
-                [target] = self._now_at[old.id]
-                title = self._db.get_one(MediaTitle, target)
-                _merge(self._db, title, old, "files_moved")
-                if title.profile_id is None:
-                    title.profile_id = old.pin_before_merge
-                    files = select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id == target)
-                    stale = update(MediaFile).where(MediaFile.id.in_(files)).values(coverage_stale=True)
-                    self._db.execute(stale)
+        No profile counts too, but a tie goes to a profile."""
+        if not self._newcomers:
+            return
+        linked = select(MediaFileTitle.title_id, MediaFile.id, MediaFile.pinned_profile_id).join(
+            MediaFile, MediaFile.id == MediaFileTitle.media_file_id
+        )
+        picked = linked.where(MediaFile.pinned_profile_id.is_not(None)).with_only_columns(
+            MediaFileTitle.title_id
+        )
+        votes: defaultdict[int, Counter[int | None]] = defaultdict(Counter)
+        undecided: defaultdict[int, set[int]] = defaultdict(set)
+        rows = self._db.execute(linked.where(MediaFileTitle.title_id.in_(picked)).distinct())
+        for title, file, profile in rows:
+            if profile is None and file in self._newcomers:
+                undecided[file].add(title)
+            else:
+                votes[title][profile] += 1
+        changes = []
+        for file, titles in undecided.items():
+            count = sum((votes[title] for title in titles), Counter[int | None]())
+            most = max(count, key=lambda profile: (count[profile], profile is not None, -(profile or 0)))
+            if most:
+                changes.append({"id": file, "pinned_profile_id": most})
+        if changes:
+            self._db.execute(update(MediaFile), changes)
 
     def _links_wanted(self, file: int) -> set[_Link]:
         links: set[_Link] = set()
@@ -428,11 +427,9 @@ def _is_looked_for(raw_path: bytes, rules: Rules) -> bool:
 
 def _known_titles(db: Session) -> list[Known]:
     titles: dict[int, Known] = {}
-    parents: dict[int, int] = {}
     for row in db.execute(
         select(
-            *(MediaTitle.id, MediaTitle.kind, MediaTitle.name, MediaTitle.source, MediaTitle.merged_into),
-            *(MediaTitle.profile_id, MediaTitle.pin_before_merge),
+            *(MediaTitle.id, MediaTitle.kind, MediaTitle.name, MediaTitle.source),
             *(getattr(MediaTitle, f"{name}_id") for name in ID_FORMS),
         ).order_by(MediaTitle.id)
     ):
@@ -441,15 +438,9 @@ def _known_titles(db: Session) -> list[Known]:
             id=row.id,
             kind=row.kind,
             name=row.name,
-            pin=row.profile_id,
-            pin_before_merge=row.pin_before_merge,
             source=row.source,
             ids={name: id for name, id in ids.items() if id},
         )
-        if row.merged_into:
-            parents[row.id] = row.merged_into
-    for child, parent in parents.items():
-        titles[child].parent = titles[parent]
     for key, title in db.execute(select(TitleKey.key, TitleKey.title_id)):
         if key.startswith("server:"):
             titles[title].refs.add(key)
@@ -496,40 +487,8 @@ def _event(kind: str, reason: str, detail: dict[str, Any], **about: int | None) 
     return Event(at=datetime.now(UTC), kind=kind, actor=Actor.SERVER, reason=reason, detail=detail, **about)
 
 
-def _part(db: Session, title: MediaTitle) -> None:
-    """A title that was merged into another one is on its own again, with the pin it had."""
-    if title.merged_into is None:
-        return
-    detail = {"type": "title", "name": title.name, "from": db.get_one(MediaTitle, title.merged_into).name}
-    title.merged_into = None
-    title.profile_id = title.profile_id or title.pin_before_merge
-    title.pin_before_merge = None
-    db.add(_event("separated", "ids_changed", detail, title_id=title.id))
-
-
-def _merge(db: Session, title: MediaTitle, other: MediaTitle, reason: str) -> None:
-    """The other one keeps its row, ids and references, because the server may have given a wrong id."""
-    pin = other.profile_id or other.pin_before_merge
-    detail = {
-        "type": "title",
-        "kept": {"name": title.name, "profile": _profile_name(db, title.profile_id)},
-        "merged": {"name": other.name, "profile": _profile_name(db, pin)},
-    }
-    other.merged_into, other.pin_before_merge, other.profile_id = title.id, pin, None
-    differ = pin and title.profile_id and title.profile_id != pin
-    db.add(_event("merged", "pins_differed" if differ else reason, detail, title_id=title.id))
-
-
-def _profile_name(db: Session, profile_id: int | None) -> str | None:
-    return db.get_one(Profile, profile_id).name if profile_id else None
-
-
 def _store_keys(db: Session, groups: Sequence[Group]) -> None:
-    wanted = {
-        (group.offers[0].kind, key): home.id if home else group.title_id
-        for group in groups
-        for key, home in group.keys.items()
-    }
+    wanted = {(group.offers[0].kind, key): group.title_id for group in groups for key in group.keys}
     ids = {group.title_id: id_keys(group.ids) for group in groups}
     columns = select(TitleKey.id, TitleKey.kind, TitleKey.key, TitleKey.title_id)
     found = list(db.execute(columns.where(TitleKey.title_id.in_(ids))))

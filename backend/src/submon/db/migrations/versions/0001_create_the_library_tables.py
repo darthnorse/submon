@@ -192,6 +192,7 @@ def upgrade() -> None:
             ),
             nullable=True,
         ),
+        sa.Column("pinned_profile_id", sa.Integer(), nullable=True),
         sa.Column("facts_id", sa.Integer(), nullable=True),
         sa.Column("coverage_stale", sa.Boolean(), nullable=False),
         sa.Column("raw_path", sa.LargeBinary(), nullable=False),
@@ -199,6 +200,12 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.ForeignKeyConstraint(
             ["facts_id"], ["track_facts.id"], name=op.f("fk_media_file_facts_id"), ondelete="SET NULL"
+        ),
+        sa.ForeignKeyConstraint(
+            ["pinned_profile_id"],
+            ["profile.id"],
+            name=op.f("fk_media_file_pinned_profile_id"),
+            ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
             ["profile_id"], ["profile.id"], name=op.f("fk_media_file_profile_id"), ondelete="SET NULL"
@@ -214,6 +221,9 @@ def upgrade() -> None:
         batch_op.create_index(batch_op.f("ix_media_file_coverage_stale"), ["coverage_stale"], unique=False)
         batch_op.create_index(batch_op.f("ix_media_file_facts_id"), ["facts_id"], unique=False)
         batch_op.create_index(batch_op.f("ix_media_file_last_seen_scan"), ["last_seen_scan"], unique=False)
+        batch_op.create_index(
+            batch_op.f("ix_media_file_pinned_profile_id"), ["pinned_profile_id"], unique=False
+        )
         batch_op.create_index(batch_op.f("ix_media_file_profile_id"), ["profile_id"], unique=False)
 
     op.create_table(
@@ -238,37 +248,14 @@ def upgrade() -> None:
         sa.Column("poster_file", sa.String(), nullable=True),
         sa.Column("background_file", sa.String(), nullable=True),
         sa.Column("artwork_version", sa.String(), nullable=True),
-        sa.Column("profile_id", sa.Integer(), nullable=True),
         sa.Column("opened_at", sa.DateTime(), nullable=True),
-        sa.Column("merged_into", sa.Integer(), nullable=True),
-        sa.Column("pin_before_merge", sa.Integer(), nullable=True),
         sa.Column("id", sa.Integer(), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["merged_into"],
-            ["media_title.id"],
-            name=op.f("fk_media_title_merged_into"),
-            ondelete="SET NULL",
-        ),
-        sa.ForeignKeyConstraint(
-            ["pin_before_merge"],
-            ["profile.id"],
-            name=op.f("fk_media_title_pin_before_merge"),
-            ondelete="SET NULL",
-        ),
-        sa.ForeignKeyConstraint(
-            ["profile_id"], ["profile.id"], name=op.f("fk_media_title_profile_id"), ondelete="RESTRICT"
-        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_media_title")),
         sqlite_autoincrement=True,
     )
     with op.batch_alter_table("media_title", schema=None) as batch_op:
         batch_op.create_index(
             batch_op.f("ix_media_title_kind_name_year"), ["kind", "name", "year"], unique=False
-        )
-        batch_op.create_index(batch_op.f("ix_media_title_profile_id"), ["profile_id"], unique=False)
-        batch_op.create_index(batch_op.f("ix_media_title_merged_into"), ["merged_into"], unique=False)
-        batch_op.create_index(
-            batch_op.f("ix_media_title_pin_before_merge"), ["pin_before_merge"], unique=False
         )
 
     op.create_table(

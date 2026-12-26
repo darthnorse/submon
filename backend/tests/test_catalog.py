@@ -34,7 +34,6 @@ from submon.db.models import (
     MediaFileTitle,
     MediaKind,
     MediaTitle,
-    Profile,
     Root,
     Scan,
     TitleKey,
@@ -182,15 +181,6 @@ def stale(sessions: Sessions) -> list[str]:
         return list(
             db.scalars(select(MediaFile.path).where(MediaFile.coverage_stale).order_by(MediaFile.path))
         )
-
-
-def pin(sessions: Sessions, title_id: int) -> int:
-    with sessions.begin() as db:
-        profile = Profile(name=f"Pinned {title_id}")
-        db.add(profile)
-        db.flush()
-        db.get_one(MediaTitle, title_id).profile_id = profile.id
-        return profile.id
 
 
 def dump(sessions: Sessions) -> list[str]:
@@ -652,7 +642,6 @@ def test_rename_on_the_server(tmp_path: Path, sessions: Sessions, fake: FakeMedi
     read(sessions, fake)
     settle(sessions)
     [first, second] = titles(sessions)
-    profile = pin(sessions, first.id)
     fake.libraries[0].titles = [
         film("1", "Néw", "a.mkv", year=1999, poster="3", summary="Text"),
         film("2", "B", "b.mkv", ids={"imdb": "tt2", "tmdb": "7"}),
@@ -660,7 +649,6 @@ def test_rename_on_the_server(tmp_path: Path, sessions: Sessions, fake: FakeMedi
     read(sessions, fake)
     [after, other] = titles(sessions)
     assert (after.id, after.name, after.year, after.search_name) == (first.id, "Néw", 1999, "new")
-    assert after.profile_id == profile
     assert (other.id, other.tmdb_id) == (second.id, "7")
     assert stale(sessions) == []
     with sessions() as db:
@@ -704,11 +692,10 @@ def test_id_corrected_on_the_server(tmp_path: Path, sessions: Sessions, fake: Fa
     add_films(sessions, tmp_path, "a.mkv")
     fake.libraries[0].titles = [film("1", "Wrong", "a.mkv", ids={"imdb": "tt1", "tmdb": "1"})]
     read(sessions, fake)
-    profile = pin(sessions, 1)
     fake.libraries[0].titles = [film("1", "Right", "a.mkv", ids={"imdb": "tt2"})]
     read(sessions, fake)
     [title] = titles(sessions)
-    assert (title.id, title.name, title.profile_id) == (1, "Right", profile)
+    assert (title.id, title.name) == (1, "Right")
     assert (title.imdb_id, title.tmdb_id) == ("tt2", None)
     assert set(keys(sessions)) == {"server:server-1:1", "imdb:tt2"}
     assert events(sessions) == [("corrected", "ids_changed")]
@@ -739,16 +726,14 @@ def test_titles_that_turn_out_to_be_one(tmp_path: Path, sessions: Sessions, fake
     ]  # fmt: skip
     read(sessions, fake)
     assert len(titles(sessions)) == 2
-    profile = pin(sessions, 2)
     settle(sessions)
     fake.libraries[0].titles[0].ids = {"imdb": "tt1", "tmdb": "5"}
     read(sessions, fake)
     with sessions() as db:
-        assert set(db.scalars(select(MediaFileTitle.title_id))) == {2}
-        assert db.get_one(MediaTitle, 2).profile_id == profile
-    assert stale(sessions) == ["a.mkv"]
+        assert set(db.scalars(select(MediaFileTitle.title_id))) == {1}
+    assert stale(sessions) == ["b.mkv"]
     assert {key: id for key, id in keys(sessions).items() if not key.startswith("server:")} == {
-        "imdb:tt1": 2, "tmdb:5": 2
+        "imdb:tt1": 1, "tmdb:5": 1
     }  # fmt: skip
 
 
@@ -762,7 +747,6 @@ def test_second_server_replaces_the_first(tmp_path: Path, sessions: Sessions) ->
     ]
     with serving(first):
         read(sessions, first)
-    profiles = [pin(sessions, id) for id in (1, 2, 3)]
     settle(sessions)
     second = FakeMediaServer("plex", [FakeLibrary("1", "Films", "movie", (FILMS,))], id="second")
     second.libraries[0].titles = [
@@ -773,9 +757,7 @@ def test_second_server_replaces_the_first(tmp_path: Path, sessions: Sessions) ->
     with serving(second):
         read(sessions, second)
     assert known(sessions) == {"a.mkv": movies("A"), "b.mkv": movies("B"), "home.mkv": movies("Home")}
-    assert [(row.name, row.profile_id) for row in titles(sessions)] == list(
-        zip(["A", "B", "Home"], profiles, strict=True)
-    )
+    assert [row.name for row in titles(sessions)] == ["A", "B", "Home"]
     assert stale(sessions) == []
     assert events(sessions) == []
     assert keys(sessions)["server:second:12"] == 2
@@ -788,7 +770,6 @@ def test_reference_used_again_for_another_film(
     add_films(sessions, tmp_path, "a.mkv", "b.mkv")
     fake.libraries[0].titles = [film("1", "A", "a.mkv")]
     read(sessions, fake)
-    pin(sessions, 1)
     fake.libraries[0].titles = [film("1", "B", "b.mkv")]
     read(sessions, fake)
     assert known(sessions) == {"a.mkv": movies("A"), "b.mkv": movies("B")}
@@ -798,7 +779,6 @@ def test_files_come_back_to_their_title(tmp_path: Path, sessions: Sessions, fake
     root_id = add_films(sessions, tmp_path, "a.mkv", "b.mkv")
     fake.libraries[0].titles = [film("1", "A", "a.mkv", ids={"imdb": "tt1"}), film("2", "B", "b.mkv")]
     read(sessions, fake)
-    profile = pin(sessions, 1)
     (tmp_path / "films/a.mkv").unlink()
     scan(sessions, root_id)
     assert read(sessions, fake).not_on_disk == 1
@@ -809,7 +789,7 @@ def test_files_come_back_to_their_title(tmp_path: Path, sessions: Sessions, fake
     fake.libraries[0].titles = [film("9", "A", "A new.mkv", ids={"imdb": "tt1"}), film("2", "B", "b.mkv")]
     read(sessions, fake)
     assert known(sessions)["A new.mkv"] == movies("A")
-    assert [(row.id, row.profile_id) for row in titles(sessions)] == [(1, profile), (2, None)]
+    assert [row.name for row in titles(sessions)] == ["A", "B"]
 
 
 class Stub:

@@ -270,6 +270,16 @@ def test_assigned_profile_cannot_be_deleted(sessions: sessionmaker[Session]) -> 
             db.flush()
 
 
+def test_picked_profile_cannot_be_deleted(sessions: sessionmaker[Session]) -> None:
+    with sessions.begin() as db:
+        profile_id = add_rule(db).profile_id
+        add_file(db, add_root(db)).pinned_profile_id = profile_id
+    with sessions() as db:
+        db.delete(db.get_one(models.Profile, profile_id))
+        with pytest.raises(IntegrityError):
+            db.flush()
+
+
 def test_history_outlives_its_profile(sessions: sessionmaker[Session]) -> None:
     with sessions.begin() as db:
         profile_id = add_rule(db).profile_id

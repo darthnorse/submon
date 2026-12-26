@@ -1,9 +1,9 @@
-"""Which film a file and a pinned profile belong to, over several readings."""
+"""Which film a file belongs to, and which picked profile it has, over several readings."""
 
 import random
 import threading
 import time
-from collections import defaultdict
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -123,23 +123,25 @@ def titles(sessions: Sessions) -> dict[str, int]:
         return found
 
 
-def pin(sessions: Sessions, title_id: int, name: str) -> None:
+def pin(sessions: Sessions, title_id: int, name: str | None) -> None:
+    """Picks a profile for all files the title has now, also missing ones. None removes it."""
     with sessions.begin() as db:
-        profile = Profile(name=name)
-        db.add(profile)
-        db.flush()
-        db.get_one(MediaTitle, title_id).profile_id = profile.id
+        profile = Profile(name=name) if name else None
+        if profile:
+            db.add(profile)
+            db.flush()
+        files = select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id == title_id)
+        picked = update(MediaFile).where(MediaFile.id.in_(files))
+        db.execute(picked.values(pinned_profile_id=profile and profile.id))
 
 
 def pins(sessions: Sessions) -> dict[str, str | None]:
-    """The pinned profile of each file's title."""
+    """The picked profile of each file."""
     with sessions() as db:
-        names = dict(
-            db.execute(
-                select(MediaTitle.id, Profile.name).outerjoin(Profile, Profile.id == MediaTitle.profile_id)
-            ).all()
+        rows = db.execute(
+            select(MediaFile.path, Profile.name).outerjoin(Profile, Profile.id == MediaFile.pinned_profile_id)
         )
-    return {file: names[id] for file, id in titles(sessions).items()}
+        return {path.removesuffix(".mkv"): name for path, name in rows}
 
 
 def history(sessions: Sessions, title_id: int) -> list[str]:
@@ -170,26 +172,21 @@ def test_id_the_server_removed_is_forgotten(sessions: Sessions, tmp_path: Path) 
         assert db.get_one(MediaTitle, found["b"]).name == "b"
 
 
-@pytest.mark.parametrize("pinned", ["ab", "a", "b", ""])
-def test_titles_joined_by_mistake_part_again(sessions: Sessions, tmp_path: Path, pinned: str) -> None:
+def test_titles_joined_by_mistake_part_again(sessions: Sessions, tmp_path: Path) -> None:
     server = library(sessions, tmp_path, "a", "b")
     good: tuple[Film, Film] = ("a", {"imdb": "tt1"}), ("b", OTHER)
     read(sessions, server, *good)
     before = titles(sessions)
-    for name in pinned:
-        pin(sessions, before[name], name)
-    wanted = {name: name if name in pinned else None for name in "ab"}
+    pin(sessions, before["b"], "b")
     for _ in range(2):
         read(sessions, server, ("a", WRONG), ("b", OTHER))
         read(sessions, server)
         assert len(set(titles(sessions).values())) == 1
-        kept = "a" if "a" in pinned else "b" if pinned else None
-        assert set(pins(sessions).values()) == {kept}
         read(sessions, server, *good)
         assert titles(sessions) == before
-        assert pins(sessions) == wanted
         read(sessions, server)
-        assert (titles(sessions), pins(sessions)) == (before, wanted)
+        assert titles(sessions) == before
+        assert pins(sessions) == {"a": None, "b": "b"}
 
 
 def test_title_joined_by_mistake_comes_back_with_a_new_reference(sessions: Sessions, tmp_path: Path) -> None:
@@ -204,98 +201,59 @@ def test_title_joined_by_mistake_comes_back_with_a_new_reference(sessions: Sessi
     assert pins(sessions) == {"a": None, "b": "b"}
 
 
-def test_history_and_pins_of_joined_titles(sessions: Sessions, tmp_path: Path) -> None:
+def test_history_of_a_title_and_its_files(sessions: Sessions, tmp_path: Path) -> None:
     server = library(sessions, tmp_path, "a", "b")
     read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
     before = titles(sessions)
-    for name, id in before.items():
-        pin(sessions, id, f"Pin {name}")
-        note(sessions, id, f"about {name}")
-    read(sessions, server, ("a", WRONG), ("b", OTHER))
-    kept = titles(sessions)["a"]
-    [lost] = set(before.values()) - {kept}
-    kinds = history(sessions, kept)
-    assert {"about a", "about b", "merged"} <= set(kinds)
-    with sessions() as db:
-        row = db.scalars(select(Event).where(Event.kind == "merged")).one()
-        assert (row.title_id, row.reason) == (kept, "pins_differed")
-        assert (row.detail["kept"]["profile"], row.detail["merged"]["profile"]) == ("Pin a", "Pin b")
-        assert db.get_one(MediaTitle, lost).profile_id is None
-    with sessions.begin() as db:
-        db.execute(delete(Profile).where(Profile.name == "Pin b"))
-    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
-    assert pins(sessions) == {"a": "Pin a", "b": None}
-    assert "about b" not in history(sessions, before["a"])
-    assert {"about b", "separated"} <= set(history(sessions, before["b"]))
+    note(sessions, before["a"], "about a")
+    note(sessions, before["b"], "about b")
+    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", {"imdb": "tt1"}))
+    assert set(titles(sessions).values()) == {before["a"]}
+    assert history(sessions, before["a"]) == ["about a", "moved"]
 
 
-@pytest.mark.parametrize("both", [False, True])
-def test_pin_set_while_the_server_is_read(sessions: Sessions, tmp_path: Path, both: bool) -> None:
+def test_profile_picked_while_the_server_is_read(sessions: Sessions, tmp_path: Path) -> None:
     server = library(sessions, tmp_path, "a", "b")
     read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
     before = titles(sessions)
-    pin(sessions, before["a"], "early") if both else None
+    pin(sessions, before["a"], "early")
     server.before_the_end = lambda: pin(sessions, before["b"], "late")
     read(sessions, server, ("a", WRONG), ("b", OTHER))
-    assert set(pins(sessions).values()) == {"early" if both else "late"}
-    server.before_the_end = lambda: None
-    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
-    assert titles(sessions) == before
-    assert pins(sessions) == {"a": "early" if both else None, "b": "late"}
+    assert pins(sessions) == {"a": "early", "b": "late"}
 
 
-def test_versions_stay_joined_when_the_first_is_deleted(sessions: Sessions, tmp_path: Path) -> None:
+def test_version_that_is_left_when_the_first_is_deleted(sessions: Sessions, tmp_path: Path) -> None:
     server = library(sessions, tmp_path, "a", "b")
     read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
-    pin(sessions, titles(sessions)["a"], "a")
     same = {"imdb": "tt1", "tmdb": "2"}
     read(sessions, server, ("a", same), ("b", same))
     away(sessions, "a", gone=True)
-    read(sessions, server, ("b", same))
-    assert pins(sessions) == {"a": "a", "b": "a"}
+    for _ in range(2):
+        read(sessions, server, ("b", same))
+        assert named(sessions) == {"a": "a", "b": "b"}
 
 
-@pytest.mark.parametrize("oldest_pinned", [False, True])
-def test_merged_title_moves_straight_to_another(
-    sessions: Sessions, tmp_path: Path, oldest_pinned: bool
-) -> None:
+def test_joined_title_moves_straight_to_another(sessions: Sessions, tmp_path: Path) -> None:
     server = library(sessions, tmp_path, "a", "b", "d")
+    a: Film = "a", {"imdb": "tt1"}
     d: Film = "d", {"tvdb": "4"}
-    good: list[Film] = [("a", {"imdb": "tt1"}), ("b", OTHER), d]
     read(sessions, server, d)
-    read(sessions, server, *good)
+    read(sessions, server, a, ("b", OTHER), d)
     before = titles(sessions)
-    wanted = {"a": "a", "b": "b", "d": "d" if oldest_pinned else None}
-    for name, profile in wanted.items():
-        if profile:
-            pin(sessions, before[name], profile)
-    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", {"imdb": "tt1", "tmdb": "2"}), d)
-    assert pins(sessions) == {"a": "a", "b": "a", "d": wanted["d"]}
-    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", {"tvdb": "4"}), d)
-    kept = "d" if oldest_pinned else "b"
-    assert pins(sessions) == {"a": "a", "b": kept, "d": kept}
-    with sessions() as db:
-        last = db.scalars(select(Event).where(Event.kind == "merged").order_by(Event.id.desc())).first()
-        assert last
-        assert last.reason == ("pins_differed" if oldest_pinned else "shared_id")
-        profiles = {last.detail["kept"]["profile"], last.detail["merged"]["profile"]}
-        assert profiles == {"b", wanted["d"]}
-    read(sessions, server, *good)
-    assert (titles(sessions), pins(sessions)) == (before, wanted)
+    read(sessions, server, a, ("b", WRONG), d)
+    read(sessions, server, a, ("b", {"tvdb": "4"}), d)
+    found = titles(sessions)
+    assert found["b"] == found["d"] != found["a"]
+    read(sessions, server, a, ("b", OTHER), d)
+    assert titles(sessions) == before
 
 
-def test_pin_the_owner_removes_does_not_return(sessions: Sessions, tmp_path: Path) -> None:
-    server = library(sessions, tmp_path, "a", "b")
-    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", OTHER))
-    before = titles(sessions)
-    pin(sessions, before["a"], "a")
-    pin(sessions, before["b"], "b")
-    joined: list[Film] = [("a", {"imdb": "tt1"}), ("b", {"imdb": "tt1", "tmdb": "2"})]
-    read(sessions, server, *joined)
-    with sessions.begin() as db:
-        db.get_one(MediaTitle, before["a"]).profile_id = None
-    read(sessions, server, *joined)
-    assert pins(sessions) == {"a": None, "b": None}
+def test_title_without_ids_is_not_taken_for_another(sessions: Sessions, tmp_path: Path) -> None:
+    server = library(sessions, tmp_path, "home", "b", "c")
+    read(sessions, server, ("home", {}), ("b", {}))
+    away(sessions, "home", gone=True)
+    read(sessions, server, ("b", {}), ("c", {"imdb": "tt1"}))
+    assert named(sessions) == {"home": "home", "b": "b", "c": "c"}
 
 
 def test_new_file_and_name_under_the_same_reference(sessions: Sessions, tmp_path: Path) -> None:
@@ -351,7 +309,7 @@ def test_added_again_with_the_ids_of_another_film(sessions: Sessions, tmp_path: 
 
 
 @pytest.mark.parametrize("gone", [False, True])
-def test_pin_stays_when_a_film_comes_back(sessions: Sessions, tmp_path: Path, gone: bool) -> None:
+def test_film_that_comes_back(sessions: Sessions, tmp_path: Path, gone: bool) -> None:
     """Its file may be gone from the disk meanwhile, or only the server forgot it."""
     server = library(sessions, tmp_path, "a", "b", "c")
     a: Film = "a", {"imdb": "tt1"}
@@ -362,18 +320,15 @@ def test_pin_stays_when_a_film_comes_back(sessions: Sessions, tmp_path: Path, go
     read(sessions, server, ("b", OTHER), c)
     if not gone:
         assert named(sessions)["a"] == "a"
-    pin(sessions, titles(sessions)["b"], "b")
     away(sessions, "a", gone=False)
     for _ in range(2):
         read(sessions, server, a, ("b", OTHER), c)
-        assert pins(sessions) == {"a": None, "b": "b", "c": None}
+        assert named(sessions) == {"a": "a", "b": "b", "c": "c"}
 
 
 @pytest.mark.parametrize("wrong", ["a", "b"])
 @pytest.mark.parametrize("gone", [False, True])
-def test_pin_stays_when_a_merged_film_comes_back(
-    sessions: Sessions, tmp_path: Path, gone: bool, wrong: str
-) -> None:
+def test_joined_film_that_comes_back(sessions: Sessions, tmp_path: Path, gone: bool, wrong: str) -> None:
     server = library(sessions, tmp_path, "a", "b")
     a: Film = "a", {"imdb": "tt1"}
     b: Film = "b", OTHER
@@ -386,10 +341,9 @@ def test_pin_stays_when_a_merged_film_comes_back(
     read(sessions, server, b)
     if not gone:
         assert named(sessions)["a"] == "a"
-    pin(sessions, titles(sessions)["b"], "b")
     away(sessions, "a", gone=False)
     read(sessions, server, a, b)
-    assert pins(sessions) == {"a": None, "b": "b"}
+    assert named(sessions) == {"a": "a", "b": "b"}
     assert titles(sessions) == before
 
 
@@ -423,22 +377,19 @@ def test_unlisted_file_does_not_follow_a_corrected_title(
     assert file_state(sessions, "b")[0] is Identity.KNOWN
 
 
-def test_unlisted_file_of_a_merged_title_does_not_follow_a_correction(
+def test_unlisted_file_of_a_joined_title_does_not_follow_a_correction(
     sessions: Sessions, tmp_path: Path
 ) -> None:
-    """The server was never wrong about b, and its pin waits for it."""
+    """The server was never wrong about b."""
     server = library(sessions, tmp_path, "a", "b")
     a: Film = "a", {"imdb": "tt1"}
     b: Film = "b", {"imdb": "tt2"}
     read(sessions, server, a, b)
-    before = titles(sessions)
-    pin(sessions, before["a"], "a")
-    pin(sessions, before["b"], "b")
     read(sessions, server, ("a", {"imdb": "tt2"}), b)
     read(sessions, server, a)
-    assert titles(sessions) == {"a": before["a"]}
+    assert named(sessions) == {"a": "a"}
     read(sessions, server, a, b)
-    assert (titles(sessions), pins(sessions)) == (before, {"a": "a", "b": "b"})
+    assert named(sessions) == {"a": "a", "b": "b"}
 
 
 @pytest.mark.parametrize(
@@ -476,7 +427,6 @@ def test_corrected_id_that_another_film_really_has(
     server = library(sessions, tmp_path, "a", "b")
     read(sessions, server, ("a", wrong))
     first = titles(sessions)["a"]
-    pin(sessions, first, "a")
     if later == "b first":
         read(sessions, server, ("a", wrong), ("b", other))
     elif later == "a first":
@@ -485,7 +435,7 @@ def test_corrected_id_that_another_film_really_has(
     for order in (films, films[::-1]):
         read(sessions, server, *order)
         assert titles(sessions)["a"] == first
-        assert pins(sessions) == {"a": "a", "b": None}
+        assert named(sessions) == {"a": "a", "b": "b"}
 
 
 def test_swapped_ids(sessions: Sessions, tmp_path: Path) -> None:
@@ -658,15 +608,32 @@ def named(sessions: Sessions) -> dict[str, str]:
     return {file: names[id] for file, id in titles(sessions).items()}
 
 
+def expected_pins(
+    before: dict[str, int], pinned: dict[str, str | None], after: dict[str, int], names: dict[str, str | None]
+) -> dict[str, str | None]:
+    """Every file keeps its own, and one that is new to a title gets what most of the others there have."""
+    new = {file for file in after if file not in before and pinned[file] is None}
+    wanted = dict(pinned)
+    for file in new:
+        others = Counter(pinned[other] for other in after if after[other] == after[file] and other not in new)
+        if others:
+            most = max(others.values())
+            # Between two profiles it does not matter which.
+            tied = {name for name, count in others.items() if count == most and name}
+            if tied:
+                assert names[file] in tied
+                wanted[file] = names[file]
+    return wanted
+
+
 class World:
-    """Films that come and go, on a server that makes mistakes, for an owner who pins what is shown right."""
+    """Films that come and go, on a server that makes mistakes, for an owner who picks profiles."""
 
     def __init__(self, sessions: Sessions, seed: int, order: int) -> None:
         self.sessions = sessions
         self.chance = random.Random(seed)
         self.shuffler = random.Random(order)
         self.server = Server()
-        self.pinned: dict[str, str] = {}
         self.items: list[Item] = []
         self.mixed = False
         """Whether an item's ids ever changed without contradicting the ones before. Then its unlisted files
@@ -749,8 +716,11 @@ class World:
             (title(item.ref, item.given_name, item.given), f"{item.name}.mkv") for item in listed
         ]
         if listed:
+            before, pinned = titles(self.sessions), pins(self.sessions)
             read(self.sessions, self.server)
             self.check_files()
+            now = pins(self.sessions)
+            assert now == expected_pins(before, pinned, titles(self.sessions), now)
 
     def check_files(self) -> None:
         found, names = titles(self.sessions), named(self.sessions)
@@ -764,17 +734,10 @@ class World:
                     assert found.get(other.name) != found[item.name]
 
     def maybe_pin(self) -> None:
-        """Not while a film is in two titles, where the owner could pin both, and only one pin can win."""
-        item = self.chance.choice(self.items)
-        found = titles(self.sessions)
-        rows = {found.get(other.name) for other in self.items if other.film == item.film and other.on_disk}
-        if self.is_right(item) and len(rows) == 1 and self.chance.random() < 0.5:
-            name = f"{item.film} {self.chance.random()}"
-            pin(self.sessions, found[item.name], name)
-            self.pinned[item.film] = name
-
-    def check_pins(self) -> None:
-        assert pins(self.sessions) == {item.name: self.pinned.get(item.film) for item in self.items}
+        found = sorted(set(titles(self.sessions).values()))
+        if found and self.chance.random() < 0.5:
+            name = self.chance.choice([None, str(self.chance.random())])
+            pin(self.sessions, self.chance.choice(found), name)
 
     def end(self) -> object:
         self.correct()
@@ -786,42 +749,17 @@ class World:
         return named(self.sessions), pins(self.sessions)
 
 
-def one_mistake_at_a_time(sessions: Sessions, seed: int, order: int) -> object:
-    """Every film is there when a mistake is made, and nothing else changes before it is corrected."""
-    world = World(sessions, seed, order)
-    world.read()
-    world.maybe_pin()
-    for _ in range(world.chance.randint(1, 3)):
-        for step in (world.restore, world.mistake, world.correct, world.come_and_go):
-            step()
-            world.read()
-            world.maybe_pin()
-    result = world.end()
-    world.check_pins()
-    return result
-
-
 def many_mistakes(sessions: Sessions, seed: int, order: int) -> object:
-    """Pins may get lost here, files never."""
     world = World(sessions, seed, order)
     world.read()
     for _ in range(world.chance.randint(2, 6)):
         for _ in range(world.chance.randint(1, 3)):
             world.chance.choice([world.mistake, world.come_and_go])()
         if world.chance.random() < 0.5:
-            world.chance.choice(world.items).correct()
+            world.chance.choice([world.correct, world.chance.choice(world.items).correct])()
         world.read()
         world.maybe_pin()
     return world.end()
-
-
-@dataclass(eq=False)
-class Row:
-    """A title SubMon should have."""
-
-    name: str
-    ids: dict[str, str]
-    pin: str | None = None
 
 
 @dataclass
@@ -837,9 +775,8 @@ class Show:
     listed: set[str]
     bare: bool = False
     """The server has found no ids for it yet."""
-    row: Row | None = None
-    """The title its references lead to."""
-    row_refs: dict[str, str] = field(default_factory=dict)
+    corrected: bool = False
+    """Whether its ids ever changed. Then a file the server does not list may have lost its title."""
 
 
 class ShowServer(Server):
@@ -907,7 +844,8 @@ class Shows:
         self.chance = random.Random(seed)
         self.shuffler = random.Random(order)
         self.server = ShowServer()
-        self.known_as: dict[str, Row | None] = {}
+        self.last_in: dict[str, Show] = {}
+        """The show of each file when it was last listed."""
         self.next_id = 100
         self.last_ref = 0
         self.elsewhere = False
@@ -922,8 +860,8 @@ class Shows:
                 show = Show(f"s{n}", {}, {}, files, set(files))
                 self.server.shows.append(show)
                 self.new_ids(show)
+                show.corrected = False
                 add_show_files(db, files)
-                self.known_as |= dict.fromkeys(files)
         for library in "12":
             self.map_root(library, f"/data/{library}")
         self.new_refs()
@@ -931,6 +869,7 @@ class Shows:
     def new_ids(self, show: Show) -> None:
         self.next_id += 1
         show.ids = {"tvdb": str(self.next_id), "tmdb": str(self.next_id), "imdb": f"tt{self.next_id}"}
+        show.corrected = True
 
     def new_refs(self) -> None:
         """All different from any before."""
@@ -939,15 +878,11 @@ class Shows:
         for show in sorted(self.server.shows, key=lambda show: show.name):
             show.refs = {library: str(next(refs)) for library in "12"}
 
-    def recognizable(self, show: Show) -> bool:
-        """Without a known id, only a file tells which show it is."""
-        return any(self.known_as[file] is show.row for file in self.compared(show) if show.row)
+    def list_a_part(self, show: Show) -> None:
+        show.listed = set(self.chance.sample(sorted(show.files), self.chance.randint(1, len(show.files))))
 
-    def compared(self, show: Show) -> list[str]:
-        return [file for file in show.listed if self.is_compared(file)]
-
-    def is_compared(self, file: str) -> bool:
-        library = next(show.files[file] for show in self.server.shows if file in show.files)
+    def is_compared(self, show: Show, file: str) -> bool:
+        library = show.files[file]
         skipped = {self.folder_changes, "2" if self.elsewhere else ""}
         return library in self.server.connected and library not in skipped
 
@@ -955,58 +890,42 @@ class Shows:
         shows = sorted(self.server.shows, key=lambda show: show.name)
         show = self.chance.choice(shows)
         self.folder_changes = ""
-        match self.chance.choice(
-            ["part", "part", "all", "refs", "server", "rebuilt", "bare", "ids", "away", "stray"]
-        ):
+        kinds = ["part", "part", "all", "refs", "server", "rebuilt", "bare", "ids", "away", "stray"]
+        match self.chance.choice(kinds):
             case "part":
-                part = set(self.chance.sample(sorted(show.files), self.chance.randint(1, len(show.files))))
-                # With none of the files that are in the new title, its item in another library gets a third.
-                show.listed = part if self.settled() else part | show.listed
+                self.list_a_part(show)
             case "all":
                 show.listed, show.bare = set(show.files), False
-            case "refs" if self.settled() and all(self.recognizable(show) for show in shows if show.bare):
-                if not any(show.bare for show in shows) and self.chance.random() < 0.5:
+            case "refs":
+                if self.chance.random() < 0.5:
                     self.stray(show)
                 self.new_refs()
-            case "server" if self.settled() and all(self.recognizable(show) for show in shows):
+            case "server":
                 self.server.kinds = ["tmdb", "imdb"] if self.server.kinds == ["tvdb"] else ["tvdb"]
                 self.server.id += "+"
                 self.new_refs()
-            case "rebuilt" if self.settled() and not any(show.bare for show in shows):
+            case "rebuilt":
                 self.new_ids(show)
-                show.listed = set(
-                    self.chance.sample(sorted(show.files), self.chance.randint(1, len(show.files)))
-                )
+                self.list_a_part(show)
                 self.new_refs()
-            case "bare" if self.recognizable(show) and len(set(show.files.values())) == 1:
+            case "bare":
                 show.bare = not show.bare
-            case "ids" if self.settled() and self.recognizable(show):
+            case "ids":
                 self.new_ids(show)
                 self.folder_changes = self.chance.choice(["", "", "1", "2"])
             case "away":
-                settled = self.settled()
-                self.server.connected = ["1"] if settled and self.chance.random() < 0.5 else ["1", "2"]
-                self.elsewhere = settled and self.chance.random() < 0.3
+                self.server.connected = self.chance.choice([["1"], ["1", "2"]])
+                self.elsewhere = self.chance.random() < 0.3
                 self.map_root("2", "/elsewhere" if self.elsewhere else "/data/2")
             case "stray":
                 self.stray(show)
-
-    def settled(self) -> bool:
-        """Whether no show is in two titles, of which any could be taken for it when more changes at once."""
-        rows = {
-            (show.name, id(row)) for file, row in self.known_as.items() if row for show in self.shows_of(file)
-        }
-        return len(rows) == len({name for name, _ in rows})
-
-    def shows_of(self, file: str) -> list[Show]:
-        return [show for show in self.server.shows if file in show.files]
 
     def stray(self, show: Show) -> None:
         """The server has sorted a file into another show of the same library."""
         shows = sorted(self.server.shows, key=lambda show: show.name)
         other = self.chance.choice([other for other in shows if other is not show])
         file = self.chance.choice(sorted(show.files))
-        if len(show.files) > 1 and show.files[file] in other.files.values() and self.recognizable(other):
+        if len(show.files) > 1 and show.files[file] in other.files.values():
             other.files[file] = show.files.pop(file)
             show.listed.discard(file)
             other.listed.add(file)
@@ -1016,10 +935,12 @@ class Shows:
         self.shuffler.shuffle(self.server.shows)
         if self.folder_changes:
             self.server.before_the_end = lambda: self.map_root(self.folder_changes, "/changed")
+        before, pinned = titles(self.sessions), pins(self.sessions)
         read_catalog(self.sessions, self.server, stop=never)
         self.server.before_the_end = lambda: None
-        self.expect()
-        self.check()
+        self.check_files()
+        now = pins(self.sessions)
+        assert now == expected_pins(before, pinned, titles(self.sessions), now)
         if self.folder_changes:
             elsewhere = self.folder_changes == "2" and self.elsewhere
             self.map_root(self.folder_changes, "/elsewhere" if elsewhere else f"/data/{self.folder_changes}")
@@ -1029,60 +950,29 @@ class Shows:
         with self.sessions.begin() as db:
             db.execute(update(Root).where(Root.library_id == library).values(server_folder=folder))
 
-    def expect(self) -> None:
-        shows = self.server.shows
-        lists = {library for show in shows for library in self.libraries_of(show)}
-        if not lists:
-            return
-        certain = lists == {"1", "2"}
-        for show in shows:
-            if not self.libraries_of(show):
-                continue
-            given = self.server.ids(show)
-            if not self.compared(show) and not (
-                show.row and show.refs == show.row_refs and not contradict(show.row.ids, given)
-            ):
-                continue
-            if show.row is None or (show.refs != show.row_refs and not self.is_found_again(show, given)):
-                show.row = Row(show.name, given)
-            elif certain and contradict(show.row.ids, given):
-                for file, row in self.known_as.items():
-                    if row is show.row and self.is_compared(file):
-                        self.known_as[file] = None
-            show.row_refs = dict(show.refs)
-            show.row.ids = given if certain else show.row.ids | given
-        went: defaultdict[Row, set[Row]] = defaultdict(set)
-        for show in shows:
-            for file in self.compared(show):
-                old, self.known_as[file] = self.known_as[file], show.row
-                if old and show.row and old is not show.row:
-                    went[old].add(show.row)
-        listed = [show.row for show in shows if self.libraries_of(show) and show.refs == show.row_refs]
-        for old, now in went.items():
-            if old.pin and len(now) == 1 and old not in [*self.known_as.values(), *listed]:
-                [row] = now
-                row.pin = row.pin or old.pin
-
-    def is_found_again(self, show: Show, given: dict[str, str]) -> bool:
-        assert show.row
-        return self.recognizable(show) and not contradict(show.row.ids, given)
-
-    def libraries_of(self, show: Show) -> set[str]:
-        return {show.files[file] for file in show.listed} & set(self.server.connected)
-
-    def check(self) -> None:
-        known = {file: row for file, row in self.known_as.items() if row}
-        assert named(self.sessions) == {file: row.name for file, row in known.items()}
-        found = titles(self.sessions)
-        assert len({(found[file], id(row)) for file, row in known.items()}) == len(set(found.values()))
-        assert len(set(found.values())) == len(set(known.values()))
-        assert pins(self.sessions) == {file: row.pin for file, row in known.items()}
+    def check_files(self) -> None:
+        names = named(self.sessions)
+        listed = {
+            file: show for show in self.server.shows for file in show.listed if self.is_compared(show, file)
+        }
+        self.last_in |= listed
+        for file, show in self.last_in.items():
+            if file in listed or not show.corrected:
+                assert names[file] == show.name
+            else:
+                assert names.get(file, show.name) == show.name
 
     def maybe_pin(self) -> None:
-        file, row = self.chance.choice(sorted(self.known_as.items(), key=lambda known: known[0]))
-        if row and self.chance.random() < 0.5:
-            row.pin = f"{row.name} {self.chance.random()}"
-            pin(self.sessions, titles(self.sessions)[file], row.pin)
+        found = sorted(set(titles(self.sessions).values()))
+        if found and self.chance.random() < 0.5:
+            name = self.chance.choice([None, str(self.chance.random())])
+            pin(self.sessions, self.chance.choice(found), name)
+
+    def restore(self) -> None:
+        self.server.connected, self.elsewhere = ["1", "2"], False
+        self.map_root("2", "/data/2")
+        for show in self.server.shows:
+            show.listed, show.bare = set(show.files), False
 
 
 def contradict(some: dict[str, str], others: dict[str, str]) -> bool:
@@ -1090,20 +980,19 @@ def contradict(some: dict[str, str], others: dict[str, str]) -> bool:
 
 
 def changing_shows(sessions: Sessions, seed: int, order: int) -> object:
-    """The server is never wrong about an id, so every file must stay with the show it was last in.
-
-    A pin stays with its title. When the server was set up again with other ids, it follows the files."""
+    """The server is never wrong about an id, so every file must have the name of the show it was last in."""
     world = Shows(sessions, seed, order)
     world.read()
-    for _ in range(world.chance.randint(3, 8)):
+    for _ in range(world.chance.randint(3, 10)):
         world.maybe_pin()
         world.change()
         world.read()
-    # A root that was changed during the last reading is as before again.
+    world.restore()
     world.read()
     before = stored(sessions)
     world.read()
     assert stored(sessions) == before
+    assert len(set(titles(sessions).values())) == len(world.server.shows)
     return named(sessions), pins(sessions)
 
 
@@ -1140,7 +1029,6 @@ def test_one_file_does_not_take_the_title_of_a_show(sessions: Sessions, tmp_path
     after = titles(sessions)
     assert {file: after[file] for file in show.files} == {file: before[file] for file in show.files}
     assert after["s0e0"] == before["s1e0"]
-    assert {file for file, profile in pins(sessions).items() if profile} == set(show.files)
     assert named(sessions)["s0e1"] == "Show"
 
 
@@ -1165,12 +1053,7 @@ def test_title_of_a_show_goes_to_its_id_and_then_to_most_files(
     show.refs, other.refs = {"1": "80", "2": "81"}, {"1": "7", "2": "8"}
     read_catalog(sessions, world.server, stop=never)
     assert titles(sessions)["s0e5"] == before
-    assert (pins(sessions)["s0e5"], pins(sessions)["s0e0"]) == ("pinned", None)
-
-
-def rows_of(sessions: Sessions, show: Show) -> set[int]:
-    found = titles(sessions)
-    return {found[file] for file in show.files}
+    assert titles(sessions)["s0e0"] != before
 
 
 def rebuild(world: Shows, show: Show, *listed: str) -> None:
@@ -1179,125 +1062,127 @@ def rebuild(world: Shows, show: Show, *listed: str) -> None:
     world.new_refs()
 
 
-@pytest.mark.parametrize("listed", [2, 14, 19, 20])
 @pytest.mark.parametrize("ids", ["corrected", "same"])
-def test_pin_follows_the_files_when_the_server_was_set_up_again(
-    sessions: Sessions, tmp_path: Path, listed: int, ids: str
+def test_server_set_up_again_lists_a_show_little_by_little(
+    sessions: Sessions, tmp_path: Path, ids: str
 ) -> None:
-    """At first it lists only some of them, 15 in the first library and 5 in the second."""
     world, show, _ = show_library(sessions, tmp_path)
-    [old] = rows_of(sessions, show)
-    note(sessions, old, "about the show")
+    with sessions.begin() as db:
+        add_show_files(db, {"s0e20": "1"})
+    show.files["s0e20"] = "1"
+    order = sorted(show.files, key=lambda file: int(file[3:]))
+    wanted = pins(sessions) | {"s0e20": "pinned"}
     if ids == "corrected":
-        rebuild(world, show, *sorted(show.files, key=lambda file: int(file[3:]))[:listed])
+        rebuild(world, show)
     else:
         world.new_refs()
-        show.listed = set(list(show.files)[:listed])
-    read_catalog(sessions, world.server, stop=never)
-    with sessions.begin() as db:
-        db.execute(update(MediaFile).values(coverage_stale=False))
-    show.listed = set(show.files)
-    for _ in range(2):
+    for listed in (2, 14, 19, 21, 21):
+        show.listed = set(order[:listed])
         read_catalog(sessions, world.server, stop=never)
-        [now] = rows_of(sessions, show)
-        assert {pins(sessions)[file] for file in show.files} == {"pinned"}
-        assert "about the show" in history(sessions, now)
-    if ids == "corrected":
-        assert history(sessions, now).count("merged") == 1
-        if listed < 20:
-            assert all(file_state(sessions, file)[1] for file in show.files)
+        known = named(sessions)
+        assert {known[file] for file in show.files if file in known} == {"Show"}
+        assert {**pins(sessions), "s0e20": "pinned"} == wanted
+    assert pins(sessions) == wanted
+    assert len({titles(sessions)[file] for file in show.files}) == 1
 
 
-def test_pins_of_two_titles_when_the_files_come_together(sessions: Sessions, tmp_path: Path) -> None:
-    """The owner pinned the new title before everything was listed."""
-    world, show, _ = show_library(sessions, tmp_path)
-    rebuild(world, show, "s0e0", "s0e1")
-    read_catalog(sessions, world.server, stop=never)
-    pin(sessions, titles(sessions)["s0e0"], "newer")
-    show.listed = set(show.files)
-    read_catalog(sessions, world.server, stop=never)
-    assert {pins(sessions)[file] for file in show.files} == {"newer"}
-    with sessions() as db:
-        event = db.scalars(select(Event).where(Event.kind == "merged")).one()
-        assert event.reason == "pins_differed"
-        assert (event.detail["kept"]["profile"], event.detail["merged"]["profile"]) == ("newer", "pinned")
-
-
-@pytest.mark.parametrize("target_pinned", [False, True])
-@pytest.mark.parametrize("new_ref", [False, True])
-def test_pinned_film_the_server_merges_into_another_and_splits_again(
-    sessions: Sessions, tmp_path: Path, target_pinned: bool, new_ref: bool
+@pytest.mark.parametrize("change", ["other", None])
+def test_fix_match_and_back_with_another_profile_picked_between(
+    sessions: Sessions, tmp_path: Path, change: str | None
 ) -> None:
     server = library(sessions, tmp_path, "a", "b")
     good: tuple[Film, Film] = ("a", {"imdb": "tt1"}), ("b", {"imdb": "tt2"})
     read(sessions, server, *good)
-    before = titles(sessions)
-    pin(sessions, before["a"], "a")
-    if target_pinned:
-        pin(sessions, before["b"], "b")
-    merged = title("b", "b", {"imdb": "tt2"})
-    server.found = [(merged, "a.mkv"), (merged, "b.mkv")]
+    pin(sessions, titles(sessions)["a"], "a")
+    joined = title("b", "b", {"imdb": "tt2"})
+    server.found = [(joined, "a.mkv"), (joined, "b.mkv")]
     read(sessions, server)
-    assert titles(sessions) == {"a": before["b"], "b": before["b"]}
-    kept = "b" if target_pinned else "a"
-    assert pins(sessions) == {"a": kept, "b": kept}
-    assert "merged" in history(sessions, before["b"])
-    server.give(*good)
-    if new_ref:
-        server.found[0] = (title("a2", "a", {"imdb": "tt1"}), "a.mkv")
+    assert pins(sessions) == {"a": "a", "b": None}
+    pin(sessions, titles(sessions)["a"], change)
+    for _ in range(2):
+        read(sessions, server, *good)
+        assert named(sessions) == {"a": "a", "b": "b"}
+        assert pins(sessions) == {"a": change, "b": change}
+
+
+def test_another_server_with_contradicting_ids_and_back(sessions: Sessions, tmp_path: Path) -> None:
+    server = library(sessions, tmp_path, "a", "b")
+    first: tuple[Film, Film] = ("a", {"imdb": "tt1"}), ("b", {"imdb": "tt2"})
+    read(sessions, server, *first)
+    pin(sessions, titles(sessions)["a"], "a")
+    server.id = "two"
+    server.found = [(title("1", "b", {"imdb": "tt8"}), "b.mkv"), (title("2", "a", {"imdb": "tt9"}), "a.mkv")]
+    read(sessions, server)
+    assert (named(sessions), pins(sessions)) == ({"a": "a", "b": "b"}, {"a": "a", "b": None})
+    pin(sessions, titles(sessions)["a"], None)
+    pin(sessions, titles(sessions)["b"], "newer")
+    server.id = "one"
+    for _ in range(2):
+        read(sessions, server, *first)
+        assert (named(sessions), pins(sessions)) == ({"a": "a", "b": "b"}, {"a": None, "b": "newer"})
+
+
+def pick(sessions: Sessions, name: str, *files: str) -> None:
+    with sessions.begin() as db:
+        profile = Profile(name=name)
+        db.add(profile)
+        db.flush()
+        paths = [f"{file}.mkv" for file in files]
+        picked = update(MediaFile).where(MediaFile.path.in_(paths))
+        db.execute(picked.values(pinned_profile_id=profile.id))
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "wanted"),
+    [("1234", "", "first"), ("123", "", "first"), ("12", "", "first"), ("1", "", None), ("1", "23", "second"),
+     ("12", "34", "first"), ("1", "2", None), ("", "", None)],
+    ids=["all", "most", "tie with none", "few", "mixed", "tie of two", "none has most", "none"],
+)  # fmt: skip
+def test_new_files_get_the_profile_most_others_have(
+    sessions: Sessions, tmp_path: Path, first: str, second: str, wanted: str | None
+) -> None:
+    """More new ones at once than there were, and one of the others is missing."""
+    names = [str(n) for n in range(1, 11)]
+    server = library(sessions, tmp_path, *names)
+    film = title("film", "Film", {"imdb": "tt1"})
+    server.found = [(film, f"{name}.mkv") for name in names[:4]]
+    read(sessions, server)
+    pick(sessions, "first", *first)
+    pick(sessions, "second", *second)
+    away(sessions, "1", gone=True)
+    before = {name: profile for name, profile in pins(sessions).items() if name in names[:4]}
+    server.found = [(film, f"{name}.mkv") for name in names[1:]]
     for _ in range(2):
         read(sessions, server)
-        assert titles(sessions) == before
-        assert pins(sessions) == {"a": "a", "b": kept}
+        assert pins(sessions) == before | dict.fromkeys(names[4:], wanted)
 
 
-def test_pin_stays_when_the_files_went_to_several_titles(sessions: Sessions, tmp_path: Path) -> None:
-    world, show, other = show_library(sessions, tmp_path)
-    [old] = rows_of(sessions, show)
-    rebuild(world, show)
-    for file in ("s0e0", "s0e1"):
-        other.files[file] = show.files.pop(file)
-        other.listed.add(file)
-    show.listed = set(show.files)
-    read_catalog(sessions, world.server, stop=never)
-    assert set(pins(sessions).values()) == {None}
-    with sessions() as db:
-        assert db.get_one(MediaTitle, old).profile_id
-        assert db.get_one(MediaTitle, old).merged_into is None
-
-
-def test_pin_stays_with_a_film_the_server_still_lists(sessions: Sessions, tmp_path: Path) -> None:
-    """Its only file turned out to be of another film."""
-    server = library(sessions, tmp_path, "a", "b")
-    read(sessions, server, ("a", {"imdb": "tt1"}), ("b", {"imdb": "tt2"}))
+@pytest.mark.parametrize("new_ref", [False, True])
+def test_upgraded_film_with_another_name_gets_the_profile_of_the_missing_file(
+    sessions: Sessions, tmp_path: Path, new_ref: bool
+) -> None:
+    server = library(sessions, tmp_path, "a", "better", "other")
+    other: Film = "other", {"imdb": "tt2"}
+    read(sessions, server, ("a", {"imdb": "tt1"}), other)
     pin(sessions, titles(sessions)["a"], "a")
-    server.found = [
-        (title("a", "a", {"imdb": "tt1"}), "not here.mkv"),
-        (title("b", "b", {"imdb": "tt2"}), "a.mkv"),
-        (title("b", "b", {"imdb": "tt2"}), "b.mkv"),
-    ]
+    away(sessions, "a", gone=True)
+    read(sessions, server, other)
+    server.found.append((title("9" if new_ref else "a", "New name", {"imdb": "tt1"}), "better.mkv"))
     read(sessions, server)
-    before = stored(sessions)
-    assert pins(sessions) == {"a": None, "b": None}
-    read(sessions, server)
-    assert stored(sessions) == before
+    assert pins(sessions) == {"a": "a", "better": "a", "other": None}
 
 
-def test_missing_file_keeps_the_pin_where_it_is(sessions: Sessions, tmp_path: Path) -> None:
-    world, show, _ = show_library(sessions, tmp_path)
-    [old] = rows_of(sessions, show)
-    away(sessions, "s0e19", gone=True)
-    rebuild(world, show, *(set(show.files) - {"s0e19"}))
-    read_catalog(sessions, world.server, stop=never)
-    assert pins(sessions)["s0e0"] is None
-    assert titles(sessions)["s0e19"] == old
-    away(sessions, "s0e19", gone=False)
-    show.listed = set(show.files)
-    read_catalog(sessions, world.server, stop=never)
-    assert {pins(sessions)[file] for file in show.files} == {"pinned"}
+def test_new_file_with_a_profile_of_its_own_keeps_it(sessions: Sessions, tmp_path: Path) -> None:
+    server = library(sessions, tmp_path, "a", "b")
+    same = {"imdb": "tt1"}
+    read(sessions, server, ("a", same))
+    pick(sessions, "a", "a")
+    pick(sessions, "b", "b")
+    read(sessions, server, ("a", same), ("b", same))
+    assert pins(sessions) == {"a": "a", "b": "b"}
 
 
-@pytest.mark.parametrize("later", ["same read", "after the pin followed", "before all are listed"])
+@pytest.mark.parametrize("later", ["same read", "after all moved", "before all are listed"])
 @pytest.mark.parametrize("listed", [2, 20])
 def test_show_that_really_has_the_old_id_does_not_get_the_pin(
     sessions: Sessions, tmp_path: Path, later: str, listed: int
@@ -1309,7 +1194,7 @@ def test_show_that_really_has_the_old_id_does_not_get_the_pin(
     some = sorted(show.files)[:listed]
     steps = {
         "same read": [some, None, list(show.files)],
-        "after the pin followed": [some, list(show.files), None],
+        "after all moved": [some, list(show.files), None],
         "before all are listed": [some, None, some, list(show.files)],
     }[later]
     if later == "same read":
@@ -1335,20 +1220,20 @@ def test_corrected_id_under_a_new_reference(sessions: Sessions, tmp_path: Path, 
     server = library(sessions, tmp_path, "a", "b")
     wrong, right = {"imdb": "tt2", "tmdb": "2"}, {"imdb": "tt1", "tmdb": "1"}
     read(sessions, server, ("a", wrong))
-    pin(sessions, titles(sessions)["a"], "a")
+    pick(sessions, "a", "a")
     if later == "b first":
         read(sessions, server, ("a", wrong), ("b", wrong))
     corrected = title("9", "a", right), "a.mkv"
     if later == "a first":
         server.found = [corrected]
         read(sessions, server)
-        assert pins(sessions) == {"a": "a"}
+        assert named(sessions) == {"a": "a"}
     server.found = [corrected, (title("b", "b", wrong), "b.mkv")]
     for _ in range(2):
         read(sessions, server)
         assert named(sessions) == {"a": "a", "b": "b"}
-        if later != "b first":
-            assert pins(sessions) == {"a": "a", "b": None}
+        # Together with a it was a new version of the same film.
+        assert pins(sessions) == {"a": "a", "b": "a" if later == "b first" else None}
 
 
 @pytest.mark.parametrize("beside", ["another id each", "nothing"])
@@ -1361,23 +1246,12 @@ def test_twenty_thousand_titles_with_one_id(beside: str, new_refs: bool) -> None
         ref = f"server:one:{n}"
         offers.append(Offer(ref, MediaKind.MOVIE, title(str(n), f"f{n}", ids), ids, {n}))
         refs = set() if new_refs else {ref}
-        known.append(Known(n, MediaKind.MOVIE, f"f{n}", None, None, None, ids, refs=refs, files={n}))
+        known.append(Known(n, MediaKind.MOVIE, f"f{n}", None, ids, refs=refs, files={n}))
     start = time.process_time()
     groups = resolve(offers, known, certain=True, prefix="server:one:")
     # Takes 2 s. When every title is compared with every other it is 45 s.
     assert time.process_time() - start < 20
     assert len(groups) == (1 if beside == "nothing" else len(offers))
-
-
-def test_new_title_in_two_parts_that_are_listed_in_turn(sessions: Sessions, tmp_path: Path) -> None:
-    """The part of the first library is not listed while the other one appears."""
-    world, show, _ = show_library(sessions, tmp_path)
-    first = {file for file, library in show.files.items() if library == "1"}
-    rebuild(world, show, "s0e0")
-    for listed in ({"s0e0"}, set(show.files) - first, set(show.files), set(show.files)):
-        show.listed = listed
-        read_catalog(sessions, world.server, stop=never)
-    assert {pins(sessions)[file] for file in show.files} == {"pinned"}
 
 
 def test_id_of_many_different_films_joins_nothing(sessions: Sessions, tmp_path: Path) -> None:
@@ -1401,6 +1275,28 @@ def test_film_added_again_with_a_corrected_id(sessions: Sessions, tmp_path: Path
     assert pins(sessions) == {"a": "a"}
 
 
+def test_item_without_ids_that_has_one_file_of_a_title(sessions: Sessions, tmp_path: Path) -> None:
+    server = library(sessions, tmp_path, "x", "y", "z")
+    a = title("a", "a", {"imdb": "tt1"})
+    server.found = [(a, f"{name}.mkv") for name in "xyz"]
+    read(sessions, server)
+    server.found = [(title("9", "b", {}), "x.mkv")]
+    read(sessions, server)
+    assert named(sessions) == {"x": "b", "y": "a", "z": "a"}
+
+
+def test_item_without_ids_gives_its_name_when_the_list_is_not_complete(
+    sessions: Sessions, tmp_path: Path
+) -> None:
+    server = library(sessions, tmp_path, "x")
+    server.found = [(title("a", "a", {"imdb": "tt1"}), "x.mkv")]
+    read(sessions, server)
+    server.missed = 1
+    server.found = [(title("9", "b", {}), "x.mkv")]
+    read(sessions, server)
+    assert named(sessions) == {"x": "b"}
+
+
 @pytest.mark.parametrize("change", ["no ids", "other kinds"])
 def test_ids_that_are_absent_or_of_other_kinds_release_nothing(
     sessions: Sessions, tmp_path: Path, change: str
@@ -1413,7 +1309,8 @@ def test_ids_that_are_absent_or_of_other_kinds_release_nothing(
         world.server.id = "two"
         world.server.kinds = ["tmdb", "imdb"]
     read_catalog(sessions, world.server, stop=never)
-    assert titles(sessions) == before
+    assert set(titles(sessions)) == set(before)
+    assert {named(sessions)[file] for file in show.files} == {"Show"}
     assert pins(sessions)["s0e19"] == "pinned"
 
 
@@ -1446,7 +1343,7 @@ def test_stored_ids_wait_for_a_library_that_is_not_on_the_server(sessions: Sessi
         assert db.get_one(MediaTitle, titles(sessions)["s0e0"]).tvdb_id == "1"
 
 
-@pytest.mark.parametrize("play", [one_mistake_at_a_time, many_mistakes, changing_shows])
+@pytest.mark.parametrize("play", [many_mistakes, changing_shows])
 @pytest.mark.parametrize("block", range(5))
 def test_random_worlds(
     sessions: Sessions, tmp_path: Path, block: int, play: Callable[[Sessions, int, int], object]
