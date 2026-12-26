@@ -9,7 +9,8 @@ type Kind = Literal["movie", "series"]
 type ServerKind = Literal["plex", "jellyfin", "emby"]
 type ErrorCode = Literal["unreachable", "refused", "wrong_server", "bad_answer", "busy"]
 
-_IDS = {"imdb": re.compile(r"tt\d+"), "tmdb": re.compile(r"\d+"), "tvdb": re.compile(r"\d+")}
+ID_FORMS = {"imdb": re.compile(r"tt\d+"), "tmdb": re.compile(r"\d+"), "tvdb": re.compile(r"\d+")}
+"""Every kind of id SubMon uses. `media_title` has a column for each, such as `imdb_id`."""
 
 
 @dataclass(frozen=True)
@@ -33,7 +34,7 @@ class Title:
     name: str
     year: int | None
     ids: Mapping[str, str]
-    """By "imdb", "tmdb" and "tvdb"."""
+    """By their kind, as in `ID_FORMS`."""
     summary: str | None
     poster: str | None
     background: str | None
@@ -107,7 +108,7 @@ def make_title(
     background: str | None,
     updated: int | None = None,
 ) -> Title:
-    ids = {name: ids[name] for name, form in _IDS.items() if name in ids and form.fullmatch(ids[name])}
+    ids = {name: ids[name] for name, form in ID_FORMS.items() if name in ids and form.fullmatch(ids[name])}
     content = json.dumps([name, year, ids, summary, poster, background, updated])
     version = hashlib.sha256(content.encode()).hexdigest()
     return Title(ref, kind, name or "", year, ids, summary, poster, background, version)
@@ -128,6 +129,11 @@ def with_a_title(found: list[list[Entry] | None]) -> Iterator[Entry]:
         raise ServerError("bad_answer", "The media server did not say which shows its episodes belong to.")
     for entries in found:
         yield from entries or ()
+
+
+def count_unaccounted(library: Library, titles: int, entries: int) -> int:
+    """Both lists of a movie library have the same items, those of a show library do not."""
+    return max(titles, entries) if library.kind == "movie" else titles + entries
 
 
 def text(value: object) -> str | None:

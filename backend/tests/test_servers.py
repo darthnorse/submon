@@ -285,6 +285,17 @@ def test_a_total_that_is_always_too_high(fake: FakeMediaServer) -> None:
     assert server.unaccounted(MOVIES) == 700
 
 
+@pytest.mark.parametrize("short", ["titles", "entries"])
+def test_short_list_of_titles_or_of_entries_is_noticed(fake: FakeMediaServer, short: str) -> None:
+    """Of a movie library both lists have the same items, and only one of them may be short."""
+    server = client(fake)
+    for name, read in (("titles", server.titles), ("entries", server.entries)):
+        extra = 2 if name == short else 0
+        fake.change = lambda asked, answer, extra=extra: add_to_total(answer, extra)
+        list(read(MOVIES))
+    assert server.unaccounted(MOVIES) == 2
+
+
 def test_equal_names_that_make_an_item_come_twice(fake: FakeMediaServer) -> None:
     fake.libraries = many_episodes(25)
     fake.largest_page = 10

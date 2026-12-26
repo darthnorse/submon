@@ -2,15 +2,13 @@ import logging
 import os
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from functools import partial
 from itertools import batched
 from typing import Any
 
-from sqlalchemy import ColumnElement, Row, delete, func, insert, select, update
-from sqlalchemy.dialects.sqlite import insert as upsert
+from sqlalchemy import ColumnElement, delete, func, insert, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import (
@@ -24,22 +22,18 @@ from submon.db.models import (
     MediaTitle,
     Profile,
     Root,
-    Setting,
     TitleKey,
 )
 from submon.library.folders import to_relative
 from submon.library.identity import Group, Known, Offer, Spot, id_keys, resolve
 from submon.library.walk import VIDEOS, Rules
 from submon.names.fold import fold
-from submon.servers.base import Entry, Library, MediaServer, ServerError, Title
+from submon.servers.base import ID_FORMS, Entry, Library, MediaServer, ServerError, Title
 
 _log = logging.getLogger(__name__)
 
-_FILES_AT_ONCE = 1000
-_EPISODES_AT_ONCE = 2000
-_WRITES = "catalog_writes"
-"""Counts what readings wrote, so that one of them notices another."""
-_CHANGES = select(func.total_changes())
+_ROWS_AT_ONCE = 1000
+_TITLES_AT_ONCE = 100
 
 
 @dataclass(frozen=True)
@@ -58,8 +52,8 @@ def read_catalog(
     """Learns from the media server what the scanned videos are.
 
     Raises ServerError when a library could not be read, after storing what the others say. What was known
-    about the videos of that library stays as it was. When another reading, perhaps of another process,
-    writes meanwhile, this one compares again with what that left.
+    about the videos of that library stays as it was. Everything is stored in one transaction, so nobody
+    else can write meanwhile and stopping leaves nothing half done.
     """
     prefix = server_prefix(server)
     with sessions() as db:
@@ -110,19 +104,11 @@ class _List:
 class _Answer:
     lists: list[_List] = field(default_factory=list)
     problem: ServerError | None = None
-    complete: bool = True
-    """Whether every library of a root was read."""
-
-    @property
-    def certain(self) -> bool:
-        """Whether a title in none of the lists is gone."""
-        return self.complete and not any(listed.unaccounted for listed in self.lists)
 
 
 def _read(server: MediaServer, wanted: set[str], stop: Callable[[], bool]) -> _Answer:
     libraries = server.libraries()
-    # One that is not on this server any more says nothing about its videos either.
-    answer = _Answer(complete=wanted <= {library.id for library in libraries})
+    answer = _Answer()
     for library in libraries:
         if library.id not in wanted:
             continue
@@ -132,65 +118,48 @@ def _read(server: MediaServer, wanted: set[str], stop: Callable[[], bool]) -> _A
             titles, entries = list(server.titles(library)), list(server.entries(library))
         except ServerError as error:
             answer.problem = answer.problem or error
-            answer.complete = False
             if error.code != "bad_answer":
                 break
             continue
         if titles and entries:
             answer.lists.append(_List(library, titles, entries, server.unaccounted(library)))
-        else:
-            answer.complete = False
     return answer
 
 
 @dataclass(frozen=True)
 class _Place:
-    """A root as it was when its files were compared."""
+    """What a file's root and the server's list of it say about the file."""
 
-    library_id: str
-    server_folder: str
-    raw_path: bytes
     first: bool
     waits: bool
     """The server did not list all it has, so a file missing from the list may still be known to it."""
 
 
-class _Overtaken(Exception):
-    """Another reading, or the owner, changed something since this one compared."""
-
-
 def _store(sessions: sessionmaker[Session], prefix: str, answer: _Answer, stop: Callable[[], bool]) -> int:
     """Gives how many of the server's files are not on the disk."""
-    try:
-        with sessions() as db:
-            change = _Update(db, prefix, answer)
-        for step in change.steps():
-            if stop():
-                break
-            with sessions.begin() as db:
-                step(db)
-    except _Overtaken:
-        # Two that keep overtaking each other would never end, so now nobody else may write.
-        with sessions.begin() as db:
-            _lock(db)
-            change = _Update(db, prefix, answer)
-            for step in change.steps():
-                if stop():
-                    break
-                step(db)
+    with sessions() as db:
+        # Before anything is read, so that nothing changes between comparing and writing.
+        db.execute(text("BEGIN IMMEDIATE"))
+        change = _Update(db, prefix, answer)
+        if change.store(stop):
+            db.commit()
     return change.not_on_disk
 
 
 class _Update:
     def __init__(self, db: Session, prefix: str, answer: _Answer) -> None:
-        # Before everything else, so that whatever is written from now on is noticed.
-        self._writes = _count_writes(db)
+        self._db = db
+        self._roots: set[int] = set()
+        """Those that were compared."""
         self._places: dict[int, _Place] = {}
+        """By file."""
         self._wanted: dict[int, set[tuple[Offer, Spot | None]]] = {}
         """By file, empty for those the server does not know."""
         self._doubtful: set[int] = set()
         """Files of which the server also names a title it did not list."""
         self._episodes: dict[tuple[int, Spot], int] = {}
+        self._now_at: defaultdict[int, set[int]] = defaultdict(set)
+        """Where the files went that a title lost."""
         self.not_on_disk = 0
 
         offers: dict[str, Offer] = {}
@@ -200,7 +169,12 @@ class _Update:
                 offer = Offer(prefix + title.ref, MediaKind(listed.library.kind), title, ids)
                 offers.setdefault(title.ref, offer)
         for listed in answer.lists:
-            self._compare(db, listed, offers)
+            self._compare(listed, offers)
+        read = {listed.library.id for listed in answer.lists}
+        # Otherwise a title in none of the lists may still be on the server.
+        certain = read >= set(db.scalars(select(Root.library_id))) and not any(
+            listed.unaccounted for listed in answer.lists
+        )
         known = _known_titles(db)
         self._groups = [
             group
@@ -208,74 +182,50 @@ class _Update:
             for group in resolve(
                 [offer for offer in offers.values() if offer.kind is kind],
                 [title for title in known if title.kind is kind],
-                certain=answer.certain,
+                certain=certain,
                 prefix=prefix,
             )
         ]
 
-    def steps(self) -> Iterator[Callable[[Session], None]]:
-        """Each is for a transaction of its own, so that a scan can write in between."""
-        for groups in _by_size(self._groups):
-            yield partial(self._write, partial(self._store_titles, groups))
-        for files in batched(sorted(self._wanted), _FILES_AT_ONCE, strict=False):
-            yield partial(self._write, partial(self._store_files, files))
-        yield self._finish
-
-    def _write(self, store: Callable[[Session, list[int]], None], db: Session) -> None:
-        roots = self._same_roots(db)
-        if _count_writes(db) != self._writes:
-            raise _Overtaken
-        before = db.scalar(_CHANGES)
-        store(db, roots)
-        db.flush()
-        if db.scalar(_CHANGES) != before:
-            self._writes += 1
-            row = {"name": _WRITES, "value": self._writes}
-            new = upsert(Setting).values(row)
-            db.execute(new.on_conflict_do_update(index_elements=["name"], set_={"value": self._writes}))
-
-    def _finish(self, db: Session) -> None:
+    def store(self, stop: Callable[[], bool]) -> bool:
+        """Gives whether it came to the end."""
+        for groups in batched(self._groups, _TITLES_AT_ONCE, strict=False):
+            if stop():
+                return False
+            self._store_titles(groups)
+        for files in batched(sorted(self._wanted), _ROWS_AT_ONCE, strict=False):
+            if stop():
+                return False
+            self._store_files(files)
+        self._follow_files()
         # Until a scan has seen the whole folder, most of it is still to be identified for the first time.
         scanned = Root.last_complete_scan.is_not(None)
-        read = Root.id.in_(self._same_roots(db))
-        db.execute(update(Root).where(read, scanned).values(last_read=datetime.now(UTC)))
+        read = Root.id.in_(self._roots)
+        self._db.execute(update(Root).where(read, scanned).values(last_read=datetime.now(UTC)))
+        return not stop()
 
-    def _same_roots(self, db: Session) -> list[int]:
-        """The compared roots that are still the same. Takes the write lock."""
-        return [
-            id
-            for id, library_id, server_folder, raw_path in _lock(db)
-            if (place := self._places.get(id))
-            and (place.library_id, place.server_folder, place.raw_path)
-            == (library_id, server_folder, raw_path)
-        ]
-
-    def _compare(self, db: Session, listed: _List, offers: Mapping[str, Offer]) -> None:
+    def _compare(self, listed: _List, offers: Mapping[str, Offer]) -> None:
         by_file: defaultdict[str, list[Entry]] = defaultdict(list)
         for entry in listed.entries:
             by_file[entry.file].append(entry)
         below_a_root: set[str] = set()
         found: set[str] = set()
-        for root in db.scalars(select(Root).where(Root.library_id == listed.library.id)):
+        for root in self._db.scalars(select(Root).where(Root.library_id == listed.library.id)):
             paths = {
                 os.fsencode(path): file for file in by_file if (path := to_relative(root.server_folder, file))
             }
             if not paths:
                 continue
-            self._places[root.id] = _Place(
-                root.library_id,
-                root.server_folder,
-                root.raw_path,
-                root.last_read is None,
-                listed.unaccounted > 0,
-            )
+            self._roots.add(root.id)
+            place = _Place(root.last_read is None, listed.unaccounted > 0)
             present = select(MediaFile.raw_path, MediaFile.id).where(
                 MediaFile.root_id == root.id, MediaFile.missing_since.is_(None)
             )
-            files = dict(db.execute(present).all())
+            files = dict(self._db.execute(present).all())
             same = _match(paths, files)
             for raw_path, id in files.items():
                 self._wanted[id] = set()
+                self._places[id] = place
                 if raw_path in same:
                     file = paths[same[raw_path]]
                     found.add(file)
@@ -295,27 +245,23 @@ class _Update:
             if (offer := offers.get(entry.title_ref)) and (spot := _spot(entry)):
                 offer.episodes.setdefault(spot, set()).update(filter(None, [entry.episode_name]))
 
-    def _store_titles(self, groups: Sequence[Group], db: Session, roots: list[int]) -> None:
+    def _store_titles(self, groups: Sequence[Group]) -> None:
+        db = self._db
         # First, so that the history names the film as it was.
-        self._release_files({title.id for group in groups for title in group.corrected}, db, roots)
+        self._release_files({title.id for group in groups for title in group.corrected})
         ids = [title.id for group in groups for title in group.homes]
         titles: dict[int, MediaTitle] = {}
-        for some in batched(ids, _FILES_AT_ONCE, strict=False):
+        for some in batched(ids, _ROWS_AT_ONCE, strict=False):
             rows = db.scalars(select(MediaTitle).where(MediaTitle.id.in_(some)))
             titles |= {title.id: title for title in rows}
         stored: list[tuple[Group, MediaTitle]] = []
         for group in groups:
             if group.homes:
                 title = titles[group.homes[0].id]
-                # The pins decided which of them stays.
-                if len(group.homes) > 1 and any(
-                    titles[home.id].profile_id != home.pin for home in group.homes
-                ):
-                    raise _Overtaken
                 before = _facts(title)
                 _part(db, title)
                 for other in group.merged:
-                    _merge(db, title, titles[other.id])
+                    _merge(db, title, titles[other.id], "shared_id")
                 _describe(title, group)
                 if event := _change(before, _facts(title)):
                     kind, reason, detail = event
@@ -329,39 +275,52 @@ class _Update:
         for group, title in stored:
             group.title_id = title.id
         _store_keys(db, groups)
-        self._store_episodes(db, groups)
+        self._store_episodes(groups)
 
-    def _release_files(self, titles: set[int], db: Session, roots: list[int]) -> None:
+    def _release_files(self, titles: set[int]) -> None:
         """Files the server does not list lose these titles, also those that are missing now.
 
         Of a root that was not compared, nobody knows what the server lists."""
-        files: set[int] = set()
-        for some in batched(titles, _FILES_AT_ONCE, strict=False):
-            files |= set(
-                db.scalars(select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id.in_(some)))
-            )
-        unlisted = sorted(id for id in files if not self._wanted.get(id) and id not in self._doubtful)
-        for ids in batched(unlisted, _FILES_AT_ONCE, strict=False):
-            links = _links(db, ids)
-            news: list[_News] = []
-            files_of_roots = select(MediaFile.id, MediaFile.path).where(
-                MediaFile.id.in_(ids), MediaFile.root_id.in_(roots)
-            )
-            for id, path in db.execute(files_of_roots):
-                before = set(links[id])
-                news.append((id, path, before, {link for link in before if link[0] not in titles}))
-            for id, _, before, after in news:
-                rows = [links[id][link] for link in before - after]
-                db.execute(delete(MediaFileTitle).where(MediaFileTitle.id.in_(rows)))
-            changes = [
-                {"id": id, "identity": Identity.KNOWN if after else Identity.UNKNOWN, "coverage_stale": True}
-                for id, _, _, after in news
+        for some in batched(titles, _ROWS_AT_ONCE, strict=False):
+            linked = select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id.in_(some))
+            files = self._db.execute(
+                select(MediaFile.id, MediaFile.path).where(
+                    MediaFile.id.in_(linked), MediaFile.root_id.in_(self._roots)
+                )
+            ).all()
+            unlisted = [
+                (id, path) for id, path in files if not self._wanted.get(id) and id not in self._doubtful
             ]
-            if changes:
-                db.execute(update(MediaFile), changes)
-            _record(db, news, corrected=True)
+            for rows in batched(unlisted, _ROWS_AT_ONCE, strict=False):
+                links = _links(self._db, [id for id, _ in rows])
+                news = []
+                for id, path in rows:
+                    before = set(links[id])
+                    news.append((id, path, before, {link for link in before if link[0] not in titles}))
+                self._change_links(news, links)
+                _record(self._db, news, corrected=True)
 
-    def _store_episodes(self, db: Session, groups: Sequence[Group]) -> None:
+    def _change_links(self, news: Sequence[_News], links: Mapping[int, Mapping[_Link, int]]) -> None:
+        """`links` has the row of each link there is now."""
+        removed = [links[id][link] for id, _, before, after in news for link in before - after]
+        added = [
+            {"media_file_id": id, "title_id": title, "episode_id": episode}
+            for id, _, before, after in news
+            for title, episode in _sorted(after - before)
+        ]
+        changes = [
+            {"id": id, "identity": Identity.KNOWN if after else Identity.UNKNOWN, "coverage_stale": True}
+            for id, _, _, after in news
+        ]
+        for rows in batched(removed, _ROWS_AT_ONCE, strict=False):
+            self._db.execute(delete(MediaFileTitle).where(MediaFileTitle.id.in_(rows)))
+        if added:
+            self._db.execute(insert(MediaFileTitle), added)
+        if changes:
+            self._db.execute(update(MediaFile), changes)
+
+    def _store_episodes(self, groups: Sequence[Group]) -> None:
+        db = self._db
         ids = [group.title_id for group in groups]
         rows = db.scalars(select(Episode).where(Episode.title_id.in_(ids)))
         stored = {(row.title_id, (row.season, row.number)): row for row in rows}
@@ -381,40 +340,48 @@ class _Update:
         db.flush()
         self._episodes |= {place: episode.id for place, episode in stored.items()}
 
-    def _store_files(self, ids: Sequence[int], db: Session, roots: list[int]) -> None:
-        files = db.execute(
-            select(MediaFile.id, MediaFile.root_id, MediaFile.path, MediaFile.identity).where(
-                MediaFile.id.in_(ids), MediaFile.root_id.in_(roots), MediaFile.missing_since.is_(None)
-            )
-        ).all()
-        links = _links(db, [file.id for file in files])
-        changes: list[dict[str, Any]] = []
-        added: list[dict[str, Any]] = []
-        removed: list[int] = []
+    def _store_files(self, ids: Sequence[int]) -> None:
+        columns = select(MediaFile.id, MediaFile.path, MediaFile.identity)
+        links = _links(self._db, ids)
         news: list[_News] = []
-        for id, root_id, path, identity in files:
-            place = self._places[root_id]
-            before, after = links.get(id, {}), self._links_wanted(id)
-            if not after or ((place.waits or id in self._doubtful) and after < before.keys()):
-                after = set(before)
-            now = Identity.KNOWN if after else identity if place.waits else Identity.UNKNOWN
-            values: dict[str, Any] = {"identity": now} if now is not identity else {}
-            if after != before.keys():
-                values["coverage_stale"] = True
-                removed += [before[link] for link in before.keys() - after]
-                new = after - before.keys()
-                added += [{"media_file_id": id, "title_id": t, "episode_id": e} for t, e in _sorted(new)]
-                if before or not place.first:
-                    news.append((id, path, set(before), after))
-            if values:
-                changes.append({"id": id, **values})
-        for rows in batched(removed, _FILES_AT_ONCE, strict=False):
-            db.execute(delete(MediaFileTitle).where(MediaFileTitle.id.in_(rows)))
-        if added:
-            db.execute(insert(MediaFileTitle), added)
-        if changes:
-            db.execute(update(MediaFile), changes)
-        _record(db, news)
+        nameless: list[int] = []
+        for id, path, identity in self._db.execute(columns.where(MediaFile.id.in_(ids))):
+            before, after, place = set(links.get(id, ())), self._links_wanted(id), self._places[id]
+            if not after or place.waits or id in self._doubtful:
+                after |= before
+            if after != before:
+                news.append((id, path, before, after))
+                titles = {title for title, _ in after}
+                for title in {title for title, _ in before} - titles:
+                    self._now_at[title] |= titles
+            elif not after and not place.waits and identity is not Identity.UNKNOWN:
+                nameless.append(id)
+        self._change_links(news, links)
+        if nameless:
+            unknown = update(MediaFile).where(MediaFile.id.in_(nameless))
+            self._db.execute(unknown.values(identity=Identity.UNKNOWN))
+        _record(self._db, [new for new in news if new[2] or not self._places[new[0]].first])
+
+    def _follow_files(self) -> None:
+        """A pinned title that lost its last files to one other title becomes a part of that one.
+
+        Not one the server still lists: it is a film of its own, and would part again in the next reading.
+        """
+        listed = {group.title_id for group in self._groups}
+        moved = sorted(id for id, now in self._now_at.items() if len(now) == 1 and id not in listed)
+        for ids in batched(moved, _ROWS_AT_ONCE, strict=False):
+            empty = MediaTitle.id.not_in(select(MediaFileTitle.title_id))
+            pinned = MediaTitle.profile_id.is_not(None)
+            rows = select(MediaTitle).where(MediaTitle.id.in_(ids), pinned, empty).order_by(MediaTitle.id)
+            for old in self._db.scalars(rows).all():
+                [target] = self._now_at[old.id]
+                title = self._db.get_one(MediaTitle, target)
+                _merge(self._db, title, old, "files_moved")
+                if title.profile_id is None:
+                    title.profile_id = old.pin_before_merge
+                    files = select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id == target)
+                    stale = update(MediaFile).where(MediaFile.id.in_(files)).values(coverage_stale=True)
+                    self._db.execute(stale)
 
     def _links_wanted(self, file: int) -> set[_Link]:
         links: set[_Link] = set()
@@ -458,16 +425,6 @@ def _is_looked_for(raw_path: bytes, rules: Rules) -> bool:
     return extension in VIDEOS and not rules.skip_file(tuple(raw_path.split(b"/")))
 
 
-def _lock(db: Session) -> Sequence[Row[int, str, str, bytes]]:
-    """Takes the write lock, and gives the roots."""
-    columns = (Root.id, Root.library_id, Root.server_folder, Root.raw_path)
-    return db.execute(update(Root).values(name=Root.name).returning(*columns)).all()
-
-
-def _count_writes(db: Session) -> int:
-    return db.scalar(select(Setting.value).where(Setting.name == _WRITES)) or 0
-
-
 def _known_titles(db: Session) -> list[Known]:
     titles: dict[int, Known] = {}
     parents: dict[int, int] = {}
@@ -475,10 +432,10 @@ def _known_titles(db: Session) -> list[Known]:
         select(
             *(MediaTitle.id, MediaTitle.kind, MediaTitle.name, MediaTitle.source, MediaTitle.merged_into),
             *(MediaTitle.profile_id, MediaTitle.pin_before_merge),
-            *(MediaTitle.imdb_id, MediaTitle.tmdb_id, MediaTitle.tvdb_id),
+            *(getattr(MediaTitle, f"{name}_id") for name in ID_FORMS),
         ).order_by(MediaTitle.id)
     ):
-        ids = {"imdb": row.imdb_id, "tmdb": row.tmdb_id, "tvdb": row.tvdb_id}
+        ids = {name: getattr(row, f"{name}_id") for name in ID_FORMS}
         titles[row.id] = Known(
             id=row.id,
             kind=row.kind,
@@ -503,26 +460,12 @@ def _known_titles(db: Session) -> list[Known]:
     return list(titles.values())
 
 
-def _by_size(groups: Iterable[Group]) -> Iterator[list[Group]]:
-    batch: list[Group] = []
-    size = 0
-    for group in groups:
-        batch.append(group)
-        size += 1 + sum(len(offer.episodes) for offer in group.offers)
-        if size >= _EPISODES_AT_ONCE:
-            yield batch
-            batch, size = [], 0
-    if batch:
-        yield batch
-
-
 def _facts(title: MediaTitle) -> dict[str, Any]:
-    names = ("name", "year", "imdb_id", "tmdb_id", "tvdb_id")
-    return {name: getattr(title, name) for name in names}
+    return {name: getattr(title, name) for name in ("name", "year", *(f"{name}_id" for name in ID_FORMS))}
 
 
 def _describe(title: MediaTitle, group: Group) -> None:
-    for name in ("imdb", "tmdb", "tvdb"):
+    for name in ID_FORMS:
         setattr(title, f"{name}_id", group.ids.get(name))
     if group.source is None:
         return
@@ -563,7 +506,7 @@ def _part(db: Session, title: MediaTitle) -> None:
     db.add(_event("separated", "ids_changed", detail, title_id=title.id))
 
 
-def _merge(db: Session, title: MediaTitle, other: MediaTitle) -> None:
+def _merge(db: Session, title: MediaTitle, other: MediaTitle, reason: str) -> None:
     """The other one keeps its row, ids and references, because the server may have given a wrong id."""
     pin = other.profile_id or other.pin_before_merge
     detail = {
@@ -572,8 +515,8 @@ def _merge(db: Session, title: MediaTitle, other: MediaTitle) -> None:
         "merged": {"name": other.name, "profile": _profile_name(db, pin)},
     }
     other.merged_into, other.pin_before_merge, other.profile_id = title.id, pin, None
-    differ = pin and title.profile_id != pin
-    db.add(_event("merged", "pins_differed" if differ else "shared_id", detail, title_id=title.id))
+    differ = pin and title.profile_id and title.profile_id != pin
+    db.add(_event("merged", "pins_differed" if differ else reason, detail, title_id=title.id))
 
 
 def _profile_name(db: Session, profile_id: int | None) -> str | None:
@@ -589,7 +532,7 @@ def _store_keys(db: Session, groups: Sequence[Group]) -> None:
     ids = {group.title_id: id_keys(group.ids) for group in groups}
     columns = select(TitleKey.id, TitleKey.kind, TitleKey.key, TitleKey.title_id)
     found = list(db.execute(columns.where(TitleKey.title_id.in_(ids))))
-    for keys in batched({key for _, key in wanted}, _FILES_AT_ONCE, strict=False):
+    for keys in batched({key for _, key in wanted}, _ROWS_AT_ONCE, strict=False):
         found += db.execute(columns.where(TitleKey.key.in_(keys)))
     old: set[int] = set()
     for id, kind, key, title in found:
@@ -600,7 +543,7 @@ def _store_keys(db: Session, groups: Sequence[Group]) -> None:
                 old.add(id)
         elif title in ids and not key.startswith("server:") and key not in ids[title]:
             old.add(id)
-    for rows in batched(old, _FILES_AT_ONCE, strict=False):
+    for rows in batched(old, _ROWS_AT_ONCE, strict=False):
         db.execute(delete(TitleKey).where(TitleKey.id.in_(rows)))
     if wanted:
         new = [{"kind": kind, "key": key, "title_id": title} for (kind, key), title in wanted.items()]
@@ -631,10 +574,10 @@ def _record(db: Session, news: Sequence[_News], *, corrected: bool = False) -> N
     links = {link for _, _, before, after in news for link in before | after}
     titles: dict[int, str] = {}
     episodes: dict[int, Spot] = {}
-    for ids in batched({title for title, _ in links}, _FILES_AT_ONCE, strict=False):
+    for ids in batched({title for title, _ in links}, _ROWS_AT_ONCE, strict=False):
         names = db.execute(select(MediaTitle.id, MediaTitle.name).where(MediaTitle.id.in_(ids)))
         titles |= dict(names.all())
-    for ids in batched({episode for _, episode in links if episode}, _FILES_AT_ONCE, strict=False):
+    for ids in batched({episode for _, episode in links if episode}, _ROWS_AT_ONCE, strict=False):
         rows = db.execute(select(Episode.id, Episode.season, Episode.number).where(Episode.id.in_(ids)))
         episodes |= {id: (season, number) for id, season, number in rows}
 

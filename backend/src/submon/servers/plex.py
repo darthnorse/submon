@@ -11,6 +11,7 @@ from submon.servers.base import (
     ServerError,
     ServerInfo,
     Title,
+    count_unaccounted,
     identifier,
     make_title,
     path,
@@ -31,7 +32,8 @@ _ID_NAMES = {"themoviedb": "tmdb", "thetvdb": "tvdb"}
 class Plex:
     def __init__(self, address: str, token: str) -> None:
         self._server = Connection(address, {"X-Plex-Token": clean_token(token)})
-        self._unaccounted: dict[tuple[str, int], int] = {}
+        self._titles_left_out: dict[str, int] = {}
+        self._entries_left_out: dict[str, int] = {}
 
     def check(self) -> ServerInfo:
         # Asked without the token first, so that another kind of server never receives it.
@@ -74,7 +76,9 @@ class Plex:
                 updated=whole(item.get("updatedAt")),
             )
 
-        yield from self._list(library, _MOVIE if library.kind == "movie" else _SHOW, convert)
+        type = _MOVIE if library.kind == "movie" else _SHOW
+        found, self._titles_left_out[library.id] = self._list(library, type, convert)
+        yield from found
 
     def entries(self, library: Library) -> Iterator[Entry]:
         movies = library.kind == "movie"
@@ -96,10 +100,13 @@ class Plex:
                 if (file := path(part.get("file")))
             ]
 
-        yield from with_a_title(self._list(library, _MOVIE if movies else _EPISODE, convert))
+        type = _MOVIE if movies else _EPISODE
+        found, self._entries_left_out[library.id] = self._list(library, type, convert)
+        yield from with_a_title(found)
 
     def unaccounted(self, library: Library) -> int:
-        return sum(count for (id, _), count in self._unaccounted.items() if id == library.id)
+        titles, entries = self._titles_left_out.get(library.id, 0), self._entries_left_out.get(library.id, 0)
+        return count_unaccounted(library, titles, entries)
 
     def image(self, ref: str, *, width: int) -> bytes:
         if not _IMAGE.fullmatch(ref):
@@ -118,7 +125,9 @@ class Plex:
         answer = self._server.json(path, signed=signed, otherwise="wrong_server")
         return _media_container(answer, "wrong_server")
 
-    def _list[T](self, library: Library, type: int, convert: Callable[[dict[str, Any]], T]) -> list[T]:
+    def _list[T](
+        self, library: Library, type: int, convert: Callable[[dict[str, Any]], T]
+    ) -> tuple[list[T], int]:
         def fetch(start: int, size: int) -> tuple[list[dict[str, Any]], object]:
             answer, headers = self._server.json_and_headers(
                 f"/library/sections/{quote(library.id, safe='')}/all",
@@ -133,8 +142,7 @@ class Plex:
             total = container.get("totalSize", headers.get("X-Plex-Container-Total-Size"))
             return rows(container, "Metadata"), total
 
-        found, self._unaccounted[library.id, type] = read_list(fetch, "ratingKey", convert)
-        return found
+        return read_list(fetch, "ratingKey", convert)
 
 
 def _media_container(answer: Any, otherwise: ErrorCode = "bad_answer") -> dict[str, Any]:

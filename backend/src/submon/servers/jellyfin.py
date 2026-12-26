@@ -10,6 +10,7 @@ from submon.servers.base import (
     ServerError,
     ServerInfo,
     Title,
+    count_unaccounted,
     identifier,
     make_title,
     path,
@@ -33,7 +34,8 @@ class Jellyfin:
 
     def __init__(self, address: str, token: str) -> None:
         self._server = Connection(address, self._sign_in(clean_token(token)))
-        self._unaccounted: dict[tuple[str, str], int] = {}
+        self._titles_left_out: dict[str, int] = {}
+        self._entries_left_out: dict[str, int] = {}
 
     def check(self) -> ServerInfo:
         # Asked without the token first, so that another kind of server never receives it.
@@ -74,7 +76,9 @@ class Jellyfin:
             )
 
         type = "Movie" if library.kind == "movie" else "Series"
-        yield from self._list(library, type, {"Fields": self._title_fields}, convert)
+        query = {"Fields": self._title_fields}
+        found, self._titles_left_out[library.id] = self._list(library, type, query, convert)
+        yield from found
 
     def entries(self, library: Library) -> Iterator[Entry]:
         movies = library.kind == "movie"
@@ -96,7 +100,8 @@ class Jellyfin:
             ]
 
         query = {"Fields": self._entry_fields, "EnableImages": "false"}
-        found = self._list(library, "Movie" if movies else "Episode", query, convert)
+        type = "Movie" if movies else "Episode"
+        found, self._entries_left_out[library.id] = self._list(library, type, query, convert)
         # Each version of a video can be an item of its own that lists the files of all the others.
         given: set[object] = set()
         for entry in with_a_title(found):
@@ -106,7 +111,8 @@ class Jellyfin:
                 yield entry
 
     def unaccounted(self, library: Library) -> int:
-        return sum(count for (id, _), count in self._unaccounted.items() if id == library.id)
+        titles, entries = self._titles_left_out.get(library.id, 0), self._entries_left_out.get(library.id, 0)
+        return count_unaccounted(library, titles, entries)
 
     def image(self, ref: str, *, width: int) -> bytes:
         found = _IMAGE.fullmatch(ref)
@@ -153,7 +159,7 @@ class Jellyfin:
         type: str,
         query: Mapping[str, str],
         convert: Callable[[dict[str, Any]], T],
-    ) -> list[T]:
+    ) -> tuple[list[T], int]:
         query = {
             "ParentId": library.id,
             "Recursive": "true",
@@ -165,8 +171,7 @@ class Jellyfin:
             **self._no_collections,
             **query,
         }
-        found, self._unaccounted[library.id, type] = self._read("/Items", query, "Id", convert)
-        return found
+        return self._read("/Items", query, "Id", convert)
 
     def _read[T](
         self, path: str, query: Mapping[str, str], id_name: str, convert: Callable[[dict[str, Any]], T]

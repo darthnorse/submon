@@ -96,7 +96,7 @@ Backend commands run from `backend/`: `uv run pytest`, `uv run ruff check . ../s
 class Config: folder: Path; port: int; web: Path | None      # .database -> folder / "submon.db"; .backups -> folder / "backups"
 def load_config() -> Config
 # db/engine.py
-def open_database(path: Path) -> sessionmaker[Session]          # WAL, foreign_keys on, busy_timeout 10 s, synchronous NORMAL
+def open_database(path: Path) -> sessionmaker[Session]          # WAL, foreign_keys on, busy_timeout 30 s, synchronous NORMAL
 # db/migrate.py
 class MigrationFailed(Exception)                                # message names the backup file
 def migrate(config: Config) -> None

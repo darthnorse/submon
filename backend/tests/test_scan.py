@@ -1319,7 +1319,7 @@ def test_database_is_free_while_folders_are_read(
             connection.execute("PRAGMA busy_timeout=0")
             connection.execute("BEGIN IMMEDIATE")
             connection.rollback()
-            connection.execute("PRAGMA busy_timeout=10000")
+            connection.execute("PRAGMA busy_timeout=30000")
         return real(path)
 
     monkeypatch.setattr(os, "scandir", scandir)

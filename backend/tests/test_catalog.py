@@ -604,6 +604,12 @@ def test_items_the_server_counts_but_does_not_list(
     joined.names = ("One",)
     read(sessions, fake)
     assert known(sessions)["1.mkv"] == ("known", [("S", 1, 1), ("S", 1, 2)])
+    joined.number = 2
+    joined.names = ("Two", "Three")
+    read(sessions, fake)
+    assert known(sessions)["1.mkv"] == ("known", [("S", 1, 1), ("S", 1, 2), ("S", 1, 3)])
+    joined.number = 1
+    joined.names = ("One",)
     fake.change = lambda asked, answer: answer
     assert read(sessions, fake).unaccounted == 0
     assert known(sessions) == {"1.mkv": ("known", [("S", 1, 1)]), "2.mkv": UNKNOWN, "3.mkv": UNKNOWN}
@@ -877,33 +883,29 @@ def test_database_changes_while_the_server_is_read(tmp_path: Path, sessions: Ses
 
 
 @pytest.mark.parametrize("change", ["removed", "moved"])
-def test_root_changes_between_two_writes(tmp_path: Path, sessions: Sessions, change: str) -> None:
+def test_root_changes_while_the_server_is_read(tmp_path: Path, sessions: Sessions, change: str) -> None:
     root_id = add_films(sessions, tmp_path, "a.mkv", "b.mkv")
-    calls = 0
 
-    def stop() -> bool:
-        # Asked once for the library, then before each write: titles first, files after them.
-        nonlocal calls
-        calls += 1
-        if calls == 3:
-            with sessions.begin() as db:
-                root = db.get_one(Root, root_id)
-                if change == "removed":
-                    db.delete(root)
-                else:
-                    root.server_folder = "/data/elsewhere"
-        return False
+    def meanwhile() -> None:
+        with sessions.begin() as db:
+            root = db.get_one(Root, root_id)
+            if change == "removed":
+                db.delete(root)
+            else:
+                root.server_folder = "/data/elsewhere"
 
-    read_catalog(sessions, stub("a", "b"), stop=stop)
-    assert calls >= 3
+    server = stub("a", "b")
+    server.meanwhile = meanwhile
+    read_catalog(sessions, server, stop=never)
     assert known(sessions) == ({} if change == "removed" else {"a.mkv": PENDING, "b.mkv": PENDING})
 
 
 def test_stopping_and_reading_again(tmp_path: Path, sessions: Sessions) -> None:
     add_films(sessions, tmp_path, "a.mkv", "b.mkv")
-    for allowed in range(1, 4):
+    for allowed in range(5):
         calls = iter(range(100))
         read_catalog(sessions, stub("a", "b"), stop=lambda calls=calls, n=allowed: next(calls) >= n)
+        assert (known(sessions), titles(sessions)) == ({"a.mkv": PENDING, "b.mkv": PENDING}, [])
     read_catalog(sessions, stub("a", "b"), stop=never)
     assert known(sessions) == {"a.mkv": movies("a"), "b.mkv": movies("b")}
     assert len(titles(sessions)) == 2

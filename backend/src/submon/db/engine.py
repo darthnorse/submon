@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy import URL, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
-_PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=10000", "synchronous=NORMAL")
+_PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=30000", "synchronous=NORMAL")
 
 
 def make_private(database: Path) -> None:

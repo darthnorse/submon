@@ -122,7 +122,7 @@ def test_pragmas(sessions: sessionmaker[Session]) -> None:
     with sessions() as db:
         assert db.scalar(text("PRAGMA journal_mode")) == "wal"
         assert db.scalar(text("PRAGMA foreign_keys")) == 1
-        assert db.scalar(text("PRAGMA busy_timeout")) == 10_000
+        assert db.scalar(text("PRAGMA busy_timeout")) == 30_000
         assert db.scalar(text("PRAGMA synchronous")) == 1
         db.add(models.Track(media_file_id=99, stream_index=0, kind=models.TrackKind.AUDIO, codec="aac"))
         with pytest.raises(IntegrityError):
