@@ -1,11 +1,12 @@
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from submon.extensions import SUBTITLES, VIDEOS
+from submon.kinds import MediaKind
 from submon.names.fold import same_name
 
 _SYSTEM_NAMES = frozenset({"@eadir", "#recycle", "$recycle.bin", "lost+found", "plex versions"})
@@ -17,7 +18,8 @@ _EXTRAS = frozenset(
     }
 )  # fmt: skip
 _EXTRA_ENDINGS = ("-trailer", "-sample")
-# The others Jellyfin documents. A film's own name can end like this, so they count only beside a film.
+# The others Jellyfin documents. A film's own name can end like this, so they count only beside a film. They
+# do not count in a library of shows, where one episode is beside the others: "S01E01 - The Trailer".
 _ENDINGS_BESIDE_A_FILM = (
     ".trailer", "_trailer", " trailer", ".sample", "_sample", " sample", "-scene", "-clip", "-interview",
     "-behindthescenes", "-deleted", "-deletedscene", "-featurette", "-short", "-other", "-extra",
@@ -79,7 +81,9 @@ def skipped_everywhere(name: str) -> bool:
     return name.startswith(".") or name in _SYSTEM_NAMES or name.endswith(_UNFINISHED)
 
 
-def walk(root: Path, exclusions: Sequence[str], *, after: PurePosixPath | None = None) -> Iterator[Folder]:
+def walk(
+    root: Path, kind: MediaKind, exclusions: Sequence[str], *, after: PurePosixPath | None = None
+) -> Iterator[Folder]:
     """Lists the folders below `root`, and `root` itself, each before those inside it, in order of name.
 
     With `after`, only the folders later in that order are given. The ones above `after` are listed again
@@ -90,7 +94,7 @@ def walk(root: Path, exclusions: Sequence[str], *, after: PurePosixPath | None =
     waiting: list[Position] = [()]
     while waiting:
         position = waiting.pop()
-        folder, inside = _read(os.fsencode(root), position, rules)
+        folder, inside = _read(os.fsencode(root), position, rules, kind)
         if start is None or position > start or folder.error:
             yield folder
         if start is not None:
@@ -104,7 +108,8 @@ class SecondLook:
     It goes by the names in each listing: where letter case is ignored, a path with an old name still opens.
     """
 
-    def __init__(self, root: Path, exclusions: Sequence[str]) -> None:
+    def __init__(self, root: Path, kind: MediaKind, exclusions: Sequence[str]) -> None:
+        self._kind = kind
         self._root = os.fsencode(root)
         self._rules = Rules(exclusions)
         self._inside: dict[Position, tuple[str | None, frozenset[Position]]] = {}
@@ -115,22 +120,22 @@ class SecondLook:
         for end in range(len(position)):
             above = position[:end]
             if above not in self._inside:
-                read, inside = _read(self._root, above, self._rules)
+                read, inside = _read(self._root, above, self._rules, self._kind)
                 self._inside[above] = read.error, frozenset(inside)
             error, below = self._inside[above]
             if position[: end + 1] not in below:
                 return Folder(folder, (), 0, error)
-        return _read(self._root, position, self._rules)[0]
+        return _read(self._root, position, self._rules, self._kind)[0]
 
 
 def position_of(folder: PurePosixPath) -> Position:
     return tuple(os.fsencode(part) for part in folder.parts)
 
 
-def _read(root: bytes, position: Position, rules: Rules) -> tuple[Folder, list[Position]]:
+def _read(root: bytes, position: Position, rules: Rules, library: MediaKind) -> tuple[Folder, list[Position]]:
     files: list[Found] = []
     inside: list[Position] = []
-    extras: list[str] = []
+    extras: set[str] = set()
     links = 0
     problem: str | None = None
     vanished = False
@@ -147,8 +152,8 @@ def _read(root: bytes, position: Position, rules: Rules) -> tuple[Folder, list[P
                             inside.append(child)
                     elif kind := _kind(name):
                         if rules.skip(child, folder=False):
-                            if same_name(_stem(name)).endswith(_EXTRA_ENDINGS):
-                                extras.append(_stem(name))
+                            if (stem := same_name(_stem(name))).endswith(_EXTRA_ENDINGS):
+                                extras.add(stem)
                         elif entry.is_file(follow_symlinks=False):
                             status = entry.stat(follow_symlinks=False)
                             # Some filesystems keep times that a database column cannot.
@@ -161,27 +166,45 @@ def _read(root: bytes, position: Position, rules: Rules) -> tuple[Folder, list[P
     except OSError as error:
         problem = _reason(error)
         vanished = isinstance(error, FileNotFoundError | NotADirectoryError)
-    left_out = _of_extras(files, extras, unsure=problem is not None) if position else frozenset()
+    if position and library is MediaKind.MOVIE:
+        extras |= _beside_a_film(files, unsure=problem is not None)
+    left_out = _of_extras(files, extras)
     kept = (file for file in files if file.name not in left_out)
     ordered = tuple(sorted(kept, key=lambda file: os.fsencode(file.name)))
     path = PurePosixPath(*(os.fsdecode(part) for part in position))
     return Folder(path, ordered, links, problem, vanished, left_out), inside
 
 
-def _of_extras(files: Sequence[Found], extras: Sequence[str], *, unsure: bool) -> frozenset[str]:
-    """Names of the files that belong to an extra, given the names of those already skipped.
+def extras_beside_films(listed: Iterable[bytes], present: Iterable[bytes]) -> set[bytes]:
+    """Of the paths a media server lists in a movie library: those a scan leaves out beside a present film."""
+    films = {path.rpartition(b"/")[0] for path in present if not _named_like_an_extra(os.fsdecode(path))}
+    films.discard(b"")
+    return {
+        path
+        for path in listed
+        if path.rpartition(b"/")[0] in films and _named_like_an_extra(os.fsdecode(path))
+    }
 
-    `unsure` says that the folder may hold a film that is not in `files`.
-    """
-    beside = {stem for file in files if same_name(stem := _stem(file.name)).endswith(_ENDINGS_BESIDE_A_FILM)}
-    if not (unsure or any(file.kind == "video" and _stem(file.name) not in beside for file in files)):
-        beside = set()
+
+def _named_like_an_extra(name: str) -> bool:
+    return same_name(_stem(name)).endswith(_ENDINGS_BESIDE_A_FILM)
+
+
+def _beside_a_film(files: Sequence[Found], *, unsure: bool) -> set[str]:
+    """The names of extras. `unsure` says that the folder may hold a film that is not in `files`."""
+    if unsure or any(file.kind == "video" and not _named_like_an_extra(file.name) for file in files):
+        return {same_name(_stem(file.name)) for file in files if _named_like_an_extra(file.name)}
+    return set()
+
+
+def _of_extras(files: Sequence[Found], extras: Collection[str]) -> frozenset[str]:
     # "Film-trailer.en.srt" would otherwise count for "Film".
-    prefixes = tuple(f"{stem}." for stem in (*extras, *beside))
+    prefixes = tuple(f"{stem}." for stem in extras)
     return frozenset(
         file.name
         for file in files
-        if _stem(file.name) in beside or (file.kind == "subtitle" and file.name.startswith(prefixes))
+        if same_name(_stem(file.name)) in extras
+        or (file.kind == "subtitle" and same_name(file.name).startswith(prefixes))
     )
 
 

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import MediaFile, MediaFileTitle, MediaTitle
 from submon.library.catalog import server_prefix
-from submon.servers.base import MediaServer, ServerError, image_ending
+from submon.servers.base import IMAGES, MediaServer, ServerError, image_ending
 
 _log = logging.getLogger(__name__)
 
@@ -24,7 +24,9 @@ _FAILURES_IN_A_ROW = 5
 _LEAST_FREE = 10**9
 _IN_USE = 3600.0
 """For how many seconds a file nothing refers to may still belong to another refresh."""
-_OURS = re.compile(r"\d+-(poster|background)-[0-9a-f]{16}\.[a-z]+(\.[0-9a-f]{32}\.tmp)?")
+_OURS = re.compile(
+    rf"\d+-(poster|background)-[0-9a-f]{{16}}({'|'.join(map(re.escape, IMAGES))})(\.[0-9a-f]{{32}}\.tmp)?"
+)
 _WIDTHS = {"poster": POSTER_WIDTH, "background": BACKGROUND_WIDTH}
 
 

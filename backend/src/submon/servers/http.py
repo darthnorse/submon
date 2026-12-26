@@ -179,52 +179,32 @@ def _read_once[T](
 ) -> tuple[dict[str, T], int]:
     items: dict[str, T] = {}
     total: int | None = None
-
-    def keep(page: list[dict[str, Any]], reported: object) -> None:
-        nonlocal total
+    start, step = 0, 1
+    while True:
+        page, reported = fetch(start, PAGE_SIZE)
         count = whole(reported)
         if count is None or count > MOST_ITEMS:
             raise ServerError("bad_answer", "The media server did not say how long its list is.")
         if total is not None and count != total:
             raise _changed()
         total = count
+        known = len(items)
         for item in page:
             id = identifier(item.get(id_name))
             if id not in items:
                 items[id] = convert(item)
         if len(items) > MOST_ITEMS:
             raise ServerError("bad_answer", "The media server's list is longer than SubMon accepts.")
-
-    start = last = 0
-    largest = step = 1
-    while total is None or start < total:
-        # Each range starts where it was planned, so an item left out of one does not shift the next. Inside
-        # a range the rest is asked for again, because the server may give less at a time than was asked.
-        end, reached = start + PAGE_SIZE, start
-        while reached < end and (total is None or reached < total):
-            page, reported = fetch(reached, end - reached)
-            keep(page, reported)
-            if page:
-                largest = step = max(largest, len(page))
-                last = reached = reached + len(page)
-            else:
-                # Everything on this page may be left out. How long the server's pages are is only known from
-                # the others. The steps grow, or a total far too high would cost thousands of requests.
-                reached += step
-                step *= 2
-        start = end
-    # The total may be too low, so the end is where nothing new comes.
-    last = max(last, total)
-    while items or total:
-        page, reported = fetch(last, PAGE_SIZE)
+        # The total may be too low, so the end is where nothing new comes after it.
+        if start >= total and len(items) == known:
+            return items, total
+        # The server may give fewer items than asked for, or leave some out. The next page starts after as
+        # many as came, so none is missed, though some may come twice. When a whole page is left out, its
+        # length is unknown: the steps then grow, so that a total far too high costs few requests.
+        step = len(page) or step
+        start += step
         if not page:
-            break
-        before = len(items)
-        keep(page, reported)
-        if len(items) == before:
-            break
-        last += len(page)
-    return items, total
+            step *= 2
 
 
 def _changed() -> ServerError:

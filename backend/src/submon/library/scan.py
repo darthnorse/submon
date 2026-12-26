@@ -81,7 +81,9 @@ class _Run:
             root = db.get_one(Root, scan.root_id)
             self._root_id = root.id
             self._folder = root.raw_path
+            self._kind = root.media_type
             self._exclusions = tuple(root.exclusions)
+            self._rules = Rules(self._exclusions)
             self._actor = scan.started_by
             self._first = root.last_complete_scan is None
             self._after = _begin(db, scan)
@@ -94,7 +96,7 @@ class _Run:
         if before is not Health.OK and not (accept_changes and before is Health.UNRECOGNIZED):
             return self._end(ScanState.FAILED, problem)
 
-        for folder in walk(Path(os.fsdecode(self._folder)), self._exclusions, after=self._after):
+        for folder in walk(Path(os.fsdecode(self._folder)), self._kind, self._exclusions, after=self._after):
             self._save(folder)
             if stop():
                 return self._end(ScanState.STOPPED)
@@ -123,7 +125,13 @@ class _Run:
         last = self._second_look()
         for path in sorted(gone, key=position_of, reverse=True):
             files = [file for file in gone[path] if file.raw_path not in lost_meanwhile]
-            if marked := self._gone(last, path, files):
+            marked = {
+                file: reason
+                for file, reason in self._gone(last, path, files).items()
+                # One that was only left out before did not count towards the drop. The next scan judges it.
+                if reason == gone[path][file] or reason == "excluded"
+            }
+            if marked:
                 self._mark_missing(path, marked)
         self._end(ScanState.DONE)
 
@@ -300,12 +308,11 @@ class _Run:
         return known, by_folder
 
     def _second_look(self) -> SecondLook:
-        return SecondLook(Path(os.fsdecode(self._folder)), self._exclusions)
+        return SecondLook(Path(os.fsdecode(self._folder)), self._kind, self._exclusions)
 
     def _gone(self, look: SecondLook, path: PurePosixPath, files: Sequence[_File]) -> dict[_File, str]:
         """Why files of a folder are no longer listed. Those that are, or may be, there are left out."""
-        rules = Rules(self._exclusions)
-        gone = {file: "excluded" for file in files if rules.skip_file(tuple(file.raw_path.split(b"/")))}
+        gone = {file: "excluded" for file in files if self._rules.skip_file(tuple(file.raw_path.split(b"/")))}
         if len(gone) == len(files):
             return gone
         folder = look.at(path)

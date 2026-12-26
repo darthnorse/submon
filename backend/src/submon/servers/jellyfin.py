@@ -1,6 +1,7 @@
 import logging
 import re
 from collections.abc import Callable, Iterator, Mapping
+from itertools import chain
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -139,9 +140,9 @@ class Jellyfin:
         if (count := whole(item.get("PartCount")) or 1) > 1:
             id = quote(identifier(item.get("Id")), safe="")
             parts = self._rows(self._server.json(f"/Videos/{id}/AdditionalParts"))
-            left_out = max(0, count - 1 - len(parts))
-            for part in parts:
-                files += _source_files(part)
+            later = [found for part in parts if (found := _source_files(part))]
+            left_out = max(0, count - 1 - len(later))
+            files += chain.from_iterable(later)
         files = list(dict.fromkeys(files))
         if len(files) > _MOST_FILES_OF_AN_ITEM:
             raise ServerError("bad_answer", "The media server lists too many files for one video.")

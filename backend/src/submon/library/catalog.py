@@ -26,7 +26,7 @@ from submon.extensions import VIDEOS
 from submon.kinds import MediaKind
 from submon.library.folders import to_relative
 from submon.library.identity import Group, Known, Offer, Spot, id_keys, resolve
-from submon.library.walk import Rules
+from submon.library.walk import Rules, extras_beside_films
 from submon.names.fold import fold
 from submon.servers.base import ID_FORMS, Entry, Library, MediaServer, ServerError, Title
 
@@ -238,7 +238,9 @@ class _Update:
                         else:
                             self._doubtful.add(id)
             rules = Rules(root.exclusions)
-            below_a_root |= {file for raw_path, file in paths.items() if _is_looked_for(raw_path, rules)}
+            is_movies = root.media_type is MediaKind.MOVIE
+            left_out = extras_beside_films(paths, files) if is_movies else set()
+            below_a_root |= {paths[path] for path in paths.keys() - left_out if _is_looked_for(path, rules)}
         self.not_on_disk += len(below_a_root - found)
         for entry in listed.entries:
             if (offer := offers.get(entry.title_ref)) and (spot := _spot(entry)):

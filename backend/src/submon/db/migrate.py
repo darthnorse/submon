@@ -1,8 +1,10 @@
 import contextlib
 import fcntl
 import os
+import re
 import sqlite3
 import tempfile
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from itertools import zip_longest
@@ -21,6 +23,8 @@ from submon.db.engine import make_private
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 _LOCK_WAIT = 30.0
+_TURN_WAIT = 60.0
+_HALF_MADE = r"-(manual|upgrade)-\d{8}T\d{12}Z(-\w+-to-\w+)?\.partial(-journal|-wal|-shm)?"
 
 
 class MigrationFailed(Exception):
@@ -37,6 +41,7 @@ def head_revision() -> str:
 def migrate(config: Config) -> None:
     _check_writable(config.folder)
     with _alone(config.folder):
+        _remove_half_made(config)
         _migrate(config)
 
 
@@ -93,12 +98,32 @@ def _migrate(config: Config) -> None:
 def _alone(folder: Path) -> Iterator[None]:
     """Lets one process at a time upgrade. The others wait, and then find the work done."""
     # Never deleted: a process could be waiting for the deleted file while another locks a new one.
-    file = os.open(folder / "upgrade.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    path = folder / "upgrade.lock"
     try:
-        fcntl.flock(file, fcntl.LOCK_EX)
+        file = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as error:
+        raise MigrationFailed(f"Cannot open {path}: {error.strerror}.") from error
+    try:
+        _lock(file, path)
         yield
     finally:
         os.close(file)
+
+
+def _lock(file: int, path: Path) -> None:
+    deadline = time.monotonic() + _TURN_WAIT
+    while True:
+        try:
+            return fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                raise MigrationFailed(
+                    f"Another SubMon has been upgrading the database for more than {_TURN_WAIT:.0f} seconds. "
+                    f"Start again when it is done. It holds {path}."
+                ) from None
+            time.sleep(0.1)
+        except OSError as error:
+            raise MigrationFailed(f"Cannot lock {path}: {error.strerror}.") from error
 
 
 @contextlib.contextmanager
@@ -143,6 +168,18 @@ def _snapshot(database: Path, folder: Path, kind: str, suffix: str = "") -> Path
     finally:
         partial.unlink(missing_ok=True)
     return target
+
+
+def _remove_half_made(config: Config) -> None:
+    """Removes what is left of backups that were interrupted."""
+    form = re.compile(re.escape(config.database.stem) + _HALF_MADE)
+    with contextlib.suppress(OSError):
+        for path in config.backups.iterdir():
+            # Only upgrades wait for their turn, so a recent backup of the owner's may still be in the making.
+            if (found := form.fullmatch(path.name)) and (
+                found[1] == "upgrade" or time.time() - path.stat().st_mtime > 3600
+            ):
+                path.unlink()
 
 
 def _prune(folder: Path, pattern: str, newest: Path, *, keep: int = 5) -> None:

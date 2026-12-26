@@ -1,3 +1,4 @@
+import fcntl
 import os
 import shutil
 import sqlite3
@@ -599,6 +600,46 @@ def test_processes_that_start_together_upgrade_once(
         with factory() as db:
             assert count(db, models.Root) == 1
         factory.kw["bind"].dispose()
+
+
+def test_waiting_for_another_upgrade_has_a_limit(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    config.folder.mkdir()
+    lock = config.folder / "upgrade.lock"
+    monkeypatch.setattr(migrations, "_TURN_WAIT", 0.2)
+    with lock.open("w") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        message = fail_to_start(config)
+    assert str(lock) in message
+    assert "Another SubMon" in message
+    migrate(config)
+
+
+def test_lock_file_that_cannot_be_opened(config: Config) -> None:
+    lock = config.folder / "upgrade.lock"
+    lock.mkdir(parents=True)
+    assert f"{lock}: Is a directory" in fail_to_start(config)
+
+
+def test_lock_file_that_cannot_be_locked(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(file: int, how: int) -> None:
+        raise OSError(37, "No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", refuse)
+    assert f"{config.folder / 'upgrade.lock'}: No locks available" in fail_to_start(config)
+
+
+def test_half_made_backups_are_removed(config: Config) -> None:
+    with_a_row(config)
+    config.backups.mkdir()
+    upgrade = "submon-upgrade-20261225T101112000000Z-None-to-0001.partial"
+    manual, recent = (f"submon-manual-2026122{n}T101112000000Z.partial" for n in (5, 6))
+    kept = ["submon-upgrade-mine.partial", "other.partial", f"{upgrade}.txt", f"my {upgrade}"]
+    for name in (upgrade, f"{upgrade}-journal", manual, recent, *kept):
+        (config.backups / name).touch()
+    os.utime(config.backups / manual, (1, 1))
+    migrate(config)
+    # Someone may be making the recent one at this moment.
+    assert [path.name for path in backups(config)] == sorted([recent, *kept])
 
 
 def test_upgrade_that_breaks_a_reference_is_undone(

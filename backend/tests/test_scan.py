@@ -29,6 +29,7 @@ from submon.db.models import (
     LanguageResult,
     Match,
     MediaFile,
+    MediaKind,
     ProbeState,
     Root,
     Scan,
@@ -177,9 +178,9 @@ def on_folder(monkeypatch: pytest.MonkeyPatch, act: Callable[[Folder], None]) ->
     seen: list[str] = []
 
     def watched(
-        root: Path, exclusions: Sequence[str], *, after: PurePosixPath | None = None
+        root: Path, kind: MediaKind, exclusions: Sequence[str], *, after: PurePosixPath | None = None
     ) -> Iterator[Folder]:
-        for folder in walk(root, exclusions, after=after):
+        for folder in walk(root, kind, exclusions, after=after):
             seen.append(str(folder.path))
             act(folder)
             yield folder
@@ -195,8 +196,8 @@ def many(count: int) -> dict[str, bytes]:
 # Walking
 
 
-def found(folder: Path, *exclusions: str) -> list[str]:
-    return [str(f.path / file.name) for f in walk(folder, exclusions) for file in f.files]
+def found(folder: Path, *exclusions: str, kind: MediaKind = MediaKind.MOVIE) -> list[str]:
+    return [str(f.path / file.name) for f in walk(folder, kind, exclusions) for file in f.files]
 
 
 def test_which_files_are_listed(films: Path) -> None:
@@ -206,7 +207,7 @@ def test_which_files_are_listed(films: Path) -> None:
     make_library(films, {f"A/a{n}.{ext}": b"x" for n, ext in enumerate([*videos, *subtitles, *others])})
     (films / "A" / "folder.mkv").mkdir()
     os.mkfifo(films / "A" / "pipe.mkv")
-    [_, folder, _] = walk(films, [])
+    [_, folder, _] = walk(films, MediaKind.MOVIE, [])
     assert {file.name.partition(".")[2] for file in folder.files if file.kind == "video"} == set(videos)
     assert {file.name.partition(".")[2] for file in folder.files if file.kind == "subtitle"} == set(subtitles)
     assert [file.name for file in folder.files] == sorted(file.name for file in folder.files)
@@ -246,6 +247,56 @@ def test_extras_beside_a_film(films: Path, ending: str) -> None:
     kept = [*alone, "Film/Film.en.srt", "Film/Film.mkv", *in_the_root]
     make_library(films, dict.fromkeys([*beside, *kept, "Alone/A-trailer.mkv", "Alone/.A.mkv"], b"x"))
     assert sorted(found(films)) == sorted(kept)
+
+
+@pytest.mark.parametrize("ending", [*JELLYFIN_ENDINGS, " - The Trailer"])
+def test_episodes_named_like_extras_stay(films: Path, ending: str) -> None:
+    season = "Show/Season 1/Show"
+    kept = [f"{season} S01E01{ending}.mkv", f"{season} S01E01{ending}.en.srt", f"{season} S01E02.mkv"]
+    skipped = [f"{season} S01E02-trailer.mkv", f"{season} S01E02-trailer.en.srt"]
+    make_library(films, dict.fromkeys([*kept, *skipped], b"x"))
+    assert sorted(found(films, kind=MediaKind.SERIES)) == sorted(kept)
+
+
+def test_scan_of_a_series_keeps_episodes_named_like_extras(films: Path, sessions: Sessions) -> None:
+    names = ["Show/Season 1/S01E01 - The Trailer.mkv", "Show/Season 1/S01E02.mkv"]
+    make_library(films, dict.fromkeys(names, b"x"))
+    root_id = add_root(sessions, films, kind=MediaKind.SERIES)
+    scan(sessions, root_id)
+    assert paths(sessions) == names
+    make_library(films, {"Show/Season 1/S01E03.mkv": b"x"})
+    (films / names[1]).unlink()
+    assert scan(sessions, root_id).missing == 1
+    assert paths(sessions, missing=True) == [names[1]]
+
+
+@pytest.mark.parametrize("ending", ["-trailer", ".trailer"])
+def test_subtitle_of_an_extra_in_other_letters(films: Path, ending: str) -> None:
+    beside = [f"A/Caf\u00e9{ending}.mkv", f"A/cafe\u0301{ending.upper()}.en.srt"]
+    make_library(films, dict.fromkeys([*beside, "A/Caf\u00e9.mkv"], b"x"))
+    assert found(films) == ["A/Caf\u00e9.mkv"]
+
+
+def test_extra_deleted_before_it_is_marked_waits_for_the_next_scan(
+    films: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trailers = {f"A/A{n} trailer.mkv": b"x" for n in range(30)}
+    make_library(films, {**many(60), **trailers})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    make_library(films, {"A/A.mkv": b"x"})
+    real = scanning._is_sharp_drop
+
+    def judge(lost: int, known: int) -> bool:
+        for name in trailers:
+            (films / name).unlink()
+        return real(lost, known)
+
+    with monkeypatch.context() as during:
+        during.setattr(scanning, "_is_sharp_drop", judge)
+        done = scan(sessions, root_id)
+    assert (done.state, done.missing) == (ScanState.DONE, 0)
+    assert scan(sessions, root_id).state is ScanState.NEEDS_CONFIRMATION
 
 
 def test_film_that_begins_to_have_a_trailer(films: Path, sessions: Sessions) -> None:
@@ -294,7 +345,7 @@ def test_trailer_beside_a_film_that_cannot_be_looked_at(
             return nullcontext([*entries, SimpleNamespace(name=b"A.mkv", is_symlink=fail)])
 
     monkeypatch.setattr(os, "scandir", scandir)
-    [_, folder] = walk(films, [])
+    [_, folder] = walk(films, MediaKind.MOVIE, [])
     assert folder.error
     assert folder.files == ()
 
@@ -310,17 +361,20 @@ def test_exclusion_patterns(films: Path) -> None:
 def test_walk_continues_after_any_folder(films: Path) -> None:
     names = ["A/1/x", "A/2", "A b/1", "A-b", "B/1/x/y", "B/1 x", "C"]
     make_library(films, {f"{name}/F.mkv": b"x" for name in names})
-    whole = [folder.path for folder in walk(films, [])]
+    whole = [folder.path for folder in walk(films, MediaKind.MOVIE, [])]
     assert whole == sorted(whole, key=lambda path: [os.fsencode(part) for part in path.parts])
     for place, folder in enumerate(whole):
-        assert [f.path for f in walk(films, [], after=folder)] == whole[place + 1 :]
-    assert [str(f.path) for f in walk(films, [], after=PurePosixPath("A b/0 gone"))][:2] == ["A b/1", "A-b"]
+        assert [f.path for f in walk(films, MediaKind.MOVIE, [], after=folder)] == whole[place + 1 :]
+    assert [str(f.path) for f in walk(films, MediaKind.MOVIE, [], after=PurePosixPath("A b/0 gone"))][:2] == [
+        "A b/1",
+        "A-b",
+    ]
 
 
 def test_walk_reports_a_parent_it_can_no_longer_read(films: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     make_library(films, {"A/1/F.mkv": b"x", "A/2/F.mkv": b"x", "B/F.mkv": b"x"})
     refuse(monkeypatch, films / "A")
-    left = list(walk(films, [], after=PurePosixPath("A/1")))
+    left = list(walk(films, MediaKind.MOVIE, [], after=PurePosixPath("A/1")))
     assert [(str(f.path), f.error is not None) for f in left] == [("A", True), ("B", False)]
 
 

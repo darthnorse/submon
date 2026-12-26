@@ -284,6 +284,24 @@ def test_an_empty_page_does_not_hide_the_rest_of_its_range(fake: FakeMediaServer
     assert server.unaccounted(SHOWS) == 5
 
 
+def test_a_total_that_differs_on_the_empty_last_page(fake: FakeMediaServer) -> None:
+    fake.change = lambda asked, answer: answer if rows(answer) else add_to_total(answer, 1)
+    assert failure(lambda: next(client(fake).titles(MOVIES))).code == "bad_answer"
+
+
+def test_more_items_left_out_than_fit_on_a_page(fake: FakeMediaServer) -> None:
+    fake.libraries = many_episodes(60)
+    fake.largest_page = 10
+    fake.change = lambda asked, answer: leave_out(
+        answer, *(f"e{n}" for n in range(60) if n % 10 in (3, 4, 5))
+    )
+    server = client(fake)
+    assert [entry.episode for entry in server.entries(SHOWS)] == [
+        n for n in range(60) if n % 10 not in (3, 4, 5)
+    ]
+    assert server.unaccounted(SHOWS) == 18
+
+
 def test_a_total_far_too_high_costs_few_requests(fake: FakeMediaServer) -> None:
     fake.change = lambda asked, answer: add_to_total(answer, 100_000)
     assert len(list(client(fake).titles(MOVIES))) == 3
@@ -779,6 +797,16 @@ def test_parts_the_server_counts_but_does_not_list(kind: str) -> None:
         for each, missing in ((MOVIES, 2), (SHOWS, 1)):
             assert list(server.entries(each))
             assert server.unaccounted(each) == missing
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_a_later_part_without_a_file_is_unaccounted(kind: str) -> None:
+    fake = FakeMediaServer(kind, library())
+    fake.libraries[0].titles[0].later_parts = ("/data/movies/Amelie/a-cd2.mkv", "")
+    with serving(fake):
+        server = client(fake)
+        assert len(list(server.entries(MOVIES))) == 4
+        assert server.unaccounted(MOVIES) == 1
 
 
 @pytest.mark.parametrize("kind", ["jellyfin", "emby"])

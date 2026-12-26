@@ -397,6 +397,25 @@ def test_title_without_a_file_here_is_not_added(
     assert [title.name for title in titles(sessions)] == ["A"]
 
 
+def test_trailers_a_scan_leaves_out_are_not_off_the_disk(
+    tmp_path: Path, sessions: Sessions, fake: FakeMediaServer
+) -> None:
+    add_films(sessions, tmp_path, "A/A.mkv", "A/A trailer.mkv", "b.mkv")
+    files = ("A/A.mkv", "A/A trailer.mkv", "B/B trailer.mkv", "b trailer.mkv")
+    fake.libraries[0].titles = [film("1", "A", *files), film("2", "B", "b.mkv")]
+    assert read(sessions, fake).not_on_disk == 2
+
+
+def test_episodes_named_like_trailers_can_be_off_the_disk(
+    tmp_path: Path, sessions: Sessions, fake: FakeMediaServer
+) -> None:
+    add_shows(sessions, tmp_path, "S/1.mkv")
+    fake.libraries[1].titles = [
+        show("1", "S", episode("8", 1, 1, "S/1.mkv", "One"), episode("9", 1, 2, "S/2 trailer.mkv", "Two"))
+    ]
+    assert read(sessions, fake).not_on_disk == 1
+
+
 def test_second_reading_changes_nothing(tmp_path: Path, sessions: Sessions, fake: FakeMediaServer) -> None:
     add_films(sessions, tmp_path, "a.mkv", "b.mkv", "c.mkv")
     add_shows(sessions, tmp_path, "1.mkv")
@@ -1029,8 +1048,9 @@ def test_artwork_names_are_safe_and_strays_are_removed(
     server = stub("a", poster="../../../etc/\n\x00" + "x" * 5000)
     read_catalog(sessions, server, stop=never)
     pictures.mkdir()
+    others = ["owner.txt", "99-poster-0123456789abcdef.txt", "99-poster-0123456789abcdef.jpg.tmp"]
     stray = pictures / "99-poster-0123456789abcdef.jpg"
-    for name in (stray.name, f"{stray.name}.0123456789abcdef0123456789abcdef.tmp", "owner.txt"):
+    for name in (stray.name, f"{stray.name}.0123456789abcdef0123456789abcdef.tmp", *others):
         (pictures / name).touch()
     (pictures / "folder").mkdir()
     let_time_pass(pictures)
@@ -1047,7 +1067,7 @@ def test_artwork_names_are_safe_and_strays_are_removed(
     assert replaced == [(pictures, pictures)]
     [poster] = [title.poster_file for title in titles(sessions)]
     assert poster
-    assert files(pictures) == sorted([poster, "folder", "owner.txt"])
+    assert files(pictures) == sorted([poster, "folder", *others])
     assert len(poster) < 50
 
 
