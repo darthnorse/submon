@@ -220,6 +220,19 @@ class MediaServer(Base):
         return now if now and now.connection == self.connection else None
 
 
+class ProviderAccount(Base):
+    __tablename__ = "provider_account"
+    __table_args__ = (UniqueConstraint("provider"),)
+
+    provider: Mapped[str]
+    user_name: Mapped[str]
+    password: Mapped[str | None] = mapped_column(Encrypted("provider_account.password"), nullable=False)
+    """None when the stored one cannot be decrypted. Kept because a sign-in lasts only a day."""
+    vip: Mapped[bool] = mapped_column(default=False)
+    problem_code: Mapped[str | None]
+    """`auth`: the provider refused it, and is not asked with it again."""
+
+
 class Root(_HasPath, Base):
     __tablename__ = "root"
     __table_args__ = (UniqueConstraint("raw_path"), _NEVER_REUSED)

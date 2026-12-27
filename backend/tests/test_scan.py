@@ -1534,6 +1534,7 @@ def test_no_file_changing_code_is_loaded() -> None:
         "names = [m.name for p in packages for m in pkgutil.walk_packages(p.__path__, p.__name__ + '.')]\n"
         "for name in names: importlib.import_module(name)\n"
         "assert {'submon.api.app', 'submon.library.scan', 'submon.worker.supervisor'} <= set(names)\n"
+        "assert {'submon.downloads.accounts', 'submon.downloads.search'} <= set(sys.modules)\n"
         "print([name for name in sys.modules if name.startswith('submon.files')])\n"
     )
     done = subprocess.run(

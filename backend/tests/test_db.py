@@ -108,7 +108,7 @@ def test_migrate_creates_schema_matching_models(sessions: sessionmaker[Session])
         "root", "media_title", "title_key", "episode", "media_file", "media_file_title", "track",
         "subtitle_file", "subtitle_video", "language_result", "track_facts", "profile", "profile_rule",
         "profile_assignment", "media_server", "coverage", "coverage_day", "scan", "event",
-        "setting", "account", "session",
+        "setting", "account", "session", "provider_account",
     }  # fmt: skip
 
 
@@ -765,6 +765,18 @@ def test_config_from_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     config = load_config()
     assert config == Config(tmp_path, port=9000, web=tmp_path / "web", media=tmp_path / "media")
     assert (config.database, config.backups) == (tmp_path / "submon.db", tmp_path / "backups")
+
+
+def test_the_app_key_is_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUBMON_OPENSUBTITLES_KEY", " s3cret\n")
+    assert load_config().opensubtitles_key == "s3cret"
+    assert "s3cret" not in repr(load_config())
+    monkeypatch.setenv("SUBMON_OPENSUBTITLES_KEY", "s3cret two")
+    with pytest.raises(SystemExit) as caught:
+        load_config()
+    assert "s3cret" not in str(caught.value)
+    monkeypatch.setenv("SUBMON_OPENSUBTITLES_KEY", "")
+    assert load_config().opensubtitles_key is None
 
 
 @pytest.mark.parametrize("port", ["web", "0", "65536", "8383.5"])

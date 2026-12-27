@@ -2,7 +2,7 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Set
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -22,12 +22,14 @@ from subliminal.providers.opensubtitlescom import (
     OpenSubtitlesComProvider,
     OpenSubtitlesComSubtitle,
     OpenSubtitlesComVipProvider,
+    sanitize_id,
 )
 from subliminal.providers.subtis import SubtisProvider
 from subliminal.utils import safely_guessit, sanitize
 from subliminal.video import Episode, Movie, Video
 
 from submon.providers.base import (
+    QUOTA_TIMEOUT,
     Candidate,
     Capabilities,
     FailureKind,
@@ -36,6 +38,7 @@ from submon.providers.base import (
     ProviderFailure,
     Quota,
     VideoQuery,
+    Work,
     base_language,
 )
 
@@ -43,7 +46,6 @@ USER_AGENT = "SubMon v0.1"
 MAX_RESPONSE_BYTES = 20_000_000
 MAX_RESULT_PAGES = 2
 MAX_REDIRECTS = 5
-QUOTA_TIMEOUT = 20
 
 _ALLOWANCE_USED = (406, 407)
 _KINDS = {
@@ -234,6 +236,10 @@ class _OpenSubtitlesSubtitle(OpenSubtitlesComSubtitle):
 
     stated_flags: tuple[bool, bool]
     stated_release: str | None
+    stated_work: Work
+    is_translated_by_machine: bool
+    is_whole: bool
+    """Otherwise each of its files is for a part of the video."""
 
     @classmethod
     def from_response(cls, response: dict[str, Any], **kwargs: Any) -> Self:
@@ -241,12 +247,44 @@ class _OpenSubtitlesSubtitle(OpenSubtitlesComSubtitle):
         said = response["attributes"]
         subtitle.stated_flags = bool(said["hearing_impaired"]), bool(said["foreign_parts_only"])
         subtitle.stated_release = said.get("release") or subtitle.file_name or None
+        subtitle.stated_work = _work(said.get("feature_details") or {})
+        subtitle.is_translated_by_machine = bool(said["machine_translated"] or said.get("ai_translated"))
+        subtitle.is_whole = len(said["files"]) == 1
         return subtitle
 
 
 class _OpenSubtitlesProvider(OpenSubtitlesComProvider):
     session: _Session
     subtitle_class = _OpenSubtitlesSubtitle
+
+    def list_subtitles(self, video: Video, languages: Set[Any]) -> list[Any]:
+        """Subliminal leaves out machine translations without a word."""
+        asked: dict[str, Any]
+        if isinstance(video, Episode):
+            asked = {"query": video.series, "season": video.season, "episode": video.episode}
+            ids = {"show_imdb_id": "series_imdb_id", "show_tmdb_id": "series_tmdb_id"}
+        else:
+            asked = {"query": video.title, "year": video.year}
+            ids = {"imdb_id": "imdb_id", "tmdb_id": "tmdb_id"}
+        asked |= {name: video.external_ids.get(ours) for name, ours in ids.items()}
+        found = self.query(languages, allow_machine_translated=True, **asked)
+        return [subtitle for subtitle in found if cast(_OpenSubtitlesSubtitle, subtitle).is_whole]
+
+    def _make_query(self, **asked: Any) -> list[dict[str, Any]]:
+        """By one id and by the title. Subliminal asks up to four times for the same."""
+        numbers = {"season_number": asked.get("season"), "episode_number": asked.get("episode")}
+        numbers = {name: number for name, number in numbers.items() if number is not None}
+        ids = {
+            "imdb_id": asked.get("imdb_id"),
+            "tmdb_id": asked.get("tmdb_id"),
+            "parent_imdb_id": asked.get("show_imdb_id"),
+            "parent_tmdb_id": asked.get("show_tmdb_id"),
+        }
+        by_id = next(({name: sanitize_id(id)} for name, id in ids.items() if id), None)
+        by_title = {"query": asked["query"].replace("'", "")}
+        if year := asked.get("year"):
+            by_title["year"] = year
+        return [criterion | numbers for criterion in (by_id, by_title) if criterion]
 
     def api_get(self, path: str, params: Any = None, *, raises: bool = True) -> dict[str, Any]:
         """One search asks several questions, so "not found" for one must not discard the others."""
@@ -307,7 +345,7 @@ class _SubliminalAdapter:
             raise self._api.failure(FailureKind.TRANSIENT, "sent a web page instead of a subtitle")
         return response.content
 
-    def quota(self) -> Quota | None:
+    def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         return None
 
     def _candidate(self, subtitle: Any, video: Video) -> Candidate:
@@ -321,7 +359,12 @@ class _SubliminalAdapter:
             forced=forced,
             matches=frozenset(subtitle.get_matches(video)),
             handle=subtitle,
+            **self._details(subtitle),
         )
+
+    def _details(self, subtitle: Any) -> dict[str, Any]:
+        """What only some providers say."""
+        return {}
 
     def _link(self, subtitle: Any) -> str:
         raise NotImplementedError
@@ -396,31 +439,29 @@ class _OpenSubtitles(_SubliminalAdapter):
     _login_expires = 0.0
     _last_download: Quota | None = None
 
-    def quota(self) -> Quota | None:
+    def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         """The account page counts other apps too, so prefer what the last download said is left."""
         if last := self._known_allowance():
             return last
-        with self._call(QUOTA_TIMEOUT), self._logged_in():
-            data = self._provider.api_get("infos/user")["data"]
+        with self._call(timeout):
+            data = self._logged_in(lambda: self._provider.api_get("infos/user"))["data"]
             return Quota(data["remaining_downloads"], data["allowed_downloads"], resets_at=None)
 
     def _find(self, video: Video, languages: set[Any]) -> list[Any]:
         """The VIP address refuses searches without a login."""
-        with self._logged_in():
-            return super()._find(video, languages)
+        return self._logged_in(lambda: super(_OpenSubtitles, self)._find(video, languages))
 
     def _link(self, subtitle: Any) -> str:
         if (last := self._known_allowance()) and last.remaining == 0 and last.resets_at:
             wait = _seconds_until(last.resets_at)
             raise self._api.failure(FailureKind.RATE_LIMIT, "has no downloads left", wait)
-        with self._logged_in():
-            body = {"file_id": subtitle.file_id, "sub_format": "srt"}
-            try:
-                answer = self._provider.api_post("download", body)
-            except ProviderFailure as failure:
-                if self._api.status in _ALLOWANCE_USED:
-                    self._remember(0, _now() + timedelta(seconds=failure.retry_after or 0))
-                raise
+        body = {"file_id": subtitle.file_id, "sub_format": "srt"}
+        try:
+            answer = self._logged_in(lambda: self._provider.api_post("download", body))
+        except ProviderFailure as failure:
+            if self._api.status in _ALLOWANCE_USED:
+                self._remember(0, _now() + timedelta(seconds=failure.retry_after or 0))
+            raise
         reset = answer.get("reset_time_utc")
         self._remember(answer.get("remaining"), _moment(reset) if reset else None)
         return str(answer["link"])
@@ -440,15 +481,31 @@ class _OpenSubtitles(_SubliminalAdapter):
         release: str | None = subtitle.stated_release
         return release
 
-    @contextmanager
-    def _logged_in(self) -> Iterator[None]:
+    def _details(self, subtitle: Any) -> dict[str, Any]:
+        return {
+            "file_name": subtitle.file_name or None,
+            "machine_translated": subtitle.is_translated_by_machine,
+            "work": subtitle.stated_work,
+        }
+
+    def _logged_in[Answer](self, ask: Callable[[], Answer]) -> Answer:
+        """A token can end before its time. That says nothing about the account, so it logs in once more."""
+        had_token = time.monotonic() < self._login_expires
+        try:
+            return self._ask(ask)
+        except ProviderFailure as failure:
+            if not had_token or failure.kind is not FailureKind.AUTH:
+                raise
+        return self._ask(ask)
+
+    def _ask[Answer](self, ask: Callable[[], Answer]) -> Answer:
         if time.monotonic() >= self._login_expires:
             self._api.headers.pop("Authorization", None)
             body = {"username": self._provider.username, "password": self._provider.password}
             self._api.headers["Authorization"] = f"Bearer {self._provider.api_post('login', body)['token']}"
             self._login_expires = time.monotonic() + timedelta(hours=23).total_seconds()
         try:
-            yield
+            return ask()
         except ProviderFailure as failure:
             if failure.kind is FailureKind.AUTH:
                 self._login_expires = 0.0
@@ -490,12 +547,32 @@ def _video(query: VideoQuery) -> Video:
     details: dict[str, Any] = {ours: guess.get(theirs) for ours, theirs in _GUESSED.items()}
     details |= {"size": query.size, "year": query.year}
     if query.kind is MediaKind.MOVIE:
-        ids: Any = {"imdb_id": query.imdb_id}
+        ids: Any = {"imdb_id": query.imdb_id, "tmdb_id": query.tmdb_id}
         return Movie(name, query.title, external_ids=_known(ids), **details)
     if query.season is None or query.episode is None:
         raise ValueError("an episode search needs season and episode numbers")
-    ids = {"series_imdb_id": query.imdb_id, "series_tvdb_id": query.tvdb_id}
+    ids = {
+        "series_imdb_id": query.imdb_id,
+        "series_tvdb_id": query.tvdb_id,
+        "series_tmdb_id": query.tmdb_id,
+    }
     return Episode(name, query.title, query.season, query.episode, external_ids=_known(ids), **details)
+
+
+def _work(said: dict[str, Any]) -> Work:
+    kinds = {"movie": MediaKind.MOVIE, "episode": MediaKind.EPISODE}
+    kind = kinds.get(str(said.get("feature_type")).lower())
+    show = "parent_" if kind is MediaKind.EPISODE else ""
+    imdb, tmdb = said.get(f"{show}imdb_id"), said.get(f"{show}tmdb_id")
+    return Work(
+        kind=kind,
+        title=said.get(f"{show}title") or None,
+        year=said.get("year") or None,
+        season=said.get("season_number"),
+        episode=said.get("episode_number"),
+        imdb_id=f"tt{sanitize_id(imdb):07}" if imdb else None,
+        tmdb_id=str(tmdb) if tmdb else None,
+    )
 
 
 def _known(ids: Any) -> Any:

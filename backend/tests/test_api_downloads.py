@@ -1,0 +1,296 @@
+"""The account at OpenSubtitles.com and searches, as the pages use them."""
+
+import json
+import re
+import sqlite3
+import threading
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+import requests
+import responses
+
+from api import config_in, sessions_of, signed_in
+from fakes import FakeOpenSubtitles
+from home import Owner, logged
+from submon.db.models import ProviderAccount
+from submon.downloads import accounts as account_module
+from submon.downloads.accounts import Accounts, stored_account
+from submon.providers.base import Candidate, FailureKind, MediaKind, ProviderFailure, Quota, Work
+from test_subliminal_adapter import OPENSUBTITLES, os_item
+from world import World
+
+KEY, PASSWORD, TOKEN, LINK = "key-s3cret", "password-s3cret", "token-s3cret", "https://dl.example/s3cret"
+ACCOUNT = {"user_name": "ann", "password": PASSWORD}
+ADDRESS = "/providers/opensubtitles"
+NOTHING = {"problem": None, "user_name": None, "vip": False}
+
+
+@dataclass
+class Place(Owner):
+    site: FakeOpenSubtitles
+    world: World
+    film: int
+
+    def search(self, *, status: int = 201) -> Any:
+        return self.ask("POST", f"/files/{self.film}/searches", {"language": "es"}, status=status)
+
+    def stored(self) -> ProviderAccount | None:
+        with sessions_of(self.client)() as db:
+            return stored_account(db)
+
+
+def candidate() -> Candidate:
+    work = Work(MediaKind.MOVIE, "The Matrix", 1999, imdb_id="tt0133093")
+    about: dict[str, Any] = {"hearing_impaired": None, "forced": False, "matches": frozenset()}
+    return Candidate("opensubtitlescom", "11", "es", "A.Release", handle=LINK, work=work, **about)
+
+
+@pytest.fixture
+def site() -> FakeOpenSubtitles:
+    return FakeOpenSubtitles([candidate()], accepted=PASSWORD, allowance=Quota(98, 100, None))
+
+
+def at(tmp_path: Path, site: FakeOpenSubtitles | None, key: str | None = KEY) -> Iterator[Place]:
+    config = replace(config_in(tmp_path), opensubtitles_key=key)
+    with signed_in(config, connect=site.connect if site else None) as client:
+        world = World(sessions_of(client), tmp_path)
+        world.root()
+        film = world.film(name="The Matrix", year=1999, imdb_id="tt0133093").id
+        yield Place(client, site or FakeOpenSubtitles([]), world, film)
+
+
+@pytest.fixture
+def place(tmp_path: Path, site: FakeOpenSubtitles, caplog: pytest.LogCaptureFixture) -> Iterator[Place]:
+    caplog.set_level("DEBUG")
+    for place in at(tmp_path, site):
+        yield place
+        assert "s3cret" not in "".join(place.answers)
+        assert "s3cret" not in logged(caplog)
+
+
+def test_an_account_is_stored_after_it_signed_in(place: Place, tmp_path: Path) -> None:
+    assert place.get(ADDRESS) == NOTHING
+    stored = {"problem": None, "user_name": "ann", "vip": True}
+    assert place.ask("PUT", ADDRESS, ACCOUNT | {"vip": True}) == stored
+    assert place.get(ADDRESS) == stored
+    assert place.site.accounts == [(KEY, "ann", PASSWORD, True)]
+    with closing(sqlite3.connect(tmp_path / "config/submon.db")) as database:
+        [row] = database.execute("SELECT * FROM provider_account")
+    assert PASSWORD.encode() not in repr(row).encode()
+    place.search()
+    assert len(place.site.accounts) == 1
+
+
+def test_a_refused_account_is_not_stored(place: Place) -> None:
+    place.refused("PUT", ADDRESS, ACCOUNT | {"password": "wrong-s3cret"}, 424, "auth")
+    assert place.get(ADDRESS) == NOTHING
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    place.refused("PUT", ADDRESS, {"user_name": "bob", "password": "wrong-s3cret"}, 424, "auth")
+    assert place.get(ADDRESS)["user_name"] == "ann"
+    place.search()
+
+
+@pytest.mark.parametrize("change", [{"password": ""}, {"user_name": " "}, {"password": "\ud800s3cret"}])
+def test_an_incomplete_account_is_not_tried(place: Place, change: dict[str, str]) -> None:
+    body = json.dumps(ACCOUNT | change)
+    answer = place.client.put(f"/api/v1{ADDRESS}", content=body, headers={"Content-Type": "application/json"})
+    place.answers.append(answer.text)
+    assert answer.status_code == 422
+    assert place.site.accounts == []
+
+
+def test_a_removed_account_is_gone(place: Place) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    for _ in range(2):
+        place.ask("DELETE", ADDRESS, status=204)
+    assert place.get(ADDRESS) == NOTHING
+    place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "no_account")
+
+
+def test_without_an_app_key_nothing_can_be_entered(tmp_path: Path, site: FakeOpenSubtitles) -> None:
+    for place in at(tmp_path, site, key=None):
+        assert place.get(ADDRESS) == NOTHING | {"problem": "no_app_key"}
+        place.refused("PUT", ADDRESS, ACCOUNT, 409, "no_app_key")
+        place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "no_app_key")
+        assert site.accounts == []
+
+
+def test_a_search_answers_without_the_link(place: Place) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    found = place.search()
+    assert found.keys() == {"id", "expires_at", "downloads_left", "items"}
+    assert found["downloads_left"] == 98
+    assert found["items"] == [
+        {
+            "id": "11",
+            "release": "A.Release",
+            "fit": "other",
+            "title_only": False,
+            "language": "es",
+            "language_name": "Spanish, region not stated",
+            "apart": None,
+            "hearing_impaired": None,
+            "forced": False,
+            "machine_translated": None,
+        }
+    ]
+
+
+def test_what_cannot_be_searched(place: Place) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    unknown = place.world.film(name="x").id
+    with sessions_of(place.client).begin() as db:
+        db.connection().exec_driver_sql("DELETE FROM media_file_title WHERE media_file_id = ?", (unknown,))
+    for file, language, status, code in (
+        (unknown, "es", 409, "not_identified"),
+        (999, "es", 404, "unknown_file"),
+        (place.film, "cy", 409, "language_not_offered"),
+        (place.film, "es-419", 422, "invalid_request"),
+    ):
+        place.refused("POST", f"/files/{file}/searches", {"language": language}, status, code)
+
+
+def fail(place: Place, kind: FailureKind, retry_after: float | None = None) -> None:
+    place.site.failure = ProviderFailure(kind, "failed", retry_after=retry_after)
+
+
+def test_a_limit_says_when_to_try_again_and_is_kept(place: Place, monkeypatch: pytest.MonkeyPatch) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    fail(place, FailureKind.RATE_LIMIT, 7200)
+    for _ in range(2):
+        error = place.search(status=424)["error"]
+        assert (error["code"], error["retryable"]) == ("rate_limit", True)
+        wait = datetime.fromisoformat(error["retry_at"]) - datetime.now(UTC)
+        assert wait == pytest.approx(timedelta(hours=2), abs=timedelta(seconds=30))
+    assert place.site.calls == 1
+    now = account_module.monotonic()
+    monkeypatch.setattr(account_module, "monotonic", lambda: now + 7201)
+    place.site.failure = None
+    assert place.search()["items"]
+
+
+@pytest.mark.parametrize(("said", "seconds"), [(None, 60), (float("inf"), 48 * 3600)])
+def test_a_limit_without_a_usable_time(place: Place, said: float | None, seconds: float) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    fail(place, FailureKind.RATE_LIMIT, said)
+    wait = datetime.fromisoformat(place.search(status=424)["error"]["retry_at"]) - datetime.now(UTC)
+    assert wait == pytest.approx(timedelta(seconds=seconds), abs=timedelta(seconds=30))
+
+
+def test_a_refused_account_is_marked_and_not_used_again(place: Place) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    fail(place, FailureKind.AUTH)
+    assert place.search(status=424)["error"]["code"] == "auth"
+    assert place.get(ADDRESS) == NOTHING | {"user_name": "ann", "problem": "auth"}
+    place.site.failure = None
+    place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "auth")
+    assert place.site.calls == 1
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    assert place.get(ADDRESS)["problem"] is None
+    place.search()
+
+
+@pytest.mark.parametrize(
+    ("kind", "retryable"), [(FailureKind.TRANSIENT, True), (FailureKind.PERMANENT, False)]
+)
+def test_a_failure_is_not_an_empty_result(place: Place, kind: FailureKind, retryable: bool) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    fail(place, kind)
+    error = place.search(status=424)["error"]
+    assert (error["code"], error["retryable"], "retry_at" in error) == (kind, retryable, False)
+    assert place.get(ADDRESS)["problem"] is None
+    place.site.failure = None
+    place.site.candidates = []
+    assert place.search()["items"] == []
+
+
+def test_a_password_that_cannot_be_read_must_be_entered_again(place: Place, tmp_path: Path) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    with closing(sqlite3.connect(tmp_path / "config/submon.db")) as database, database:
+        database.execute("UPDATE provider_account SET password = x'00'")
+    assert place.get(ADDRESS)["problem"] == "password_lost"
+    place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "password_lost")
+
+
+def test_one_sign_in_at_a_time_and_other_requests_go_on(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inside, go_on, most = threading.Semaphore(0), threading.Event(), []
+    now = 0
+
+    def quota() -> None:
+        nonlocal now
+        now += 1
+        most.append(now)
+        inside.release()
+        assert go_on.wait(10)
+        now -= 1
+
+    monkeypatch.setattr(place.site, "quota", quota)
+    with ThreadPoolExecutor(3) as pool:
+        waiting = [pool.submit(place.client.put, f"/api/v1{ADDRESS}", json=ACCOUNT) for _ in range(3)]
+        assert inside.acquire(timeout=10)
+        assert place.get(ADDRESS) == NOTHING
+        go_on.set()
+        assert [each.result().status_code for each in waiting] == [200] * 3
+    assert most == [1, 1, 1]
+
+
+def test_waiting_for_a_turn_has_a_limit(place: Place, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(account_module, "SIGN_IN_LIMIT", 0.05)
+    accounts: Accounts = place.client.app.state.service.accounts  # type: ignore[attr-defined]
+    with accounts._asking:
+        place.refused("PUT", ADDRESS, ACCOUNT, 424, "transient")
+
+
+@pytest.fixture
+def web() -> Iterator[responses.RequestsMock]:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        yield mock
+
+
+def echo(request: requests.PreparedRequest) -> tuple[int, dict[str, str], str]:
+    return 401, {}, f"{request.body!r} {request.headers}"
+
+
+def accept(web: responses.RequestsMock) -> None:
+    web.post(f"{OPENSUBTITLES}/login", json={"token": TOKEN})
+    data = {"allowed_downloads": 100, "remaining_downloads": 98}
+    web.get(f"{OPENSUBTITLES}/infos/user", json={"data": data})
+    details = {"feature_type": "Movie", "title": "The Matrix", "year": 1999, "imdb_id": 133093}
+    item = os_item(1, "ea", feature_details=details, url=LINK, foreign_parts_only=False)
+    web.get(f"{OPENSUBTITLES}/subtitles", json={"data": [item], "total_pages": 1})
+
+
+def refuse(web: responses.RequestsMock) -> None:
+    web.add_callback("POST", f"{OPENSUBTITLES}/login", callback=echo)
+
+
+@pytest.mark.parametrize(("answers", "status"), [(accept, 200), (refuse, 424)])
+def test_nothing_secret_is_shown_by_the_real_adapter(
+    tmp_path: Path,
+    web: responses.RequestsMock,
+    caplog: pytest.LogCaptureFixture,
+    answers: Callable[[responses.RequestsMock], None],
+    status: int,
+) -> None:
+    caplog.set_level("DEBUG")
+    answers(web)
+    for place in at(tmp_path, None):
+        place.ask("PUT", ADDRESS, ACCOUNT, status=status)
+        place.get(ADDRESS)
+        if status == 200:
+            [item] = place.search()["items"]
+            assert (item["language"], item["title_only"], item["fit"]) == ("es-419", False, "other")
+            web.replace("GET", f"{OPENSUBTITLES}/subtitles", status=401, body=f"{KEY} {TOKEN}")
+            assert place.search(status=424)["error"]["code"] == "auth"
+        assert "s3cret" not in "".join(place.answers)
+    assert "s3cret" not in logged(caplog)
+    assert not re.search("s3cret", "".join(str(record.__dict__) for record in caplog.records))

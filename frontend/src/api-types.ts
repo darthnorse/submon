@@ -704,10 +704,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/providers/opensubtitles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Provider */
+        get: operations["get_provider_api_v1_providers_opensubtitles_get"];
+        /** Store Account */
+        put: operations["store_account_api_v1_providers_opensubtitles_put"];
+        post?: never;
+        /** Remove Account */
+        delete: operations["remove_account_api_v1_providers_opensubtitles_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/files/{id}/searches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Search For File */
+        post: operations["search_for_file_api_v1_files__id__searches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @enum {string} */
+        AccountProblem: "auth" | "password_lost";
         /**
          * Actor
          * @description Who started something.
@@ -737,6 +775,8 @@ export interface components {
              */
             without?: number[];
         };
+        /** @enum {string} */
+        Apart: "region_not_stated" | "other_region" | "forced_only";
         /** AssignedFolder */
         AssignedFolder: {
             /** Root Id */
@@ -928,6 +968,8 @@ export interface components {
             retryable: boolean;
             /** Correlation Id */
             correlation_id: string;
+            /** Retry At */
+            retry_at?: string | null;
         };
         /** EventItem */
         EventItem: {
@@ -1013,6 +1055,8 @@ export interface components {
             /** Subtitles */
             subtitles: number[];
         };
+        /** @enum {string} */
+        Fit: "file" | "release" | "source" | "other";
         /** FolderCheck */
         FolderCheck: {
             /** Path */
@@ -1054,6 +1098,27 @@ export interface components {
          * @enum {string}
          */
         Form: "full" | "sdh" | "forced";
+        /** FoundItem */
+        FoundItem: {
+            /** Id */
+            id: string;
+            /** Release */
+            release: string | null;
+            fit: components["schemas"]["Fit"];
+            /** Title Only */
+            title_only: boolean;
+            /** Language */
+            language: string;
+            /** Language Name */
+            language_name: string;
+            apart: components["schemas"]["Apart"] | null;
+            /** Hearing Impaired */
+            hearing_impaired: boolean | null;
+            /** Forced */
+            forced: boolean | null;
+            /** Machine Translated */
+            machine_translated: boolean | null;
+        };
         /**
          * Health
          * @enum {string}
@@ -1679,6 +1744,30 @@ export interface components {
             paused: boolean;
             running: components["schemas"]["RunningScan"] | null;
         };
+        /** ProviderBody */
+        ProviderBody: {
+            /** User Name */
+            user_name: string;
+            /**
+             * Password
+             * Format: password
+             */
+            password: string;
+            /**
+             * Vip
+             * @default false
+             */
+            vip?: boolean;
+        };
+        /** ProviderItem */
+        ProviderItem: {
+            /** Problem */
+            problem: "no_app_key" | components["schemas"]["AccountProblem"] | null;
+            /** User Name */
+            user_name: string | null;
+            /** Vip */
+            vip: boolean;
+        };
         /** RetryItem */
         RetryItem: {
             /**
@@ -1884,6 +1973,25 @@ export interface components {
         };
         /** @enum {string} */
         Schedule: "nightly" | "six_hours" | "manual";
+        /** SearchBody */
+        SearchBody: {
+            /** Language */
+            language: string;
+        };
+        /** SearchItem */
+        SearchItem: {
+            /** Id */
+            id: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Downloads Left */
+            downloads_left: number | null;
+            /** Items */
+            items: components["schemas"]["FoundItem"][];
+        };
         /** SeasonItem */
         SeasonItem: {
             /** Season */
@@ -3737,6 +3845,130 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReviewPage"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_provider_api_v1_providers_opensubtitles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    store_account_api_v1_providers_opensubtitles_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_account_api_v1_providers_opensubtitles_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    search_for_file_api_v1_files__id__searches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SearchBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchItem"];
                 };
             };
             /** @description Default Response */

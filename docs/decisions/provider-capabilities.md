@@ -2,6 +2,8 @@
 
 Checked on 2026-12-25 (UTC) with `spike/probe_providers.py`, using *The Matrix* (1999) and *Breaking Bad* S01E01.
 
+Searches at OpenSubtitles.com were repeated on 2026-12-27 through SubMon's own search code, with the IMDb ids of both titles, for every kind of Spanish, and for the first page of each answer.
+
 - **Verified live**: seen in a real answer that day.
 - **Documented**: stated by the provider or present in Subliminal 2.8.0, but not seen in a real answer.
 - **Unknown**: not established. Do not build on it.
@@ -16,12 +18,18 @@ Checked on 2026-12-25 (UTC) with `spike/probe_providers.py`, using *The Matrix* 
 | Account allowance | VIP accounts show 1,000 downloads a day | Verified live |
 | App allowance | While the account showed 0 left, a download worked and reported 99 left. This fits a separate allowance of 100 for an app in dev mode | Verified live; the reason is inferred |
 | Allowance after dev mode | Whether SubMon then shares the account's 1,000 with other apps | Unknown |
-| Media | Movies verified live. Episodes documented | Mixed |
+| Media | Movies and episodes | Verified live |
+| Search by id | A film by its IMDb id, an episode by the show's IMDb id with season and episode number. Every result was for the right film or episode: 64 for the film, 26 for the episode | Verified live |
+| What a result is for | Each states kind, title, year and ids; an episode also its season, its number and the show's title and ids | Verified live |
+| Subtitles in parts | 10 of 50 results for the film were two files, one for each half. SubMon leaves these out | Verified live |
 | Swedish | Results found | Verified live |
-| Spanish | Separate codes: `es` Spanish, `sp` Spanish (EU), `ea` Spanish (LA) | Code list verified live; results under `sp` and `ea` not seen |
+| Spanish | Separate codes: `es` Spanish, `sp` Spanish (EU), `ea` Spanish (LA) | Code list, `es` and `ea` verified live; results under `sp` not seen |
+| Spanish regions | Rarely stated. Film: 48 of 50 results `es`, 2 `ea`. Episode: all 26 `es` | Verified live |
 | `es` results | Some release names say "Europeo", so `es` does not reveal the region | Verified live |
 | Flags | Hearing impaired, forced, machine translated, AI translated | Verified live |
-| Search quality | A title search for "the matrix" also returned the sequels, *The Silence of the Lambs* and *The Lord of the Rings* | Verified live |
+| Machine translation | One result for the episode was marked as translated by AI. None had the other mark; by the provider's documentation, a search leaves those out unless asked | AI mark verified live; the rest documented |
+| Search quality | A title search for "the matrix" also returned the sequels, *The Silence of the Lambs* and *The Lord of the Rings*. With the year, the first 50 of 888 were all for the right film. "Breaking Bad" S01E01 also returned 2 results for *The Bad Guys: Breaking In* | Verified live |
+| Sign-in answer | Has fields for the address to use and for whether the account is VIP. SubMon does not use them yet | Verified live |
 | Terms for third-party apps | Whether a public project may ship one app key | Unknown |
 
 ## SubVault (formerly Gestdown)

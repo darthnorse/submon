@@ -1,5 +1,6 @@
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from ipaddress import ip_network
 from pathlib import Path
 
@@ -19,6 +20,8 @@ class Config:
     media: Path = DEFAULT_MEDIA
     key_file: Path | None = None
     """Where the owner keeps the key for stored credentials, when it is not in the config folder."""
+    opensubtitles_key: str | None = field(default=None, repr=False)
+    """Names SubMon to OpenSubtitles.com. It is one for the app, not one for each user."""
     trusted_proxies: tuple[str, ...] = ()
     """Addresses and networks of proxies that say truly who their visitor is."""
 
@@ -53,8 +56,17 @@ def load_config(*, serving: bool = True) -> Config:
         web=Path(web) if web else None,
         media=Path(os.environ.get("SUBMON_MEDIA") or DEFAULT_MEDIA),
         key_file=Path(key_file) if key_file else None,
+        opensubtitles_key=_opensubtitles_key() if serving else None,
         trusted_proxies=_trusted_proxies() if serving else (),
     )
+
+
+def _opensubtitles_key() -> str | None:
+    key = os.environ.get("SUBMON_OPENSUBTITLES_KEY", "").strip()
+    if not re.fullmatch(r"[!-~]*", key):
+        # Without the value, which is a secret.
+        raise ConfigError("submon: SUBMON_OPENSUBTITLES_KEY has characters that no key has")
+    return key or None
 
 
 def _port() -> int:

@@ -2,6 +2,7 @@ import logging
 import sqlite3
 import traceback
 from collections.abc import Mapping
+from datetime import datetime
 
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from pydantic import ValidationError
@@ -34,11 +35,13 @@ class ApiError(HTTPException):
         retryable: bool = False,
         *,
         headers: Mapping[str, str] | None = None,
+        retry_at: datetime | None = None,
     ) -> None:
         super().__init__(status, message, headers)
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.retry_at = retry_at
 
 
 def not_found(what: str) -> ApiError:
@@ -53,8 +56,10 @@ def error_response(request: Request, error: Exception) -> Response:
         message=answer.message,
         retryable=answer.retryable,
         correlation_id=correlation_id,
+        retry_at=answer.retry_at,
     )
-    return JSONResponse(ErrorBody(error=detail).model_dump(), answer.status_code, answer.headers)
+    content = ErrorBody(error=detail).model_dump(mode="json", exclude_none=True)
+    return JSONResponse(content, answer.status_code, answer.headers)
 
 
 async def handle_error(request: Request, error: Exception) -> Response:

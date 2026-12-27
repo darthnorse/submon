@@ -1,0 +1,262 @@
+import secrets
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import PurePath
+from time import monotonic
+from typing import Literal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from submon.db.models import MediaFile, MediaTitle, Profile, ProfileRule
+from submon.downloads.accounts import Accounts, Refused
+from submon.kinds import HearingImpaired
+from submon.kinds import MediaKind as TitleKind
+from submon.library.titles import places_of
+from submon.names.fold import fold
+from submon.names.tags import VARIANTS, base_of, display_name, language_name, normalize
+from submon.profiles.model import all_choices
+from submon.providers.base import Candidate, MediaKind, Quota, VideoQuery, Work, base_language
+
+KEPT_FOR = timedelta(minutes=30)
+_MOST_KEPT = 50
+_LONGEST_NAME = 300
+
+type Fit = Literal["file", "release", "source", "other"]
+type Apart = Literal["region_not_stated", "other_region", "forced_only"]
+_FITS: tuple[Fit, ...] = ("file", "release", "source", "other")
+_APART: tuple[Apart | None, ...] = (None, "region_not_stated", "other_region", "forced_only")
+
+
+@dataclass(frozen=True)
+class Video:
+    """The file as it was when it was searched for."""
+
+    id: int
+    version: int
+    size: int
+    mtime_ns: int
+
+
+@dataclass(frozen=True)
+class Found:
+    video: Video
+    candidate: Candidate
+    wanted: str
+    """The language that was asked for."""
+    language: str
+    release: str | None
+    fit: Fit
+    title_only: bool
+    apart: Apart | None
+
+    @property
+    def language_name(self) -> str:
+        if self.language in VARIANTS:
+            return f"{language_name(self.language)}, region not stated"
+        return display_name(self.language)
+
+
+@dataclass(frozen=True)
+class Search:
+    id: str
+    expires_at: datetime
+    found: tuple[Found, ...]
+    """The best first."""
+    quota: Quota | None
+
+
+@dataclass(frozen=True)
+class Wish:
+    """What the profile of a video says about one language."""
+
+    language: str
+    choices: tuple[str, ...]
+    hearing_impaired: HearingImpaired = HearingImpaired.ACCEPT
+
+
+class Results:
+    """Searches, and what they found for as long as the owner may choose from it."""
+
+    def __init__(
+        self, sessions: sessionmaker[Session], accounts: Accounts, clock: Callable[[], float] = monotonic
+    ) -> None:
+        self._sessions = sessions
+        self._accounts = accounts
+        self._clock = clock
+        self._changing = threading.Lock()
+        self._kept: dict[str, tuple[float, dict[str, Found]]] = {}
+
+    def search(self, media_file_id: int, language: str) -> Search:
+        """Raises Refused or ProviderFailure. An empty result means that the provider has nothing."""
+        with self._sessions() as db:
+            query = query_for(db, media_file_id)
+            file = db.get_one(MediaFile, media_file_id)
+            video = Video(file.id, file.version, file.size, file.mtime_ns)
+            wish = _wish(db, file, language)
+        candidates, quota = self._accounts.search(query, frozenset(wish.choices))
+        found = rank(video, query, candidates, wish)
+        id = secrets.token_urlsafe(16)
+        now = self._clock()
+        with self._changing:
+            self._forget(now)
+            while len(self._kept) >= _MOST_KEPT:
+                del self._kept[next(iter(self._kept))]
+            self._kept[id] = now + KEPT_FOR.total_seconds(), {each.candidate.id: each for each in found}
+        return Search(id, datetime.now(UTC) + KEPT_FOR, tuple(found), quota)
+
+    def take(self, search_id: str, result_id: str) -> Found:
+        with self._changing:
+            self._forget(self._clock())
+            _, found = self._kept.get(search_id, (0.0, {}))
+        if result_id not in found:
+            raise Refused("search_again", "These results are too old. Search again.")
+        return found[result_id]
+
+    def _forget(self, now: float) -> None:
+        self._kept = {id: kept for id, kept in self._kept.items() if kept[0] > now}
+
+
+def query_for(db: Session, media_file_id: int) -> VideoQuery:
+    """What the media server says about the video. Only its size and name come from the file."""
+    file = db.get(MediaFile, media_file_id)
+    if file is None or file.missing_since is not None:
+        raise Refused("unknown_file", "This file does not exist.")
+    places = places_of(db, [file.id]).get(file.id)
+    if not places:
+        raise Refused("not_identified", "The media server does not say what this video is.")
+    place = places[0]
+    is_film = place.kind is TitleKind.MOVIE
+    if not is_film and (place.season is None or place.episode is None):
+        raise Refused("not_identified", "The media server does not say which episode this is.")
+    title = db.get_one(MediaTitle, place.title_id)
+    return VideoQuery(
+        kind=MediaKind.MOVIE if is_film else MediaKind.EPISODE,
+        title=title.name,
+        file_name=PurePath(file.path).name,
+        year=title.year,
+        season=place.season,
+        episode=place.episode,
+        size=file.size,
+        imdb_id=title.imdb_id,
+        tvdb_id=title.tvdb_id,
+        tmdb_id=title.tmdb_id,
+    )
+
+
+def rank(video: Video, query: VideoQuery, candidates: list[Candidate], wish: Wish) -> list[Found]:
+    """Without those that are for another film or episode. The provider's order decides between equals."""
+    found = []
+    for candidate in candidates:
+        same = _is_same(query, candidate.work)
+        if same is None:
+            continue
+        language = _language(candidate.language, wish)
+        found.append(
+            Found(
+                video=video,
+                candidate=candidate,
+                wanted=wish.language,
+                language=language,
+                release=_shown(candidate.release),
+                fit=_fit(query, candidate),
+                title_only=same == "title",
+                apart=_apart(language, candidate, wish),
+            )
+        )
+    return sorted(found, key=lambda each: _place(each, wish))
+
+
+def _place(found: Found, wish: Wish) -> tuple[int, ...]:
+    choices = wish.choices
+    return (
+        _APART.index(found.apart),
+        _FITS.index(found.fit),
+        bool(found.candidate.machine_translated),
+        _against_wish(found.candidate.hearing_impaired, wish.hearing_impaired),
+        choices.index(found.language) if found.language in choices else len(choices),
+    )
+
+
+def _against_wish(hearing_impaired: bool | None, wish: HearingImpaired) -> int:
+    if wish is HearingImpaired.ACCEPT:
+        return 0
+    if hearing_impaired is None:
+        return 1
+    return 0 if hearing_impaired == (wish is HearingImpaired.REQUIRE) else 2
+
+
+def _is_same(query: VideoQuery, work: Work) -> Literal["id", "title"] | None:
+    """How it is known to be for this video, or None when it is for another."""
+    if work.kind not in (None, query.kind):
+        return None
+    if query.kind is MediaKind.EPISODE and (
+        work.season not in (None, query.season) or work.episode not in (None, query.episode)
+    ):
+        return None
+    ids = [
+        _number(asked) == _number(said)
+        for asked, said in ((query.imdb_id, work.imdb_id), (query.tmdb_id, work.tmdb_id))
+        if asked and said
+    ]
+    if ids:
+        return "id" if any(ids) else None
+    if work.title and fold(work.title) != fold(query.title):
+        return None
+    if query.kind is MediaKind.MOVIE and query.year and work.year not in (None, query.year):
+        return None
+    return "title"
+
+
+def _number(id: str) -> int:
+    return int(id.removeprefix("tt"))
+
+
+def _fit(query: VideoQuery, candidate: Candidate) -> Fit:
+    same_group = "release_group" in candidate.matches
+    # A name without a release group, such as "The Matrix (1999)", is that of many different files.
+    if same_group and fold(PurePath(query.file_name).stem) in _names(candidate):
+        return "file"
+    if "source" not in candidate.matches:
+        return "other"
+    return "release" if same_group else "source"
+
+
+def _names(candidate: Candidate) -> set[str]:
+    """With and without what stands behind the last dot, which need not be the ending of a file."""
+    names = [name for name in (candidate.release, candidate.file_name) if name]
+    return {fold(form) for name in names for form in (name, PurePath(name).stem)}
+
+
+def _language(stated: str, wish: Wish) -> str:
+    language = normalize(stated) or stated
+    # Providers do not say which Norwegian it is.
+    same = base_language(language) == base_language(wish.language)
+    return wish.language if same and base_of(wish.language) not in VARIANTS else language
+
+
+def _apart(language: str, candidate: Candidate, wish: Wish) -> Apart | None:
+    if candidate.forced:
+        return "forced_only"
+    if language in wish.choices:
+        return None
+    return "region_not_stated" if language in VARIANTS else "other_region"
+
+
+def _wish(db: Session, file: MediaFile, language: str) -> Wish:
+    """Without a rule for the language, every variant of it is as good."""
+    profile = db.get(Profile, file.profile_id) if file.profile_id else None
+    if profile is None:
+        return Wish(language, all_choices(language))
+    rule = select(ProfileRule.choices).where(
+        ProfileRule.profile_id == profile.id, ProfileRule.language == language
+    )
+    return Wish(language, tuple(db.scalar(rule) or all_choices(language)), profile.hearing_impaired)
+
+
+def _shown(release: str | None) -> str | None:
+    """Anybody can upload any text there, also one that cannot be sent on."""
+    text = (release or "").encode(errors="replace").decode()
+    return "".join(c if c.isprintable() else " " for c in text)[:_LONGEST_NAME].strip() or None
