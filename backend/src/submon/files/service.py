@@ -164,7 +164,7 @@ class _Change:
         self._save(op, State.PLANNED)
         try:
             op = self._save(self._stage(op, content), State.PUBLISHED)
-            self._move(op, op.shelf, op.target)
+            self._publish(op)
         except FileExistsError:
             self._save(self._saved, State.FAILED)
             raise
@@ -200,7 +200,7 @@ class _Change:
                     _require(self._held.entry(backup), op.before)
                 self._require_in_place()
                 op = self._save(op, State.PUBLISHED)
-                self._move(op, op.shelf, op.target)
+                self._publish(op)
             except FileExistsError:
                 self._save(self._saved, State.FAILED)
                 raise TargetExists("another file has the name SubMon wanted to work under") from None
@@ -225,8 +225,10 @@ class _Change:
         if op.kind is Kind.TRIAL:
             return self._clear_trial(op, undone)
         for public, private in ((op.home, op.backup), (op.target, op.shelf)):
-            if private and is_claim(self._held.entry(public), self._held.entry(private)):
-                self._unlink(op, private)
+            if private and self._exists(private):
+                self._look_first()
+                if is_claim(self._held.entry(public), self._held.entry(private)):
+                    self._unlink(op, private)
         if op.state is State.ROLLING_BACK:
             return self._finish_rollback(op)
         if op.state is State.PUBLISHED:
@@ -244,16 +246,25 @@ class _Change:
         return self._save(op, undone if restored else State.FAILED)
 
     def _clear_trial(self, op: Operation, undone: State) -> Operation:
-        if is_claim(self._held.entry(op.shelf), self._held.entry(op.target)):
-            self._unlink(op, op.target)
-        for private in (op.staged, op.target):
-            op = self._discard(op, private)
+        """`made` is about the staged file only: the other name can be taken by a file of another program."""
+        if self._exists(op.target):
+            self._look_first()
+            if self._exists(op.shelf):
+                is_own = is_claim(self._held.entry(op.shelf), self._held.entry(op.target))
+                is_own = is_own or self._are_one_file(op.shelf, op.target)
+            else:
+                is_own = op.state is State.PUBLISHED and self._is(op.target, op.after)
+            if is_own:
+                self._unlink(op, op.target)
+            else:
+                op = self._keep(op, op.target)
+        op = self._discard(op, op.staged)
         return self._save(op, undone)
 
     def _stage(self, op: Operation, content: bytes, like: os.stat_result | None = None) -> Operation:
         self._journal.keep_content(op.id, content)
         op = self._save(op, State.STAGED)
-        self._about_to_change()
+        self._about_to_change(op)
         staged = self._held.entry(op.shelf)
         handle = create_new(staged, private=like is not None)
         try:
@@ -266,8 +277,13 @@ class _Change:
             raise
         finally:
             os.close(handle)
-        self._on_step(op.state)
-        return op
+        return self._save(replace(op, written=True), State.STAGED)
+
+    def _publish(self, op: Operation) -> None:
+        """Another program can have put a file of its own under either name."""
+        _require(self._held.entry(op.shelf), op.result)
+        self._move(op, op.shelf, op.target)
+        _require(self._held.entry(op.target), op.result)
 
     def _commit(self, op: Operation) -> Operation:
         """Undoes the change instead when the folder is no longer at its place."""
@@ -289,11 +305,15 @@ class _Change:
         if not self._held.are_in_place():
             raise OutsideRoot("the folder was moved or replaced")
 
-    def _about_to_change(self) -> None:
-        """Looks before the first change only: what was begun is finished in the folders that are held."""
+    def _look_first(self) -> None:
+        """Before the first change only: what was begun is finished in the folders that are held."""
         if not self._changed:
             self._require_in_place()
-            self._changed = True
+
+    def _about_to_change(self, op: Operation) -> None:
+        self._look_first()
+        self._journal.require_wanted(op.id)
+        self._changed = True
 
     def _save_unpublished(self, op: Operation) -> Operation:
         """Saved before undoing, so that a second crash does not read a missing private file as published."""
@@ -301,11 +321,13 @@ class _Change:
 
     def _finish_move(self, op: Operation, private: str, target: str) -> bool:
         """Completes a move that was interrupted while the file had both names, or a claimed one."""
+        if self._exists(private):
+            self._look_first()
         if is_claim(self._held.entry(private), self._held.entry(target)):
-            self._about_to_change()
-            if finish_claim(self._held.entry(private), self._held.entry(target)):
-                self._on_step(op.state)
-                return True
+            self._about_to_change(op)
+            finish_claim(self._held.entry(private), self._held.entry(target))
+            self._on_step(op.state)
+            return True
         if self._are_one_file(private, target):
             self._unlink(op, private)
             return True
@@ -357,6 +379,7 @@ class _Change:
         return True
 
     def _save(self, op: Operation, state: State) -> Operation:
+        self._journal.require_wanted(op.id)
         op = replace(op, state=state, at=datetime.now(UTC).isoformat())
         self._journal.save(op)
         self._saved = op
@@ -364,12 +387,12 @@ class _Change:
         return op
 
     def _move(self, op: Operation, private: str, target: str) -> None:
-        self._about_to_change()
+        self._about_to_change(op)
         move_no_replace(self._held.entry(private), self._held.entry(target))
         self._on_step(op.state)
 
     def _take_aside(self, op: Operation, source: str, private: str) -> None:
-        self._about_to_change()
+        self._about_to_change(op)
         take_aside(self._held.entry(source), self._held.entry(private))
         self._on_step(op.state)
 
@@ -377,9 +400,13 @@ class _Change:
         """Deletes what SubMon wrote there. What can be another program's is kept, and noted."""
         if not private or not self._exists(private):
             return op
+        self._look_first()
         if op.made and self._is_own(op, private):
             self._unlink(op, private)
             return op
+        return self._keep(op, private)
+
+    def _keep(self, op: Operation, private: str) -> Operation:
         name = Path(private).name
         _log.warning("%s was kept, as SubMon cannot prove that it wrote it", name)
         return replace(op, kept=tuple(dict.fromkeys((*op.kept, name))))
@@ -387,6 +414,8 @@ class _Change:
     def _is_own(self, op: Operation, private: str) -> bool:
         if self._is(private, op.after):
             return True
+        if op.written:
+            return False
         content = self._journal.content(op.id)
         try:
             return content is not None and is_beginning(self._held.entry(private), content)
@@ -394,7 +423,9 @@ class _Change:
             return False
 
     def _unlink(self, op: Operation, private: str) -> None:
-        self._about_to_change()
+        """The caller looks at the folder before it checks what the file is, not here in between."""
+        self._journal.require_wanted(op.id)
+        self._changed = True
         entry = self._held.entry(private)
         os.unlink(entry.name, dir_fd=entry.folder)
         os.fsync(entry.folder)

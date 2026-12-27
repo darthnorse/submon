@@ -223,13 +223,10 @@ def take_aside(source: Entry, private: Entry) -> None:
             _swap(source, private)
 
 
-def finish_claim(source: Entry, target: Entry) -> bool:
+def finish_claim(source: Entry, target: Entry) -> None:
     """Completes a move that stopped after claiming the target name."""
-    if not is_claim(source, target):
-        return False
     with _moving(source, target):
         _swap(source, target)
-    return True
 
 
 def is_claim(source: Entry, target: Entry) -> bool:

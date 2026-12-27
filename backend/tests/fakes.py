@@ -1,9 +1,11 @@
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
 
+from submon.files.journal import State
 from submon.providers.base import (
     Candidate,
     Capabilities,
@@ -60,3 +62,15 @@ def refuse_new_files(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
         return real(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", refuse)
+
+
+def stopped_at(state: State, times: int = 1) -> Callable[[State], None]:
+    """For `on_step` of the file service: as if SubMon was killed after it saved that state so many times."""
+    seen: list[State] = []
+
+    def stop(now: State) -> None:
+        seen.append(now)
+        if seen.count(state) == times:
+            raise KeyboardInterrupt
+
+    return stop

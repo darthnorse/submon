@@ -13,7 +13,7 @@ import pytest
 
 import crash_child
 from crash_child import KINDS, METHODS, RESULT, START, allow_only, change, move
-from fakes import refuse_new_files
+from fakes import refuse_new_files, stopped_at
 from submon.files import primitives
 from submon.files.journal import Journal, JournalUnusable, State
 from submon.files.primitives import (
@@ -626,12 +626,8 @@ def test_recovery_leaves_the_new_file_of_another_program_alone(
     write(root / "film.srt", OLD)
     target = target_of(kind, root)
 
-    def stop(state: State) -> None:
-        if state is State.PUBLISHED:
-            raise KeyboardInterrupt
-
     with pytest.raises(KeyboardInterrupt):
-        change(FileService(root, journal, on_step=stop), root, kind)
+        change(FileService(root, journal, on_step=stopped_at(State.PUBLISHED)), root, kind)
     with target.open("wb") as editor:
         target.chmod(0o600)
         FileService(root, journal).recover()
@@ -973,17 +969,6 @@ def test_library_folder_swapped_for_a_link_is_not_followed(root: Path, journal: 
     assert everything(outside) == {"film.srt": OLD}
 
 
-def stopped_at(state: State, times: int = 1) -> Callable[[State], None]:
-    seen: list[State] = []
-
-    def stop(now: State) -> None:
-        seen.append(now)
-        if seen.count(state) == times:
-            raise KeyboardInterrupt
-
-    return stop
-
-
 @pytest.mark.parametrize("content", [OTHER, b"", crash_child.NEW])
 @pytest.mark.parametrize("kind", ["create", "replace"])
 def test_file_that_another_program_put_under_the_private_name_is_kept(
@@ -1021,7 +1006,7 @@ def test_private_file_that_was_cut_off_is_removed(root: Path, journal: Journal, 
     write(Path(op.shelf), crash_child.NEW[:length])
     FileService(root, journal).recover()
     assert files(root) == {}
-    assert [path.suffix for path in journal.directory.iterdir() if path.name != "lock"] == [".json"]
+    assert {path.name for path in journal.directory.iterdir()} == {"lock", "done"}
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -1133,3 +1118,122 @@ def test_folder_that_cannot_be_looked_at_after_saving(
     else:
         assert change(service, root, kind).state is State.COMMITTED
     assert journal.unfinished() == []
+
+
+PARTS = [b"", crash_child.NEW[:20]]
+
+
+@pytest.mark.parametrize("killed", [False, True])
+@pytest.mark.parametrize("content", PARTS)
+def test_trial_keeps_a_file_that_has_its_second_name(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch, method: str, content: bytes, killed: bool
+) -> None:
+    monkeypatch.setattr(os, "urandom", lambda size: (crash_child.NEW * 9)[:size])
+    theirs: list[Path] = []
+
+    def take_the_name(state: State) -> None:
+        if state is State.PUBLISHED and not theirs:
+            theirs.append(write(Path(journal.unfinished()[0].target), content))
+            if killed:
+                raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt if killed else FileOpError):
+        FileService(root, journal, on_step=take_the_name).can_write(root)
+    FileService(root, journal).recover()
+    assert files(root) == {theirs[0].name: content}
+    assert journal.unfinished() == []
+
+
+@pytest.mark.parametrize("content", PARTS)
+@pytest.mark.parametrize(("state", "times"), [(State.STAGED, 3), (State.PUBLISHED, 1)])
+def test_part_of_the_content_is_not_submons_once_all_of_it_was_written(
+    root: Path, journal: Journal, state: State, times: int, content: bytes
+) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        change(FileService(root, journal, on_step=stopped_at(state, times)), root, "create")
+    [op] = journal.unfinished()
+    save_over(Path(op.shelf), content)
+    FileService(root, journal).recover()
+    assert files(root) == {Path(op.shelf).name: content}
+    assert journal.get(op.id).kept == (Path(op.shelf).name,)
+
+
+def test_private_file_is_checked_after_the_look_at_its_folder(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        change(FileService(root, journal, on_step=stopped_at(State.PUBLISHED)), root, "create")
+    [op] = journal.unfinished()
+    real = Held.are_in_place
+
+    def look(held: Held) -> bool:
+        save_over(Path(op.shelf), OTHER)
+        return real(held)
+
+    monkeypatch.setattr(Held, "are_in_place", look)
+    FileService(root, journal).recover()
+    assert files(root) == {Path(op.shelf).name: OTHER}
+
+
+@pytest.mark.parametrize("as_link", [False, True])
+@pytest.mark.parametrize("kind", ["create", "replace"])
+def test_file_that_took_the_place_of_the_staged_one_is_not_published(
+    root: Path, journal: Journal, method: str, kind: str, as_link: bool
+) -> None:
+    write(root / "film.srt", OLD)
+    theirs: list[Path] = []
+
+    def swap(state: State) -> None:
+        if state is State.PUBLISHED and not theirs:
+            theirs.append(Path(journal.unfinished()[0].shelf))
+            save_over(theirs[0], OTHER)
+            if as_link:
+                theirs[0].unlink()
+                theirs[0].symlink_to("film.srt")
+
+    with pytest.raises(FileOpError):
+        change(FileService(root, journal, on_step=swap), root, kind)
+    assert (root / "film.srt").read_bytes() == OLD
+    assert {path.name for path in root.iterdir()} == {"film.srt", theirs[0].name}
+    assert theirs[0].is_symlink() == as_link
+    assert journal.unfinished() == []
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_file_that_was_replaced_right_after_publishing_is_not_reported_as_saved(
+    root: Path, journal: Journal, method: str, kind: str
+) -> None:
+    write(root / "film.srt", OLD)
+    seen: list[State] = []
+
+    def save_another(state: State) -> None:
+        seen.append(state)
+        if state is State.PUBLISHED and seen.count(state) == 2:
+            save_over(target_of(kind, root), OTHER)
+
+    with pytest.raises(FileOpError):
+        change(FileService(root, journal, on_step=save_another), root, kind)
+    assert target_of(kind, root).read_bytes() == OTHER
+    assert kind == "rename" or content_somewhere(root, OLD)
+    assert journal.unfinished() == []
+
+
+def test_finished_entries_are_not_read_for_open_ones(root: Path, journal: Journal) -> None:
+    op = change(FileService(root, journal), root, "create")
+    assert journal.get(op.id) == op
+    [entry] = journal.directory.rglob("*.json")
+    entry.write_text("not JSON")
+    assert journal.unfinished() == []
+
+
+def test_open_entry_counts_when_a_crash_left_the_finished_one_too(root: Path, journal: Journal) -> None:
+    write(root / "film.srt", OLD)
+    op = change(FileService(root, journal), root, "replace")
+    [entry] = journal.directory.rglob("*.json")
+    finished = entry.read_bytes()
+    with pytest.raises(KeyboardInterrupt):
+        FileService(root, journal, on_step=stopped_at(State.ROLLING_BACK)).rollback(op.id)
+    entry.write_bytes(finished)
+    assert [each.state for each in FileService(root, journal).recover()] == [State.ROLLED_BACK]
+    assert journal.get(op.id).state is State.ROLLED_BACK
+    assert files(root) == {"film.srt": OLD}

@@ -37,6 +37,7 @@ type WriteProblem = Literal[
     "folder_not_supported",
     "folder_not_writable",
     "folder_elsewhere",
+    "unfinished_changes",
 ]
 """Why SubMon cannot save files in a folder."""
 

@@ -1,10 +1,11 @@
+import contextlib
 import fcntl
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,10 @@ class JournalUnusable(FileOpError):
     """The disk of the journal failed, not that of the library."""
 
 
+class GivenUp(FileOpError):
+    """The owner gave the operation up, so SubMon leaves its files and its entry as they are."""
+
+
 class Kind(StrEnum):
     CREATE = "create"
     RENAME = "rename"
@@ -56,10 +61,10 @@ class Operation:
     at: str = ""
     made: bool = False
     """SubMon created the staged file. Before that is saved, a file with that name can be anybody's."""
+    written: bool = False
+    """The staged file is complete, so that a part of the content there is somebody else's."""
     kept: tuple[str, ...] = ()
     """Private names that still have a file, as SubMon could not prove it to be its own."""
-    left: bool = False
-    """The owner gave up the folder while this was unfinished, so nothing tries it again."""
 
     @property
     def home(self) -> str:
@@ -77,6 +82,8 @@ class Operation:
 
 
 class Journal:
+    """Finished entries are in `done`, so that looking for open ones does not take longer with each file."""
+
     def __init__(self, directory: Path) -> None:
         with _own_disk():
             directory.mkdir(parents=True, exist_ok=True)
@@ -87,6 +94,16 @@ class Journal:
             if op.state in FINISHED:
                 self._path(op.id, ".content").unlink(missing_ok=True)
             self._write(self._path(op.id), json.dumps(asdict(op)).encode())
+        # The entry is saved already, and what it says counts wherever it is.
+        with contextlib.suppress(OSError):
+            done = self._path(op.id, folder="done")
+            if op.state in FINISHED:
+                done.parent.mkdir(exist_ok=True)
+                self._path(op.id).replace(done)
+                sync_folder(done.parent)
+                sync_folder(self.directory)
+            else:
+                done.unlink(missing_ok=True)
 
     def keep_content(self, op_id: str, content: bytes) -> None:
         """Until the operation is finished. It shows whether a half-written file is SubMon's."""
@@ -110,22 +127,51 @@ class Journal:
         sync_folder(self.directory)
 
     def get(self, op_id: str) -> Operation:
+        # The open entry first: a crash can leave both, and then it is the newer one.
+        for folder in ("", "done"):
+            with contextlib.suppress(FileNotFoundError), _own_disk():
+                return _operation(json.loads(self._path(op_id, folder=folder).read_text("utf-8")))
+        raise FileOpError("no such operation")
+
+    def unfinished(self, *, with_given_up: bool = False) -> list[Operation]:
+        operations = [self.get(op_id) for op_id in self._open_ids(with_given_up=with_given_up)]
+        return sorted((op for op in operations if op.state not in FINISHED), key=lambda op: op.at)
+
+    def give_up(self) -> list[str]:
+        """Nothing touches the open operations any more. It waits for none, as one can hang on a dead share.
+
+        The marks are apart from the entries, which a hanging operation could still write.
+        """
+        marked: list[str] = []
         try:
+            for op_id in self._open_ids():
+                marked.append(op_id)
+                with _own_disk():
+                    self._path(op_id, ".given-up").touch()
             with _own_disk():
-                return _operation(json.loads(self._path(op_id).read_text("utf-8")))
-        except FileNotFoundError:
-            raise FileOpError("no such operation") from None
+                sync_folder(self.directory)
+        except JournalUnusable:
+            with contextlib.suppress(JournalUnusable):
+                self.take_back(marked)
+            raise
+        return marked
 
-    def unfinished(self, *, with_left: bool = False) -> list[Operation]:
-        operations = [self.get(path.stem) for path in self.directory.glob("*.json")]
-        open_ones = (op for op in operations if op.state not in FINISHED and (with_left or not op.left))
-        return sorted(open_ones, key=lambda op: op.at)
+    def take_back(self, op_ids: Collection[str]) -> None:
+        with _own_disk():
+            for op_id in op_ids:
+                self._path(op_id, ".given-up").unlink(missing_ok=True)
+            sync_folder(self.directory)
 
-    def leave_unfinished(self) -> int:
-        operations = self.unfinished()
-        for op in operations:
-            self.save(replace(op, left=True))
-        return len(operations)
+    def require_wanted(self, op_id: str) -> None:
+        with contextlib.suppress(FileNotFoundError), _own_disk():
+            self._path(op_id, ".given-up").stat()
+            raise GivenUp("the owner gave this operation up")
+
+    def _open_ids(self, *, with_given_up: bool = False) -> list[str]:
+        with _own_disk():
+            names = [path.name for path in self.directory.iterdir()]
+        given_up = set() if with_given_up else {name[:32] for name in names if name.endswith(".given-up")}
+        return [name[:-5] for name in names if name.endswith(".json") and name[:-5] not in given_up]
 
     @contextmanager
     def lock(self, *, exclusive: bool = False) -> Iterator[None]:
@@ -137,10 +183,10 @@ class Journal:
                 fcntl.flock(file, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
             yield
 
-    def _path(self, op_id: str, ending: str = ".json") -> Path:
+    def _path(self, op_id: str, ending: str = ".json", *, folder: str = "") -> Path:
         if not re.fullmatch(r"[0-9a-f]{32}", op_id):
             raise FileOpError("not an operation id")
-        return self.directory / f"{op_id}{ending}"
+        return self.directory / folder / f"{op_id}{ending}"
 
 
 @contextmanager

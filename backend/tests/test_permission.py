@@ -9,10 +9,11 @@ from typing import Any
 import pytest
 
 from crash_child import change
-from fakes import refuse_new_files
+from fakes import refuse_new_files, stopped_at
 from submon.downloads import permission
-from submon.downloads.permission import LibraryFiles
+from submon.downloads.permission import LibraryFiles, NotAllowed
 from submon.files.journal import Journal, State
+from submon.files.primitives import Held
 from submon.files.service import FileService
 
 
@@ -30,13 +31,9 @@ def library_files(tmp_path: Path) -> LibraryFiles:
 
 
 def interrupt(tmp_path: Path, root: Path, root_id: int = 1) -> Journal:
-    def stop(state: State) -> None:
-        if state is State.PUBLISHED:
-            raise KeyboardInterrupt
-
     journal = Journal(tmp_path / "journals" / str(root_id))
     with pytest.raises(KeyboardInterrupt):
-        change(FileService(root, journal, on_step=stop), root, "replace")
+        change(FileService(root, journal, on_step=stopped_at(State.PUBLISHED)), root, "replace")
     return journal
 
 
@@ -142,10 +139,10 @@ def test_a_removed_folder_with_open_work_is_named_at_start(
     library_files: LibraryFiles, tmp_path: Path, root: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     journal = interrupt(tmp_path, root)
-    library_files.leave(1)
+    library_files.give_up(1)
     library_files.start([])
     assert "folder 1 was removed with 1 unfinished" in caplog.text
-    assert len(journal.unfinished(with_left=True)) == 1
+    assert len(journal.unfinished(with_given_up=True)) == 1
     assert not (root / "film.srt").exists()
 
 
@@ -180,3 +177,74 @@ def test_a_journal_that_cannot_be_read_does_not_pass_for_empty(
     library_files.start([1])
     assert library_files.recover(1) == 1
     assert "folder 1 cannot be read" in caplog.text
+
+
+@pytest.mark.parametrize("broken", ["a file", "listing"])
+def test_a_journal_folder_that_cannot_be_looked_into_does_not_pass_for_empty(
+    library_files: LibraryFiles, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    folder = tmp_path / "journals" / "1"
+    assert library_files.open_work(1) == 0
+    folder.parent.mkdir()
+    if broken == "a file":
+        folder.touch()
+    else:
+        folder.mkdir()
+        for name in ("listdir", "scandir"):
+            real = getattr(os, name)
+
+            def refuse(path: Any, real: Any = real) -> Any:
+                if str(path) == str(folder):
+                    raise OSError(errno.EIO, "broken")
+                return real(path)
+
+            monkeypatch.setattr(os, name, refuse)
+    assert library_files.open_work(1) == 1
+    assert library_files.recover(1) == 1
+
+
+def test_nothing_new_is_saved_while_a_change_stays_open(
+    library_files: LibraryFiles,
+    tmp_path: Path,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    interrupt(tmp_path, root)
+    with monkeypatch.context() as patch:
+        patch.setattr(FileService, "_recover", lambda _, op: op)
+        assert library_files.why_not_writable(1, root) == "unfinished_changes"
+        with pytest.raises(NotAllowed) as refused:
+            library_files.service(1, root, root)
+    assert refused.value.problem == "unfinished_changes"
+    assert caplog.text.count("folder 1 still has 1 unfinished") == 2
+    assert library_files.why_not_writable(1, root) is None
+    library_files.service(1, root, root)
+
+
+@pytest.mark.parametrize("pause", ["look", "journal"])
+def test_a_recovery_that_hangs_changes_nothing_once_it_was_given_up(
+    library_files: LibraryFiles, tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch, pause: str
+) -> None:
+    journal = interrupt(tmp_path, root)
+    before = {path.name: path.read_bytes() for path in root.iterdir()}
+    hangs, release = threading.Event(), threading.Event()
+    owner, name = (Held, "are_in_place") if pause == "look" else (Journal, "save")
+    real = getattr(owner, name)
+
+    def hang(*args: Any) -> Any:
+        found = real(*args)
+        hangs.set()
+        assert release.wait(20)
+        return found
+
+    monkeypatch.setattr(owner, name, hang)
+    recovery = threading.Thread(target=library_files.recover, args=(1,))
+    recovery.start()
+    assert hangs.wait(20)
+    assert library_files.give_up(1)
+    release.set()
+    recovery.join(20)
+    assert {path.name: path.read_bytes() for path in root.iterdir()} == before
+    assert journal.unfinished() == []
+    assert len(journal.unfinished(with_given_up=True)) == 1

@@ -1,5 +1,6 @@
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -63,6 +64,11 @@ _PROBLEMS: dict[FolderProblem, str] = {
     "other_kind": "This library holds another kind of video. Remove the folder and add it again.",
 }
 
+_UNFINISHED = (
+    "SubMon was interrupted while it changed a file in this folder, and could not finish that yet. If its "
+    "disk or share is away, bring it back and try again. Otherwise a file may keep a name that begins with "
+    ".submon-."
+)
 _WRITE_PROBLEMS: dict[WriteProblem, str] = {
     "folder_read_only": "This folder is mounted read-only. Mount it with write access and try again.",
     "folder_not_permitted": "SubMon may not write in this folder. Check its owner and permissions.",
@@ -71,12 +77,8 @@ _WRITE_PROBLEMS: dict[WriteProblem, str] = {
     "folder_not_writable": "SubMon could not save a file in this folder. Its log has the details.",
     "folder_elsewhere": "This folder leads to another place than when you allowed SubMon to save subtitles "
     "in it. If that is right, allow it again.",
+    "unfinished_changes": _UNFINISHED,
 }
-_UNFINISHED = (
-    "SubMon was interrupted while it changed a file in this folder, and could not finish that yet. If its "
-    "disk or share is away, bring it back and try again. Otherwise a file may keep a name that begins with "
-    ".submon-."
-)
 
 router = APIRouter()
 
@@ -154,6 +156,19 @@ def _finish_changes(files: Files, looks: Looks, id: int) -> None:
 
 def _unfinished_changes() -> ApiError:
     return ApiError(409, "unfinished_changes", _UNFINISHED, retryable=True)
+
+
+@contextmanager
+def _giving_up(files: Files, id: int, wanted: bool) -> Iterator[None]:
+    """Before the database forgets the folder's path, so that a crash in between brings nothing back there."""
+    given_up = files.give_up(id) if wanted else ()
+    if given_up is None:
+        raise _unfinished_changes()
+    try:
+        yield
+    except BaseException:
+        files.take_back(id, given_up)
+        raise
 
 
 def _look_at_move(
@@ -239,18 +254,25 @@ def change_root(
     worker: Background,
     files: LibraryFiles,
 ) -> RootItem:
+    with _giving_up(files, id, bool(move and move.path and body.leave_unfinished)):
+        item = _change(db, id, body, move, tried)
+    if move and move.link:
+        worker.read_server()
+    else:
+        worker.wake()
+    return item
+
+
+def _change(db: Session, id: int, body: RootChange, move: _Move | None, tried: _Tried | None) -> RootItem:
     lock_writes(db)
     root = _get(db, id)
     if move:
         if move.link:
             unchanged_server(db, move.server)
         _refuse_changed(db, move.roots)
-        if move.path and not body.leave_unfinished and files.open_work(id):
-            raise _unfinished_changes()
     if tried and (root.raw_path != tried.raw_path or root.health is not Health.OK):
         raise changed_meanwhile()
     if body.may_write is not None:
-        root.may_write = body.may_write
         root.allowed_place = os.fsencode(tried.place) if tried else None
     if body.name is not None:
         root.name = body.name
@@ -263,7 +285,6 @@ def change_root(
             stop_scan(db, scan)
         if move and move.path:
             root.raw_path = os.fsencode(move.path)
-            root.may_write = False
             root.allowed_place = None
         root.exclusions = patterns
         db.flush()
@@ -271,46 +292,33 @@ def change_root(
     db.flush()
     [item] = _items(db, [root])
     db.commit()
-    if move and move.path and body.leave_unfinished:
-        files.leave(id)
-    if move and move.link:
-        worker.read_server()
-    else:
-        worker.wake()
     return item
 
 
 def _finish_before_removal(
     id: Id, sessions: FreeSessions, looks: Looking, files: LibraryFiles, leave_unfinished: bool = False
-) -> bool:
-    """Whether the owner gave up what is unfinished."""
+) -> None:
     with sessions() as db:
         _get(db, id)
     if not leave_unfinished:
         _finish_changes(files, looks, id)
-    return leave_unfinished
 
 
-@router.delete("/roots/{id}", status_code=204)
+# The dependency is there and not a parameter, as it only looks. It comes before `db`, so that nothing of the
+# database is held while folders are looked at.
+@router.delete("/roots/{id}", status_code=204, dependencies=[Depends(_finish_before_removal)])
 def remove_root(
-    id: Id,
-    # Before `db`, so that nothing of the database is held while folders are looked at.
-    leaves: Annotated[bool, Depends(_finish_before_removal)],
-    db: Database,
-    worker: Background,
-    files: LibraryFiles,
+    id: Id, db: Database, worker: Background, files: LibraryFiles, leave_unfinished: bool = False
 ) -> None:
     """Forgets what is known about the folder. Its scan ends when it finds its own row gone.
 
     `leave_unfinished` removes it although a change of a file was interrupted and could not be finished.
     """
-    lock_writes(db)
-    _get(db, id)
-    if not leaves and files.open_work(id):
-        raise _unfinished_changes()
-    db.execute(delete(Root).where(Root.id == id))
-    db.commit()
-    files.leave(id)
+    with _giving_up(files, id, leave_unfinished):
+        lock_writes(db)
+        _get(db, id)
+        db.execute(delete(Root).where(Root.id == id))
+        db.commit()
     worker.record_again()
 
 
@@ -441,7 +449,7 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
             kind=root.media_type,
             path=root.path,
             exclusions=root.exclusions,
-            may_write=root.may_write,
+            may_write=root.allowed_place is not None,
             health=root.health,
             health_message=root.health_detail,
             last_complete_scan=root.last_complete_scan,

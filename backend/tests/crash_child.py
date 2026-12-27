@@ -99,12 +99,12 @@ def visible(folder: Path) -> dict[str, bytes]:
 
 def kept(folder: Path) -> set[str]:
     journal = Journal(folder / "journal")
-    return {name for path in journal.directory.glob("*.json") for name in journal.get(path.stem).kept}
+    return {name for path in journal.directory.rglob("*.json") for name in journal.get(path.stem).kept}
 
 
 def states(folder: Path) -> list[State]:
     journal = Journal(folder / "journal")
-    return [journal.get(path.stem).state for path in journal.directory.glob("*.json")]
+    return [journal.get(path.stem).state for path in journal.directory.rglob("*.json")]
 
 
 def service_for(folder: Path, on_step: Callable[[State], None] = lambda _: None) -> FileService:

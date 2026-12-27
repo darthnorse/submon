@@ -24,6 +24,7 @@ from crash_child import (
     service_for,
     states,
 )
+from fakes import stopped_at
 from submon.files import primitives
 from submon.files.journal import FINISHED, Journal, State
 from submon.files.primitives import Entry, FileOpError, TargetExists, fingerprint
@@ -101,7 +102,7 @@ def test_kill_during_recovery(tmp_path: Path, kind: str, method: str, undoing: b
 
 
 def relocate(folder: Path, copy: Path) -> None:
-    for entry in (copy / "journal").glob("*.json"):
+    for entry in (copy / "journal").rglob("*.json"):
         entry.write_text(entry.read_text().replace(f"{folder}/", f"{copy}/"))
 
 
@@ -213,11 +214,7 @@ def test_recovery_waits_for_a_missing_library(tmp_path: Path, kind: str, method:
 
 
 def interrupted(folder: Path, root: Path) -> FileService:
-    def stop(state: State) -> None:
-        if state is State.PUBLISHED:
-            raise KeyboardInterrupt
-
-    service = FileService(root, Journal(folder / "journal"), on_step=stop)
+    service = FileService(root, Journal(folder / "journal"), on_step=stopped_at(State.PUBLISHED))
     film = root / "film.srt"
     with pytest.raises(KeyboardInterrupt):
         service.replace(film, NEW, fingerprint(film))
@@ -273,14 +270,8 @@ def test_recovery_does_not_follow_a_folder_that_became_a_link(tmp_path: Path) ->
 @pytest.mark.parametrize("changed", [False, True])
 def test_lost_or_changed_backup_keeps_the_new_file(tmp_path: Path, changed: bool) -> None:
     folder = fresh(tmp_path / "x")
-    library, steps = folder / "library", []
-
-    def stop(state: State) -> None:
-        steps.append(state)
-        if steps.count(State.ROLLING_BACK) == 2:
-            raise KeyboardInterrupt
-
-    service = FileService(library, Journal(folder / "journal"), on_step=stop)
+    library = folder / "library"
+    service = FileService(library, Journal(folder / "journal"), on_step=stopped_at(State.ROLLING_BACK, 2))
     op = change(service, library, "replace")
     with pytest.raises(KeyboardInterrupt):
         service.rollback(op.id)

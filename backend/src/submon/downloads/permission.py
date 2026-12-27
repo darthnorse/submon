@@ -1,10 +1,11 @@
 import errno
 import logging
+import os
 import threading
 from collections.abc import Collection
 from pathlib import Path
 
-from submon.files.journal import Journal
+from submon.files.journal import FINISHED, Journal
 from submon.files.primitives import CannotWrite, FileOpError, UnsupportedFilesystem
 from submon.files.service import FileService
 from submon.library.roots import WriteProblem
@@ -40,16 +41,20 @@ class LibraryFiles:
         """To save files with. `allowed` is where the folder led when the owner allowed that."""
         if folder.resolve() != allowed:
             raise NotAllowed("folder_elsewhere")
-        found = FileService(allowed, self._journal(root_id))
-        found.recover()
-        return found
+        try:
+            if self._finish(root_id):
+                raise NotAllowed("unfinished_changes")
+            return FileService(allowed, self._journal(root_id))
+        except _UNREADABLE as error:
+            _log.warning("Nothing can be saved in library folder %d: %s", root_id, _kind(error))
+            raise NotAllowed("folder_not_writable") from None
 
     def why_not_writable(self, root_id: int, place: Path) -> WriteProblem | None:
         """Tries it with a file, which is removed again. `place` has no links in it."""
         try:
-            service = FileService(place, self._journal(root_id))
-            service.recover()
-            service.can_write(place)
+            if self._finish(root_id):
+                return "unfinished_changes"
+            FileService(place, self._journal(root_id)).can_write(place)
         except CannotWrite as error:
             if problem := _REFUSALS.get(error.code):
                 return problem
@@ -74,7 +79,7 @@ class LibraryFiles:
         for root_id in found:
             if root_id in root_ids:
                 self.recover_soon(root_id)
-            elif number := self._count(root_id, with_left=True):
+            elif number := self._count(root_id, with_given_up=True):
                 _log.warning(
                     "Library folder %d was removed with %d unfinished changes, see journals/%d",
                     *(root_id, number, root_id),
@@ -86,12 +91,18 @@ class LibraryFiles:
     def recover(self, root_id: int) -> int:
         """How many changes are still unfinished. It waits for those that are being made."""
         try:
-            journal = self._journal(root_id)
-            for place in {op.root for op in journal.unfinished()}:
-                FileService(Path(place), journal).recover()
+            return self._finish(root_id)
         except _UNREADABLE as error:
             _log.warning("Recovery in library folder %d stopped: %s", root_id, _kind(error))
-        number = self._count(root_id)
+            return 1
+
+    def _finish(self, root_id: int) -> int:
+        if not self._has_journal(root_id):
+            return 0
+        journal = self._journal(root_id)
+        places = {op.root for op in journal.unfinished()}
+        ended = [op for place in places for op in FileService(Path(place), journal).recover()]
+        number = sum(op.state not in FINISHED for op in ended)
         if number:
             _log.warning("Library folder %d still has %d unfinished changes", root_id, number)
         return number
@@ -116,28 +127,49 @@ class LibraryFiles:
         finally:
             self._recovering.discard(root_id)
 
-    def leave(self, root_id: int) -> None:
-        """The owner gives up what is unfinished. The files stay as they are, and so do the entries."""
+    def give_up(self, root_id: int) -> Collection[str] | None:
+        """The owner gives up what is unfinished. The files stay as they are, and so do the entries.
+
+        None when that could not be noted. What is returned is for `take_back`.
+        """
         try:
-            left = self._journal(root_id).leave_unfinished() if self._folder(root_id).is_dir() else 0
+            given_up = self._journal(root_id).give_up() if self._has_journal(root_id) else []
         except _UNREADABLE as error:
             _log.warning("The journal of library folder %d cannot be changed: %s", root_id, _kind(error))
-            return
-        if left:
+            return None
+        if given_up:
             _log.warning(
                 "The owner gave up %d unfinished changes in library folder %d, see journals/%d",
-                *(left, root_id, root_id),
+                *(len(given_up), root_id, root_id),
             )
+        return given_up
 
-    def _count(self, root_id: int, *, with_left: bool = False) -> int:
+    def take_back(self, root_id: int, given_up: Collection[str]) -> None:
+        """The folder stays after all, so its changes are finished as before."""
+        if not given_up:
+            return
         try:
-            if not self._folder(root_id).is_dir():
+            self._journal(root_id).take_back(given_up)
+            _log.warning("Library folder %d stays, and so do its unfinished changes", root_id)
+        except _UNREADABLE as error:
+            _log.warning("The journal of library folder %d cannot be changed: %s", root_id, _kind(error))
+
+    def _count(self, root_id: int, *, with_given_up: bool = False) -> int:
+        try:
+            if not self._has_journal(root_id):
                 return 0
-            return len(self._journal(root_id).unfinished(with_left=with_left))
+            return len(self._journal(root_id).unfinished(with_given_up=with_given_up))
         except _UNREADABLE as error:
             _log.warning("The journal of library folder %d cannot be read: %s", root_id, _kind(error))
             # What it holds is unknown, which must not pass for nothing.
             return 1
+
+    def _has_journal(self, root_id: int) -> bool:
+        try:
+            os.lstat(self._folder(root_id))
+        except FileNotFoundError:
+            return False
+        return True
 
     def _journal(self, root_id: int) -> Journal:
         return Journal(self._folder(root_id))

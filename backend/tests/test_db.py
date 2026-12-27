@@ -841,6 +841,6 @@ def test_folders_from_before_may_not_be_written(
     factory = open_database(config.database, Vault(read_key(config)))
     with factory() as db:
         old, new = db.get_one(models.Root, 7), add_root(db)
-        assert (old.may_write, new.may_write) == (False, False)
+        assert (old.allowed_place, new.allowed_place) == (None, None)
         assert new.id == 8
     factory.kw["bind"].dispose()
