@@ -27,22 +27,30 @@ export interface Run {
   squares: Square[];
 }
 
+/** How much of it has subtitles. `percent` is null when it needs none. */
+interface Share {
+  percent: number | null;
+  missing: number;
+}
+
 /** What stands beside one name: a show or a decade. */
 export interface Band {
-  key: string;
+  id: number;
   name: string;
   /** Its page. A decade has none. */
   to: string | null;
   note: string;
-  percent: number | null;
-  missing: number;
+  share: Share | null;
   runs: Run[];
 }
 
 type Show = Extract<AtlasItem, { type: "show" }>;
 type Decade = Extract<AtlasItem, { type: "decade" }>;
 
-function showBand({ id, name, year, seasons, unnumbered, percent, missing }: Show): Band {
+const shareOf = ({ percent, missing }: AtlasItem): Share => ({ percent, missing });
+
+function showBand(item: Show): Band {
+  const { id, name, year, seasons, unnumbered } = item;
   const page = `/library/${id}`;
   const runs = seasons.map(({ season, episodes }): Run => {
     const its = seasonName(season);
@@ -82,20 +90,21 @@ function showBand({ id, name, year, seasons, unnumbered, percent, missing }: Sho
         file: file_id,
       })),
     });
-  return { key: `${id}`, name, to: page, note: year ? `${year}` : "", percent, missing, runs };
+  return { id, name, to: page, note: year ? `${year}` : "", share: shareOf(item), runs };
 }
 
 function decadeBand(item: Decade): Band {
-  const { decade, movies, percent, missing } = item;
+  const { id, decade, movies, skip, listed } = item;
   const all = item.embedded + item.external + item.missing + item.unknown + item.not_needed;
-  const whole = plural(all, "movie");
+  const whole = listed === all ? plural(all, "movie") : `${count(listed)} of ${plural(all, "movie")}`;
+  const isWhole = movies.length === listed;
   return {
-    key: `${decade}`,
+    id,
     name: decade === null ? "Year not known" : `${decade}s`,
     to: null,
-    note: movies.length === all ? whole : `${count(movies.length)} of ${whole}`,
-    percent,
-    missing,
+    note: isWhole ? whole : `${whole}, here ${count(skip + 1)} to ${count(skip + movies.length)}`,
+    // Of the whole decade, so that it stands beside its first part.
+    share: skip === 0 ? shareOf(item) : null,
     runs: [
       {
         key: "all",
@@ -117,7 +126,13 @@ function decadeBand(item: Decade): Band {
   };
 }
 
-export const bandOf = (item: AtlasItem): Band => (item.type === "show" ? showBand(item) : decadeBand(item));
+const bands = new WeakMap<AtlasItem, Band>();
+/** The same one for the same item, so that its many squares are not drawn again. */
+export function bandOf(item: AtlasItem): Band {
+  const band = bands.get(item) ?? (item.type === "show" ? showBand(item) : decadeBand(item));
+  bands.set(item, band);
+  return band;
+}
 
 /** Its name on its own, where the place is said beside it. */
 export const headingOf = (square: Square) =>
@@ -127,35 +142,4 @@ export const headingOf = (square: Square) =>
 export function calledBy({ is, place, name }: Square): string {
   if (is === "movie") return place ? `${isolated(name)} (${place})` : isolated(name);
   return name ? `${place}: ${isolated(name)}` : place;
-}
-
-/** How a square and the room beside it are measured, in pixels. */
-export interface Measures {
-  square: number;
-  gap: number;
-  /** Between two seasons. */
-  apart: number;
-  /** The name of a season and what is around it. */
-  label: number;
-}
-
-/** About how high the squares of a band are, so that the page keeps its length before they are drawn. */
-export function heightOf(runs: readonly Run[], width: number, { square, gap, apart, label }: Measures) {
-  const pitch = square + gap;
-  const inRow = Math.max(1, Math.floor((width + gap) / pitch));
-  let left = 0;
-  let line = 0;
-  let height = 0;
-  for (const { name, squares } of runs) {
-    const wide = Math.min(squares.length, inRow) * pitch - gap;
-    const high = Math.ceil(squares.length / inRow) * pitch - gap + (name ? label : 0);
-    if (left > 0 && left + wide > width) {
-      height += line + apart / 2;
-      left = 0;
-      line = 0;
-    }
-    left += wide + apart;
-    line = Math.max(line, high);
-  }
-  return height + line;
 }

@@ -4,33 +4,34 @@ from fastapi import APIRouter
 from sqlalchemy import func, select
 
 from submon.api.errors import not_found
-from submon.api.schemas import Id, NewScan, Page, PageNumber, ScanItem, turn_to
+from submon.api.parts import Asked, place_in
+from submon.api.schemas import Id, NewScan, Part, ScanItem
 from submon.api.service import Background, Database, Snapshot
 from submon.db.engine import lock_writes
 from submon.db.models import Actor, Root, Scan, shown
 from submon.worker.schedule import request_scan, stop_scan
 
-_PER_PAGE = 25
 _MOST_NAMES = 20
 
 router = APIRouter()
 
 
 @router.get("/scans")
-def list_scans(db: Snapshot, root_id: Id | None = None, page: PageNumber = 1) -> Page[ScanItem]:
+def list_scans(db: Snapshot, asked: Asked, root_id: Id | None = None) -> Part[ScanItem]:
     """The newest first."""
     where = () if root_id is None else (Scan.root_id == root_id,)
     total = db.scalar(select(func.count(Scan.id)).where(*where)) or 0
-    page, pages, skipped = turn_to(page, total, _PER_PAGE)
+    order = (Scan.id.desc(),)
+    skip = asked.start(total, place_in(db, Scan.id, order, *where))
     rows = db.execute(
         select(Scan, Root.name)
         .join(Root, Root.id == Scan.root_id)
         .where(*where)
-        .order_by(Scan.id.desc())
-        .offset(skipped)
-        .limit(_PER_PAGE)
+        .order_by(*order)
+        .offset(skip)
+        .limit(asked.limit)
     )
-    return Page(items=[scan_item(scan, name) for scan, name in rows], total=total, page=page, pages=pages)
+    return Part(items=[scan_item(scan, name) for scan, name in rows], total=total, skip=skip)
 
 
 @router.post("/scans")

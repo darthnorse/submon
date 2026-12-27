@@ -17,7 +17,7 @@ const title = (id: number, name: string, values: Partial<ListedTitle> = {}): Lis
 const found = (items: ListedTitle[], movies = items.length, series = 0): [number, unknown] => [
   200,
   {
-    ...{ items, total: movies + series, page: 1, pages: 1, videos: movies + series },
+    ...{ items, total: movies + series, skip: 0, videos: movies + series },
     kinds: { movie: { titles: movies, videos: movies }, series: { titles: series, videos: series } },
   },
 ];

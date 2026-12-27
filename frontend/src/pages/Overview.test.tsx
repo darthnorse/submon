@@ -41,8 +41,7 @@ const overview = (values: Partial<Numbers> = {}): Numbers => ({
 const review = (counts: object) => ({
   items: [],
   total: 0,
-  page: 1,
-  pages: 1,
+  skip: 0,
   counts: { language: 0, names: 0, ...counts },
 });
 

@@ -3,11 +3,14 @@ import type { Locator, Page } from "@playwright/test";
 import {
   expect,
   expectAccessible,
+  expectFilled,
   expectNoSidewaysScrolling,
+  expectSamePlace,
   heading,
   makeExample,
   PICTURES,
   photograph,
+  rowsInWindow,
   search,
   send,
   takeAway,
@@ -119,28 +122,28 @@ test("a title is found from every page, with the keyboard", async ({ page, submo
   }
 });
 
-test("filters, page and row survive a reload and the way back", async ({ page, submon }) => {
+test("filters, row and place survive a reload and the way back", async ({ page, submon }) => {
   await makeExample(page, submon);
   await page.goto("/library");
   await page.getByLabel("Language").selectOption("Danish");
   await page.getByRole("combobox", { name: "Subtitles" }).selectOption("Missing");
-  await expect(page.getByText("1 of 2", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Next" }).click();
-  await expect(page.getByText("2 of 2", { exact: true })).toBeVisible();
-  await expect(page.getByRole("grid")).toHaveAttribute("aria-busy", "false");
+  await expect(page).toHaveURL(/show=missing/);
+  await expect(page.locator(".old")).toHaveCount(0);
   await chosen(page).focus();
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  const name = (await page.getByRole("row").nth(3).getByRole("link").textContent()) ?? "";
-  await expect(chosen(page)).toContainText(name);
+  for (let step = 0; step < 30; step += 1) await page.keyboard.press("ArrowDown");
   await expect(chosen(page)).toBeFocused();
+  await expect(chosen(page)).toHaveAttribute("aria-rowindex", "32");
+  const name = (await chosen(page).getByRole("link").textContent()) ?? "";
   await expect(inspector(page)).toContainText(name);
+  await expect(page).toHaveURL(new RegExp(`selected=${await chosen(page).getAttribute("data-row")}$`));
+  const before = await rowsInWindow(page);
+  expect(before[0]?.number).toBeGreaterThan(1);
 
   const same = async () => {
     await expect(chosen(page)).toContainText(name);
     await expect(page.getByLabel("Language")).toHaveValue("da");
     await expect(page.getByRole("combobox", { name: "Subtitles" })).toHaveValue("missing");
-    await expect(page.getByText("2 of 2", { exact: true })).toBeVisible();
+    await expectSamePlace(page, before);
   };
   await page.reload();
   await same();
@@ -149,14 +152,12 @@ test("filters, page and row survive a reload and the way back", async ({ page, s
   await expect(titled(page, name)).toBeVisible();
   await page.goBack();
   await same();
-  await page.goBack();
-  await expect(page.getByText("1 of 2", { exact: true })).toBeVisible();
 
   await search(page, "nothing has this name");
   await expect(page.getByText("Nothing here matches.")).toBeVisible();
   await page.getByRole("link", { name: "Show everything" }).click();
   await expect(searched(page)).toHaveCount(0);
-  await expect(page.getByRole("navigation", { name: "Pages" }).getByText("46 titles")).toBeVisible();
+  await expect(page.locator(".total").getByText("46 titles")).toBeVisible();
   await page.getByRole("link", { name: "Series 1" }).click();
   await expect(page.getByText("1 title with 16 episodes")).toBeVisible();
 });
@@ -239,7 +240,7 @@ test("a profile for several movies, with the keyboard and the mouse", async ({ p
   const rules = [{ language: "da", choices: ["da"], required: true, unless_audio: false }];
   await send(page, "POST", "/profiles", { ...family, name: "Danish only", rules });
   await page.goto("/library");
-  const number = page.getByRole("region", { name: "Selected titles" }).getByRole("status");
+  const number = page.getByRole("region", { name: "Selected titles" }).locator("p").first();
   const rows = page.locator("tbody tr");
   const bar = page.locator(".picks");
   await expect(rows.first()).toBeVisible();
@@ -530,4 +531,115 @@ test("a movie with two versions, and one with subtitles of every kind", async ({
   await expect(page.getByText("The text has more than one language")).toBeVisible();
   await expect(page.getByText("The track has no label")).toBeVisible();
   await expect(page.getByText("English, AAC, commentary")).toBeVisible();
+});
+
+/** What a slow computer has, for measuring. */
+async function slowDown(page: Page, times: number) {
+  const session = await page.context().newCDPSession(page);
+  await session.send("Emulation.setCPUThrottlingRate", { rate: times });
+  return session;
+}
+
+/** How long the longest task of the page took since, and how many took over 50 ms. */
+async function watchTasks(page: Page) {
+  const tasks = await page.evaluateHandle(() => {
+    const took: number[] = [];
+    new PerformanceObserver((list) => {
+      took.push(...list.getEntries().map(({ duration }) => duration));
+    }).observe({ entryTypes: ["longtask"] });
+    return took;
+  });
+  return () => tasks.evaluate((took) => [Math.round(Math.max(0, ...took)), took.length] as const);
+}
+
+test("5,000 movies are one list that stays fast", async ({ page, submon }) => {
+  test.setTimeout(400_000);
+  await makeExample(page, submon);
+  await submon.writeManyTitles();
+  const session = await slowDown(page, 4);
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/v1/titles?")) asked.push(new URL(request.url()).search);
+  });
+  const start = Date.now();
+  await page.goto("/library?kind=movie");
+  await expect(page.locator("[data-row]").first()).toBeVisible();
+  console.log(`First rows, with the page: ${Date.now() - start} ms`);
+  await expect(page.locator(".total")).toHaveText("5,046 titles");
+  const memory = async () => {
+    await session.send("HeapProfiler.enable");
+    await session.send("HeapProfiler.collectGarbage");
+    const { usedSize } = await session.send("Runtime.getHeapUsage");
+    return Math.round(usedSize / 1e5) / 10;
+  };
+  const before = await memory();
+  const tasks = await watchTasks(page);
+  const seen = new Set((await rowsInWindow(page)).map(({ number }) => number));
+  const from = Date.now();
+  while (!seen.has(5_046)) {
+    const before = (await rowsInWindow(page)).at(-1);
+    const by = await page.evaluate(() => {
+      const from = scrollY;
+      scrollBy(0, 700);
+      return scrollY - from;
+    });
+    await expectFilled(page);
+    const now = await rowsInWindow(page);
+    for (const { number } of now) seen.add(number);
+    // Whatever was loaded meanwhile, the rows moved as far as the page was scrolled.
+    const same = now.find(({ id }) => id === before?.id);
+    expect(
+      Math.abs((same?.top ?? Number.NaN) - (before?.top ?? 0) + by),
+      JSON.stringify([before, by, now]),
+    ).toBeLessThan(3);
+  }
+  expect(seen.size).toBe(5_046);
+  const [longest, long] = await tasks();
+  const rows = await page.locator("[data-row]").count();
+  console.log(
+    `Through 5,046 titles in ${Date.now() - from} ms: ${asked.length} requests, ${long} tasks over 50 ms, the longest ${longest} ms, ${rows} rows on the page, memory ${before} MB, then ${await memory()} MB`,
+  );
+  expect(rows).toBeLessThanOrEqual(200);
+  expect(asked.length).toBeLessThan(200);
+
+  await page
+    .locator("[data-row]")
+    .last()
+    .click({ position: { x: 300, y: 8 } });
+  await page.keyboard.press("Home");
+  await expect(chosen(page)).toHaveAttribute("aria-rowindex", "2");
+  await expect(chosen(page)).toBeFocused();
+  const jump = Date.now();
+  await page.keyboard.press("End");
+  await expect(chosen(page)).toHaveAttribute("aria-rowindex", "5047");
+  await expect(chosen(page)).toBeFocused();
+  console.log(`From the first to the last with the End key: ${Date.now() - jump} ms`);
+  await page.keyboard.press("ArrowUp");
+  await expect(chosen(page)).toHaveAttribute("aria-rowindex", "5046");
+
+  // Until then the coverage has not all of them.
+  await untilIdle(page);
+  for (const address of [
+    "/coverage?kind=series&lang=en",
+    "/coverage?kind=movie&lang=en",
+    "/review?tab=unmatched",
+  ]) {
+    const start = Date.now();
+    await page.goto(address);
+    await expect(page.locator("[data-row]").first()).toBeVisible();
+    const first = Date.now() - start;
+    const tasks = await watchTasks(page);
+    let slowest = 0;
+    for (const part of [0.3, 0.6, 1]) {
+      const from = Date.now();
+      await page.evaluate((to) => scrollTo(0, to * document.documentElement.scrollHeight), part);
+      await expectFilled(page);
+      slowest = Math.max(slowest, Date.now() - from);
+      const at = () => page.evaluate(() => (scrollY + innerHeight) / document.documentElement.scrollHeight);
+      // Decades are few, and very different in height.
+      expect(Math.abs((await at()) - part)).toBeLessThan(address.includes("movie") ? 0.4 : 0.05);
+    }
+    const [longest] = await tasks();
+    console.log(`${address}: first rows ${first} ms, a jump ${slowest} ms, the longest task ${longest} ms`);
+  }
 });

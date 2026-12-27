@@ -1,19 +1,13 @@
-import {
-  type KeyboardEvent,
-  type MouseEvent,
-  type RefObject,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-} from "react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useId, useRef } from "react";
 import { Link, useNavigate } from "react-router";
-import type { ListedTitle } from "../api";
+import type { ListedTitle, TitleList } from "../api";
 import { LanguageMark, LanguageTags, type Names } from "./LanguageTag";
+import type { LongList, Side } from "./parts";
 
 interface Props {
   label: string;
-  titles: readonly ListedTitle[];
+  list: LongList<TitleList>;
+  part: TitleList;
   names: Names;
   /** One for each language, or null for all of them in one. */
   columns: readonly string[] | null;
@@ -23,20 +17,19 @@ interface Props {
     id: number | undefined;
     /** The row that the tab key goes to, also when the chosen title is on it no longer. */
     place: number;
-    isFromAddress: boolean;
     onSelect: (id: number) => void;
   };
   /** With them each row begins with a box, and only that ticks it. */
   ticks?: {
     isOn: (id: number) => boolean;
     onTick: (ids: number[], isOn: boolean) => void;
+    /** All from one title to another, of which some are not loaded. */
+    onTickRange: (first: number, last: number) => void;
+    /** Of all that the list has. */
+    reach: "all" | "some" | "none";
+    onTickAll: (isOn: boolean) => void;
   };
-  table: RefObject<HTMLTableElement | null>;
-  /** Which row has the focus, or the first for the rest of the table. The page keeps it, as the table can go with its last row. */
-  focusedRow: RefObject<number | null>;
   whyEmpty: (title: ListedTitle) => string;
-  /** These are not yet the ones that were asked for. */
-  isOld: boolean;
 }
 
 export const pageOf = ({ id }: { id: number }) => `/library/${id}`;
@@ -46,47 +39,51 @@ export const statesOf = ({ languages, unread }: ListedTitle) =>
   languages.map((state) => ({ ...state, isUnread: unread > 0 }));
 
 export function TitleTable(props: Props) {
-  const { label, titles, names, columns, showsProfile, selection, ticks, whyEmpty, isOld } = props;
-  const { table, focusedRow } = props;
+  const { label, list, part, names, columns, showsProfile, selection, ticks, whyEmpty } = props;
+  const { items: titles, skip, total } = part;
   const navigate = useNavigate();
   const body = useRef<HTMLTableSectionElement>(null);
   /** Where a range begins that is ticked with Shift. */
   const lastTicked = useRef<number | null>(null);
-  const pageBox = useId();
-  const comesBack = useRef(selection?.isFromAddress);
-  useEffect(() => {
-    if (comesBack.current)
-      body.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest" });
-  }, []);
+  const toShow = useRef<number | null>(null);
+  const allBox = useId();
+  const isStopLoaded = selection && selection.place >= skip && selection.place < skip + titles.length;
 
-  // A row that goes takes the focus with it. The one that is now in its place gets it.
-  useLayoutEffect(() => {
-    const rows = [...(body.current?.rows ?? [])];
-    if (focusedRow.current === null) return;
-    const at = rows.findIndex((row) => row.contains(document.activeElement));
-    if (at >= 0) focusedRow.current = at;
-    else if (document.activeElement === document.body) {
-      const row = rows[Math.min(focusedRow.current, rows.length - 1)];
-      (selection ? row : row?.querySelector("a"))?.focus();
-    }
+  // The bar can have come over it just now. The focus does not tell: Safari gives none to a box that is tapped.
+  useEffect(() => {
+    if (toShow.current === null) return;
+    body.current?.querySelector(`[data-row="${toShow.current}"]`)?.scrollIntoView({ block: "nearest" });
+    toShow.current = null;
   });
 
+  function ticked(id: number) {
+    lastTicked.current = id;
+    toShow.current = id;
+  }
   function tick(title: ListedTitle) {
     ticks?.onTick([title.id], !ticks.isOn(title.id));
-    lastTicked.current = title.id;
+    ticked(title.id);
   }
   function tickRange(from: number, to: number) {
-    const some = titles.slice(Math.min(from, to), Math.max(from, to) + 1).map(({ id }) => id);
-    ticks?.onTick(some, true);
-    lastTicked.current = titles[to]?.id ?? null;
+    const [first, last] = [from, to].map((id) => titles.findIndex((title) => title.id === id)) as [
+      number,
+      number,
+    ];
+    if (first < 0 || last < 0) ticks?.onTickRange(from, to);
+    else
+      ticks?.onTick(
+        titles.slice(Math.min(first, last), Math.max(first, last) + 1).map(({ id }) => id),
+        true,
+      );
+    ticked(to);
   }
 
-  function onClick(event: MouseEvent<HTMLTableRowElement>, title: ListedTitle, place: number) {
+  function onClick(event: MouseEvent<HTMLTableRowElement>, title: ListedTitle) {
     const isOn = (selector: string) => event.target instanceof Element && event.target.closest(selector);
     if (isOn("a")) return;
     if (ticks && isOn(".tick-box")) {
-      const from = titles.findIndex(({ id }) => id === lastTicked.current && ticks.isOn(id));
-      if (event.shiftKey && from >= 0) tickRange(from, place);
+      const from = lastTicked.current;
+      if (event.shiftKey && from !== null && ticks.isOn(from)) tickRange(from, title.id);
       else tick(title);
       // Not the box in it, where the arrow keys do nothing.
       if (selection) event.currentTarget.focus();
@@ -94,65 +91,61 @@ export function TitleTable(props: Props) {
     else navigate(pageOf(title));
   }
 
-  function onKeyDown(event: KeyboardEvent<HTMLTableRowElement>, title: ListedTitle) {
-    const row = event.currentTarget;
-    if (event.target !== row || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.shiftKey && !ticks) return;
-    if (ticks && event.key === " ") {
+  function onKeyDown(event: KeyboardEvent<HTMLTableElement>) {
+    const { target, currentTarget, key } = event;
+    const row = target instanceof HTMLElement && target.matches("tr[data-row]") ? target : null;
+    if (!selection || !(row || target === currentTarget)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && !ticks)) return;
+    // The table has the focus when its row is too far away to be drawn, or none had it yet.
+    const known = list.focusedPlace();
+    const place = known ?? list.firstPlace();
+    const title = titles[place - skip];
+    if (row && title && ticks && key === " ") {
       event.preventDefault();
       return tick(title);
     }
-    if (event.key === "Enter") return navigate(pageOf(title));
+    if (row && title && key === "Enter") return navigate(pageOf(title));
+    const step = known === null ? 0 : 1;
     const next = {
-      ArrowDown: row.nextElementSibling,
-      ArrowUp: row.previousElementSibling,
-      Home: row.parentElement?.firstElementChild,
-      End: row.parentElement?.lastElementChild,
-    }[event.key];
+      ArrowDown: Math.min(place + step, total - 1),
+      ArrowUp: Math.max(place - step, 0),
+      Home: 0,
+      End: total - 1,
+    }[key];
     if (next === undefined) return;
     event.preventDefault();
-    // The row knows where it is, also when keys come faster than the page is drawn.
-    const rows = Array.from(row.parentElement?.children ?? []);
-    const place = rows.indexOf(next as Element);
-    const to = titles[place];
-    if (!to) return;
-    if (event.shiftKey) tickRange(rows.indexOf(row), place);
-    (next as HTMLElement).focus();
-    selection?.onSelect(to.id);
+    const to = titles[next - skip];
+    if (event.shiftKey && title && to) tickRange(title.id, to.id);
+    list.goTo(next, selection.onSelect);
   }
 
   return (
     <table
-      ref={table}
-      tabIndex={-1}
-      className={isOld ? "titles old" : "titles"}
+      {...list.of<HTMLTableElement>()}
+      {...(selection && !isStopLoaded && { tabIndex: 0 })}
+      className="titles"
+      style={{ minWidth: columns ? `${20 + 8.5 * columns.length}rem` : undefined }}
       aria-label={label}
-      aria-busy={isOld}
+      aria-rowcount={total + 1}
       role={selection && "grid"}
-      onFocus={({ target }) => {
-        focusedRow.current = target.closest<HTMLTableRowElement>("tbody tr")?.sectionRowIndex ?? 0;
-      }}
-      onBlur={({ currentTarget }) => {
-        // Another window can take the focus, and gives it back to the same row.
-        if (!currentTarget.contains(document.activeElement)) focusedRow.current = null;
-      }}
+      onKeyDown={onKeyDown}
     >
       <thead>
-        <tr>
+        <tr aria-rowindex={1}>
           {ticks && (
             <th scope="col" className="tick-box">
-              <PageBox id={pageBox} titles={titles} {...ticks} />
+              <AllBox id={allBox} {...ticks} />
             </th>
           )}
           {ticks && !selection ? (
             <th scope="col" aria-label="Title">
-              <label htmlFor={pageBox}>Select all</label>
+              <label htmlFor={allBox}>Select all</label>
             </th>
           ) : (
             <th scope="col">Title</th>
           )}
           {columns?.map((language) => (
-            <th scope="col" key={language}>
+            <th scope="col" className="language" key={language}>
               <bdi>{names.of(language)}</bdi>
             </th>
           ))}
@@ -164,18 +157,21 @@ export function TitleTable(props: Props) {
           )}
         </tr>
       </thead>
+      <RowsGap part={part} side="before" />
       <tbody ref={body}>
-        {titles.map((title, place) => {
+        {titles.map((title, index) => {
+          const place = skip + index;
           const isSelected = title.id === selection?.id;
           return (
             <tr
               key={title.id}
+              data-row={title.id}
+              aria-rowindex={place + 2}
               {...(selection && {
                 "aria-selected": isSelected,
                 tabIndex: place === selection.place ? 0 : -1,
-                onKeyDown: (event) => onKeyDown(event, title),
               })}
-              onClick={(event) => onClick(event, title, place)}
+              onClick={(event) => onClick(event, title)}
             >
               {ticks && (
                 <td
@@ -228,34 +224,40 @@ export function TitleTable(props: Props) {
           );
         })}
       </tbody>
+      <RowsGap part={part} side="after" />
     </table>
   );
 }
 
-interface PageBoxProps extends NonNullable<Props["ticks"]> {
-  id: string;
-  titles: readonly ListedTitle[];
+/** The room of the rows that are not loaded. */
+function RowsGap({ part: { skip, items, total }, side }: { part: TitleList; side: Side }) {
+  if (side === "before" ? skip === 0 : skip + items.length >= total) return null;
+  return (
+    <tbody aria-hidden="true">
+      <tr className="gap" data-gap={side}>
+        <td />
+      </tr>
+    </tbody>
+  );
 }
 
-function PageBox({ id, titles, isOn, onTick }: PageBoxProps) {
-  const ids = titles.map(({ id }) => id);
-  const number = ids.filter(isOn).length;
-  const isWhole = number === ids.length;
+function AllBox({ id, reach, onTickAll }: { id: string } & Pick<Ticks, "reach" | "onTickAll">) {
   return (
     <label>
       <input
         id={id}
         type="checkbox"
-        aria-label="Select all on this page"
-        checked={isWhole}
+        aria-label="Select all"
+        checked={reach === "all"}
         ref={(box) => {
-          if (box) box.indeterminate = number > 0 && !isWhole;
+          if (box) box.indeterminate = reach === "some";
         }}
-        onChange={() => onTick(ids, !isWhole)}
+        onChange={() => onTickAll(reach !== "all")}
       />
     </label>
   );
 }
+type Ticks = NonNullable<Props["ticks"]>;
 
 function Cell({ title, language }: { title: ListedTitle; language: string }) {
   const state = statesOf(title).find((each) => each.language === language);

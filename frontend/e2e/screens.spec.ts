@@ -348,7 +348,7 @@ test.describe("with the example library", () => {
       [90, "unreadable_videos"],
     ] as const) {
       await page.goto(`/review?tab=${tab}`);
-      await expect(page.getByRole("navigation", { name: "Pages" })).toBeVisible();
+      await expect(page.locator(".review > li").first()).toBeVisible();
       await look(page, `${n}-review-${tab}`, ALL);
     }
     await page.route("**/api/v1/review?*", async (route) => {

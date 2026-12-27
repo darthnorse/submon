@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import type { HistoryEvent } from "../api";
+import { show } from "../test-api";
 import { EventList } from "./EventList";
 import { happened } from "./events";
+import { useLongList } from "./parts";
 
 const LANGUAGES: Record<string, string> = { en: "English", sv: "Swedish", he: "עברית" };
 const of = (code: string | null) => LANGUAGES[code ?? ""] ?? "";
@@ -30,12 +31,12 @@ const event = (values: Partial<HistoryEvent>): HistoryEvent => ({
   detail: { type: "video", path: "Alien (1979)/Alien (1979).mkv" },
   ...values,
 });
-const list = (...events: HistoryEvent[]) =>
-  render(
-    <MemoryRouter>
-      <EventList events={events} names={names} />
-    </MemoryRouter>,
-  );
+function List({ events }: { events: HistoryEvent[] }) {
+  const part = { items: events, total: events.length, skip: 0, askedAt: 0 };
+  const list = useLongList({ queryKey: ["events"], ask: async () => part }, { size: 25, enabled: false });
+  return <EventList list={list} part={part} names={names} />;
+}
+const list = (...events: HistoryEvent[]) => show(<List events={events} />);
 /** What a row says once it is opened. */
 function opened(values: Partial<HistoryEvent>) {
   cleanup();

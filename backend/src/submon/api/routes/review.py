@@ -5,14 +5,13 @@ from fastapi import APIRouter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from submon.api.parts import Asked, place_in
 from submon.api.schemas import (
     Detected,
-    PageNumber,
     ReviewCounts,
     ReviewItem,
     ReviewPage,
     UnknownReason,
-    turn_to,
 )
 from submon.api.service import Snapshot
 from submon.db.models import LanguageResult, MediaFile, Root, SubtitleFile
@@ -22,22 +21,22 @@ from submon.library.sidecars import links_of
 from submon.library.titles import places_of
 from submon.profiles.coverage import language_of
 
-_PER_PAGE = 25
-
 router = APIRouter()
 
 
 @router.get("/review")
-def list_review(tab: Tab, db: Snapshot, page: PageNumber = 1) -> ReviewPage:
+def list_review(tab: Tab, db: Snapshot, asked: Asked) -> ReviewPage:
     counts = count_tabs(db)
-    page, pages, skipped = turn_to(page, counts[tab], _PER_PAGE)
-    items = _videos(db, tab, skipped) if tab in VIDEOS else _subtitles(db, tab, skipped)
-    return ReviewPage(items=items, total=counts[tab], page=page, pages=pages, counts=ReviewCounts(**counts))
+    of, model = (_videos, MediaFile) if tab in VIDEOS else (_subtitles, SubtitleFile)
+    place_of = place_in(db, model.id, _order(model), {**VIDEOS, **SUBTITLES}[tab])
+    skip = asked.start(counts[tab], place_of)
+    items = of(db, tab, skip, asked.limit)
+    return ReviewPage(items=items, total=counts[tab], skip=skip, counts=ReviewCounts(**counts))
 
 
-def _videos(db: Session, tab: Tab, skip: int) -> list[ReviewItem]:
+def _videos(db: Session, tab: Tab, skip: int, limit: int) -> list[ReviewItem]:
     joined = select(MediaFile, Root.path).join(Root, Root.id == MediaFile.root_id)
-    rows = db.execute(_page(joined, MediaFile, skip).where(VIDEOS[tab])).all()
+    rows = db.execute(_part(joined, MediaFile, skip, limit).where(VIDEOS[tab])).all()
     places = places_of(db, [file.id for file, _ in rows])
     return [
         ReviewItem(
@@ -54,13 +53,13 @@ def _videos(db: Session, tab: Tab, skip: int) -> list[ReviewItem]:
     ]
 
 
-def _subtitles(db: Session, tab: Tab, skip: int) -> list[ReviewItem]:
+def _subtitles(db: Session, tab: Tab, skip: int, limit: int) -> list[ReviewItem]:
     joined = (
         select(SubtitleFile, Root.path, LanguageResult)
         .join(Root, Root.id == SubtitleFile.root_id)
         .outerjoin(LanguageResult, found_now())
     )
-    rows = db.execute(_page(joined, SubtitleFile, skip).where(SUBTITLES[tab])).all()
+    rows = db.execute(_part(joined, SubtitleFile, skip, limit).where(SUBTITLES[tab])).all()
     subtitles = [subtitle for subtitle, _, _ in rows]
     videos = links_of(db, [subtitle.id for subtitle in subtitles])
     places = places_of(db, {video for found in videos.values() for video in found})
@@ -91,5 +90,9 @@ def _subtitles(db: Session, tab: Tab, skip: int) -> list[ReviewItem]:
     return items
 
 
-def _page(rows: Any, model: type[MediaFile | SubtitleFile], skip: int) -> Any:
-    return rows.order_by(model.root_id, model.raw_path).offset(skip).limit(_PER_PAGE)
+def _order(model: type[MediaFile | SubtitleFile]) -> tuple[Any, ...]:
+    return model.root_id, model.raw_path
+
+
+def _part(rows: Any, model: type[MediaFile | SubtitleFile], skip: int, limit: int) -> Any:
+    return rows.order_by(*_order(model)).offset(skip).limit(limit)

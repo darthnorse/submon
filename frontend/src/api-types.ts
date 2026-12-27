@@ -382,6 +382,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/titles/between": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Ids Between
+         * @description Those of `GET /titles` from one title to another, with both. None when one of them is not listed.
+         */
+        get: operations["list_ids_between_api_v1_titles_between_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/titles/{id}": {
         parameters: {
             query?: never;
@@ -716,7 +736,7 @@ export interface components {
         Actor: "schedule" | "owner" | "server";
         /**
          * AllMatching
-         * @description The titles that `GET /titles` finds with the same filters, on all of its pages.
+         * @description The titles that `GET /titles` finds with the same filters, all of them.
          */
         AllMatching: {
             kind?: components["schemas"]["MediaKind"] | null;
@@ -748,7 +768,7 @@ export interface components {
         };
         /**
          * AtlasDecade
-         * @description The counts are those of the whole decade, also when only a part of it is on this page.
+         * @description Of a decade with very many movies a part. The counts are those of all of it.
          */
         AtlasDecade: {
             /** Embedded */
@@ -768,24 +788,27 @@ export interface components {
              * @constant
              */
             type: "decade";
+            /** Id */
+            id: number;
             /** Decade */
             decade: number | null;
+            /** Skip */
+            skip: number;
+            /** Listed */
+            listed: number;
             /** Movies */
             movies: components["schemas"]["MovieSquare"][];
         };
-        /**
-         * AtlasPage
-         * @description `total` counts shows, or movies.
-         */
+        /** AtlasPage */
         AtlasPage: {
             /** Items */
             items: (components["schemas"]["AtlasShow"] | components["schemas"]["AtlasDecade"])[];
             /** Total */
             total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
+            /** Skip */
+            skip: number;
+            /** Titles */
+            titles: number;
             /** Language */
             language: string | null;
         };
@@ -1144,10 +1167,6 @@ export interface components {
             items: components["schemas"]["LaneItem"][];
             /** Total */
             total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
         };
         /** @enum {string} */
         LaneProblem: "gone" | "changed" | "link" | "too_large" | "unreadable" | "no_times" | "too_slow";
@@ -1354,27 +1373,12 @@ export interface components {
             movie: components["schemas"]["Counts"];
             series: components["schemas"]["Counts"];
         };
-        /** Page[EventItem] */
-        Page_EventItem_: {
-            /** Items */
-            items: components["schemas"]["EventItem"][];
-            /** Total */
-            total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
-        };
         /** Page[LanguageItem] */
         Page_LanguageItem_: {
             /** Items */
             items: components["schemas"]["LanguageItem"][];
             /** Total */
             total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
         };
         /** Page[LibraryItem] */
         Page_LibraryItem_: {
@@ -1382,10 +1386,6 @@ export interface components {
             items: components["schemas"]["LibraryItem"][];
             /** Total */
             total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
         };
         /** Page[ProfileItem] */
         Page_ProfileItem_: {
@@ -1393,10 +1393,6 @@ export interface components {
             items: components["schemas"]["ProfileItem"][];
             /** Total */
             total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
         };
         /** Page[RootItem] */
         Page_RootItem_: {
@@ -1404,21 +1400,6 @@ export interface components {
             items: components["schemas"]["RootItem"][];
             /** Total */
             total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
-        };
-        /** Page[ScanItem] */
-        Page_ScanItem_: {
-            /** Items */
-            items: components["schemas"]["ScanItem"][];
-            /** Total */
-            total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
         };
         /** Page[ServerItem] */
         Page_ServerItem_: {
@@ -1426,10 +1407,31 @@ export interface components {
             items: components["schemas"]["ServerItem"][];
             /** Total */
             total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
+        };
+        /** Page[int] */
+        Page_int_: {
+            /** Items */
+            items: number[];
+            /** Total */
+            total: number;
+        };
+        /** Part[EventItem] */
+        Part_EventItem_: {
+            /** Items */
+            items: components["schemas"]["EventItem"][];
+            /** Total */
+            total: number;
+            /** Skip */
+            skip: number;
+        };
+        /** Part[ScanItem] */
+        Part_ScanItem_: {
+            /** Items */
+            items: components["schemas"]["ScanItem"][];
+            /** Total */
+            total: number;
+            /** Skip */
+            skip: number;
         };
         /** PasswordBody */
         PasswordBody: {
@@ -1742,10 +1744,8 @@ export interface components {
             items: components["schemas"]["ReviewItem"][];
             /** Total */
             total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
+            /** Skip */
+            skip: number;
             counts: components["schemas"]["ReviewCounts"];
         };
         /**
@@ -2118,10 +2118,8 @@ export interface components {
             items: components["schemas"]["ListedTitle"][];
             /** Total */
             total: number;
-            /** Page */
-            page: number;
-            /** Pages */
-            pages: number;
+            /** Skip */
+            skip: number;
             /** Videos */
             videos: number;
             kinds: components["schemas"]["KindCounts"];
@@ -2876,7 +2874,12 @@ export interface operations {
         parameters: {
             query?: {
                 root_id?: number | null;
-                page?: number;
+                skip?: number;
+                limit?: number;
+                /** @description A row of the list. While it is there, `skip` means nothing. */
+                at?: number | null;
+                /** @description How many rows before `at` to begin. */
+                before?: number;
             };
             header?: never;
             path?: never;
@@ -2890,7 +2893,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_ScanItem_"];
+                    "application/json": components["schemas"]["Part_ScanItem_"];
                 };
             };
             /** @description Default Response */
@@ -3068,8 +3071,12 @@ export interface operations {
                 profile?: number | null;
                 q?: string;
                 sort?: "name" | "year" | "added" | "closest";
-                page?: number;
+                skip?: number;
                 limit?: number;
+                /** @description A row of the list. While it is there, `skip` means nothing. */
+                at?: number | null;
+                /** @description How many rows before `at` to begin. */
+                before?: number;
             };
             header?: never;
             path?: never;
@@ -3084,6 +3091,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TitlePage"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_ids_between_api_v1_titles_between_get: {
+        parameters: {
+            query: {
+                first: number;
+                last: number;
+                kind?: components["schemas"]["MediaKind"] | null;
+                show?: "all" | "missing" | "unknown" | "embedded" | "external" | "unreadable";
+                lang?: string | null;
+                profile?: number | null;
+                q?: string;
+                sort?: "name" | "year" | "added" | "closest";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_int_"];
                 };
             };
             /** @description Default Response */
@@ -3650,7 +3695,12 @@ export interface operations {
                 lang?: string | null;
                 profile?: number | null;
                 gaps?: boolean;
-                page?: number;
+                skip?: number;
+                limit?: number;
+                /** @description A row of the list. While it is there, `skip` means nothing. */
+                at?: number | null;
+                /** @description How many rows before `at` to begin. */
+                before?: number;
             };
             header?: never;
             path?: never;
@@ -3687,7 +3737,12 @@ export interface operations {
                 q?: string;
                 from?: string | null;
                 to?: string | null;
-                page?: number;
+                skip?: number;
+                limit?: number;
+                /** @description A row of the list. While it is there, `skip` means nothing. */
+                at?: number | null;
+                /** @description How many rows before `at` to begin. */
+                before?: number;
             };
             header?: never;
             path?: never;
@@ -3701,7 +3756,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_EventItem_"];
+                    "application/json": components["schemas"]["Part_EventItem_"];
                 };
             };
             /** @description Default Response */
@@ -3719,7 +3774,12 @@ export interface operations {
         parameters: {
             query: {
                 tab: "language" | "disagree" | "unmatched" | "names" | "unknown_videos" | "unreadable_videos";
-                page?: number;
+                skip?: number;
+                limit?: number;
+                /** @description A row of the list. While it is there, `skip` means nothing. */
+                at?: number | null;
+                /** @description How many rows before `at` to begin. */
+                before?: number;
             };
             header?: never;
             path?: never;

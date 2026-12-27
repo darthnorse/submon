@@ -926,18 +926,54 @@ tbody th {
     display: block;
   }
 }
-.pager {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 20px;
+/* What a long list says about itself stays above its rows, or at the edge behind which some are still to come. */
+.total {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 0;
+  background: var(--ground);
+  border-bottom: 1px solid var(--line);
   color: var(--quiet);
+  font-variant-numeric: tabular-nums;
 }
-.turn {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+:root:has(.long) {
+  scroll-padding-top: 3.5rem;
+  /* The list itself keeps its rows where they are. */
+  overflow-anchor: none;
+}
+.long thead th {
+  padding-top: 8px;
+}
+.long li[data-row]:first-child {
+  border-top: 0;
+}
+.gap,
+.gap > td {
+  padding: 0;
+  border: 0;
+}
+.awaited {
+  position: sticky;
+  z-index: 1;
+  height: 0;
+}
+.awaited.before {
+  top: 3.5rem;
+}
+.awaited.after {
+  bottom: calc(max(var(--under, 0px), var(--below)) + var(--covered) + 1rem);
+}
+.awaited > div {
+  position: absolute;
+  left: 0;
+  padding: 8px 12px;
+  background: var(--ground);
+  border: 1px solid var(--quiet);
+  border-radius: 2px;
+}
+.awaited.after > div {
+  bottom: 0;
 }
 .tabs {
   display: flex;
@@ -1005,9 +1041,18 @@ tbody th {
   margin-bottom: 14px;
   overflow-wrap: anywhere;
 }
+/* Below the line with the number of titles, for who is far down in the list. */
+.said {
+  position: sticky;
+  top: 36px;
+  z-index: 1;
+  padding-block: 6px;
+  background: var(--ground);
+}
 /* What is still to be told keeps no room. */
 .notice:empty {
   margin: 0;
+  padding: 0;
 }
 .split {
   display: grid;
@@ -1033,6 +1078,15 @@ details > .scrolls {
   display: flex;
   gap: 20px;
 }
+.titles {
+  table-layout: fixed;
+}
+.titles .language {
+  width: 8.5rem;
+}
+.titles .wide {
+  width: 10rem;
+}
 .titles tbody tr {
   cursor: pointer;
 }
@@ -1057,11 +1111,8 @@ details > .scrolls {
 .titles tbody tr:focus-visible {
   outline-offset: -2px;
 }
-.old tbody {
-  opacity: 0.55;
-}
 .titles .tick-box {
-  width: 0;
+  width: 46px;
   padding-inline: 12px;
   cursor: default;
 }
@@ -1137,9 +1188,12 @@ details > .scrolls {
 main:has(> .picks) {
   padding-bottom: 0;
 }
-.split .pager {
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+.inspector {
+  position: sticky;
+  top: 0;
+  max-height: 100dvh;
+  overflow-y: auto;
+  padding-block: 6px;
 }
 .inspector > * + * {
   margin-top: 14px;
@@ -1494,13 +1548,6 @@ button[aria-expanded="true"]::before {
 .review p:empty {
   display: none;
 }
-.review.old {
-  opacity: 0.55;
-}
-.reason > .pager {
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-}
 
 .split > aside > section + section {
   margin-top: 22px;
@@ -1754,15 +1801,8 @@ button[aria-expanded="true"]::before {
   padding-top: 20px;
   border-top: 1px solid var(--rule);
 }
-.listed > .pager {
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-}
-.old:not(table, .review) {
+.old {
   opacity: 0.55;
-}
-.scans {
-  margin-top: 10px;
 }
 .scans > li {
   display: grid;
@@ -1773,14 +1813,11 @@ button[aria-expanded="true"]::before {
   overflow-wrap: anywhere;
 }
 
-.day h3 {
+.event h3 {
   padding: 18px 0 6px;
   border-bottom: 1px solid var(--rule);
   color: var(--quiet);
   font-weight: 400;
-}
-.day:first-child h3 {
-  padding-top: 0;
 }
 .event + .event {
   border-top: 1px solid var(--line);
@@ -1834,7 +1871,6 @@ button[aria-expanded="true"]::before {
 
 /* The sizes of the squares and what is between them come with it. */
 .atlas {
-  margin-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }
 .band {

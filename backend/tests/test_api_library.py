@@ -205,23 +205,60 @@ def test_only_titles_with_a_present_file(owner: Owner, world: World) -> None:
     assert names(owner.get("/titles")) == ["Here"]
     world.change(film, missing_since=NOW)
     assert owner.get("/titles") == {
-        "items": [], "total": 0, "page": 1, "pages": 1, "videos": 0,
+        "items": [], "total": 0, "skip": 0, "videos": 0,
         "kinds": {"movie": {"titles": 0, "videos": 0}, "series": {"titles": 0, "videos": 0}},
     }  # fmt: skip
 
 
-def test_pages_are_stable(owner: Owner, world: World) -> None:
+def ids(answer: dict[str, Any]) -> list[int]:
+    return [item["id"] for item in answer["items"]]
+
+
+def test_parts_make_up_the_list(owner: Owner, world: World) -> None:
     for _ in range(60):
         world.film()
-    for sort in ("name", "year", "added"):
-        pages = [owner.get("/titles", page=page, sort=sort) for page in (1, 2, 3)]
-        assert [(page["total"], page["page"], page["pages"]) for page in pages] == [
-            (60, 1, 3), (60, 2, 3), (60, 3, 3),
+    for sort in ("name", "year", "added", "closest"):
+        parts = [owner.get("/titles", skip=skip, sort=sort) for skip in (0, 25, 50)]
+        assert [(part["total"], part["skip"], len(part["items"])) for part in parts] == [
+            (60, 0, 25), (60, 25, 25), (60, 50, 10),
         ]  # fmt: skip
-        ids = [item["id"] for page in pages for item in page["items"]]
-        assert len(ids) == len(set(ids)) == 60
-        assert owner.get("/titles", page=99, sort=sort) == pages[2]
-        assert owner.get("/titles", page=10**30, sort=sort) == pages[2]
+        whole = ids(owner.get("/titles", limit=100, sort=sort))
+        assert [id for part in parts for id in ids(part)] == whole
+        assert len(set(whole)) == 60
+        for skip in (60, 99, 10**30):
+            last = owner.get("/titles", skip=skip, limit=7, sort=sort)
+            assert (last["skip"], ids(last)) == (53, whole[53:])
+
+
+def test_a_part_is_found_again_by_one_of_its_titles(owner: Owner, world: World) -> None:
+    films = {name: world.film(name=name) for name in "DEFGHIJ"}
+    [title] = [item["id"] for item in owner.get("/titles")["items"] if item["name"] == "H"]
+
+    def part() -> tuple[int, str]:
+        found = owner.get("/titles", at=title, before=1, skip=3, limit=3)
+        return found["skip"], "".join(names(found))
+
+    assert part() == (3, "GHI")
+    for name in "ABC":
+        world.film(name=name)
+    assert part() == (6, "GHI")
+    world.change(films["D"], missing_since=NOW)
+    assert part() == (5, "GHI")
+    world.change(films["H"], missing_since=NOW)
+    # It is gone, so that only its place is left.
+    assert part() == (3, "EFG")
+    assert owner.get("/titles", at=owner.get("/titles")["items"][0]["id"], before=9)["skip"] == 0
+
+
+def test_the_titles_between_two(owner: Owner, world: World) -> None:
+    for name in ("One", "Two", "Three", "Four", "Five", "Six"):
+        world.film(name=name, inside=[] if name == "Four" else [ENGLISH_INSIDE])
+    world.refresh()
+    for filters in ({}, {"sort": "added"}, {"show": "embedded", "lang": "en"}, {"q": "e"}):
+        listed = ids(owner.get("/titles", **filters))
+        for first, last in ((listed[0], listed[2]), (listed[2], listed[0])):
+            assert owner.get("/titles/between", first=first, last=last, **filters)["items"] == listed[:3]
+    assert owner.get("/titles/between", first=1, last=99)["items"] == []
 
 
 def test_order(owner: Owner, world: World) -> None:
@@ -1233,11 +1270,11 @@ def test_suggested_names_change_nothing(owner: Owner, world: World) -> None:
         assert db.execute(select(SubtitleFile.id, SubtitleFile.path)).all() == rows
 
 
-def test_two_subtitles_on_different_pages_want_the_same_name(owner: Owner, world: World) -> None:
+def test_two_subtitles_in_different_parts_want_the_same_name(owner: Owner, world: World) -> None:
     film = world.film(name="Film", path="Film/Film.mkv")
     for n in range(26):
         subtitle(world, film.root, f"Film/Film.{n:02}.srt", film, language="sv")
-    [last] = review(owner, "names", page=2)["items"]
+    [last] = review(owner, "names", skip=25)["items"]
     assert last["suggestion"] == {"name": "Film.sv.srt", "conflict": "twice"}
 
 
@@ -1251,9 +1288,10 @@ def test_two_subtitles_on_different_pages_want_the_same_name(owner: Owner, world
         ("/titles", {"profile": 0}),
         ("/titles", {"profile": 2**63}),
         ("/titles", {"sort": "size"}),
-        ("/titles", {"page": 0}),
+        ("/titles", {"skip": -1}),
+        ("/titles", {"at": 0}),
         ("/titles", {"limit": 0}),
-        ("/titles", {"limit": 101}),
+        ("/titles", {"limit": 201}),
         ("/titles", {"q": "x" * 5000}),
         ("/atlas", {"lang": "xx"}),
         ("/atlas", {"gaps": "maybe"}),

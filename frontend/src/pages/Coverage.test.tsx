@@ -44,14 +44,14 @@ const harbour = {
   unnumbered: [{ id: null, number: null, name: null, file_id: 999, status: "not_needed" }],
 } as unknown as AtlasItem;
 const nineties = {
-  ...{ ...counts, missing: 40, type: "decade", decade: 1990 },
+  ...{ ...counts, missing: 40, type: "decade", id: 1990001, decade: 1990, skip: 0, listed: 2 },
   movies: [
     { id: 21, name: "Paper Boats", year: 1994, status: "missing" },
     { id: 22, name: "Salt", year: null, status: "embedded" },
   ],
 } as unknown as AtlasItem;
 const atlas = (language: string | null, ...items: AtlasItem[]) => ({
-  ...{ items, total: items.length, page: 1, pages: 1, language },
+  ...{ items, total: items.length, skip: 0, titles: items.length, language },
 });
 const none = { unavailable: 0, unidentified: 0, unassigned: 0 };
 const file = (id: number, reason: string) => ({
@@ -195,7 +195,7 @@ test("when the rest of a square cannot be loaded, that is said and what is known
 test("the movies stand by decade, with how many of them are shown", async () => {
   const asked = open({}, "?kind=movie&gaps=1");
   expect(await screen.findByRole("heading", { name: "1990s" })).toBeTruthy();
-  expect(asked).toEqual([{ kind: "movie", page: "1", gaps: "true" }]);
+  expect(asked).toEqual([{ kind: "movie", gaps: "true", skip: "0", limit: "6" }]);
   expect(screen.getByText("2 of 42 movies")).toBeTruthy();
   const labels = [...document.querySelectorAll(".square")].map((each) =>
     plain(each.getAttribute("aria-label")),
@@ -206,9 +206,9 @@ test("the movies stand by decade, with how many of them are shown", async () => 
 test("the filters are in the address, and what makes no sense in it is not asked for", async () => {
   const asked = open({}, "?kind=robots&lang=%3Cb%3E&profile=-1&page=x&gaps=2");
   await square(/Part 2/);
-  expect(asked).toEqual([{ kind: "series", page: "1" }]);
+  expect(asked).toEqual([{ kind: "series", skip: "0", limit: "16" }]);
   fireEvent.change(screen.getByLabelText("Language"), { target: { value: "sv" } });
-  await waitFor(() => expect(asked.at(-1)).toEqual({ kind: "series", page: "1", lang: "sv" }));
+  await waitFor(() => expect(asked.at(-1)).toEqual({ kind: "series", skip: "0", limit: "16", lang: "sv" }));
   fireEvent.change(screen.getByLabelText("Show"), { target: { value: "1" } });
   await waitFor(() => expect(address.all).toMatch(/lang=sv.*&gaps=1$/));
   expect(screen.getByRole("link", { name: "Movies" }).getAttribute("href")).toContain("kind=movie&lang=sv");
@@ -357,33 +357,6 @@ test("a video that is no known episode tells of itself, not of the one beside it
     "Not needed",
     "Embedded",
   ]);
-});
-
-test("a show is drawn when it comes near the window", async () => {
-  const near = new Map<Element, () => void>();
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      tell: (seen: { isIntersecting: boolean }[]) => void;
-      constructor(tell: (seen: { isIntersecting: boolean }[]) => void) {
-        this.tell = tell;
-      }
-      observe(element: Element) {
-        this.tell([{ isIntersecting: false }]);
-        near.set(element, () => this.tell([{ isIntersecting: true }]));
-      }
-      disconnect() {}
-    },
-  );
-  const shows = [1, 2, 3, 4, 5].map((id) => ({ ...harbour, id, name: `Show ${id}` }) as AtlasItem);
-  open({ "GET /atlas": () => [200, atlas("es", ...shows)] });
-  await screen.findByRole("link", { name: "Show 5" });
-  const drawn = () =>
-    [...document.querySelectorAll(".band")].map((band) => band.querySelectorAll(".square").length);
-  expect(drawn()).toEqual([6, 6, 6, 0, 0]);
-  const last = [...near.keys()].find((each) => each.closest(".band")?.textContent?.includes("Show 5"));
-  act(() => near.get(last as Element)?.());
-  expect(drawn()).toEqual([6, 6, 6, 0, 6]);
 });
 
 test("while files are read the map is loaded again now and then, and at once when that ends", async () => {

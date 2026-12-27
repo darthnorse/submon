@@ -4,7 +4,9 @@ import {
   drawAll,
   expect,
   expectAccessible,
+  expectFilled,
   expectNoSidewaysScrolling,
+  expectSamePlace,
   heading,
   makeExample,
   makeHousehold,
@@ -12,9 +14,11 @@ import {
   PASSWORD,
   PICTURES,
   photograph,
+  rowsInWindow,
   send,
   setPassword,
   test,
+  untilIdle,
 } from "./submon";
 
 test.setTimeout(240_000);
@@ -316,13 +320,8 @@ test.describe("with the example library", () => {
     const danish = await send(page, "POST", "/profiles", { ...family, name: "Danish only", rules });
     await page.goto("/library");
     const bar = page.getByRole("region", { name: "Selected titles" });
-    const number = bar.getByRole("status");
-    const rows = page.locator("tbody tr");
-    const turn = async (to: "Next" | "Previous", place: string) => {
-      await tap(page.getByRole("button", { name: to }));
-      await expect(page.getByText(place, { exact: true })).toBeVisible();
-      await expect(page.getByRole("table")).toHaveAttribute("aria-busy", "false");
-    };
+    const number = bar.locator("p");
+    const rows = page.locator("tr[data-row]");
     await expect(rows.first()).toBeVisible();
     await expect(bar).toHaveCount(0);
     await look(page, "43-boxes");
@@ -350,23 +349,24 @@ test.describe("with the example library", () => {
       [390, 844],
     ] as const) {
       await page.setViewportSize({ width, height });
-      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await expect
+        .poll(async () => {
+          await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+          const [end, begin] = [await rows.last().boundingBox(), await bar.boundingBox()];
+          return end && begin && end.y + end.height <= begin.y;
+        })
+        .toBe(true);
       await expect(bar).toBeInViewport({ ratio: 1 });
-      const pager = page.getByRole("navigation", { name: "Pages" });
-      const [end, begin] = [await pager.boundingBox(), await bar.boundingBox()];
-      expect(end && begin && end.y + end.height <= begin.y).toBe(true);
       await expectNoSidewaysScrolling(page);
     }
-    await turn("Next", "2 of 2");
-    await tap(rows.first().getByRole("checkbox"));
+    await tap(rows.last().getByRole("checkbox"));
     await expect(number).toHaveText("3 selected");
-    await turn("Previous", "1 of 2");
-    await expect(rows.getByRole("checkbox", { checked: true })).toHaveCount(2);
+    await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    await page.evaluate(() => scrollTo(0, 0));
+    await expect(rows.getByRole("checkbox", { checked: true })).toHaveCount(3);
 
     await tap(page.getByText("Select all", { exact: true }));
-    await expect(number).toHaveText("26 selected");
-    await tap(page.getByRole("button", { name: "Select all 46 movies" }));
-    await turn("Next", "2 of 2");
+    await expect(number).toHaveText("46 selected");
     await tap(rows.first().getByRole("checkbox"));
     await expect(number).toHaveText("45 selected");
     const left = (await rows.first().getByRole("checkbox").getAttribute("aria-label")) ?? "";
@@ -395,6 +395,57 @@ test.describe("with the example library", () => {
     await page.goto(`/profiles/${danish.id}?tab=use`);
     await expect(page.getByRole("link", { name: "Choose it for single titles" })).toBeVisible();
     await look(page, "47-profile-use");
+  });
+
+  test("a long list with a finger: through it, into a title and back", async ({ page, submon }) => {
+    test.setTimeout(300_000);
+    await makeExample(page, submon);
+    const [family] = (await (await page.request.get("/api/v1/profiles")).json()).items;
+    await send(page, "POST", "/profiles", { ...family, name: "Another" });
+    await submon.writeManyTitles();
+    await untilIdle(page);
+    await page.goto("/library?kind=movie");
+    await expect(page.locator(".total")).toHaveText("5,046 titles");
+    const rows = page.locator("[data-row]");
+    await expect(rows.first()).toBeVisible();
+    const seen = new Set<number>();
+    for (let step = 0; step < 60; step += 1) {
+      await page.evaluate(() => scrollBy(0, 500));
+      await expectFilled(page);
+      for (const { number } of await rowsInWindow(page)) seen.add(number);
+    }
+    expect(seen.size).toBeGreaterThan(200);
+    expect(Math.max(...seen) - Math.min(...seen) + 1).toBe(seen.size);
+    await expectNoSidewaysScrolling(page);
+    if (PICTURES)
+      for (const width of [320, 390])
+        for (const colorScheme of ["dark", "light"] as const) {
+          await page.setViewportSize({ width, height: 740 });
+          await page.emulateMedia({ colorScheme });
+          await expectFilled(page);
+          await photograph(page, `${PICTURES}/phone-52-list-${width}-${colorScheme}.png`, false);
+        }
+    await expect(page.locator(".total")).toBeInViewport();
+
+    const before = await rowsInWindow(page);
+    await tap(page.locator(`[data-row="${before[3]?.id}"] a`));
+    await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+    expect(await page.evaluate(() => scrollY)).toBeLessThan(50);
+    await page.goBack();
+    await expectSamePlace(page, before);
+    await page.reload();
+    await expectSamePlace(page, before);
+
+    // The bar comes over the last row in the window, which is the one that is tapped.
+    const last = (await rowsInWindow(page)).at(-2);
+    await tap(page.locator(`[data-row="${last?.id}"]`).getByRole("checkbox"));
+    const bar = page.getByRole("region", { name: "Selected titles" });
+    await expect(bar).toBeInViewport({ ratio: 1 });
+    const [row, over] = [
+      await page.locator(`[data-row="${last?.id}"]`).boundingBox(),
+      await bar.boundingBox(),
+    ];
+    expect(row && over && row.y + row.height <= over.y + 1).toBe(true);
   });
 
   test("the overview and the activity with a finger", async ({ page, submon }) => {

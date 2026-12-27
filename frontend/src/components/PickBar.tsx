@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import {
   ApiProblem,
   api,
@@ -29,9 +29,8 @@ interface Props {
   titles: TitleSelection;
   profiles: readonly Profile[];
   names: Names;
-  /** What all that can be selected is called, if there is more. */
-  offer: string | false | undefined;
-  onTakeAll: () => void;
+  /** How many were ticked with other filters, and are not among all that these find. */
+  others: number;
   onClear: () => void;
   /** Tells what was done. */
   onSet: (said: string) => void;
@@ -45,34 +44,22 @@ interface Asked {
 }
 
 /** For the titles that are ticked: how many there are, and the profile to give them. */
-export function PickBar({ selected, titles, profiles, names, offer, onTakeAll, onClear, onSet }: Props) {
+export function PickBar({ selected, titles, profiles, names, others, onClear, onSet }: Props) {
   const bar = useRef<HTMLElement>(null);
   const [chosen, setChosen] = useState("");
   const [asked, setAsked] = useState<Asked | null>(null);
   // The last title can go from the library while the dialog is open.
   const isShown = selected > 0 || asked !== null;
   useAboveKeyboard(bar, isShown);
-  // It has just come, perhaps over the row that was ticked with the keyboard.
-  useLayoutEffect(() => {
-    if (isShown) document.activeElement?.closest("tbody tr")?.scrollIntoView({ block: "nearest" });
-  }, [isShown]);
   const profile = profiles.find(({ id }) => `${id}` === chosen) ?? null;
   if (!isShown) return null;
   return (
-    <section className="picks" aria-label="Selected titles" ref={bar} tabIndex={-1}>
-      <p role="status">{count(selected)} selected</p>
+    <section className="picks" id="picks" aria-label="Selected titles" ref={bar} tabIndex={-1}>
+      <p>
+        {count(selected)} selected
+        {others > 0 && <span className="quiet block">Without {count(others)} from other filters</span>}
+      </p>
       <Button onClick={onClear}>Clear</Button>
-      {offer && (
-        <Button
-          onClick={() => {
-            onTakeAll();
-            // This button goes.
-            bar.current?.focus({ preventScroll: true });
-          }}
-        >
-          {offer}
-        </Button>
-      )}
       <span className="set">
         <select
           aria-label="Profile to set"

@@ -37,23 +37,40 @@ export type Attention = Overview["attention"][number];
 export type CoverageHistory = Schemas["HistoryItem"];
 export type HistoryEvent = Schemas["EventItem"];
 export type EventKind = Schemas["EventKind"];
-export type Atlas = Schemas["AtlasPage"];
-export type AtlasItem = Atlas["items"][number];
+export type AtlasList = Schemas["AtlasPage"] & { asked: AtlasFilters; askedAt: number };
+export type AtlasItem = AtlasList["items"][number];
 export type Policy = Omit<Schemas["NewProfile"], "name">;
 export type ProfileFolder = Schemas["ProfileFolder"];
 export type Preview = Schemas["PreviewItem"];
 export type PickPreview = Schemas["PickPreview"];
 type PickQuestion = Schemas["PickPreviewBody"];
 export type TitleSelection = PickQuestion["titles"];
+type Asked<Query> = Omit<Query, "skip" | "limit" | "at" | "before">;
 type QueryOf<Path extends keyof paths> = paths[Path] extends { get: { parameters: { query?: infer Query } } }
   ? NonNullable<Query>
   : never;
 export type Scope = QueryOf<"/api/v1/overview">;
-export type AtlasFilters = QueryOf<"/api/v1/atlas"> & { kind: MediaKind };
-export type EventFilters = QueryOf<"/api/v1/activity">;
-export type TitleFilters = NonNullable<paths["/api/v1/titles"]["get"]["parameters"]["query"]> & {
-  kind: MediaKind;
+export type AtlasFilters = Asked<QueryOf<"/api/v1/atlas">> & { kind: MediaKind };
+export type EventFilters = Asked<QueryOf<"/api/v1/activity">>;
+export type TitleFilters = Asked<QueryOf<"/api/v1/titles">> & { kind: MediaKind };
+/** Which rows of a long list. `at` is the id of one, which is found again where others came or went: the part then
+ * begins `before` rows above it, or at `skip` when it is gone. */
+export type Range = Pick<QueryOf<"/api/v1/titles">, "skip" | "limit" | "at" | "before"> & {
+  skip: number;
+  limit: number;
 };
+export interface Part<Item extends { id: number } = { id: number }> {
+  items: Item[];
+  /** Of the whole list. */
+  total: number;
+  /** How many rows are before these. */
+  skip: number;
+  askedAt: number;
+}
+export interface ListQuery<Answer extends Part> {
+  queryKey: readonly unknown[];
+  ask: (range: Range, signal: AbortSignal) => Promise<Answer>;
+}
 export type TitleList = Schemas["TitlePage"] & { asked: TitleFilters; askedAt: number };
 export type PlexSignInState = Schemas["PlexSignInState"];
 
@@ -186,19 +203,36 @@ export const languagesQuery = queryOptions({
   queryFn: async () => (await ok(api.GET("/api/v1/languages"))).items,
 });
 
-export const titlesQuery = (query: TitleFilters) =>
-  queryOptions({
-    queryKey: ["titles", query],
-    // An old answer stays on the page while a new one is awaited, so it says what it answers.
-    queryFn: async ({ signal }) => {
+/** An old answer stays on the page while a new one is awaited, so each says what it answers. */
+function listQuery<Asked, Answer extends Omit<Part, "askedAt">>(
+  name: string,
+  asked: Asked,
+  ask: (range: Range, signal: AbortSignal) => Promise<Answer>,
+) {
+  return {
+    queryKey: [name, asked],
+    ask: async (range: Range, signal: AbortSignal) => {
       const askedAt = Date.now();
-      return {
-        ...(await ok(api.GET("/api/v1/titles", { params: { query }, signal }))),
-        asked: query,
-        askedAt,
-      };
+      return { ...(await ask(range, signal)), asked, askedAt };
     },
+  };
+}
+
+/** The first few of a list, for a page that shows no more. */
+export const firstOf = <Answer extends Part>({ queryKey, ask }: ListQuery<Answer>) =>
+  queryOptions({
+    queryKey: [...queryKey, "first"],
+    queryFn: ({ signal }) => ask({ skip: 0, limit: 25 }, signal),
   });
+
+export const titlesQuery = (asked: TitleFilters) =>
+  listQuery("titles", asked, (range, signal) =>
+    ok(api.GET("/api/v1/titles", { params: { query: { ...asked, ...range } }, signal })),
+  );
+
+/** The ids of the titles of a list from one to another. */
+export const idsBetween = async (asked: TitleFilters, first: number, last: number) =>
+  (await ok(api.GET("/api/v1/titles/between", { params: { query: { ...asked, first, last } } }))).items;
 
 const MOST_FOUND = 8;
 /** For the search in the bar: what the library finds, of both kinds, with the closest names first. */
@@ -230,15 +264,10 @@ export const lanesQuery = (id: number, files: string, file?: number) =>
     retry: false,
   });
 
-export const reviewQuery = (tab: ReviewTab, page: number) =>
-  queryOptions({
-    queryKey: ["review", tab, page],
-    // As with the titles: it says what it answers.
-    queryFn: async ({ signal }) => {
-      const params = { query: { tab, page } };
-      return { ...(await ok(api.GET("/api/v1/review", { params, signal }))), tab };
-    },
-  });
+export const reviewQuery = (tab: ReviewTab) =>
+  listQuery("review", tab, (range, signal) =>
+    ok(api.GET("/api/v1/review", { params: { query: { tab, ...range } }, signal })),
+  );
 
 export const overviewQuery = (query: Scope) =>
   queryOptions({
@@ -258,15 +287,9 @@ export const coverageHistoryQuery = (query: Scope & { days: number }) =>
   });
 
 export const atlasQuery = (query: AtlasFilters) =>
-  queryOptions({
-    queryKey: ["atlas", query],
-    // As for the titles.
-    queryFn: async ({ signal }) => {
-      const askedAt = Date.now();
-      const squares = await ok(api.GET("/api/v1/atlas", { params: { query }, signal }));
-      return { ...squares, asked: query, askedAt };
-    },
-  });
+  listQuery("atlas", query, (range, signal) =>
+    ok(api.GET("/api/v1/atlas", { params: { query: { ...query, ...range } }, signal })),
+  );
 
 /** `policy` is JSON, so that the same rules are the same question. `version` tells one stored state from another. */
 export const previewQuery = (id: number, version: number, policy: string, title: number | undefined) =>
@@ -290,16 +313,13 @@ export const pickPreviewQuery = (body: PickQuestion) =>
   });
 
 export const activityQuery = (query: EventFilters) =>
-  queryOptions({
-    queryKey: ["activity", query],
-    queryFn: ({ signal }) => ok(api.GET("/api/v1/activity", { params: { query }, signal })),
-  });
+  listQuery("activity", query, (range, signal) =>
+    ok(api.GET("/api/v1/activity", { params: { query: { ...query, ...range } }, signal })),
+  );
 
-export const scansQuery = (page: number) =>
-  queryOptions({
-    queryKey: ["scans", page],
-    queryFn: ({ signal }) => ok(api.GET("/api/v1/scans", { params: { query: { page } }, signal })),
-  });
+export const scansQuery = listQuery("scans", null, (range, signal) =>
+  ok(api.GET("/api/v1/scans", { params: { query: range }, signal })),
+);
 
 export const isWorking = (progress: Progress | undefined): boolean =>
   progress !== undefined &&
@@ -340,7 +360,7 @@ function watched(now: Progress, before: Watched | undefined): Watched {
 
 const LEAST_WAIT = 10_000;
 
-interface Answered {
+export interface Answered {
   state: { data: { askedAt: number } | undefined; dataUpdatedAt: number; errorUpdatedAt: number };
 }
 /** When to ask again for what adds up the whole library, which can take a small machine seconds. */

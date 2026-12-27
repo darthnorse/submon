@@ -1,12 +1,34 @@
 """Days and events from before the test began, which the pages for the history need."""
 
+import random
+from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from itertools import batched
+from typing import Any
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
-from submon.db.models import Actor, CoverageDay, Event, EventKind, MediaFile, Profile
+from submon.db.models import (
+    Actor,
+    Base,
+    CheckState,
+    CoverageDay,
+    Episode,
+    Event,
+    EventKind,
+    Identity,
+    MediaFile,
+    MediaFileTitle,
+    MediaTitle,
+    ProbeState,
+    Profile,
+    Root,
+    SubtitleFile,
+    Track,
+    TrackKind,
+)
+from submon.kinds import Form, Match, MediaKind
 from submon.profiles.coverage import record_day
 
 DAYS = 30
@@ -89,3 +111,53 @@ def write_many_events(db: Session, number: int = 100_000) -> None:
                 }
             )
         db.execute(insert(Event), rows)
+
+
+def write_many_titles(db: Session, movies: int = 5_000, shows: int = 1_000, episodes: int = 12) -> None:
+    """In the folders that are there, with languages by chance, and next to each movie a subtitle for none."""
+    roots = dict(db.execute(select(Root.media_type, Root.id)).tuples().all())
+    rng = random.Random(1)
+    title = db.scalar(select(func.max(MediaTitle.id))) or 0
+    file = db.scalar(select(func.max(MediaFile.id))) or 0
+    episode = db.scalar(select(func.max(Episode.id))) or 0
+    rows: defaultdict[type[Base], list[dict[str, Any]]] = defaultdict(list)
+    for n in range(movies + shows):
+        kind = MediaKind.MOVIE if n < movies else MediaKind.SERIES
+        title += 1
+        name = f"{rng.choice(('Quiet', 'Long', 'Last', 'Red', 'Second'))} {rng.choice(_NOUNS)} {n}"
+        names = {"name": name, "search_name": name.casefold(), "sort_name": name.casefold()}
+        rows[MediaTitle].append({"id": title, "kind": kind, "year": 1950 + n % 75, **names})
+        for number in range(1, 2 if kind is MediaKind.MOVIE else episodes + 1):
+            file += 1
+            path = f"{name}/{name} {number}"
+            its = {"root_id": roots[kind], "size": 1, "mtime_ns": 1}
+            known = {"probe_state": ProbeState.OK, "identity": Identity.KNOWN, "coverage_stale": True}
+            rows[MediaFile].append(
+                {
+                    **{"id": file, "path": f"{path}.mkv", "raw_path": f"{path}.mkv".encode()},
+                    **its,
+                    **known,
+                    "tracks_version": 1,
+                }
+            )
+            link: dict[str, Any] = {"media_file_id": file, "title_id": title, "episode_id": None}
+            if kind is MediaKind.SERIES:
+                episode += 1
+                link["episode_id"] = episode
+                rows[Episode].append({"id": episode, "title_id": title, "season": 1, "number": number})
+            else:
+                beside = {"path": f"{path} other.srt", "raw_path": f"{path} other.srt".encode()}
+                checked = {"check_state": CheckState.DONE, "language": "en", "name_language": "en"}
+                rows[SubtitleFile].append(beside | its | checked | {"match": Match.NONE})
+            rows[MediaFileTitle].append(link)
+            for index in range(rng.randrange(1, 6)):
+                language = rng.choice(("en", "es", "sv", "da", None))
+                track = {"media_file_id": file, "stream_index": index, "kind": TrackKind.SUBTITLE}
+                form = {"codec": "subrip", "language": language, "form": Form.FULL, "is_text": True}
+                rows[Track].append(track | form)
+    for model in (MediaTitle, Episode, MediaFile, MediaFileTitle, Track, SubtitleFile):
+        for some in batched(rows[model], 5_000, strict=False):
+            db.execute(insert(model), list(some))
+
+
+_NOUNS = ("Harbour", "Winter", "Letter", "Garden", "Border", "Promise", "Signal", "River")
