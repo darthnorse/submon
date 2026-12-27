@@ -1,7 +1,8 @@
 # Install SubMon
 
-SubMon shows which subtitles your films and series have. It only reads them: every example here gives it your
-videos read-only. You need Docker and a Plex, Jellyfin or Emby server.
+SubMon shows which subtitles your films and series have, and can get one that is missing. Every example here gives it
+your videos read-only, so it can only look. To let it save subtitles, see
+[Get missing subtitles](#get-missing-subtitles). You need Docker and a Plex, Jellyfin or Emby server.
 
 There is no finished image to download yet, so Docker builds it on your machine. That takes a few minutes and about
 2 GB of disk space, of which the image keeps about 700 MB. It runs on 64-bit Intel and AMD machines.
@@ -122,6 +123,8 @@ These lines can be added to `.env`. Run `docker compose up --detach` after a cha
 | `TZ=Europe/Stockholm` | Your time zone. Without it, a new day begins at midnight UTC |
 | `TRUSTED_PROXIES=192.168.1.5` | See [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | `RUN_AS=1000:1000` | See [SubMon cannot read the videos](#submon-cannot-read-the-videos) |
+| `OPENSUBTITLES_KEY=…` | See [Get missing subtitles](#get-missing-subtitles) |
+| `MEDIA_READ_ONLY=false` | See [Get missing subtitles](#get-missing-subtitles) |
 
 ## First start
 
@@ -139,6 +142,73 @@ These lines can be added to `.env`. Run `docker compose up --detach` after a cha
    it is below `/media`: the folder `movies` of a share `media` is `/media/movies`, and one of several shares has its
    own name there, such as `/media/TVShows`.
 5. Choose the languages you want.
+
+## Get missing subtitles
+
+SubMon finds subtitles on OpenSubtitles.com and saves one beside its video when you tap *Get*. It never changes a video
+and never replaces a file that is there. *Undo* removes what it saved. This takes four steps, in this order.
+
+### 1. A key and an account
+
+You need two things from [OpenSubtitles.com](https://www.opensubtitles.com), and a free account is enough:
+
+- **An API key**, which tells the site which program asks. The site wants one key for a program, not one for each user,
+  but SubMon has none to give you yet. Until then, sign in there, open *API consumers* in your profile, and make one.
+- **Your user name and password**, which you enter in SubMon in step 3. The site counts your downloads each day, and a
+  free account has only a few.
+
+### 2. Start SubMon with the key, and with write access
+
+SubMon can only save where Docker lets it write. Each share that you leave read-only stays safe from any change.
+
+**unRAID, with the command:** add the line with the key, and take `,readonly` away at the shares. Then
+`docker rm --force submon` and run the whole command again:
+
+```sh
+  --env SUBMON_OPENSUBTITLES_KEY=your-key \
+  --mount type=bind,src=/mnt/user/Movies,dst=/media/Movies \
+  --mount type=bind,src=/mnt/user/TVShows,dst=/media/TVShows \
+```
+
+**unRAID, with a Compose file:** the same two changes, without `:ro` at the shares. Then recreate the container:
+
+```yaml
+    environment:
+      TZ: Europe/Stockholm
+      SUBMON_OPENSUBTITLES_KEY: your-key
+    volumes:
+      - /mnt/user/appdata/submon:/config
+      - /mnt/user/Movies:/media/Movies
+      - /mnt/user/TVShows:/media/TVShows
+```
+
+**Docker Compose:** add these lines to `.env`, then run `docker compose up --detach`. If you have several folders in
+`compose.override.yaml`, change `read_only: true` there instead of the second line:
+
+```sh
+OPENSUBTITLES_KEY=your-key
+MEDIA_READ_ONLY=false
+```
+
+SubMon writes as user 99 and group 100, or as the one in `RUN_AS`. That user has to be allowed to write in the folders
+of your videos.
+
+On unRAID you can first [check how SubMon changes files](unraid-filesystem-check.md) in an empty test folder.
+
+### 3. Enter the account
+
+In SubMon, open *Settings*, then *Subtitle providers*. It signs in once to see that the account works, and stores the
+password encrypted.
+
+### 4. Allow each folder
+
+Nothing is saved yet. Open *Settings*, then *Libraries*, and tick *SubMon may save subtitles here* at each folder where
+you want it. SubMon tries it with a small file that it removes again, and says why if it cannot write there. Begin with
+one folder if you like.
+
+A film or an episode with a missing subtitle now has the button *Search*.
+
+If your media server does not show a new subtitle at once, let it scan its library.
 
 ## Good to know
 
@@ -168,14 +238,15 @@ On unRAID it is in `/mnt/user/appdata/submon/backups`. With Compose, this copies
 docker compose cp submon:/config/backups .
 ```
 
-The sign-in for your media server is stored encrypted. Its key is the file `secret.key` beside the database, and it is
-**not in the backups**. Without the key everything else is still there, and you sign in to the media server again.
+The sign-in for your media server and the password for OpenSubtitles.com are stored encrypted. Their key is the file
+`secret.key` beside the database, and it is **not in the backups**. Without the key everything else is still there, and
+you enter both again.
 
 ### Keep the key somewhere else
 
 Whoever can read the whole `/config` folder has both the encrypted sign-in and its key. You can keep the key apart.
 It is a file of exactly 32 random bytes, not a text. SubMon must be able to read it. If you do this after the first
-start, sign in to the media server again.
+start, sign in to the media server again, and enter the account for OpenSubtitles.com again.
 
 With Compose, in the folder `submon`:
 

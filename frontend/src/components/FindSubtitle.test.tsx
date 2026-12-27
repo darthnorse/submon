@@ -1,0 +1,493 @@
+import { focusManager } from "@tanstack/react-query";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Download, FileLanguage, FoundSubtitle, Provider, Search, VideoFile } from "../api";
+import { type Answer, type Answers, later, page, pass, refusal, serve, show } from "../test-api";
+import { baseOf, isRarelyKnown, timingSaid } from "./downloads";
+import type { LaneAnswer } from "./Lanes";
+import { DOWNLOAD_PROBLEMS, whyNotSaved } from "./reasons";
+import { VideoDetails } from "./VideoDetails";
+
+const NAMES: Record<string, string> = { en: "English", es: "Spanish", sv: "Swedish", yue: "Cantonese" };
+const nameOf = (code: string | null) => NAMES[code ?? ""] ?? `${code}`;
+const names = { of: nameOf, exact: nameOf };
+const lacking = (code: string): FileLanguage => ({
+  language: code,
+  required: true,
+  status: "missing",
+  reason: "none",
+  choice: null,
+  tracks: [],
+  subtitles: [],
+});
+const file: VideoFile = {
+  id: 5,
+  root_id: 1,
+  root_name: "Films",
+  root_path: "/media/films",
+  root_health: "ok",
+  path: "Die Hard (1988)/Die Hard (1988).mkv",
+  size: 24_800_000_000,
+  modified: "2026-12-01T00:00:00Z",
+  missing_since: null,
+  duration: 7920,
+  state: "ok",
+  read_before: false,
+  message: null,
+  profile: { id: 1, name: "Family" },
+  profile_source: "default",
+  languages: [lacking("es"), lacking("sv")],
+  tracks: [],
+  subtitles: [],
+};
+const item = (id: string, values: Partial<FoundSubtitle> = {}): FoundSubtitle => ({
+  id,
+  release: `Release.${id}`,
+  fit: "other",
+  title_only: false,
+  language: "es",
+  language_name: "Spanish",
+  apart: null,
+  hearing_impaired: false,
+  forced: false,
+  machine_translated: false,
+  ...values,
+});
+const found = (items: FoundSubtitle[], values: Partial<Search> = {}): Answer => [
+  201,
+  { id: "s1", expires_at: "2026-12-27T13:00:00Z", downloads_left: 7, items, ...values },
+];
+const download = (values: Partial<Download> = {}): Download => ({
+  id: 3,
+  file_id: 5,
+  language: "es",
+  language_name: "Spanish",
+  form: "full",
+  release: "Release.a",
+  machine_translated: false,
+  state: "waiting",
+  question: null,
+  detected: null,
+  timing: null,
+  path: null,
+  error: null,
+  retry_at: null,
+  asked_at: "2026-12-27T12:00:00Z",
+  ended_at: null,
+  can_undo: false,
+  ...values,
+});
+const SAVED: Partial<Download> = {
+  state: "saved",
+  path: "Die Hard (1988)/Die Hard (1988).es.srt",
+  ended_at: "2026-12-27T12:01:00Z",
+  can_undo: true,
+  timing: { verdict: "corrected", reference: "audio", offset: 3, scale: 1, split: false },
+};
+const account: Provider = { problem: null, user_name: "ann", vip: false };
+const lanes: LaneAnswer = {
+  data: { items: [], total: 0 },
+  error: null,
+  isFetching: false,
+  refetch: vi.fn(),
+};
+
+/** `now` is what the API knows of the downloads. */
+function open(
+  answers: Answers = {},
+  now: { items: Download[] } = { items: [] },
+  values: Partial<VideoFile> = {},
+) {
+  const onAsked = vi.fn(async () => {});
+  const sent = serve({
+    "GET /providers/opensubtitles": () => [200, account],
+    "GET /roots": () => page({ id: 1, may_write: true }),
+    "GET /profiles": () => page(),
+    "GET /downloads": () => page(...now.items),
+    "POST /files/5/searches": () => found([item("a"), item("b")]),
+    "POST /downloads": () => {
+      now.items = [download(), ...now.items];
+      return [202, download()];
+    },
+    ...answers,
+  });
+  show(
+    <VideoDetails
+      file={{ ...file, ...values }}
+      names={names}
+      lanes={lanes}
+      isNamed={false}
+      onAsked={onAsked}
+    />,
+  );
+  return { sent, now, onAsked };
+}
+const button = (name: string | RegExp) => screen.findByRole("button", { name });
+const search = async (language = "Spanish") => fireEvent.click(await button(`Search for ${language}`));
+const releases = () => [...document.querySelectorAll(".results bdi")].map((each) => each.textContent);
+const plain = (text: string | null | undefined) => text?.replace(/[\u2068\u2069]/g, "").replace(/\s+/g, " ");
+const state = () => plain(document.querySelector(".download")?.textContent);
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date("2026-12-27T12:02:00Z") });
+});
+afterEach(() => {
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
+});
+
+test.each<[string, Partial<Provider>, boolean, string, string]>([
+  ["no account", { user_name: null }, false, "Add your account", "/settings/providers"],
+  ["no key", { problem: "no_app_key", user_name: null }, true, "What it needs", "/settings/providers"],
+  ["a refused account", { problem: "auth" }, true, "Subtitle providers", "/settings/providers"],
+  ["a lost password", { problem: "password_lost" }, true, "Subtitle providers", "/settings/providers"],
+  ["no permission", {}, false, "Allow it", "/settings/libraries"],
+])("with %s there is one link to the setting, and no button", async (_, values, may_write, name, to) => {
+  open({
+    "GET /providers/opensubtitles": () => [200, { ...account, ...values }],
+    "GET /roots": () => page({ id: 1, may_write }),
+  });
+  expect((await screen.findByRole("link", { name })).getAttribute("href")).toBe(to);
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("a video that lacks nothing asks for no account", async () => {
+  const asked = vi.fn((): Answer => [200, { ...account, user_name: null }]);
+  open({ "GET /providers/opensubtitles": asked }, { items: [] }, { languages: [] });
+  await screen.findByText("There are none.");
+  await pass(1);
+  expect(asked).not.toHaveBeenCalled();
+});
+
+test("results are one list that says why each stands there, and a name is only text", async () => {
+  const markup = '<img src=x onerror="document.title=1"> https://example.com/a';
+  const items = [
+    item("a", { fit: "file", release: markup }),
+    item("b", {
+      fit: "release",
+      hearing_impaired: true,
+      language: "es-419",
+      language_name: "Latin American Spanish",
+    }),
+    item("c", { fit: "source", machine_translated: true, title_only: true }),
+    item("d", { release: null }),
+  ];
+  const { sent } = open({ "POST /files/5/searches": () => found(items, { downloads_left: 0 }) });
+  await search();
+  expect(plain((await screen.findByText(/subtitles found/)).textContent)).toBe(
+    "4 subtitles found. OpenSubtitles.com says that you have 0 downloads left.",
+  );
+  expect(sent[0]?.body).toEqual({ language: "es" });
+  expect(releases()).toEqual([markup, "Release.b", "Release.c", "Without a release name"]);
+  expect(document.querySelector(".results :is(img, a)")).toBeNull();
+  expect([...document.querySelectorAll(".results .quiet")].map((each) => plain(each.textContent))).toEqual([
+    "Made for this file",
+    "Same release as this file, Latin American Spanish, for the hearing impaired",
+    "Same source as this file, machine translated, found by the title alone",
+    "Not known to fit this file",
+  ]);
+  // The number is wrong at times.
+  for (const get of screen.getAllByRole("button", { name: "Get" }))
+    expect(get.getAttribute("aria-disabled")).toBeNull();
+  fireEvent.click(await button("Close what was found for Spanish"));
+  expect(releases()).toEqual([]);
+});
+
+test("a long list begins with ten, and the rest is one tap away", async () => {
+  const items = Array.from({ length: 25 }, (_, n) => item(`${n}`));
+  open({ "POST /files/5/searches": () => found(items, { downloads_left: null }) });
+  await search();
+  expect((await screen.findByText(/subtitles found/)).textContent).toBe("25 subtitles found.");
+  expect(releases()).toHaveLength(10);
+  fireEvent.click(await button("Show all 25"));
+  expect(releases()).toHaveLength(25);
+  expect(document.activeElement).toBe(screen.getAllByRole("button", { name: "Get" })[10]);
+});
+
+test("those without a region stand apart where the profile wants one, and are taken with one tap", async () => {
+  const items = [item("a", { apart: "region_not_stated", language_name: "Spanish, region not stated" })];
+  const { sent } = open({ "POST /files/5/searches": () => found(items) });
+  await search();
+  expect(await screen.findByRole("heading", { name: "Region not stated" })).toBeTruthy();
+  expect(screen.getByText(/your profile still counts/).textContent).toContain("Spanish as missing");
+  fireEvent.click(await button("Get"));
+  await waitFor(() => expect(sent.at(-1)?.body).toEqual({ search_id: "s1", result_id: "a" }));
+});
+
+test("nothing found is not the same as no answer", async () => {
+  let answer: Answer = found([]);
+  open({ "POST /files/5/searches": () => answer });
+  await search();
+  expect(plain((await screen.findByText(/has no/)).textContent)).toContain(
+    "no Spanish subtitle for this video",
+  );
+  fireEvent.click(await button(/^Close/));
+  answer = refusal(424, "transient", "Unused");
+  await search();
+  expect((await screen.findByRole("alert")).textContent).toBe(DOWNLOAD_PROBLEMS.transient);
+  expect(screen.queryByText(/has no/)).toBeNull();
+});
+
+test("a limit says when it ends, and a refused account where to enter it again", async () => {
+  const limit = { code: "rate_limit", message: "m", retryable: true, correlation_id: "c" };
+  let answer: Answer = [424, { error: { ...limit, retry_at: "2026-12-28T02:00:00Z" } }];
+  open({ "POST /files/5/searches": () => answer });
+  await search();
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(
+    /^OpenSubtitles.com allows no more for now. Try again .* at \d\d:\d\d\.$/,
+  );
+  answer = refusal(424, "auth", "m");
+  await search("Swedish");
+  expect((await screen.findByRole("link", { name: "Subtitle providers" })).getAttribute("href")).toBe(
+    "/settings/providers",
+  );
+});
+
+test("one tap gets it, and the steps are told until it is saved", async () => {
+  const waiting = later();
+  const { sent, now, onAsked } = open({ "POST /downloads": () => waiting.answer });
+  await search();
+  const [first] = await screen.findAllByRole("button", { name: "Get" });
+  if (!first) throw new Error("no result");
+  fireEvent.click(first);
+  fireEvent.click(first);
+  now.items = [download()];
+  await act(async () => waiting.give([202, download()]));
+  expect(sent.filter(({ path }) => path === "/downloads")).toHaveLength(1);
+  expect(state()).toContain("is fetched as soon as its turn comes");
+  expect(releases()).toEqual([]);
+  expect(screen.queryByRole("button", { name: "Search for Spanish" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Search for Swedish" })).toBeTruthy();
+  for (const [step, words] of [
+    ["fetching", "Fetching the Spanish subtitle…"],
+    ["checking", "Checking its language and timing."],
+    ["saving", "Saving it beside the video…"],
+  ] as const) {
+    now.items = [download({ state: step })];
+    await pass(1.1);
+    expect(state()).toContain(words);
+  }
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  expect(onAsked).not.toHaveBeenCalled();
+  now.items = [download(SAVED)];
+  await pass(1.1);
+  expect(state()).toMatch(/^Saved today at \d\d:\d\d as Die Hard \(1988\)\.es\.srt/);
+  expect(state()).toContain("moved 3.0 seconds later, and now fits the sound of the video.");
+  expect(onAsked).toHaveBeenCalledTimes(1);
+});
+
+test("it is asked again only while a download goes on, and only for a page that is seen", async () => {
+  const asked = vi.fn();
+  const now = { items: [download({ state: "checking" })] };
+  open(
+    {
+      "GET /downloads": () => {
+        asked();
+        return page(...now.items);
+      },
+    },
+    now,
+  );
+  await waitFor(() => expect(state()).toContain("Checking"));
+  await pass(3.1);
+  expect(asked.mock.calls.length).toBeGreaterThanOrEqual(3);
+  act(() => focusManager.setFocused(false));
+  await pass(1.1);
+  const before = asked.mock.calls.length;
+  await pass(5);
+  expect(asked).toHaveBeenCalledTimes(before);
+  now.items = [download(SAVED)];
+  act(() => focusManager.setFocused(true));
+  await pass(1.1);
+  expect(state()).toContain("Saved");
+  const after = asked.mock.calls.length;
+  await pass(10);
+  expect(asked).toHaveBeenCalledTimes(after);
+});
+
+const unsure = {
+  verdict: "unconfirmed",
+  reference: "audio",
+  offset: null,
+  scale: null,
+  split: false,
+} as const;
+const looksLike = (language: string | null, reason: NonNullable<Download["detected"]>["reason"]) => ({
+  ...{ language, reason, confidence: 0.9, runner_up: null },
+});
+
+test.each<[string, Partial<Download>, string[]]>([
+  [
+    "another language",
+    { question: "other_language", detected: looksLike("en", "detected") },
+    ["The text looks like English, not Spanish."],
+  ],
+  [
+    "another language, and the timing",
+    { question: "other_language", detected: looksLike("en", "detected"), timing: unsure },
+    ["looks like English", "could not confirm that the timing fits the sound of the video"],
+  ],
+  [
+    "several languages",
+    { question: "mixed_languages", detected: looksLike(null, "mixed") },
+    ["The text is in more than one language, not only in Spanish."],
+  ],
+  [
+    "the timing",
+    { question: "timing_unconfirmed", timing: unsure },
+    ["could not confirm that the timing fits the sound of the video", "play a part of the video"],
+  ],
+])("a question about %s is asked in words, with an answer for each button", async (_, values, words) => {
+  const now = { items: [download({ state: "asking", ...values })] };
+  const { sent } = open(
+    {
+      "POST /downloads/3/answer": ({ body }) => {
+        now.items = [
+          body.answer === "save"
+            ? download({ state: "saving" })
+            : download({ state: "refused", error: "discarded" }),
+        ];
+        return [200, now.items[0]];
+      },
+    },
+    now,
+  );
+  fireEvent.click(await button("Discard"));
+  for (const each of words) expect(state()).toContain(each);
+  expect(state()).not.toMatch(/in sync|synced/i);
+  await waitFor(() => expect(state()).toContain("No Spanish subtitle was saved. You discarded it."));
+  expect(sent.map(({ body }) => body)).toEqual([{ answer: "discard" }]);
+  expect(document.activeElement?.textContent).toContain("You discarded it.");
+});
+
+test("saving it anyway is told to the API, and an answer that comes too late is explained", async () => {
+  const now = { items: [download({ state: "asking", question: "timing_unconfirmed", timing: unsure })] };
+  const { sent } = open(
+    {
+      "POST /downloads/3/answer": () => {
+        now.items = [download({ state: "refused", error: "discarded" })];
+        return refusal(409, "nothing_asked", "SubMon does not wait for an answer any more.");
+      },
+    },
+    now,
+  );
+  fireEvent.click(await button("Save it anyway"));
+  expect((await screen.findByRole("alert")).textContent).toContain("does not wait");
+  expect(sent[0]?.body).toEqual({ answer: "save" });
+  expect(state()).toContain("You discarded it.");
+});
+
+test("what waits says for what, and can be discarded", async () => {
+  const now = { items: [download({ retry_at: "2026-12-28T02:00:00Z" })] };
+  open({}, now);
+  await waitFor(() => expect(state()).toMatch(/goes on by itself .* at \d\d:\d\d\./));
+  expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
+  now.items = [download({ state: "saving", error: "folder_away" })];
+  await pass(5.1);
+  expect(state()).toContain("keeps the Spanish subtitle for a day");
+  expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
+});
+
+test("while the folder is away, its download is still told", async () => {
+  open(
+    {},
+    { items: [download({ state: "checking", error: "folder_away" })] },
+    { root_health: "unavailable" },
+  );
+  await waitFor(() => expect(state()).toContain("goes on by itself once the disk or share is back"));
+});
+
+test("an undo removes it, and a refusal leaves it as it is", async () => {
+  const reason = "The file was changed or removed after SubMon saved it, so it stays as it is.";
+  let answer: Answer = refusal(409, "changed_since", reason);
+  const now = { items: [download(SAVED)] };
+  const { onAsked } = open({ "POST /downloads/3/undo": () => answer }, now);
+  fireEvent.click(await button("Undo"));
+  expect((await screen.findByRole("alert")).textContent).toBe(reason);
+  expect(state()).toContain("Saved");
+  now.items = [download({ ...SAVED, state: "undone", can_undo: false })];
+  answer = [200, now.items[0]];
+  fireEvent.click(await button("Undo"));
+  await waitFor(() => expect(state()).toContain("Undone. Die Hard (1988).es.srt was removed."));
+  expect(onAsked).toHaveBeenCalledTimes(1);
+  expect(await button("Search for Spanish")).toBeTruthy();
+});
+
+test("a result that was refused leaves the others to choose from", async () => {
+  const { now } = open();
+  await search();
+  fireEvent.click((await screen.findAllByRole("button", { name: "Get" }))[0] as HTMLElement);
+  await waitFor(() => expect(state()).toContain("fetched"));
+  now.items = [download({ state: "refused", error: "web_page" })];
+  await pass(1.1);
+  expect(state()).toContain("No Spanish subtitle was saved. OpenSubtitles.com sent a web page");
+  expect(releases()).toEqual(["Release.a", "Release.b"]);
+});
+
+test("results that are too old are searched for again", async () => {
+  const { sent } = open({ "POST /downloads": () => refusal(410, "search_again", "m") });
+  await search();
+  fireEvent.click((await screen.findAllByRole("button", { name: "Get" }))[0] as HTMLElement);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("These results are too old.");
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(sent.map(({ path }) => path).at(-1)).toBe("/files/5/searches"));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test("only the last download of a language is told, and none that failed once it is there", async () => {
+  const items = [
+    download({ id: 9, language: "sv", language_name: "Swedish", state: "failed", error: "transient" }),
+    download({ id: 8, language: "es-419", language_name: "Latin American Spanish", ...SAVED }),
+    download({ id: 7, state: "failed", error: "unexpected" }),
+  ];
+  const there: FileLanguage = { ...lacking("sv"), status: "embedded", reason: "present", choice: "sv" };
+  open({}, { items }, { languages: [lacking("es"), there] });
+  await waitFor(() => expect(state()).toContain("Saved"));
+  expect(document.querySelectorAll(".download")).toHaveLength(1);
+});
+
+test("every way to end has a sentence that ends", () => {
+  for (const text of Object.values(DOWNLOAD_PROBLEMS)) expect(text).toMatch(/^[A-Z].*\.$/);
+  expect(whyNotSaved("busy", null, "SubMon is busy.")).toBe("SubMon is busy.");
+});
+
+test("the timing is told with what it was compared with", () => {
+  const timing = {
+    verdict: "corrected",
+    reference: "subtitle",
+    offset: 3.04,
+    scale: 1,
+    split: false,
+  } as const;
+  const ending = ", and now fits a text inside the video.";
+  expect(timingSaid(timing)).toBe(`The timing was moved 3.0 seconds later${ending}`);
+  expect(timingSaid({ ...timing, offset: -1.26, scale: 1.0427 })).toBe(
+    `The timing was moved 1.3 seconds earlier and adjusted to the speed of the video${ending}`,
+  );
+  expect(timingSaid({ ...timing, offset: null, scale: null, split: true })).toBe(
+    `The timing was moved in parts${ending}`,
+  );
+  expect(timingSaid({ ...timing, verdict: "already_synced" })).toBe(
+    "The timing fits a text inside the video.",
+  );
+});
+
+test("a language that servers may not know is told before and after it is taken", async () => {
+  expect(["yue", "haw", "sh"].every(isRarelyKnown)).toBe(true);
+  expect(["es", "es-419", "zh-Hans", "am"].some(isRarelyKnown)).toBe(false);
+  expect(baseOf("zh-Hans")).toBe("zh");
+  const its = { language: "yue", language_name: "Cantonese" };
+  const { now } = open(
+    { "POST /files/5/searches": () => found([item("a", its)]) },
+    { items: [] },
+    { languages: [lacking("yue")] },
+  );
+  await search("Cantonese");
+  expect(await screen.findByText(/may not show the name of this language/)).toBeTruthy();
+  fireEvent.click(await button("Get"));
+  now.items = [download({ ...SAVED, ...its })];
+  await pass(1.1);
+  expect(state()).toContain("may not show the name of this language");
+});

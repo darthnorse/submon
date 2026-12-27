@@ -28,8 +28,9 @@ from fake_media_server import (
     serving,
 )
 from fake_plex_tv import FakePlexTv, connection, resource
-from gen.example import Example, example, make_example
-from gen.household import MOVIES, SERIES, household, make_household
+from fake_subtitle_site import FakeSubtitleSite
+from gen.example import Example, example, lines_of_example, make_example
+from gen.household import MOVIES, SERIES, household, lines_of_household, make_household
 from gen.library import die_hard, make_library
 from gen.past import write_many_events, write_many_titles, write_past
 from submon.api.app import create_app
@@ -58,6 +59,8 @@ class Options:
     `mounted` mean nothing."""
     is_household: bool = False
     """`example` is for the files of `gen.household` instead."""
+    has_app_key: bool = True
+    """Without it, SubMon cannot use OpenSubtitles.com."""
     mounted_at: str | None = None
     """Where SubMon sees `folder/media`, when that was mounted somewhere for it."""
 
@@ -149,8 +152,16 @@ def main() -> None:
             resource(connection("http://127.0.0.1:1"), id="server-9", name="Server of a friend", owned=False),
             resource(connection(own)),
         ]
-        config = Config(folder=folder / "config", port=0, web=Path(options.web), media=seen)
-        app = create_app(config, files=LibraryFiles(config.journals), plex=plex_tv.hosts)
+        config = Config(
+            folder=folder / "config",
+            port=0,
+            web=Path(options.web),
+            media=seen,
+            opensubtitles_key="key" if options.has_app_key else None,
+        )
+        site = FakeSubtitleSite(lines_of_household if options.is_household else lines_of_example, slow=3)
+        files = LibraryFiles(config.journals)
+        app = create_app(config, files=files, plex=plex_tv.hosts, connect=site.connect)
         with socket.create_server(("127.0.0.1", 0)) as listener:
             port = listener.getsockname()[1]
             settings = uvicorn.Config(app, ws="none", log_level="warning", access_log=False)

@@ -152,6 +152,9 @@ function open(now: () => Title, more: Answers = {}) {
     "GET /activity": () => page(),
     "GET /profiles": () => page(profile(1, "Family"), profile(2, "Kids")),
     "GET /progress": () => [200, idle],
+    "GET /providers/opensubtitles": () => [200, { problem: null, user_name: null, vip: false }],
+    "GET /roots": () => page(),
+    "GET /downloads": () => page(),
     ...more,
   });
   show(
@@ -206,7 +209,7 @@ test("there is a row for each wanted language, in the order of the profile", asy
   ]);
   expect(within(row("English")).getByText("Inside the video")).toBeTruthy();
   expect(within(row("Latin American Spanish")).getByText("Inside the video, as pictures")).toBeTruthy();
-  expect(within(row("Danish")).getByText("None was found.")).toBeTruthy();
+  expect(within(row("Danish")).getByText("There is none.")).toBeTruthy();
   expect(within(row("Danish")).getByText("Missing")).toBeTruthy();
 });
 

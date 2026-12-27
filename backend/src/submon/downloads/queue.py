@@ -488,8 +488,15 @@ class Downloads:
             row = _get(db, id)
             if row.state is not DownloadState.SAVING:
                 return
-            about = {"language": row.language, "timing": (row.sync or {}).get("verdict")}
-            db.add(_event(row, EventKind.SUBTITLE_SAVED, about | {"confirmed": row.question}))
+            timing = row.sync or {}
+            about = {
+                "language": row.language,
+                "timing": timing.get("verdict"),
+                "compared_with": timing.get("reference"),
+                **{name: timing.get(name) for name in ("offset", "scale", "split")},
+                "confirmed": row.question,
+            }
+            db.add(_event(row, EventKind.SUBTITLE_SAVED, about))
             _end(row, DownloadState.SAVED)
             root = db.get_one(Root, root.id)
             store_subtitles(db, root, listed, told=os.fsencode(path))

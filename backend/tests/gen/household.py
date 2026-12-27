@@ -3,13 +3,14 @@
 import shutil
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
+from functools import cache
+from pathlib import Path, PurePath
 from random import Random
 
 from fake_media_server import FakeEpisode, FakeLibrary, FakeTitle
 from gen.example import EVENING, PICTURE_SIZES, Example, Picture, Scene, images_of, make_picture
 from gen.media import AudioSpec, SubSpec, make_media
-from gen.subtitles import BILINGUAL_LAYOUTS, make_cues, to_srt, with_texts
+from gen.subtitles import BILINGUAL_LAYOUTS, Cue, make_cues, to_srt, with_texts
 
 MOVIES, SERIES = "movies", "series"
 """The folders. The media server has them below `/data`."""
@@ -291,9 +292,25 @@ def _add_what_needs_a_look(movies: Path) -> None:
     shutil.copyfile(next(first.glob("*.mkv")), holiday / "Beach.mkv")
 
 
-def _lines(language: str, minutes: int) -> str:
+def lines_of_household(file_name: str) -> list[Cue]:
+    """The text inside the video, in English, where it has one."""
+    return _cues("en", _minutes()[file_name])
+
+
+@cache
+def _minutes() -> dict[str, int]:
+    return {
+        f"{PurePath(video.path).name}.mkv": video.minutes for video in (*_movie_files(), *_episode_files())
+    }
+
+
+def _cues(language: str, minutes: int) -> list[Cue]:
     cues = make_cues(language, count=round(minutes * 60 / _SECONDS_PER_LINE), seed=minutes)
-    return to_srt([cue for cue in cues if cue.end < minutes * 60 - 20])
+    return [cue for cue in cues if cue.end < minutes * 60 - 20]
+
+
+def _lines(language: str, minutes: int) -> str:
+    return to_srt(_cues(language, minutes))
 
 
 def _two_languages() -> str:

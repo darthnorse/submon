@@ -8,7 +8,7 @@ from pathlib import Path
 from fake_media_server import FakeEpisode, FakeLibrary, FakeTitle
 from gen.library import MediaSpec, die_hard, make_library
 from gen.media import AudioSpec, SubSpec
-from gen.subtitles import BILINGUAL_LAYOUTS, make_cues, make_pgs, to_srt, with_texts
+from gen.subtitles import BILINGUAL_LAYOUTS, Cue, make_cues, make_pgs, to_srt, with_texts
 
 INJECTION = '<img src=x onerror="document.title=1">'
 FILMS = 36
@@ -197,6 +197,11 @@ def _episodes() -> list[tuple[int, int, tuple[str, ...], str, str]]:
         (3, 4, ("",), f"{third}E04", "mixed"),
         (3, 5, ("The end",), f"{third}E05", ""),
     ]
+
+
+def lines_of_example(file_name: str) -> list[Cue]:
+    """The English text inside the videos that have one."""
+    return make_cues("en", count=40, seed=1)
 
 
 def _srt(language: str) -> str:

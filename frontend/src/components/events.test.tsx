@@ -205,3 +205,25 @@ test("something of a kind that the page does not know well still has its file", 
   expect(text).toContain("Lost.mkv");
   expect(text).not.toContain("something_new");
 });
+
+test("a saved subtitle says what was done to its timing, and against what", () => {
+  const detail = { type: "subtitle", path: "a.sv.srt", language: "sv", timing: "corrected" };
+  const compared = { compared_with: "audio", offset: -2.5, scale: 1, split: false };
+  const kind = "subtitle_saved";
+  const said = opened({ kind, actor: "owner", detail: { ...detail, ...compared } });
+  expect(said).toContain("Swedish");
+  expect(said).toContain("The timing was moved 2.5 seconds earlier, and now fits the sound of the video.");
+  expect(said).not.toContain("Your answer");
+  const unsure = {
+    ...detail,
+    ...compared,
+    timing: "unconfirmed",
+    offset: null,
+    confirmed: "timing_unconfirmed",
+  };
+  expect(opened({ kind, actor: "owner", detail: unsure })).toContain(
+    "You saved it although the timing was not confirmed.",
+  );
+  // As they were written before there was more to say.
+  expect(opened({ kind, actor: "owner", detail })).not.toContain("Timing");
+});

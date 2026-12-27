@@ -211,6 +211,10 @@ def test_the_way_through(shelf: Shelf) -> None:
     shelf.settle()
     assert coverage(shelf)["sv"] == "external"
     assert shelf.events() == [("subtitle_saved", done["path"])]
+    with sessions_of(shelf.client)() as db:
+        detail = db.scalars(select(Event)).one().detail
+    assert (detail["timing"], detail["compared_with"]) == ("corrected", "subtitle")
+    assert detail["offset"] == done["timing"]["offset"]
     with sessions_of(shelf.client).begin() as db:
         scan = request_scan(db, 1, Actor.OWNER).id
     run_scan(sessions_of(shelf.client), scan, stop=lambda: False)

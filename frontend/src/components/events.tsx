@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import type { EventKind, HistoryEvent, Settings } from "../api";
-import type { Names } from "./LanguageTag";
+import type { Download, EventKind, HistoryEvent, Settings } from "../api";
+import { type Timing, timingSaid } from "./downloads";
+import { countedName, type Names } from "./LanguageTag";
 import { Path } from "./Path";
 import { EVENT_REASONS, type HEARING_IMPAIRED, optionSaid, PROFILE_OPTIONS, SCHEDULES } from "./reasons";
 import { isolated } from "./text";
@@ -154,6 +155,34 @@ function profileRows(change: ProfileChange, names: Names): Row[] {
   ];
 }
 
+/** Of a download: what the text turned out to be, and what was done to it. */
+interface Saved {
+  language?: string;
+  timing?: Timing["verdict"];
+  compared_with?: Timing["reference"];
+  offset?: number;
+  scale?: number;
+  split?: boolean;
+  confirmed?: NonNullable<Download["question"]>;
+}
+
+const CONFIRMED: Record<NonNullable<Saved["confirmed"]>, string> = {
+  other_language: "You saved it although the text looks like another language.",
+  mixed_languages: "You saved it although the text is in more than one language.",
+  timing_unconfirmed: "You saved it although the timing was not confirmed.",
+};
+
+function savedRows(saved: Saved, names: Names): Row[] {
+  const { language, timing, compared_with, offset = null, scale = null, split = false, confirmed } = saved;
+  return [
+    ...(language ? [["Language", <bdi key="language">{countedName(names, language)}</bdi>] as Row] : []),
+    ...(timing && compared_with
+      ? [["Timing", timingSaid({ verdict: timing, reference: compared_with, offset, scale, split })] as Row]
+      : []),
+    ...(confirmed ? [["Your answer", CONFIRMED[confirmed]] as Row] : []),
+  ];
+}
+
 const folders = (value: unknown) =>
   lines(
     ((value ?? []) as Folder[]).map(({ root, folder }) => (
@@ -186,6 +215,9 @@ function changes({ kind, detail }: HistoryEvent, names: Names): Row[] {
       );
     case "settings_changed":
       return settingRows((from ?? {}) as Partial<Settings>, (to ?? {}) as Partial<Settings>);
+    case "subtitle_saved":
+    case "subtitle_undone":
+      return savedRows(detail as Saved, names);
     default:
       return [];
   }

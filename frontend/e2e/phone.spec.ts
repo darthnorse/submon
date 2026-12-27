@@ -1,5 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import {
+  allowDownloads,
   connect,
   drawAll,
   expect,
@@ -211,7 +212,7 @@ test.describe("with the example library", () => {
     await tap(row.getByRole("img", { name: "Danish: missing" }));
     const danish = page.getByRole("listitem").filter({ hasText: "Danish" });
     await expect(danish).toContainText("Missing");
-    await expect(danish).toContainText("None was found.");
+    await expect(danish).toContainText("There is none.");
     await expect(page.getByRole("img", { name: /^Swedish: 40 lines/ })).toBeVisible();
     await look(page, "21-movie");
     await page.goBack();
@@ -254,6 +255,38 @@ test.describe("with the example library", () => {
     await tap(page.getByRole("link", { name: "Videos not fully read" }));
     await expect(page.getByRole("button", { name: "Read again" })).toHaveCount(2);
     await look(page, "25-review-videos");
+  });
+
+  test("getting a subtitle with a finger", async ({ page, submon }) => {
+    await makeExample(page, submon);
+    const { items } = await (await page.request.get("/api/v1/titles?kind=movie&q=winter+light")).json();
+    const film = items.find(({ name }: { name: string }) => name === "Winter Light");
+    await page.goto(`/library/${film.id}`);
+    await look(page, "28-no-account");
+    await tap(page.getByRole("link", { name: "Add your account" }));
+    await page.getByLabel("User name").fill("pat-example");
+    await page.getByLabel("Password").fill("r1ght");
+    await look(page, "28-account");
+    await tap(page.getByRole("button", { name: "Save" }));
+    await expect(page.getByText("The account works, and is stored.")).toBeVisible();
+    await look(page, "28-account-stored");
+    await allowDownloads(page, "movie");
+    await page.goto(`/library/${film.id}`);
+    await tap(page.getByRole("button", { name: "Search for Spanish" }));
+    await expect(page.getByText("15 subtitles found.")).toBeVisible();
+    await look(page, "28-found");
+    const get = (group: string) =>
+      tap(page.locator(".results li").filter({ hasText: group }).getByRole("button", { name: "Get" }));
+    await get("OTHER-DIALOGUE");
+    await expect(page.getByRole("button", { name: "Save it anyway" })).toBeVisible({ timeout: 60_000 });
+    await look(page, "28-question");
+    await tap(page.getByRole("button", { name: "Discard" }));
+    await expect(page.getByText("You discarded it.")).toBeVisible();
+    await get("3-SECONDS-EARLY");
+    await expect(page.getByText("moved 3.0 seconds later")).toBeVisible({ timeout: 60_000 });
+    await look(page, "28-saved");
+    await tap(page.getByRole("button", { name: "Undo" }));
+    await expect(page.getByText(/^Undone\./)).toBeVisible();
   });
 
   test("finding a title from any page with a finger", async ({ page, submon }) => {

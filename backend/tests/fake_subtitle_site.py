@@ -1,0 +1,157 @@
+"""Stands for OpenSubtitles.com on a page: it has something for every video, of every kind that can come."""
+
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import PurePath
+
+from gen.dialogue import LINES
+from gen.subtitles import BILINGUAL_LAYOUTS, Cue, make_cues, to_srt, translate_cues, with_texts
+from gen.timing import shift
+from submon.providers.base import (
+    QUOTA_TIMEOUT,
+    Candidate,
+    Capabilities,
+    FailureKind,
+    MediaKind,
+    ProviderFailure,
+    Quota,
+    VideoQuery,
+    Work,
+    base_language,
+)
+
+PROVIDER = "opensubtitlescom"
+REFUSED_PASSWORD = "wrong"  # noqa: S105
+_ALLOWANCE = 20
+_SAME = frozenset({"source", "release_group"})
+_SOURCE = frozenset({"source"})
+
+
+@dataclass(frozen=True)
+class _Offer:
+    """The end of its release name says what it is."""
+
+    group: str
+    matches: frozenset[str] = frozenset()
+    region: str = ""
+    hearing_impaired: bool = False
+    forced: bool = False
+    machine_translated: bool = False
+
+
+_OFFERS = (
+    _Offer("FITS", _SAME),
+    _Offer("3-SECONDS-EARLY", _SAME),
+    _Offer("OTHER-DIALOGUE", _SOURCE),
+    _Offer("OTHER-LANGUAGE", _SOURCE),
+    _Offer("TWO-LANGUAGES", _SOURCE),
+    _Offer("SLOW", _SOURCE, hearing_impaired=True),
+    _Offer("DOES-NOT-ANSWER"),
+    _Offer("WEB-PAGE"),
+    _Offer("EMPTY", machine_translated=True),
+    _Offer("USES-UP-THE-ALLOWANCE"),
+    _Offer(f"LONG{'.and.a.very.long.name.without.any.space' * 5}"),
+    _Offer("<b>MARKUP</b>.שם.בעברית"),
+    _Offer("FROM-LATIN-AMERICA", region="419"),
+    _Offer("FROM-SPAIN", region="ES"),
+    _Offer("FORCED", forced=True),
+)
+_REGIONS = {"es"}
+"""Languages for which it states one."""
+
+
+@dataclass
+class FakeSubtitleSite:
+    lines_of: Callable[[str], list[Cue]]
+    """The English text of a video, by the name of its file."""
+    slow: float = 15
+    """Seconds that one of the files takes."""
+    used: int = 0
+
+    def connect(self, *, api_key: str, username: str, password: str, vip: bool) -> _Account:
+        return _Account(self, password)
+
+
+@dataclass
+class _Account:
+    site: FakeSubtitleSite
+    password: str
+    id: str = PROVIDER
+    capabilities: Capabilities = field(
+        default_factory=lambda: Capabilities(
+            media=frozenset(MediaKind),
+            languages=frozenset({"en", "es", "es-419", "es-ES", "sv", "da"}),
+            reports_region=True,
+            needs_credentials=True,
+        )
+    )
+
+    def search(self, video: VideoQuery, languages: frozenset[str], *, timeout: float) -> list[Candidate]:
+        self._sign_in()
+        [language] = {base_language(tag) for tag in languages}
+        # Danish, for which there is nothing, is the way to see that.
+        if language not in LINES:
+            return []
+        return [
+            self._candidate(video, language, offer)
+            for offer in _OFFERS
+            if not offer.region or language in _REGIONS
+        ]
+
+    def _candidate(self, video: VideoQuery, language: str, offer: _Offer) -> Candidate:
+        # The first is named like the file, and so made for it.
+        stem = PurePath(video.file_name).stem
+        named = re.sub(r"\W+", ".", stem).strip(".")
+        return Candidate(
+            provider=PROVIDER,
+            id=f"{stem} {language} {offer.group}",
+            language=f"{language}-{offer.region}" if offer.region else language,
+            release=stem if offer.group == "FITS" else f"{named}.1080p.BluRay.x264-{offer.group}",
+            hearing_impaired=offer.hearing_impaired,
+            forced=offer.forced,
+            machine_translated=offer.machine_translated,
+            matches=offer.matches,
+            handle=(video.file_name, language, offer.group),
+            work=Work(
+                *(video.kind, video.title, video.year, video.season, video.episode),
+                imdb_id=video.imdb_id,
+                tmdb_id=video.tmdb_id,
+            ),
+        )
+
+    def fetch(self, candidate: Candidate, *, timeout: float) -> bytes:
+        self._sign_in()
+        handle = candidate.handle
+        assert isinstance(handle, tuple)
+        file_name, language, group = handle
+        spoken = self.site.lines_of(file_name)
+        fitting = spoken if language == "en" else translate_cues(spoken, language, seed=2)
+        if group == "DOES-NOT-ANSWER":
+            raise ProviderFailure(FailureKind.TRANSIENT, "answered 502")
+        if group == "USES-UP-THE-ALLOWANCE":
+            raise ProviderFailure(FailureKind.RATE_LIMIT, "answered 406", retry_after=90)
+        self.site.used += 1
+        if group == "3-SECONDS-EARLY":
+            fitting = [cue for cue in shift(fitting, -3) if cue.start > 0]
+        if group == "OTHER-DIALOGUE":
+            fitting = make_cues(language, count=len(spoken), seed=77, start=40)
+        if group == "OTHER-LANGUAGE":
+            other = "sv" if language == "en" else "en"
+            fitting = translate_cues(spoken, other, seed=2) if other == "sv" else spoken
+        if group == "TWO-LANGUAGES":
+            texts = ([cue.text for cue in make_cues(code, count=60, seed=2)] for code in ("en", "sv"))
+            fitting = with_texts(BILINGUAL_LAYOUTS["alternating"](*texts))
+        if group == "SLOW":
+            time.sleep(min(self.site.slow, timeout))
+        content = {"WEB-PAGE": "<!DOCTYPE html><html><body>Sign in</body></html>", "EMPTY": ""}
+        return content.get(group, to_srt(fitting)).encode()
+
+    def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
+        self._sign_in()
+        return Quota(max(0, _ALLOWANCE - self.site.used), _ALLOWANCE, None)
+
+    def _sign_in(self) -> None:
+        if self.password == REFUSED_PASSWORD:
+            raise ProviderFailure(FailureKind.AUTH, "answered 401")

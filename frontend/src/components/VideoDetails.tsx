@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { type Lane, profilesQuery, type SubtitleFile, type Track, type VideoFile } from "../api";
 import { FileState } from "./FileState";
-import { type LaneAnswer, Lanes } from "./Lanes";
-import type { Names } from "./LanguageTag";
+import { useSubtitleFinder } from "./FindSubtitle";
+import { DownloadsUnderWay, type LaneAnswer, Lanes } from "./Lanes";
+import { countedName, type Names } from "./LanguageTag";
 import { Mark } from "./Mark";
 import { useIsNarrow } from "./narrow";
 import { Path } from "./Path";
@@ -24,6 +25,10 @@ export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
   const [folder, name] = parted(file.path);
   const audio = file.tracks.filter(({ kind }) => kind === "audio");
   const { data: profiles = [] } = useQuery(profilesQuery);
+  const finder = useSubtitleFinder(file, () => {
+    // What is on the page stays, and the next look follows.
+    onAsked().catch(() => {});
+  });
   // Its coverage is not kept while its folder is away, and nor is that of a file that is gone.
   const isThere = !isAway(file);
   const whyEmpty = whyNoLanguages(!isThere, file.profile ? [file.profile.id] : [], profiles);
@@ -37,7 +42,11 @@ export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
       )}
       <FileState file={file} onAsked={onAsked} />
       {wantsNone && <p className="state">Its profile asks for no languages.</p>}
-      {isThere && <Lanes file={file} names={names} lanes={lanes} />}
+      {isThere ? (
+        <Lanes file={file} names={names} lanes={lanes} finder={finder} />
+      ) : (
+        <DownloadsUnderWay finder={finder} names={names} />
+      )}
       <div className="split">
         <section>
           <h3>Subtitles in and beside the video</h3>
@@ -133,23 +142,28 @@ function isWithoutVariant(tag: string | null, language: string) {
   }
 }
 
+/** That a region is not known only matters where the profile asks for one. */
+const nameIn = (names: Names, language: string | null, countsFor: string[]) =>
+  language !== null && countsFor.length > 0 ? countedName(names, language) : names.exact(language);
+
 function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
   const { index, language, tag, title, form, codec, is_text } = track;
   const label = tag ? `The track is labelled “${tag}”` : "The track has no label";
   const [base = "", variant] = language?.split("-") ?? [];
+  const countsFor = file.languages
+    .filter(({ tracks }) => tracks.includes(index))
+    .map((each) => names.of(each.language));
   const isTold = variant && title && isWithoutVariant(tag, base);
   return {
     key: `track ${index}`,
-    language: names.exact(language),
+    language: nameIn(names, language, countsFor),
     title: title && <bdi>{title}</bdi>,
     form,
     isInside: true,
     format: formatOf(codec, is_text),
     lines: undefined,
     knownFrom: language === null ? label : isTold ? "Track label and title" : "Track label",
-    countsFor: file.languages
-      .filter(({ tracks }) => tracks.includes(index))
-      .map((each) => names.of(each.language)),
+    countsFor,
     mayBeOfAnother: false,
   };
 }
@@ -157,18 +171,19 @@ function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
 function ofFile(subtitle: SubtitleFile, file: VideoFile, names: Names, lanes: Lane[]): Subtitle {
   const { id, path, language, form, format, is_text, match } = subtitle;
   const lane = lanes.find(({ subtitle_id }) => subtitle_id === id);
+  const countsFor = file.languages
+    .filter(({ subtitles }) => subtitles.includes(id))
+    .map((each) => names.of(each.language));
   return {
     key: `file ${id}`,
-    language: names.exact(language),
+    language: nameIn(names, language, countsFor),
     title: <Path>{parted(path)[1]}</Path>,
     form,
     isInside: false,
     format: formatOf(format, is_text),
     lines: lane?.problem === null ? lane.lines : undefined,
     knownFrom: languageFrom(subtitle, names.exact),
-    countsFor: file.languages
-      .filter(({ subtitles }) => subtitles.includes(id))
-      .map((each) => names.of(each.language)),
+    countsFor,
     mayBeOfAnother: match !== "exact",
   };
 }

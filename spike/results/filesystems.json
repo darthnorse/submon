@@ -68,7 +68,7 @@
     },
     "python": "3.14.11"
   },
-  "unraid": {
+  "unraid_before_folders_were_held_open": {
     "date": "2026-12-25",
     "filesystem": "fuse.shfs",
     "move_method": "claim",
@@ -81,6 +81,24 @@
       "race": "pass",
       "between_disks": "pass"
     },
+    "python": "3.14.11"
+  },
+  "unraid": {
+    "date": "2026-12-27",
+    "filesystem": "fuse.shfs",
+    "move_method": "claim",
+    "checks": {
+      "create": "pass",
+      "rename": "pass",
+      "replace": "pass",
+      "rollback": "pass",
+      "kill_and_recover": "pass",
+      "write_test": "pass",
+      "swapped_folder": "pass",
+      "race": "pass",
+      "between_disks": "pass"
+    },
+    "kernel": "6.18.58-Unraid",
     "python": "3.14.11"
   }
 }

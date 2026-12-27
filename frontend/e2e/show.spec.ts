@@ -107,7 +107,7 @@ test("a show by keyboard: seasons, tags and episodes", async ({ page, submon }) 
   await other.hover();
   expect(await told(other)).toBe("block");
   expect(await other.evaluate((each) => getComputedStyle(each, "::after").content)).toBe(
-    '"Danish: missing. None was found."',
+    '"Danish: missing. There is none."',
   );
   await page.keyboard.press("ArrowDown");
   await expect(episode(page, 2).getByRole("img", { name: "English: embedded" })).toBeFocused();

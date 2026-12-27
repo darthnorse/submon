@@ -13,12 +13,13 @@ services:
       # Without it, days are counted in UTC.
       TZ: ${TZ:-Etc/UTC}
       SUBMON_TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      SUBMON_OPENSUBTITLES_KEY: ${OPENSUBTITLES_KEY:-}
     volumes:
       - config:/config
       - type: bind
         source: ${MEDIA:?Write the folder of your videos into the file .env, as docs/install.md shows}
         target: /media
-        read_only: true
+        read_only: ${MEDIA_READ_ONLY:-true}
         bind:
           # Otherwise Docker makes an empty folder when the name is wrong or the disk is not mounted.
           create_host_path: false

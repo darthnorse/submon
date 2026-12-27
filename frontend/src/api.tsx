@@ -72,6 +72,10 @@ export interface ListQuery<Answer extends Part> {
   ask: (range: Range, signal: AbortSignal) => Promise<Answer>;
 }
 export type TitleList = Schemas["TitlePage"] & { asked: TitleFilters; askedAt: number };
+export type Provider = Schemas["ProviderItem"];
+export type Search = Schemas["SearchItem"];
+export type FoundSubtitle = Schemas["FoundItem"];
+export type Download = Schemas["DownloadItem"];
 export type PlexSignInState = Schemas["PlexSignInState"];
 
 /** What went wrong, in words for the owner. */
@@ -80,12 +84,19 @@ export class ApiProblem extends Error {
   readonly retryable: boolean;
   /** Seconds until it makes sense to try again. */
   readonly wait: number;
+  /** When a provider allows the next try. */
+  readonly retryAt: string | null;
 
-  constructor(code: string, message: string, { retryable = false, wait = 0 } = {}) {
+  constructor(
+    code: string,
+    message: string,
+    { retryable = false, wait = 0, retryAt = null as string | null } = {},
+  ) {
     super(message);
     this.code = code;
     this.retryable = retryable;
     this.wait = wait;
+    this.retryAt = retryAt;
   }
 }
 
@@ -102,7 +113,8 @@ async function problemIn(response: Response): Promise<ApiProblem> {
   const error = (body as Partial<Schemas["ErrorBody"]> | null)?.error;
   if (typeof error?.code !== "string" || typeof error.message !== "string") return notAsExpected();
   const wait = Number(response.headers.get("Retry-After")) || 0;
-  return new ApiProblem(error.code, error.message, { retryable: error.retryable, wait });
+  const { retryable, retry_at: retryAt = null } = error;
+  return new ApiProblem(error.code, error.message, { retryable, wait, retryAt });
 }
 
 const notReady = (problem: ApiProblem): Session =>
@@ -191,6 +203,29 @@ export const settingsQuery = queryOptions({
   queryKey: ["settings"],
   queryFn: () => ok(api.GET("/api/v1/settings")),
 });
+
+/** The account at OpenSubtitles.com. */
+export const providerQuery = queryOptions({
+  queryKey: ["provider"],
+  queryFn: () => ok(api.GET("/api/v1/providers/opensubtitles")),
+});
+
+/** The last ones for one video, the newest first. */
+export const downloadsQuery = (file: number) =>
+  queryOptions({
+    queryKey: ["downloads", file],
+    queryFn: async ({ signal }) =>
+      (await ok(api.GET("/api/v1/downloads", { params: { query: { file } }, signal }))).items,
+  });
+
+/** Puts what became of a download on the page, whatever is still on its way. */
+export async function noteDownload(download: Download) {
+  const { queryKey } = downloadsQuery(download.file_id);
+  await queryClient.cancelQueries({ queryKey });
+  queryClient.setQueryData(queryKey, (before = []) =>
+    [download, ...before.filter(({ id }) => id !== download.id)].sort((one, other) => other.id - one.id),
+  );
+}
 
 /** The default one first. */
 export const profilesQuery = queryOptions({

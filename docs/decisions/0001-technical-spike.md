@@ -1,6 +1,6 @@
 # 0001: Technical spike
 
-Date: 2026-12-24, updated 2026-12-25 after the checks on unRAID. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
+Date: 2026-12-24, updated 2026-12-25 and 2026-12-27 after the checks on unRAID. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
 
 ## Outcome
 
@@ -17,8 +17,9 @@ not tested at all.
 4. **Regional Spanish from OpenSubtitles.com.** The codes exist, but no result under them was seen.
 5. **How a public project may supply its OpenSubtitles.com app key.**
 6. **Real subtitle files.** Language was measured on sentences from Tatoeba, not on film dialogue.
-7. **Folder swaps during a file change.** Someone who can already write to the library could swap a folder for a link
-   at that moment and redirect one subtitle file.
+
+Folder swaps during a file change were on this list, too. SubMon now holds the folders open, and the check of
+2026-12-27 swaps one in the middle of a change: see [5. File changes](#5-file-changes).
 
 ## Answers
 
@@ -122,6 +123,9 @@ standalone check that also runs on unRAID, with results in [filesystems.json](..
   avoids it.
 - unRAID may put the claim on another disk than the subtitle. SubMon checks afterwards that the claim is gone. The
   [unRAID check](../unraid-filesystem-check.md) passes for this case too, between a cache drive and an array disk.
+- On 2026-12-27 the check was run again on an unRAID share with the code that holds folders open, on kernel
+  6.18.58-Unraid. All nine checks passed, with the claim as the way to move files. New are the write test that comes
+  before a folder may be written, and the swap of a folder for a link in the middle of a change.
 - Two earlier versions claimed the name with an empty file. Reviews found that recovery could mistake another program's
   new file for the claim, so they were replaced.
 - A file others can reach is moved to a private name and checked there, so an edit saved meanwhile is kept.
@@ -139,6 +143,7 @@ standalone check that also runs on unRAID, with results in [filesystems.json](..
 4. Write the SubDL adapter ourselves. Its links contain the user's key and must never be stored, logged or shown.
 5. Keep confidence limits as settings. Check the defaults on real files in stage 2 before anything runs automatically.
 6. Hold folders open during a file change, and pass the unRAID check, before writes to a real library are allowed.
+   Both were done on 2026-12-27. Each library folder still needs its own yes in the settings.
 7. Ignore names that start with `.submon-` when scanning.
 
 ## Versions and licences

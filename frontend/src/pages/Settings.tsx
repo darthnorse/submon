@@ -14,6 +14,7 @@ import {
   librariesQuery,
   ok,
   progressQuery,
+  providerQuery,
   queryClient,
   type Root,
   rootsQuery,
@@ -33,6 +34,7 @@ import { Field } from "../components/Field";
 import { Folders, isConfirmable } from "../components/Folders";
 import { Heading } from "../components/Heading";
 import { PAUSED_TEXT, PauseButton } from "../components/Progress";
+import { ProviderAccount } from "../components/ProviderAccount";
 import { isScanning, RootFolder, UNFINISHED } from "../components/RootFolder";
 import { SCHEDULES } from "../components/reasons";
 import { optionsOf, Select } from "../components/Select";
@@ -44,6 +46,7 @@ import { useTheme } from "../components/theme";
 const SECTIONS = [
   ["server", "Media server"],
   ["libraries", "Libraries"],
+  ["providers", "Subtitle providers"],
   ["reading", "Reading"],
   ["appearance", "Appearance"],
   ["account", "Account"],
@@ -82,6 +85,7 @@ export default function Settings() {
             <Route path="libraries" element={<Libraries />} />
             <Route path="libraries/add" element={<AddFolders />} />
             <Route path="libraries/:id" element={<ChangeFolder />} />
+            <Route path="providers" element={<Providers />} />
             <Route path="reading" element={<Reading />} />
             <Route path="appearance" element={<Appearance />} />
             <Route path="account" element={<Account />} />
@@ -350,6 +354,17 @@ function FolderForm({ root: now }: { root: Root }) {
         </Link>
       </div>
     </form>
+  );
+}
+
+function Providers() {
+  const { data, error, refetch } = useQuery({ ...providerQuery, refetchOnMount: "always" });
+  return (
+    <>
+      <Title>Subtitle providers</Title>
+      {error && !data && <Failure problem={error} onRetry={refetch} />}
+      {data && <ProviderAccount provider={data} />}
+    </>
   );
 }
 

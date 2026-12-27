@@ -1,7 +1,9 @@
 import type {
   Attention,
+  Download,
   EventKind,
   FileLanguage,
+  FoundSubtitle,
   Lane,
   Profile,
   ReviewItem,
@@ -12,7 +14,7 @@ import type {
 } from "../api";
 import type { components } from "../api-types";
 import type { LanguageState } from "./LanguageTag";
-import { count } from "./text";
+import { count, when } from "./text";
 
 /** What codes of the API mean, in sentences for the owner. A new code without a sentence does not compile. */
 
@@ -31,7 +33,7 @@ const GAPS: Record<Exclude<FileLanguage["reason"], "audio" | "present">, string>
   not_hearing_impaired: "The profile asks for one for the hearing impaired.",
   hearing_impaired_only: "There is only one for the hearing impaired, which the profile does not count.",
   forced_only: "There is only a forced one, which does not cover the whole video.",
-  none: "None was found.",
+  none: "There is none.",
 };
 
 /** Why a language of a title would not be there, when it is about one video. */
@@ -235,6 +237,91 @@ export const ROOT_PROBLEMS: typeof FOLDER_PROBLEMS = {
   unavailable: "is not available now",
   unrecognized: "does not hold what it did before",
   empty: "is empty now",
+};
+
+type DownloadProblem = NonNullable<Download["error"]>;
+
+/** Why there is no subtitle, and what the owner can do. The refusals of a search have the same codes. */
+export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
+  too_large: "This file is too large for a subtitle. Take another result.",
+  web_page:
+    "OpenSubtitles.com sent a web page in place of the subtitle. Try again later, or take another result.",
+  archive: "This file is an archive and not a subtitle. Take another result.",
+  empty: "This file is empty. Take another result.",
+  not_subtitle: "SubMon cannot read this file as a subtitle. Take another result.",
+  too_few_lines: "This file has fewer than five lines. Take another result.",
+  folder_read_only:
+    "The folder of this video is mounted read-only. Mount it with write access, then try again.",
+  folder_not_permitted:
+    "SubMon may not write in the folder of this video. Check its owner and permissions, then try again.",
+  disk_full: "The disk of this video is full. Make room on it, then try again.",
+  folder_not_supported:
+    "The disk or share of this video cannot save a file without risk to others. SubMon needs another one to save on.",
+  folder_not_writable:
+    "SubMon could not save a file in the folder of this video. Look into its log for the reason.",
+  folder_elsewhere:
+    "The library folder leads to another place than when you allowed SubMon to save in it. If that is right, allow it again.",
+  unfinished_changes:
+    "An earlier change of a file in this library folder is not finished. If its disk or share is away, bring it back, then try again.",
+  name_taken:
+    "There is a file with the name that this subtitle needs, and SubMon replaces none. Move it or give it another name, then try again.",
+  no_app_key: "This SubMon has no key for OpenSubtitles.com. The settings say what to do.",
+  no_account: "SubMon needs your account at OpenSubtitles.com. Enter it in the settings.",
+  auth: "OpenSubtitles.com refused your account. Enter it again in the settings.",
+  password_lost: "SubMon can no longer read the stored password for OpenSubtitles.com. Enter it again.",
+  language_not_offered:
+    "OpenSubtitles.com has no subtitles in this language, so another search will not help.",
+  unknown_file: "This video is no longer there. Scan its folder to see what became of it.",
+  not_identified:
+    "The media server does not say which film or episode this is. Correct it there, then search again.",
+  search_again: "These results are too old. Search again.",
+  video_changed: "The video was changed after the search. Search again for the one that is there now.",
+  folder_away: "The folder of this video was not available. Bring its disk or share back, then try again.",
+  not_allowed:
+    "SubMon may not save subtitles in this library folder. Allow it in the settings, then try again.",
+  name_too_long:
+    "With a language added, the name of this video is too long for the disk. Give it a shorter one.",
+  discarded: "You discarded it.",
+  interrupted:
+    "SubMon ended before it had the subtitle. Search again. OpenSubtitles.com may have counted this download.",
+  unexpected: "Something went wrong in SubMon. Look into its log for the reason, or try again.",
+  transient: "OpenSubtitles.com did not answer as it should. Try again in a moment.",
+  rate_limit: "OpenSubtitles.com allows no more for now. Try again later.",
+  permanent: "OpenSubtitles.com gave an answer that SubMon cannot use. Take another result.",
+};
+const isDownloadProblem = (code: string): code is DownloadProblem => Object.hasOwn(DOWNLOAD_PROBLEMS, code);
+
+/** `other` is for a code that has no sentence here. */
+export function whyNotSaved(code: string, retryAt: string | null, other = ""): string {
+  if (code === "rate_limit" && retryAt)
+    return `OpenSubtitles.com allows no more for now. Try again ${when(retryAt)}.`;
+  return isDownloadProblem(code) ? DOWNLOAD_PROBLEMS[code] : other;
+}
+
+const [PROVIDERS, LIBRARIES] = [
+  ["/settings/providers", "Subtitle providers"],
+  ["/settings/libraries", "Libraries"],
+] as const;
+const REPAIRS: Partial<Record<DownloadProblem, readonly [to: string, name: string]>> = {
+  ...{ no_app_key: PROVIDERS, no_account: PROVIDERS, auth: PROVIDERS, password_lost: PROVIDERS },
+  ...{ not_allowed: LIBRARIES, folder_elsewhere: LIBRARIES },
+};
+/** The settings where it can be put right. */
+export const repairOf = (code: string) => (isDownloadProblem(code) ? REPAIRS[code] : undefined);
+
+/** Why a result stands where it does. */
+export const FITS: Record<FoundSubtitle["fit"], string> = {
+  file: "Made for this file",
+  release: "Same release as this file",
+  source: "Same source as this file",
+  other: "Not known to fit this file",
+};
+
+/** What does not give the profile what it wants. After the first sentence comes that it does not count. */
+export const APART: Record<NonNullable<FoundSubtitle["apart"]>, [heading: string, why: string]> = {
+  region_not_stated: ["Region not stated", "OpenSubtitles.com does not say for which region these are."],
+  other_region: ["For another region", "Your profile does not ask for this region."],
+  forced_only: ["Forced", "These have only a few lines, such as those in a foreign language."],
 };
 
 export const PROFILE_FROM: Record<NonNullable<VideoFile["profile_source"]>, string> = {

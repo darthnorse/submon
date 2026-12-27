@@ -24,6 +24,10 @@ export interface Names {
   exact: (code: string | null) => string;
 }
 
+/** For one that a profile counts: without a region it is simply Spanish. */
+export const countedName = (names: Names, code: string) =>
+  code.includes("-") ? names.exact(code) : names.of(code);
+
 /** Undefined until they are loaded. When they cannot be, the codes stand for them. */
 export function useLanguageNames(): Names | undefined {
   const { data, error } = useQuery({ ...languagesQuery, staleTime: Number.POSITIVE_INFINITY });

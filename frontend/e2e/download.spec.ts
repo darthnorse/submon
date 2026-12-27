@@ -1,0 +1,245 @@
+import { readdirSync } from "node:fs";
+import type { Page } from "@playwright/test";
+import {
+  allowDownloads,
+  expect,
+  expectAccessible,
+  expectNoSidewaysScrolling,
+  heading,
+  makeExample,
+  PICTURES,
+  photograph,
+  send,
+  test,
+  untilIdle,
+} from "./submon";
+
+test.use({ options: { hasExample: true } });
+test.setTimeout(300_000);
+
+const FILM = "Winter Light (1980)";
+
+async function look(page: Page, name: string, widths = [1440, 390, 320]) {
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: width > 1000 ? 900 : 844 });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expectAccessible(page);
+      if (PICTURES) await photograph(page, `${PICTURES}/${name}-${width}-${colorScheme}.png`);
+    }
+    await expectNoSidewaysScrolling(page);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+/** Where the list has room for the inspector. */
+const BESIDE = [1440, 1100];
+const spanish = (page: Page) => page.getByRole("button", { name: "Search for Spanish" });
+const result = (page: Page, group: string) => page.locator(".results li").filter({ hasText: group });
+async function get(page: Page, group: string) {
+  await expect(page.locator(".results").first()).toBeVisible();
+  if ((await result(page, group).count()) === 0)
+    await page.getByRole("button", { name: /^Show all/ }).click();
+  await result(page, group).getByRole("button", { name: "Get" }).click();
+}
+const files = (folder: string, name: string) => readdirSync(`${folder}/films/${name}`);
+
+async function open(page: Page, name = "Winter Light") {
+  const found = await page.request.get(`/api/v1/titles?kind=movie&q=${encodeURIComponent(name)}`);
+  const { items } = await found.json();
+  await page.goto(`/library/${items.find((each: { name: string }) => each.name === name).id}`);
+}
+
+/** Of the languages in which nothing is said of a region, as most of what is there. */
+test("a Spanish subtitle without a region is found, saved without a question, and undone", async ({
+  page,
+  submon,
+}) => {
+  await makeExample(page, submon);
+  await open(page);
+  await expect(page.getByText("SubMon can search OpenSubtitles.com")).toBeVisible();
+  await expect(spanish(page)).toHaveCount(0);
+  await look(page, "01-no-account");
+  await page.getByRole("link", { name: "Add your account" }).click();
+  await expect(heading(page, "Subtitle providers")).toBeFocused();
+  await look(page, "02-provider");
+  await page.getByLabel("User name").fill("pat-example");
+  await page.getByLabel("Password").fill("wrong");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("alert")).toContainText("refused the user name");
+  await page.getByLabel("Password").fill("r1ght");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("The account works, and is stored.")).toBeFocused();
+  await look(page, "03-provider-stored");
+
+  await open(page);
+  await expect(page.getByText("SubMon may not save subtitles in this library folder yet.")).toBeVisible();
+  await page.getByRole("link", { name: "Allow it" }).click();
+  await page.locator(".root").first().getByRole("checkbox", { name: "SubMon may save" }).check();
+  await expect(page.getByText("One moment…")).toHaveCount(0);
+
+  await open(page);
+  await expect(spanish(page)).toBeVisible();
+  await look(page, "04-search");
+  await spanish(page).click();
+  await expect(page.getByText("15 subtitles found.")).toBeVisible();
+  await look(page, "05-found");
+  await expect(result(page, FILM)).toContainText("Made for this file");
+  await expect(result(page, FILM)).not.toContainText("region");
+  await get(page, FILM);
+  const saved = page.getByText(/^Saved today at \d\d:\d\d as/);
+  await expect(saved).toBeVisible({ timeout: 60_000 });
+  await expect(saved).toContainText(`${FILM}.es.srt`);
+  await expect(page.getByText("The timing fits a text inside the video.")).toBeVisible();
+  expect(files(submon.files, FILM)).toContain(`${FILM}.es.srt`);
+  const row = page.getByRole("listitem").filter({ hasText: "Spanish" }).first();
+  await expect(row).toContainText("External");
+  await expect(spanish(page)).toHaveCount(0);
+  await look(page, "06-saved");
+
+  await page.reload();
+  await expect(saved).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText(/^Undone\./)).toBeFocused();
+  expect(files(submon.files, FILM)).not.toContain(`${FILM}.es.srt`);
+  await expect(spanish(page)).toBeVisible();
+  await look(page, "07-undone");
+});
+
+const said = (page: Page) => page.locator(".download");
+const discard = (page: Page) => said(page).getByRole("button", { name: "Discard" }).click();
+
+test("each question is asked in words, and nothing is saved without an answer", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "movie");
+  await open(page);
+  await spanish(page).click();
+
+  await get(page, "OTHER-DIALOGUE");
+  await expect(said(page)).toContainText("could not confirm that the timing fits the sound of the video", {
+    timeout: 60_000,
+  });
+  await look(page, "10-question-timing");
+  await discard(page);
+  await expect(said(page)).toContainText("You discarded it.");
+  expect(files(submon.files, FILM).filter((name) => name.endsWith(".srt"))).toEqual([]);
+
+  await get(page, "TWO-LANGUAGES");
+  await expect(said(page)).toContainText("The text is in more than one language", { timeout: 60_000 });
+  await look(page, "11-question-mixed");
+  await discard(page);
+  await expect(said(page)).toContainText("You discarded it.");
+
+  await get(page, "OTHER-LANGUAGE");
+  await expect(said(page)).toContainText(/The text looks like .English., not .Spanish./, { timeout: 60_000 });
+  await look(page, "14-question-language");
+  await said(page).getByRole("button", { name: "Save it anyway" }).click();
+  await expect(said(page)).toContainText(`${FILM}.es.srt`, { timeout: 60_000 });
+  await look(page, "15-saved-anyway");
+});
+
+test("each way to fail says what to do", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "movie");
+  await open(page);
+  await spanish(page).click();
+  for (const [group, words] of [
+    ["WEB-PAGE", "sent a web page"],
+    ["EMPTY", "This file is empty."],
+    ["DOES-NOT-ANSWER", "did not answer as it should"],
+  ] as const) {
+    await get(page, group);
+    await expect(said(page)).toContainText(words, { timeout: 60_000 });
+  }
+  await look(page, "12-failed");
+
+  await get(page, "USES-UP-THE-ALLOWANCE");
+  await expect(said(page)).toContainText("Try again today at", { timeout: 60_000 });
+  await get(page, FILM);
+  await expect(said(page)).toContainText("goes on by itself today at", { timeout: 60_000 });
+  await look(page, "13-waits");
+  await discard(page);
+  await expect(said(page)).toContainText("You discarded it.");
+});
+
+test("a subtitle that comes too early is moved, and the history tells it", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "movie");
+  await open(page);
+  await spanish(page).click();
+  await get(page, "3-SECONDS-EARLY");
+  await expect(said(page)).toContainText(
+    "The timing was moved 3.0 seconds later, and now fits a text inside the video.",
+    { timeout: 60_000 },
+  );
+  await expect(page.getByRole("listitem").filter({ hasText: "Spanish" }).first()).toContainText("External", {
+    timeout: 20_000,
+  });
+  await page.goto("/activity?tab=history");
+  await page
+    .getByRole("button", { name: /Subtitle downloaded and saved/ })
+    .first()
+    .click();
+  await expect(page.getByText("The timing was moved 3.0 seconds later")).toBeVisible();
+  await look(page, "20-history");
+});
+
+test("a profile that wants a region sets those without one apart", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "movie");
+  const [profile] = (await (await page.request.get("/api/v1/profiles")).json()).items;
+  const rules = [{ language: "es", choices: ["es-419"], required: true, unless_audio: false }];
+  await send(page, "PUT", `/profiles/${profile.id}`, { ...profile, rules });
+  await untilIdle(page);
+  await open(page);
+  await page.getByRole("button", { name: /^Search for/ }).click();
+  await expect(page.getByRole("heading", { name: "Region not stated" })).toBeVisible();
+  await expect(page.locator(".results").first()).toContainText("FROM-LATIN-AMERICA");
+  await look(page, "30-regions");
+  await get(page, FILM);
+  await expect(said(page)).toContainText(`${FILM}.es.srt`, { timeout: 60_000 });
+  await expect(page.locator(".lane-row").first()).toContainText("Missing");
+  await look(page, "31-region-saved");
+});
+
+test("a movie is searched for from the list", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "movie");
+  await page.goto("/library?q=winter");
+  await page.getByRole("row", { name: /Winter Light 1980/ }).click();
+  const inspector = page.getByRole("complementary", { name: "Selected title" });
+  await inspector.getByRole("button", { name: "Search for Danish" }).click();
+  await expect(inspector).toContainText(/has no .Danish. subtitle for this video/);
+  await inspector.getByRole("button", { name: "Search for Swedish" }).click();
+  await expect(inspector).toContainText("13 subtitles found.");
+  await look(page, "40-inspector-found", BESIDE);
+  await get(page, FILM);
+  await expect(inspector).toContainText(`${FILM}.sv.srt`, { timeout: 60_000 });
+  await expect(inspector.locator("dd").filter({ hasText: "External" })).toHaveCount(1, { timeout: 20_000 });
+  await look(page, "41-inspector-saved", BESIDE);
+});
+
+test("an episode is searched for in its show", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "series");
+  const { items } = await (await page.request.get("/api/v1/titles?kind=series")).json();
+  await page.goto(`/library/${items[0].id}`);
+  await page.getByRole("button", { name: "Episode 5", exact: true }).click();
+  await spanish(page).click();
+  await expect(page.getByText("15 subtitles found.")).toBeVisible();
+  await look(page, "50-episode-found");
+  await get(page, "Łódź S03E05");
+  await expect(said(page)).toContainText("Łódź S03E05.es.srt", { timeout: 60_000 });
+});
+
+test.describe("without a key", () => {
+  test.use({ options: { hasExample: true, has_app_key: false } });
+
+  test("the settings say what is missing", async ({ page, submon }) => {
+    await makeExample(page, submon);
+    await open(page);
+    await page.getByRole("link", { name: "What it needs" }).click();
+    await expect(page.getByText("SUBMON_OPENSUBTITLES_KEY")).toBeVisible();
+    await look(page, "60-no-key");
+  });
+});

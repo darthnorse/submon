@@ -103,6 +103,7 @@ b {
 /* They only have the focus so that reading goes on from there. */
 main:focus,
 .reason:focus,
+.download > :focus,
 .titles:focus,
 .picks:focus,
 h1:focus,
@@ -1214,6 +1215,16 @@ main:has(> .picks) {
 .inspector .facts {
   grid-template-columns: fit-content(50%) minmax(0, 1fr);
 }
+.inspector dd > .waits {
+  margin-left: 12px;
+}
+.inspector dt:has(+ dd > .waits) {
+  align-self: center;
+}
+.inspector .finding {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
 .inspector .mark {
   white-space: normal;
 }
@@ -1400,6 +1411,75 @@ summary {
 }
 .hole.is-unknown {
   border: 2px dashed var(--unknown);
+}
+.lacking {
+  display: flex;
+  gap: 10px;
+}
+.lacking > .hole {
+  flex: 1;
+  min-width: 0;
+}
+.lacking > button {
+  align-content: center;
+}
+.lane-row > .finding {
+  grid-column: 2;
+  padding-bottom: 10px;
+}
+.finding > * + *,
+.finding section > * + *,
+.download > * + *,
+.provider > * + * {
+  margin-top: 10px;
+}
+.finding h3 {
+  margin-bottom: 0;
+  font-size: 1rem;
+}
+.results + button {
+  margin-top: 10px;
+}
+.finding section {
+  padding-top: 6px;
+}
+.finding p,
+.obstacle {
+  max-width: 44rem;
+  overflow-wrap: anywhere;
+}
+.download + * {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.results {
+  border-block: 1px solid var(--line);
+}
+.results > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 9px 0;
+}
+.results > li + li {
+  border-top: 1px solid var(--line);
+}
+.results > li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.results button {
+  flex: none;
+}
+.provider {
+  padding-top: 10px;
+}
+.provider > p {
+  max-width: 44rem;
+}
+.provider > :empty {
+  display: none;
 }
 .axis > div {
   position: relative;
@@ -2521,6 +2601,9 @@ dialog > * + * {
   }
   .lane-row.axis > span {
     display: none;
+  }
+  .lane-row > .finding {
+    grid-column: 1;
   }
   .lane-name {
     display: flex;

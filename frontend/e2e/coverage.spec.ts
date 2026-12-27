@@ -49,7 +49,7 @@ test("the map by keyboard: from square to square, in and out, and on to the epis
   const dialog = page.getByRole("dialog", { name: /^Season 3, episode 1/ });
   await expect(dialog).toBeInViewport({ ratio: 1 });
   await expect(dialog).toContainText("Danish");
-  await expect(dialog).toContainText("None was found.");
+  await expect(dialog).toContainText("There is none.");
   await expect(dialog.getByRole("link", { name: "Open the episode" })).toBeFocused();
   await expectAccessible(page);
   await page.keyboard.press("Escape");

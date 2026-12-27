@@ -1,8 +1,10 @@
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { type FileLanguage, type Lane, lanesQuery, type SubtitleFile, type VideoFile } from "../api";
 import { Button } from "./Button";
+import { isActive } from "./downloads";
 import { Failure } from "./Failure";
-import type { Names } from "./LanguageTag";
+import { FindSubtitle, newsOf, SearchButton, SearchObstacle, type SubtitleFinder } from "./FindSubtitle";
+import { countedName, type Names } from "./LanguageTag";
 import { Mark, type Status } from "./Mark";
 import { FORMS, isAway, LANE_PROBLEMS, whyNot } from "./reasons";
 import { clock, count, plural } from "./text";
@@ -28,6 +30,8 @@ interface Row {
   name: string;
   status: Status;
   isOptional: boolean;
+  /** The wanted language that this row is about. */
+  wanted?: string;
   /** Either a file whose lines are drawn, or what stands in place of them. */
   subtitle?: SubtitleFile;
   text?: string;
@@ -38,7 +42,11 @@ const inside = (isPicture: boolean) => (isPicture ? "Inside the video, as pictur
 /** What stands for one wanted language: every file that satisfies it, and one row for all that is inside. */
 function rowsOf(language: FileLanguage, file: VideoFile, names: Names): Row[] {
   const { status, required, choice, tracks, subtitles } = language;
-  const row = { name: names.exact(choice ?? language.language), isOptional: !required };
+  const row = {
+    name: countedName(names, choice ?? language.language),
+    isOptional: !required,
+    wanted: language.language,
+  };
   const key = `${language.language} ${required}`;
   if (status === "not_needed") {
     const audio = file.tracks.filter(({ index }) => tracks.includes(index));
@@ -88,16 +96,27 @@ interface Props {
   file: VideoFile;
   names: Names;
   lanes: LaneAnswer;
+  finder: SubtitleFinder;
 }
 
 /** When there is something to read, for each language along the running time. */
-export function Lanes({ file, names, lanes }: Props) {
+export function Lanes({ file, names, lanes, finder }: Props) {
   const rows = [...file.languages.flatMap((each) => rowsOf(each, file, names)), ...others(file, names)];
-  if (rows.length === 0) return null;
+  const isWanted = (language: string) => rows.some(({ wanted }) => wanted === language);
+  const told = newsOf(finder);
+  const unwanted = told.filter((language) => !isWanted(language));
+  if (rows.length === 0 && unwanted.length === 0) return null;
   const laneOf = ({ id }: SubtitleFile) => lanes.data?.items.find(({ subtitle_id }) => subtitle_id === id);
   const lastLines = rows.map(({ subtitle }) => (subtitle && laneOf(subtitle)?.cues.at(-1)?.[1]) || 0);
   const end = Math.max(file.duration ?? 0, ...lastLines);
   const isDrawn = lastLines.some((last) => last > 0);
+  const news = (language: string) => (
+    <li className="lane-row" key={`news ${language}`}>
+      <div className="finding">
+        <FindSubtitle finder={finder} language={language} names={names} />
+      </div>
+    </li>
+  );
 
   return (
     <div className="lanes">
@@ -108,28 +127,47 @@ export function Lanes({ file, names, lanes }: Props) {
         </p>
       )}
       <ul aria-label="Subtitles along the running time">
-        {rows.map(({ key, name, status, isOptional, subtitle, text }) => (
-          <li className="lane-row" key={key}>
-            <div className="lane-name">
-              <b>
-                <bdi>{name}</bdi>
-              </b>
-              <Mark status={status} isOptional={isOptional && status === "missing"} />
-              {subtitle && FORMS[subtitle.form] && <span className="quiet">{FORMS[subtitle.form]}</span>}
-            </div>
-            {subtitle ? (
-              <Drawn lane={laneOf(subtitle)} name={name} status={status} end={end} lanes={lanes} />
-            ) : (
-              <div className={`hole is-${isOptional && status === "missing" ? "optional" : status}`}>
-                {text}
+        {rows.flatMap(({ key, name, status, isOptional, wanted, subtitle, text }, place) => {
+          const isLast = wanted !== undefined && rows.findLastIndex((row) => row.wanted === wanted) === place;
+          return [
+            <li className="lane-row" key={key}>
+              <div className="lane-name">
+                <b>
+                  <bdi>{name}</bdi>
+                </b>
+                <Mark status={status} isOptional={isOptional && status === "missing"} />
+                {subtitle && FORMS[subtitle.form] && <span className="quiet">{FORMS[subtitle.form]}</span>}
               </div>
-            )}
-          </li>
-        ))}
+              {subtitle ? (
+                <Drawn lane={laneOf(subtitle)} name={name} status={status} end={end} lanes={lanes} />
+              ) : (
+                <div className="lacking">
+                  <div className={`hole is-${isOptional && status === "missing" ? "optional" : status}`}>
+                    {text}
+                  </div>
+                  {status === "missing" && wanted && (
+                    <SearchButton finder={finder} language={wanted} names={names} />
+                  )}
+                </div>
+              )}
+            </li>,
+            isLast && told.includes(wanted) && news(wanted),
+          ];
+        })}
+        {unwanted.map(news)}
       </ul>
       {isDrawn && <Axis end={end} />}
+      <SearchObstacle finder={finder} />
     </div>
   );
+}
+
+/** Of a video whose folder is away, where nothing else is told of its languages. */
+export function DownloadsUnderWay({ finder, names }: Pick<Props, "finder" | "names">) {
+  const active = [...finder.last].filter(([, download]) => isActive(download));
+  return active.map(([language]) => (
+    <FindSubtitle key={language} finder={finder} language={language} names={names} />
+  ));
 }
 
 interface DrawnProps {

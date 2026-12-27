@@ -26,6 +26,7 @@ interface Options {
   mounted?: boolean;
   plex_expires_in?: number;
   plex_listed?: boolean;
+  has_app_key?: boolean;
   /** With the library of backend/tests/gen/example.py. It is made once for a run, and copied for each test. */
   hasExample?: boolean;
   /** The same with that of backend/tests/gen/household.py, which looks like the one of a home. */
@@ -387,6 +388,15 @@ export async function makeExample(page: Page, submon: SubMon, languages = ["en",
     return (await found.json()).items[0]?.poster;
   };
   await expect.poll(white, { timeout: 20_000 }).toBeTruthy();
+}
+
+/** An account at OpenSubtitles.com, and saving allowed in the folder of the movies or series. */
+export async function allowDownloads(page: Page, ...kinds: ("movie" | "series")[]) {
+  await send(page, "PUT", "/providers/opensubtitles", { user_name: "pat-example", password: "r1ght" });
+  const { items } = await (await page.request.get("/api/v1/roots")).json();
+  for (const { id, kind, path } of items)
+    if (kinds.includes(kind))
+      await send(page, "PATCH", `/roots/${id}`, { may_write: true, shown_path: path });
 }
 
 /** The map draws a show when it is near the window, and a picture shows the whole page. */

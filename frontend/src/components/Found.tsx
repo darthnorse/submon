@@ -1,0 +1,108 @@
+import { useEffect, useRef, useState } from "react";
+import type { FoundSubtitle, Search } from "../api";
+import { Button } from "./Button";
+import { isRarelyKnown, RARELY_KNOWN } from "./downloads";
+import { APART, FITS } from "./reasons";
+import { count, isolated, plural } from "./text";
+
+/** So many are shown before the owner asks for the rest. */
+const FIRST = 10;
+const GROUPS = [null, "region_not_stated", "other_region", "forced_only"] as const;
+
+interface Props {
+  search: Search;
+  /** What was searched for. */
+  language: string;
+  name: string;
+  /** The result that was tapped and is being asked for. */
+  taken: string | null;
+  onGet: (id: string) => void;
+}
+
+/** What a search found, the best first. What the profile would not count comes last, under a heading. */
+export function Found({ search, language, name, taken, onGet }: Props) {
+  const { items, downloads_left } = search;
+  // When it is so for all of them, that need not stand at each.
+  const isByTitle = items.length > 0 && items.every(({ title_only }) => title_only);
+  return (
+    <>
+      <p role="status">
+        {items.length === 0
+          ? `OpenSubtitles.com has no ${isolated(name)} subtitle for this video. New ones are added every day, so try again another time.`
+          : `${plural(items.length, "subtitle")} found.`}
+        {downloads_left !== null &&
+          items.length > 0 &&
+          ` OpenSubtitles.com says that you have ${plural(downloads_left, "download")} left.`}
+      </p>
+      {isByTitle && <p>They were found by the title alone. Compare the names before you take one.</p>}
+      {items.length > 0 && isRarelyKnown(language) && <p>{RARELY_KNOWN}</p>}
+      {GROUPS.map((group) => {
+        const its = items.filter(({ apart }) => apart === group);
+        if (its.length === 0) return null;
+        const results = (
+          <Results items={its} language={language} isByTitle={isByTitle} taken={taken} onGet={onGet} />
+        );
+        if (group === null) return <div key="wanted">{results}</div>;
+        const [heading, why] = APART[group];
+        return (
+          <section key={group}>
+            <h3>{heading}</h3>
+            <p>
+              {why} If you take one, your profile still counts <bdi>{name}</bdi> as missing.
+            </p>
+            {results}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+interface ResultsProps extends Pick<Props, "language" | "taken" | "onGet"> {
+  items: FoundSubtitle[];
+  isByTitle: boolean;
+}
+
+function Results({ items, language, isByTitle, taken, onGet }: ResultsProps) {
+  const [isWhole, setIsWhole] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
+  // The button for the rest goes, and the focus with it.
+  useEffect(() => {
+    if (isWhole) list.current?.querySelectorAll("button")[FIRST]?.focus();
+  }, [isWhole]);
+  return (
+    <>
+      <ul className="results" ref={list}>
+        {(isWhole ? items : items.slice(0, FIRST)).map((item) => (
+          <li key={item.id}>
+            <div>
+              <bdi>{item.release ?? "Without a release name"}</bdi>
+              <span className="quiet block">{about(item, language, isByTitle)}</span>
+            </div>
+            <Button busy={taken === item.id} held={taken !== null} onClick={() => onGet(item.id)}>
+              Get
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {!isWhole && items.length > FIRST && (
+        <button type="button" onClick={() => setIsWhole(true)}>
+          Show all {count(items.length)}
+        </button>
+      )}
+    </>
+  );
+}
+
+function about(item: FoundSubtitle, language: string, isByTitle: boolean): string {
+  const facts = [
+    FITS[item.fit],
+    // A heading says it of those without a region.
+    item.language !== language && item.apart !== "region_not_stated" && isolated(item.language_name),
+    item.hearing_impaired && "for the hearing impaired",
+    item.machine_translated && "machine translated",
+    item.forced && item.apart !== "forced_only" && "forced",
+    item.title_only && !isByTitle && "found by the title alone",
+  ];
+  return facts.filter(Boolean).join(", ");
+}

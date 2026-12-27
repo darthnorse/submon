@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router";
 import { expect, test } from "vitest";
-import type { Root, Server } from "../api";
+import type { Provider, Root, Server } from "../api";
 import { queryClient, rootsQuery } from "../api";
 import { keepFresh, keptFresh } from "../components/drafts";
 import { type Answers, later, page, refusal, type Sent, serve, show } from "../test-api";
@@ -671,4 +671,59 @@ test("signing out forgets what was not saved", async () => {
   expect(keptFresh()).toBeNull();
   // The other tabs see it by this.
   expect(localStorage.getItem("signed-out")).toBeTruthy();
+});
+
+const provider = { problem: null, user_name: null, vip: false } as Provider;
+const stored: Provider = { ...provider, user_name: "ann" };
+
+test("the account at the provider is stored once it works, and what was typed stays when it does not", async () => {
+  let answer = refusal(424, "auth", "OpenSubtitles.com refused the user name or the password.");
+  const sent = open("providers", {
+    "GET /providers/opensubtitles": () => [200, provider],
+    "PUT /providers/opensubtitles": () => answer,
+  });
+  expect((await screen.findByLabelText("Password")).getAttribute("autocomplete")).toBe("new-password");
+  type("User name", "ann");
+  type("Password", "s3cret");
+  fireEvent.click(screen.getByLabelText("This is a VIP account"));
+  await press("Save");
+  expect((await screen.findByRole("alert")).textContent).toContain("refused the user name");
+  expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("ann");
+  answer = [200, { ...stored, vip: true }];
+  screen.getByRole("button", { name: "Save" }).focus();
+  await press("Save");
+  expect(await screen.findByText("The account works, and is stored.")).toBe(document.activeElement);
+  expect(screen.queryByLabelText("Password")).toBeNull();
+  expect(screen.getByText("ann").parentElement?.textContent).toBe("ann, VIP");
+  expect(sent.map(({ body }) => body)).toEqual(
+    Array(2).fill({ user_name: "ann", password: "s3cret", vip: true }),
+  );
+});
+
+test.each<[string, Partial<Provider>, string, boolean]>([
+  ["refused", { problem: "auth" }, "OpenSubtitles.com refused this account. Enter it again.", true],
+  ["lost", { problem: "password_lost" }, "SubMon can no longer read the stored password.", true],
+  ["without a key", { problem: "no_app_key", user_name: null }, "SUBMON_OPENSUBTITLES_KEY", false],
+])("an account that is %s says what to do", async (_, values, words, hasForm) => {
+  open("providers", { "GET /providers/opensubtitles": () => [200, { ...stored, ...values }] });
+  expect(
+    (await screen.findByText(/SubMon|OpenSubtitles.com refused/, { selector: ".need" })).textContent,
+  ).toContain(words);
+  expect(screen.queryByLabelText("Password") !== null).toBe(hasForm);
+  expect(screen.queryByRole("button", { name: "Remove" }) !== null).toBe(hasForm);
+});
+
+test("a stored account is changed or removed", async () => {
+  open("providers", {
+    "GET /providers/opensubtitles": () => [200, stored],
+    "DELETE /providers/opensubtitles": () => [204, null],
+  });
+  await press("Change");
+  expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("ann");
+  expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe("");
+  await press("Cancel");
+  screen.getByRole("button", { name: "Remove" }).focus();
+  await press("Remove");
+  expect(await screen.findByText("The account was removed.")).toBe(document.activeElement);
+  expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("");
 });

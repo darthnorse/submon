@@ -1,8 +1,11 @@
-import { Fragment } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router";
-import type { ListedTitle } from "../api";
-import { LanguageMark, type Names } from "./LanguageTag";
+import { forgetCoverage, type ListedTitle, titleQuery, type VideoFile } from "../api";
+import { FindSubtitle, newsOf, SearchButton, SearchObstacle, useSubtitleFinder } from "./FindSubtitle";
+import { LanguageMark, type LanguageState, type Names } from "./LanguageTag";
 import { Path } from "./Path";
+import { isAway } from "./reasons";
 import { pageOf, statesOf } from "./TitleTable";
 import { count, plural, runningTime } from "./text";
 
@@ -18,6 +21,14 @@ interface Props {
 export function Inspector({ title, names, whyEmpty, isListed }: Props) {
   const { kind, year, videos, unread, away, duration, audio, languages, folders, matching } = title;
   const length = kind === "series" ? plural(videos, "episode") : duration && runningTime(duration);
+  const audioRows = audio.length > 0 && (
+    <>
+      <dt>Audio</dt>
+      <dd>
+        <NameList codes={audio} names={names} />
+      </dd>
+    </>
+  );
   return (
     <aside aria-label="Selected title">
       <div className="inspector">
@@ -44,32 +55,30 @@ export function Inspector({ title, names, whyEmpty, isListed }: Props) {
             available
           </p>
         )}
-        <dl className="facts">
-          {statesOf(title).map((state) => (
-            <Fragment key={`${state.language} ${state.required}`}>
-              <dt>
-                <bdi>{names.of(state.language)}</bdi>
-              </dt>
-              <dd>
-                <LanguageMark state={state} />
-              </dd>
-            </Fragment>
-          ))}
-          {languages.length === 0 && (
-            <>
-              <dt>Subtitles</dt>
-              <dd>{whyEmpty(title)}</dd>
-            </>
-          )}
-          {audio.length > 0 && (
-            <>
-              <dt>Audio</dt>
-              <dd>
-                <NameList codes={audio} names={names} />
-              </dd>
-            </>
-          )}
-        </dl>
+        {kind === "movie" && title.file_count === 1 && away === 0 && languages.length > 0 ? (
+          <Movie key={title.id} title={title} names={names}>
+            {audioRows}
+          </Movie>
+        ) : (
+          <dl className="facts">
+            {statesOf(title).map((state) => (
+              <LanguageRow key={rowKey(state)} state={state} names={names} />
+            ))}
+            {languages.length === 0 && (
+              <>
+                <dt>Subtitles</dt>
+                <dd>{whyEmpty(title)}</dd>
+              </>
+            )}
+            {audioRows}
+          </dl>
+        )}
+        {kind === "movie" && title.file_count > 1 && languages.some(({ missing }) => missing > 0) && (
+          <p>
+            It has {count(title.file_count)} files. <Link to={pageOf(title)}>Open it</Link> to search for what
+            is missing.
+          </p>
+        )}
         <h3>{folders.length === 1 ? "Folder" : "Folders"}</h3>
         {folders.map((folder) => (
           <p key={folder}>
@@ -78,6 +87,100 @@ export function Inspector({ title, names, whyEmpty, isListed }: Props) {
         ))}
       </div>
     </aside>
+  );
+}
+
+const rowKey = ({ language, required }: LanguageState) => `${language} ${required}`;
+
+interface RowProps {
+  state: LanguageState;
+  names: Names;
+  children?: ReactNode;
+}
+
+const LanguageRow = ({ state, names, children }: RowProps) => (
+  <>
+    <dt>
+      <bdi>{names.of(state.language)}</bdi>
+    </dt>
+    <dd>
+      <LanguageMark state={state} />
+      {children}
+    </dd>
+  </>
+);
+
+/** Whoever goes through the list with an arrow key asks nothing of the titles on the way. */
+const RESTS = 250;
+
+function useIsResting() {
+  const [isResting, setIsResting] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setIsResting(true), RESTS);
+    return () => clearTimeout(timer);
+  }, []);
+  return isResting;
+}
+
+interface MovieProps {
+  title: ListedTitle;
+  names: Names;
+  children: ReactNode;
+}
+
+/** The languages of a movie with one file, once that is loaded with the search for what it lacks. */
+function Movie({ title, names, children }: MovieProps) {
+  const isResting = useIsResting();
+  const { data } = useQuery({ ...titleQuery(title.id), enabled: isResting });
+  const [file] = data?.files ?? [];
+  if (file && !isAway(file) && file.languages.length > 0)
+    return (
+      <Searchable file={file} names={names}>
+        {children}
+      </Searchable>
+    );
+  return (
+    <dl className="facts">
+      {statesOf(title).map((state) => (
+        <LanguageRow key={rowKey(state)} state={state} names={names} />
+      ))}
+      {children}
+    </dl>
+  );
+}
+
+/** Coverage is worked out soon after a file has come or gone, and nothing tells when. */
+const SETTLES = [1_500, 5_000];
+
+interface SearchableProps extends Omit<MovieProps, "title"> {
+  file: VideoFile;
+}
+
+/** What it has is told as its file knows it, as the list can have left the movie out meanwhile. */
+function Searchable({ file, names, children }: SearchableProps) {
+  const finder = useSubtitleFinder(file, () => {
+    for (const wait of SETTLES) setTimeout(forgetCoverage, wait);
+  });
+  return (
+    <>
+      <dl className="facts">
+        {file.languages.map(({ language, required, status }) => {
+          const state = { language, required, status, isUnread: file.state === "pending" };
+          return (
+            <LanguageRow key={rowKey(state)} state={state} names={names}>
+              {status === "missing" && <SearchButton finder={finder} language={language} names={names} />}
+            </LanguageRow>
+          );
+        })}
+        {children}
+      </dl>
+      <SearchObstacle finder={finder} />
+      {newsOf(finder).map((language) => (
+        <div className="finding" key={language}>
+          <FindSubtitle finder={finder} language={language} names={names} />
+        </div>
+      ))}
+    </>
   );
 }
 

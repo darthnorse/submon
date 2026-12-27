@@ -1,0 +1,175 @@
+import { useEffect, useRef } from "react";
+import { Link } from "react-router";
+import {
+  ApiProblem,
+  api,
+  askAgain,
+  type Download,
+  downloadsQuery,
+  noteDownload,
+  ok,
+  useAction,
+} from "../api";
+import { Button } from "./Button";
+import { isActive, isRarelyKnown, languageSaid, RARELY_KNOWN, timingSaid } from "./downloads";
+import { Failure } from "./Failure";
+import type { Names } from "./LanguageTag";
+import { Path } from "./Path";
+import { repairOf, whyNotSaved } from "./reasons";
+import { isolated, parted, when } from "./text";
+
+type Answer = "save" | "discard";
+
+interface Props {
+  download: Download;
+  names: Names;
+  /** The owner has just asked for it, so that the focus goes along with it. */
+  isOwn: boolean;
+  onTouched: () => void;
+}
+
+/** Where a download is, what it asks, and how it ended. */
+export function DownloadState({ download, names, isOwn, onTouched }: Props) {
+  const { id, file_id, state, release, language } = download;
+  const said = useRef<HTMLParagraphElement>(null);
+  const change = useAction(async (what: Answer | "undo") => {
+    onTouched();
+    const params = { path: { id } };
+    try {
+      await noteDownload(
+        await ok(
+          what === "undo"
+            ? api.POST("/api/v1/downloads/{id}/undo", { params })
+            : api.POST("/api/v1/downloads/{id}/answer", { params, body: { answer: what } }),
+        ),
+      );
+    } catch (error) {
+      // It can have gone on meanwhile, here or from another device.
+      if (error instanceof ApiProblem && error.code.startsWith("nothing_"))
+        await askAgain(downloadsQuery(file_id));
+      throw error;
+    }
+  });
+  // The button that was pressed goes with the state before.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: It is about another state.
+  useEffect(() => {
+    if (isOwn && document.activeElement === document.body) said.current?.focus();
+  }, [state, isOwn]);
+
+  return (
+    <div className="download">
+      <p role="status" ref={said} tabIndex={-1}>
+        <Said download={download} />
+      </p>
+      {state === "asking" && <Question download={download} names={names} change={change} />}
+      {state === "saved" && (
+        <>
+          {download.timing && <p>{timingSaid(download.timing)}</p>}
+          {languageSaid(download, names.of) && <p>{languageSaid(download, names.of)}</p>}
+          {isRarelyKnown(language) && <p>{RARELY_KNOWN}</p>}
+        </>
+      )}
+      <Repair download={download} />
+      {release && !(download.error === "discarded") && (
+        <p className="quiet">
+          From <bdi>{release}</bdi>
+          {download.machine_translated && ", machine translated"}
+        </p>
+      )}
+      {change.problem && <Failure problem={change.problem} />}
+      {canDiscard(download) && (
+        <Button busy={change.busy} waiting="One moment…" onClick={() => change.start("discard")}>
+          Discard
+        </Button>
+      )}
+      {download.can_undo && (
+        <Button busy={change.busy} waiting="Removing…" onClick={() => change.start("undo")}>
+          Undo
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Its question has a button of its own. While it is fetched or saved, the API refuses. */
+const canDiscard = ({ state, error }: Download) =>
+  state === "waiting" || state === "checking" || (state === "saving" && error === "folder_away");
+
+function Said({ download }: { download: Download }) {
+  const { state, error, retry_at, ended_at, path } = download;
+  const name = isolated(download.language_name);
+  if (isActive(download) && error === "folder_away")
+    return `The folder of this video is not available now. SubMon keeps the ${name} subtitle for a day and goes on
+      by itself once the disk or share is back.`;
+  switch (state) {
+    case "waiting":
+      return retry_at
+        ? `OpenSubtitles.com allows no more downloads for now. This one goes on by itself ${when(retry_at)}.`
+        : `The ${name} subtitle is fetched as soon as its turn comes.`;
+    case "fetching":
+      return `Fetching the ${name} subtitle…`;
+    case "checking":
+      return "Checking its language and timing. For a long film this can take some minutes.";
+    case "asking":
+      return `The ${name} subtitle is here, but not saved yet.`;
+    case "saving":
+      return "Saving it beside the video…";
+    case "saved":
+      return (
+        <>
+          Saved {ended_at && `${when(ended_at)} `}as {path && <Path>{parted(path)[1]}</Path>}
+        </>
+      );
+    case "undone":
+      return <>Undone. {path && <Path>{parted(path)[1]}</Path>} was removed.</>;
+    default:
+      return `No ${name} subtitle was saved. ${error ? whyNotSaved(error, retry_at) : ""}`;
+  }
+}
+
+function Repair({ download: { state, error } }: { download: Download }) {
+  const repair = (state === "refused" || state === "failed") && error ? repairOf(error) : undefined;
+  return (
+    repair && (
+      <p>
+        <Link to={repair[0]}>{repair[1]}</Link>
+      </p>
+    )
+  );
+}
+
+interface QuestionProps {
+  download: Download;
+  names: Names;
+  change: { busy: boolean; start: (answer: Answer) => void };
+}
+
+const CHOICES: readonly (readonly [Answer, string])[] = [
+  ["save", "Save it anyway"],
+  ["discard", "Discard"],
+];
+
+function Question({ download, names, change }: QuestionProps) {
+  const { question, timing } = download;
+  const isUnsure = timing?.verdict === "unconfirmed";
+  return (
+    <>
+      {question !== "timing_unconfirmed" && <p className="need">{languageSaid(download, names.of)}</p>}
+      {timing && (question === "timing_unconfirmed" || isUnsure) && (
+        <p className={question === "timing_unconfirmed" ? "need" : undefined}>{timingSaid(timing)}</p>
+      )}
+      <p>
+        {isUnsure
+          ? "If you save it, play a part of the video to see whether the text comes at the right moment. You can undo it."
+          : "If you save it, you can undo it."}
+      </p>
+      <div className="buttons">
+        {CHOICES.map(([answer, text]) => (
+          <Button key={answer} held={change.busy} onClick={() => change.start(answer)}>
+            {text}
+          </Button>
+        ))}
+      </div>
+    </>
+  );
+}
