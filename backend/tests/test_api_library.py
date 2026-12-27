@@ -1078,6 +1078,22 @@ def test_review_tabs(owner: Owner, world: World) -> None:
     assert (second["state"], second["places"]) == ("partial", [])
 
 
+def test_a_place_names_its_episode(owner: Owner, world: World) -> None:
+    title, [_, second] = world.title(MediaKind.SERIES, 2, name="Bron")
+    root = world.root(MediaKind.SERIES)
+    video = world.add(Video("Bron/2.mkv", root, [(title, second)]))
+    extra = world.add(Video("Bron/extra.mkv", root, [(title, None)]))
+    film = world.film(name="Film")
+    for of in (video, extra, film):
+        subtitle(
+            world, of.root, f"{of.path}.srt", of, language=None, needs_review=True, review_reason="mixed"
+        )
+    places = [place for item in review(owner, "language")["items"] for place in item["places"]]
+    assert {(place["name"], place["episode"], place["episode_id"]) for place in places} == {
+        ("Bron", 2, second), ("Bron", None, None), ("Film", None, None),
+    }  # fmt: skip
+
+
 def everything_in(folder: Path) -> dict[str, tuple[bytes, int]]:
     return {
         str(path): (hashlib.sha256(path.read_bytes()).digest(), path.stat().st_mtime_ns)

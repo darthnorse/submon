@@ -63,6 +63,7 @@ class Place:
     season: int | None
     episode: int | None
     episode_name: str | None
+    episode_id: int | None
 
 
 @dataclass(frozen=True)
@@ -152,15 +153,15 @@ def places_of(db: Session, files: Collection[int]) -> dict[int, list[Place]]:
     links = (
         select(
             *(MediaFileTitle.media_file_id, MediaTitle.id, MediaTitle.kind, MediaTitle.name, MediaTitle.year),
-            *(Episode.season, Episode.number, Episode.name),
+            *(Episode.season, Episode.number, Episode.name, Episode.id),
         )
         .join(MediaTitle, MediaTitle.id == MediaFileTitle.title_id)
         .outerjoin(Episode, Episode.id == MediaFileTitle.episode_id)
         .where(MediaFileTitle.media_file_id.in_(files))
         .order_by(MediaTitle.id, Episode.season, Episode.number)
     )
-    for file, title, kind, name, year, season, number, episode_name in db.execute(links):
-        found[file].append(Place(title, kind, name, year, season, number, episode_name))
+    for file, title, kind, name, year, season, number, episode_name, episode in db.execute(links):
+        found[file].append(Place(title, kind, name, year, season, number, episode_name, episode))
     return found
 
 
@@ -284,7 +285,11 @@ def places_of_events(db: Session, events: Collection[Any]) -> dict[int, Place]:
             episode = episodes.get(event.episode_id)
             found[event.id] = Place(
                 *(title.id, title.kind, title.name, title.year),
-                *((episode.season, episode.number, episode.name) if episode else (None, None, None)),
+                *(
+                    (episode.season, episode.number, episode.name, episode.id)
+                    if episode
+                    else (None, None, None, None)
+                ),
             )
         elif places := files.get(event.media_file_id):
             found[event.id] = places[0]

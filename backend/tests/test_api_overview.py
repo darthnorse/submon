@@ -344,7 +344,7 @@ def test_activity(owner: Owner, simple: World) -> None:
         "file_id": episode.id,
         "place": {
             "title_id": title, "kind": "series", "name": "Bron", "year": 2011,
-            "season": 1, "episode": 1, "episode_name": None,
+            "season": 1, "episode": 1, "episode_name": None, "episode_id": first,
         },
         "detail": detail,
     }  # fmt: skip

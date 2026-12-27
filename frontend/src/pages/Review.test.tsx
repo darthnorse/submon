@@ -36,6 +36,7 @@ const place = {
   season: null,
   episode: null,
   episode_name: null,
+  episode_id: null,
 } as const;
 const subtitle = (values: Partial<ReviewItem>): ReviewItem => ({
   id: 7,

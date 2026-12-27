@@ -1392,6 +1392,8 @@ export interface components {
             episode: number | null;
             /** Episode Name */
             episode_name: string | null;
+            /** Episode Id */
+            episode_id: number | null;
         };
         /** PlexChoose */
         PlexChoose: {
