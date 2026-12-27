@@ -39,6 +39,10 @@ _FORMATS = {
 }
 
 
+ENDINGS = tuple(_FORMATS)
+"""Those a subtitle can be saved with, the most usual one first."""
+
+
 class CueError(Exception):
     pass
 

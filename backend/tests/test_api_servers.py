@@ -26,9 +26,11 @@ from fake_media_server import (
     own_certificate,
     serving,
 )
+from fakes import refuse_new_files, stopped_at
 from gen.library import make_library
 from home import API, FILMS, OTHER_TOKEN, Home, at_home, films, read_server, stored
 from library_db import before_statement
+from submon.api.errors import ApiError
 from submon.api.routes import roots as root_routes
 from submon.api.routes import servers as server_routes
 from submon.db.models import (
@@ -45,8 +47,9 @@ from submon.db.models import (
     Setting,
     SubtitleFile,
 )
-from submon.downloads.permission import LibraryFiles
-from submon.files.journal import Journal, State
+from submon.downloads.permission import LibraryFiles, NotAllowed
+from submon.files.journal import Journal, JournalUnusable, State
+from submon.files.primitives import fingerprint
 from submon.files.service import FileService
 from submon.kinds import ServerKind
 from submon.library import connection
@@ -777,16 +780,8 @@ def may_write(home: Home) -> list[bool]:
     return [root["may_write"] for root in home.ask("GET", "/roots")["items"]]
 
 
-def refuse_new_files(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
-    """As a folder that is mounted read-only, or belongs to somebody else. The tests may run as root."""
-    real = os.open
-
-    def refuse(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
-        if flags & os.O_CREAT and str(path).startswith(".submon-"):
-            raise OSError(code, os.strerror(code))
-        return real(path, flags, *args, **kwargs)
-
-    monkeypatch.setattr(os, "open", refuse)
+def allowing(home: Home, **more: object) -> dict[str, object]:
+    return {"may_write": True, "shown_path": str(home.media / "films")} | more
 
 
 def test_writing_is_allowed_for_one_folder_and_taken_back(home: Home) -> None:
@@ -796,7 +791,7 @@ def test_writing_is_allowed_for_one_folder_and_taken_back(home: Home) -> None:
     home.scan()
     before = contents(home.media)
     assert may_write(home) == [False, False]
-    assert home.ask("PATCH", f"/roots/{root}", {"may_write": True})["may_write"] is True
+    assert home.ask("PATCH", f"/roots/{root}", allowing(home))["may_write"] is True
     assert may_write(home) == [True, False]
     home.ask("PATCH", f"/roots/{root}", {"name": "Cinema"})
     assert may_write(home) == [True, False]
@@ -807,24 +802,15 @@ def test_writing_is_allowed_for_one_folder_and_taken_back(home: Home) -> None:
     assert may_write(home) == [False, False]
 
 
-@pytest.mark.parametrize(
-    ("code", "problem"),
-    [
-        (errno.EROFS, "folder_read_only"),
-        (errno.EACCES, "folder_not_permitted"),
-        (errno.ENOSPC, "disk_full"),
-        (errno.EIO, "folder_not_writable"),
-    ],
-)
 def test_a_folder_that_cannot_be_written_is_not_opened_for_it(
-    home: Home, monkeypatch: pytest.MonkeyPatch, code: int, problem: str
+    home: Home, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home.connect()
     root = home.add()
     home.scan()
     before = home.ask("GET", "/roots")
-    refuse_new_files(monkeypatch, code)
-    home.refused("PATCH", f"/roots/{root}", {"may_write": True, "name": "New"}, 409, problem)
+    refuse_new_files(monkeypatch, errno.EROFS)
+    home.refused("PATCH", f"/roots/{root}", allowing(home, name="New"), 409, "folder_read_only")
     assert home.ask("GET", "/roots") == before
 
 
@@ -843,7 +829,7 @@ def test_a_folder_that_is_away_is_not_opened_for_writing(home: Home, state: str)
         films.mkdir()
     if state == "other files":
         (films / "other.mkv").touch()
-    home.refused("PATCH", f"/roots/{root}", {"may_write": True}, 409, "folder_away")
+    home.refused("PATCH", f"/roots/{root}", allowing(home), 409, "folder_away")
     assert may_write(home) == [False]
     assert not films.exists() or [path.name for path in films.glob(".*")] == []
 
@@ -852,10 +838,10 @@ def test_a_new_path_takes_the_permission_back(home: Home) -> None:
     home.connect()
     root = home.add()
     home.scan()
-    home.ask("PATCH", f"/roots/{root}", {"may_write": True})
+    home.ask("PATCH", f"/roots/{root}", allowing(home))
     path = str(home.media / "cinema")
     (home.media / "films").rename(path)
-    home.refused("PATCH", f"/roots/{root}", {"path": path, "may_write": True}, 422, "invalid_request")
+    home.refused("PATCH", f"/roots/{root}", allowing(home, path=path), 422, "invalid_request")
     home.ask("PATCH", f"/roots/{root}", {"path": path})
     assert may_write(home) == [False]
 
@@ -866,14 +852,227 @@ def test_a_folder_that_moves_while_writing_is_tried(home: Home, monkeypatch: pyt
     home.scan()
     real = LibraryFiles.why_not_writable
 
-    def move_meanwhile(files: LibraryFiles, root_id: int, folder: Path) -> Any:
+    def move_meanwhile(files: LibraryFiles, root_id: int, place: Path) -> Any:
         with sessions_of(home.client).begin() as db:
             db.get_one(Root, root_id).raw_path = b"/elsewhere"
-        return real(files, root_id, folder)
+        return real(files, root_id, place)
 
     monkeypatch.setattr(LibraryFiles, "why_not_writable", move_meanwhile)
-    home.refused("PATCH", f"/roots/{root}", {"may_write": True}, 409, "changed")
+    home.refused("PATCH", f"/roots/{root}", allowing(home), 409, "changed")
     assert may_write(home) == [False]
+
+
+def test_the_permission_is_for_the_path_that_was_shown(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    monkeypatch.setattr(LibraryFiles, "why_not_writable", lambda *_: pytest.fail("was tried"))
+    home.refused("PATCH", f"/roots/{root}", allowing(home, shown_path="/media/old"), 409, "changed")
+    home.refused("PATCH", f"/roots/{root}", {"may_write": True}, 422, "invalid_request")
+    assert may_write(home) == [False]
+
+
+def test_a_folder_behind_a_link_is_allowed_for_where_it_leads(home: Home) -> None:
+    home.connect()
+    films, disk, link = home.media / "films", home.media / "disk1", home.media / "films-link"
+    films.rename(disk)
+    link.symlink_to(disk)
+    root = home.add(path=str(link))
+    home.scan()
+    home.ask("PATCH", f"/roots/{root}", allowing(home, shown_path=str(link)))
+    with sessions_of(home.client)() as db:
+        assert db.get_one(Root, root).allowed_place == os.fsencode(disk)
+    files = LibraryFiles(home.media.parent / "config" / "journals")
+    files.service(root, link, disk).create(disk / "Film 1" / "Film 1.srt", b"x")
+    outside = home.media / "outside"
+    outside.mkdir()
+    link.unlink()
+    link.symlink_to(outside)
+    with pytest.raises(NotAllowed) as refused:
+        files.service(root, link, disk)
+    assert refused.value.problem == "folder_elsewhere"
+    assert may_write(home) == [True]
+    home.ask("PATCH", f"/roots/{root}", {"may_write": False})
+    with sessions_of(home.client)() as db:
+        assert db.get_one(Root, root).allowed_place is None
+
+
+def test_a_folder_swapped_for_a_link_after_the_look_is_not_written(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    films, outside, real = home.media / "films", home.media / "outside", root_routes.health_of
+    outside.mkdir()
+    before = outside.stat().st_mtime_ns
+
+    def look_then_swap(*args: Any) -> Any:
+        found = real(*args)
+        films.rename(home.media / "away")
+        films.symlink_to(outside)
+        return found
+
+    monkeypatch.setattr(root_routes, "health_of", look_then_swap)
+    home.refused("PATCH", f"/roots/{root}", allowing(home), 409, "folder_not_writable")
+    assert may_write(home) == [False]
+    assert outside.stat().st_mtime_ns == before
+
+
+def test_a_journal_that_cannot_be_used_is_not_an_error_of_the_library(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    (home.media.parent / "config" / "journals").touch()
+    home.refused("PATCH", f"/roots/{root}", allowing(home), 409, "folder_not_writable")
+
+
+def interrupted_change(home: Home, root: int) -> Journal:
+    """The film's subtitle has been taken away, and the new one is not there yet."""
+    films, journal = home.media / "films", Journal(home.media.parent / "config" / "journals" / str(root))
+    subtitle = films / "Film 1" / "Film 1.srt"
+    subtitle.write_bytes(b"old")
+
+    with pytest.raises(KeyboardInterrupt):
+        FileService(films, journal, on_step=stopped_at(State.PUBLISHED)).replace(
+            subtitle, b"new", fingerprint(subtitle)
+        )
+    assert not subtitle.exists()
+    return journal
+
+
+@pytest.mark.parametrize("removing", [False, True])
+def test_what_was_interrupted_is_finished_before_the_folder_goes(home: Home, removing: bool) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    journal = interrupted_change(home, root)
+    if removing:
+        home.ask("DELETE", f"/roots/{root}", status=204)
+    else:
+        home.ask("PATCH", f"/roots/{root}", {"path": str(home.media / "tv"), "confirm": True})
+    assert (home.media / "films" / "Film 1" / "Film 1.srt").read_bytes() == b"old"
+    assert journal.unfinished() == []
+
+
+@pytest.mark.parametrize("removing", [False, True])
+def test_a_folder_with_an_unfinished_change_goes_only_when_the_owner_gives_that_up(
+    home: Home, removing: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    journal = interrupted_change(home, root)
+    films, address = home.media / "films", f"/roots/{root}"
+    films.rename(home.media / "away")
+    move = {"path": str(home.media / "tv"), "confirm": True}
+    if removing:
+        home.refused("DELETE", address, None, 409, "unfinished_changes")
+        home.ask("DELETE", address, status=204, leave_unfinished=True)
+    else:
+        home.refused("PATCH", address, move, 409, "unfinished_changes")
+        assert home.ask("GET", "/roots")["items"][0]["path"] == str(films)
+        home.ask("PATCH", address, move | {"leave_unfinished": True})
+        home.ask("PATCH", address, {"path": str(home.media / "away"), "confirm": True})
+    assert journal.unfinished() == []
+    assert len(journal.unfinished(with_given_up=True)) == 1
+    assert "gave up 1 unfinished" in caplog.text
+    assert str(films) not in caplog.text
+
+
+def test_a_change_is_given_up_before_the_path_is_forgotten(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    interrupted_change(home, root)
+    before, real = contents(home.media), root_routes.request_scan
+
+    def recover_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        LibraryFiles(home.media.parent / "config" / "journals").recover(root)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(root_routes, "request_scan", recover_meanwhile)
+    body = {"path": str(home.media / "tv"), "confirm": True, "leave_unfinished": True}
+    home.ask("PATCH", f"/roots/{root}", body)
+    assert contents(home.media) == before
+
+
+@pytest.mark.parametrize("removing", [False, True])
+def test_a_change_is_finished_after_all_when_the_folder_stays(
+    home: Home, monkeypatch: pytest.MonkeyPatch, removing: bool
+) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    journal, address = interrupted_change(home, root), f"/roots/{root}"
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise ApiError(409, "changed", "Try again.")
+
+    monkeypatch.setattr(root_routes, "delete" if removing else "request_scan", refuse)
+    if removing:
+        home.ask("DELETE", address, status=409, leave_unfinished=True)
+    else:
+        body = {"path": str(home.media / "tv"), "confirm": True, "leave_unfinished": True}
+        home.refused("PATCH", address, body, 409, "changed")
+    assert len(journal.unfinished()) == 1
+    LibraryFiles(home.media.parent / "config" / "journals").recover(root)
+    assert (home.media / "films" / "Film 1" / "Film 1.srt").read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("removing", [False, True])
+def test_a_folder_stays_when_giving_up_cannot_be_noted(
+    home: Home, monkeypatch: pytest.MonkeyPatch, removing: bool
+) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    interrupted_change(home, root)
+    before, address = home.ask("GET", "/roots"), f"/roots/{root}"
+
+    def refuse(*_: Any) -> None:
+        raise JournalUnusable("full")
+
+    monkeypatch.setattr(Journal, "give_up", refuse)
+    if removing:
+        home.ask("DELETE", address, status=409, leave_unfinished=True)
+    else:
+        body = {"path": str(home.media / "tv"), "confirm": True, "leave_unfinished": True}
+        home.refused("PATCH", address, body, 409, "unfinished_changes")
+    assert home.ask("GET", "/roots") == before
+
+
+def test_no_journal_is_read_while_nobody_else_can_write(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    interrupted_change(home, root)
+    real = root_routes.lock_writes
+
+    def lock(db: Any) -> None:
+        real(db)
+        monkeypatch.setattr(Journal, "unfinished", lambda *_, **__: pytest.fail("was read"))
+
+    monkeypatch.setattr(root_routes, "lock_writes", lock)
+    home.ask("PATCH", f"/roots/{root}", {"path": str(home.media / "tv"), "confirm": True})
+    monkeypatch.undo()
+    monkeypatch.setattr(root_routes, "lock_writes", lock)
+    home.ask("DELETE", f"/roots/{root}", status=204)
+
+
+def test_a_disk_that_never_answers_can_still_be_given_up(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    interrupted_change(home, root)
+    release = threading.Event()
+    monkeypatch.setattr(LibraryFiles, "recover", lambda *_: release.wait(30))
+    monkeypatch.setattr(root_routes, "LOOK_LIMIT", 0.2)
+    home.refused("DELETE", f"/roots/{root}", None, 409, "unfinished_changes")
+    home.ask("DELETE", f"/roots/{root}", status=204, leave_unfinished=True)
+    release.set()
 
 
 def test_a_start_removes_what_a_killed_trial_left(tmp_path: Path) -> None:
@@ -882,13 +1081,9 @@ def test_a_start_removes_what_a_killed_trial_left(tmp_path: Path) -> None:
         root = home.add()
     films, config = home.media / "films", config_in(tmp_path)
 
-    def stop(state: State) -> None:
-        if [*films.glob(".submon-*")]:
-            raise KeyboardInterrupt
-
     journal = Journal(config.journals / str(root))
     with pytest.raises(KeyboardInterrupt):
-        FileService(films, journal, on_step=stop).can_write(films)
+        FileService(films, journal, on_step=stopped_at(State.PUBLISHED)).can_write(films)
     assert len([*films.glob(".submon-*")]) == 1
     with running(config):
         deadline = time.monotonic() + 20

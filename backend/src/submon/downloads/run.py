@@ -1,0 +1,156 @@
+"""What is done with one download. The order of the steps, and what is stored of them, is in `queue`."""
+
+import re
+import tempfile
+import threading
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path, PurePath
+from time import monotonic
+from typing import Literal, Protocol
+
+from submon.downloads.accounts import RefusalCode
+from submon.kinds import Form
+from submon.language import MAX_BYTES, decode
+from submon.library.roots import WriteProblem
+from submon.media import MediaError, MediaInfo, SubtitleTrack, extract_text, probe
+from submon.names.tags import form_of
+from submon.process import Cancelled
+from submon.sync.cues import CueError, TimedText
+from submon.sync.service import Reference, ReferenceKind, SyncResult, Verdict, check_sync
+
+__all__ = ["Cancelled", "Ended", "Files", "check_timing", "read_subtitle"]
+
+type Unusable = Literal["too_large", "web_page", "archive", "empty", "not_subtitle", "too_few_lines"]
+"""Why what was fetched is no subtitle."""
+type SaveProblem = WriteProblem | Literal["name_taken"]
+type UndoProblem = WriteProblem | Literal["changed_since"]
+type Outcome = Literal["saved", "undone", "failed", "open", "given_up"]
+"""`open`: it could not be finished yet. `given_up`: the owner does not want it finished."""
+type Problem = (
+    Unusable
+    | SaveProblem
+    | RefusalCode
+    | Literal["video_changed", "folder_away", "not_allowed", "name_too_long", "discarded"]
+    | Literal["interrupted", "unexpected", "transient", "rate_limit", "permanent"]
+)
+"""Why a download ended without a file. `auth` is one of `RefusalCode`."""
+
+_LONGEST_LINE = 5_000
+_MOST_CUES = 20_000
+_FEWEST_CUES = 5
+_MOST_TRACKS = 2
+"""Of the texts in the video. For each, the whole video is read."""
+_ARCHIVES = (
+    b"PK\x03\x04",
+    b"PK\x05\x06",
+    b"Rar!",
+    b"7z\xbc\xaf",
+    b"\x1f\x8b",
+    b"BZh",
+    b"\xfd7zXZ",
+    b"\x28\xb5\x2f\xfd",
+)
+_WEB_PAGE = re.compile(r"<(?:!doctype\s+html|html|head|body)\b", re.IGNORECASE)
+
+
+class Files(Protocol):
+    """Saves in the library folders. It comes from outside, as only `submon.downloads.permission` may change
+    files. `folder` is the path of a library folder, and `allowed` where it led when that was allowed."""
+
+    def why_not_savable(
+        self, root_id: int, folder: Path, allowed: Path, target: PurePath
+    ) -> SaveProblem | None: ...
+
+    def save(
+        self,
+        root_id: int,
+        folder: Path,
+        allowed: Path,
+        target: PurePath,
+        content: bytes,
+        tell: Callable[[str], None],
+    ) -> SaveProblem | None: ...
+
+    def outcome(self, root_id: int, op_id: str) -> Outcome: ...
+
+    def undo(self, root_id: int, folder: Path, allowed: Path, op_id: str) -> UndoProblem | None: ...
+
+
+class Ended(Exception):
+    """A download ends without a file. `failed`: not because of the file, the video or the folder."""
+
+    def __init__(self, code: Problem, *, failed: bool = False, retry_at: datetime | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.failed = failed
+        self.retry_at = retry_at
+
+
+def read_subtitle(content: bytes) -> TimedText:
+    """Raises Ended. Its limits come first, as what follows takes longer with each line and cue."""
+    if len(content) > MAX_BYTES:
+        raise Ended("too_large")
+    if content.startswith(_ARCHIVES):
+        raise Ended("archive")
+    text = decode(content)
+    if text is None:
+        raise Ended("not_subtitle")
+    if not text.strip():
+        raise Ended("empty")
+    if _WEB_PAGE.search(text[:1000]):
+        raise Ended("web_page")
+    if max(map(len, text.splitlines())) > _LONGEST_LINE:
+        raise Ended("too_large")
+    try:
+        timed = TimedText.parse(text)
+        spans = timed.spans()
+    except CueError, ValueError, OverflowError:
+        raise Ended("not_subtitle") from None
+    if len(spans) > _MOST_CUES:
+        raise Ended("too_large")
+    if sum(end > start for start, end in spans) < _FEWEST_CUES:
+        raise Ended("too_few_lines")
+    return timed
+
+
+def check_timing(
+    video: Path, subtitle: bytes, ending: str, *, cancel: threading.Event, limit: float
+) -> SyncResult:
+    """Compares it with the text in the video first, and then with its sound. Raises Cancelled.
+
+    The result is that of the last comparison. `refused` says only that the timing could not be confirmed.
+    """
+    end = monotonic() + limit
+    result = SyncResult(Verdict.REFUSED, ReferenceKind.AUDIO, "nothing to compare with")
+    try:
+        info = probe(video, cancel=cancel)
+    except MediaError:
+        return result
+    with tempfile.TemporaryDirectory() as scratch:
+        file = Path(scratch) / f"subtitle.{ending}"
+        file.write_bytes(subtitle)
+        for track in _texts(info):
+            if (left := end - monotonic()) <= 0:
+                return result
+            try:
+                text = extract_text(video, track, Path(scratch), timeout=left, cancel=cancel)
+            except MediaError:
+                continue
+            reference = Reference(text, ReferenceKind.SUBTITLE)
+            result = check_sync(file, reference, timeout=end - monotonic(), cancel=cancel)
+            if result.verdict is not Verdict.REFUSED:
+                return result
+        if info.audio and (left := end - monotonic()) > 0:
+            result = check_sync(file, Reference(video, ReferenceKind.AUDIO), timeout=left, cancel=cancel)
+    return result
+
+
+def _texts(info: MediaInfo) -> list[SubtitleTrack]:
+    """Not the forced ones, which leave out most of what is said."""
+    return [
+        track
+        for track in info.subtitles
+        if track.is_text
+        and form_of(track.title, forced=track.forced, hearing_impaired=track.hearing_impaired) != Form.FORCED
+    ][:_MOST_TRACKS]

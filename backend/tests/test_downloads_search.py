@@ -122,12 +122,18 @@ def test_other_films_are_left_out(world: World, results: Results, site: FakeOpen
         result("no id, other title", work=Work(MediaKind.MOVIE, "The Silence of the Lambs", 1991)),
         result("no id, other year", work=Work(MediaKind.MOVIE, "The Matrix", 2021)),
         result("an episode", work=Work(MediaKind.EPISODE, "The Matrix")),
+        result("nothing said", work=Work()),
+        result("no title", work=Work(MediaKind.MOVIE, None, 1999)),
+        result("a malformed id", work=replace(MATRIX, imdb_id="ttx")),
+        result("a malformed id beside a good one", work=replace(MATRIX, tmdb_id="none")),
     ]
     found = results.search(matrix(world).id, "es").found
     assert {each.candidate.id: each.title_only for each in found} == {
         "same": False,
         "other title, same id": False,
         "no id": True,
+        "a malformed id": True,
+        "a malformed id beside a good one": False,
     }
 
 
@@ -140,6 +146,21 @@ def test_other_episodes_are_left_out(world: World, results: Results, site: FakeO
         result("next", work=replace(right, episode=3)),
         result("special", work=replace(right, season=0)),
         result("other show", work=replace(right, imdb_id="tt0000006")),
+    ]
+    assert ids(results.search(video.id, "es").found) == ["right"]
+
+
+def test_an_episode_without_an_id_needs_its_numbers(
+    world: World, results: Results, site: FakeOpenSubtitles
+) -> None:
+    show, episodes = world.title(TitleKind.SERIES, 2, "Show", imdb_id="tt0000005")
+    video = world.add(Video("a.mkv", 2, [(show, episodes[1])]))
+    right = Work(MediaKind.EPISODE, "Show", None, 1, 2)
+    site.candidates = [
+        result("right", work=right),
+        result("no title", work=replace(right, title=None)),
+        result("no season", work=replace(right, season=None)),
+        result("no number", work=replace(right, episode=None)),
     ]
     assert ids(results.search(video.id, "es").found) == ["right"]
 

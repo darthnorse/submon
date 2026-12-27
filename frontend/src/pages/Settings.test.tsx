@@ -157,7 +157,10 @@ test("writing is allowed for a folder, and taken back", async () => {
   fireEvent.click(box);
   await waitFor(() => expect(box.checked).toBe(false));
   await waitFor(() =>
-    expect(sent.map(({ body }) => body)).toEqual([{ may_write: true }, { may_write: false }]),
+    expect(sent.map(({ body }) => body)).toEqual([
+      { may_write: true, shown_path: films.path },
+      { may_write: false, shown_path: films.path },
+    ]),
   );
 });
 
@@ -187,6 +190,45 @@ test("a removed folder is forgotten, and the page says so", async () => {
   await waitFor(() => expect(document.activeElement).toBe(removed));
   expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual(["DELETE /roots/1"]);
   expect(await screen.findByText("No folder was added yet.")).toBeTruthy();
+});
+
+const unfinished = "SubMon has not finished a change of a file in this folder.";
+
+test("a folder with an unfinished change is removed only after another yes", async () => {
+  const asked: (string | undefined)[] = [];
+  open("libraries", {
+    "DELETE /roots/1": ({ query }) => {
+      asked.push(query.leave_unfinished);
+      return asked.length > 1 ? [200, null] : refusal(409, "unfinished_changes", unfinished);
+    },
+  });
+  await press("Remove");
+  const question = await dialog();
+  fireEvent.click(question.getByRole("button", { name: "Remove from SubMon" }));
+  expect((await question.findByRole("alert")).textContent).toContain(unfinished);
+  fireEvent.click(question.getByRole("button", { name: "Remove it anyway" }));
+  await screen.findByText(/was removed/);
+  expect(asked).toEqual(["false", "true"]);
+});
+
+test("a path is changed in spite of an unfinished change only after a yes of its own", async () => {
+  const sent = open("libraries/1", {
+    "PATCH /roots/1": ({ body }) => {
+      if (!body.confirm) return refusal(409, "few_files_found", "Too few of the known videos.");
+      return body.leave_unfinished ? [200, films] : refusal(409, "unfinished_changes", unfinished);
+    },
+  });
+  await screen.findByLabelText("Path");
+  type("Path", "/media/new");
+  await press("Save");
+  await press("Use this folder anyway");
+  await press("Change the path anyway");
+  await screen.findByRole("button", { name: "Scan now" });
+  expect(sent.map(({ body }) => [body.confirm, body.leave_unfinished])).toEqual([
+    [false, false],
+    [true, false],
+    [true, true],
+  ]);
 });
 
 test("a folder says what a scan could not read", async () => {
@@ -246,8 +288,8 @@ test("only what was changed is sent, and an unsure path needs a yes of its own",
   await press("Use this folder anyway");
   await screen.findByRole("button", { name: "Scan now" });
   expect(sent.map(({ body }) => body)).toEqual([
-    { path: "/media/new", confirm: false },
-    { path: "/media/new", confirm: true },
+    { path: "/media/new", confirm: false, leave_unfinished: false },
+    { path: "/media/new", confirm: true, leave_unfinished: false },
   ]);
 });
 
@@ -282,7 +324,9 @@ test("exclusions are one on each line", async () => {
   type("Left out", "Extras\n\n Kids/Old \n");
   await press("Save");
   await waitFor(() =>
-    expect(sent.map(({ body }) => body)).toEqual([{ exclusions: ["Extras", "Kids/Old"], confirm: false }]),
+    expect(sent.map(({ body }) => body)).toEqual([
+      { exclusions: ["Extras", "Kids/Old"], confirm: false, leave_unfinished: false },
+    ]),
   );
 });
 
@@ -452,8 +496,8 @@ test("a path that was changed elsewhere is not sent back, nor are its exclusions
   await press("Save");
   await waitFor(() =>
     expect(sent.map(({ body }) => body)).toEqual([
-      { exclusions: ["Extras", "Kids"], confirm: false },
-      { path: "/media/new", confirm: false },
+      { exclusions: ["Extras", "Kids"], confirm: false, leave_unfinished: false },
+      { path: "/media/new", confirm: false, leave_unfinished: false },
     ]),
   );
 });

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pytest
@@ -115,6 +116,22 @@ def mock() -> Any:
         for base in (OPENSUBTITLES, OPENSUBTITLES_VIP):
             mock.post(f"{base}/login", json={"token": "token-s3cret"})
         yield mock
+
+
+PUBLIC, PRIVATE = "93.184.215.14", "192.168.1.1"
+
+
+@pytest.fixture(autouse=True)
+def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
+    """What the names of hosts lead to, without asking anybody. All others are public."""
+    known: dict[str, set[str]] = {}
+    monkeypatch.setattr(
+        subliminal_adapter,
+        "addresses_of",
+        lambda host: known.get(host, {host if host[-1].isdigit() or ":" in host else PUBLIC}),
+        raising=False,
+    )
+    return known
 
 
 def failure(call: Callable[[], object]) -> ProviderFailure:
@@ -694,3 +711,199 @@ def test_redirect_limit(mock: responses.RequestsMock, redirects: int, works: boo
         assert adapter.fetch(found[0], timeout=5) == SRT
     else:
         assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is FailureKind.PERMANENT
+
+
+def found_at(mock: responses.RequestsMock, link: str) -> Callable[[], bytes]:
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": [os_item(1, "es")], "total_pages": 1})
+    mock.post(f"{OPENSUBTITLES}/download", json={"link": link, "remaining": 9})
+    mock.get(re.compile("https?://(?!api).*"), body=SRT)
+    adapter = opensubtitles()
+    [found] = adapter.search(FILM, SPANISH, timeout=5)
+    return lambda: adapter.fetch(found, timeout=5)
+
+
+def files_asked(mock: responses.RequestsMock) -> list[str]:
+    return [call.request.url for call in mock.calls if not call.request.url.startswith(OPENSUBTITLES)]
+
+
+UNSAFE = [
+    "http://files.example/1.srt",
+    "https://user@files.example/1.srt",
+    "https://user:pass@files.example/1.srt",
+    "https://files.example:8443/1.srt",
+    "https://127.0.0.1/1.srt",
+    "https://192.168.1.1/1.srt",
+    "https://169.254.169.254/1.srt",
+    "https://100.64.0.1/1.srt",
+    "https://224.0.0.1/1.srt",
+    "https://[::1]/1.srt",
+    "https://[fd00::1]/1.srt",
+    "https://[::ffff:10.0.0.1]/1.srt",
+    "https://[64:ff9b::a00:1]/1.srt",
+    "https://[2002:a00:1::]/1.srt",
+    "https://inside.example/1.srt",
+    "https://partly.example/1.srt",
+]
+
+
+@pytest.mark.parametrize("redirected", [False, True])
+@pytest.mark.parametrize("link", UNSAFE)
+def test_a_link_into_the_own_network_is_refused(
+    mock: responses.RequestsMock, names: dict[str, set[str]], link: str, redirected: bool
+) -> None:
+    names |= {"inside.example": {PRIVATE}, "partly.example": {PUBLIC, PRIVATE}}
+    start = "https://start.example/1.srt"
+    if redirected:
+        mock.get(start, status=302, headers={"Location": link})
+    fetch = found_at(mock, start if redirected else link)
+    assert failure(fetch).kind is FailureKind.PERMANENT
+    assert files_asked(mock) == ([start] if redirected else [])
+
+
+@pytest.mark.parametrize("link", ["https://files.example:443/1.srt", "https://93.184.215.14/1.srt"])
+def test_a_public_link_is_followed(mock: responses.RequestsMock, link: str) -> None:
+    assert found_at(mock, link)() == SRT
+
+
+def test_a_name_that_cannot_be_looked_up_can_be_tried_again(
+    mock: responses.RequestsMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_: str) -> set[str]:
+        raise socket.gaierror("unknown")
+
+    monkeypatch.setattr(subliminal_adapter, "addresses_of", fail)
+    assert failure(found_at(mock, "https://files.example/1.srt")).kind is FailureKind.TRANSIENT
+    assert files_asked(mock) == []
+
+
+def paid(mock: responses.RequestsMock) -> int:
+    return sum(call.request.url.endswith("/download") for call in mock.calls)
+
+
+def test_a_failed_file_is_asked_for_once_more(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    link = "https://files.opensubtitles.example/1.srt"
+    mock.replace("GET", link, status=502)
+    mock.get(link, body=SRT)
+    adapter = opensubtitles()
+    assert adapter.fetch(adapter.search(FILM, SPANISH, timeout=5)[0], timeout=5) == SRT
+    assert paid(mock) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "paid_again"),
+    [
+        ({"body": requests.ConnectionError("lost")}, False),
+        ({"status": 503}, False),
+        ({"status": 429}, False),
+        ({"body": "<html>busy</html>", "content_type": "text/html"}, False),
+        ({"status": 403}, True),
+        ({"status": 404}, True),
+        ({"status": 410}, True),
+    ],
+)
+def test_what_was_paid_for_is_not_paid_again(
+    mock: responses.RequestsMock, answer: dict[str, Any], paid_again: bool
+) -> None:
+    stub_opensubtitles(mock)
+    link = "https://files.opensubtitles.example/1.srt"
+    adapter = opensubtitles()
+    mock.replace("GET", link, **answer)
+    failure(lambda: adapter.fetch(adapter.search(FILM, SPANISH, timeout=5)[0], timeout=5))
+    assert len(files_asked(mock)) <= 2
+    mock.replace("GET", link, body=SRT)
+    # Another search gives another handle for the same file.
+    assert adapter.fetch(adapter.search(FILM, SPANISH, timeout=5)[0], timeout=5) == SRT
+    assert paid(mock) == 1 + paid_again
+    adapter.fetch(adapter.search(FILM, SPANISH, timeout=5)[0], timeout=5)
+    assert paid(mock) == 2 + paid_again
+
+
+def test_only_some_links_are_kept(mock: responses.RequestsMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subliminal_adapter, "_LINKS_KEPT", 2)
+    stub_opensubtitles(mock)
+    items = [os_item(number, "es") for number in (1, 2, 3)]
+    mock.replace("GET", f"{OPENSUBTITLES}/subtitles", json={"data": items, "total_pages": 1})
+    mock.replace("GET", "https://files.opensubtitles.example/1.srt", status=503)
+    adapter = opensubtitles()
+    found = adapter.search(FILM, SPANISH, timeout=5)
+    for each in found:
+        failure(partial(adapter.fetch, each, timeout=5))
+    failure(lambda: adapter.fetch(found[2], timeout=5))
+    assert paid(mock) == 3
+    failure(lambda: adapter.fetch(found[0], timeout=5))
+    assert paid(mock) == 4
+
+
+@pytest.mark.parametrize("bad", ["tt12x", "none", [1], "1" * 5000])
+def test_a_malformed_id_costs_neither_the_result_nor_the_search(
+    mock: responses.RequestsMock, bad: Any
+) -> None:
+    about = os_item(1, "es")["attributes"]["feature_details"]
+    items = [
+        os_item(1, "es", feature_details=about | {"imdb_id": bad, "tmdb_id": 603}),
+        os_item(2, "es", feature_details=about | {"imdb_id": 133093, "tmdb_id": bad, "parent_imdb_id": bad}),
+    ]
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": items, "total_pages": 1})
+    first, second = opensubtitles().search(FILM, SPANISH, timeout=5)
+    assert (first.work.imdb_id, first.work.tmdb_id) == (None, "603")
+    assert (second.work.imdb_id, second.work.tmdb_id) == ("tt0133093", None)
+
+
+def test_a_malformed_id_of_the_video_is_not_sent(mock: responses.RequestsMock) -> None:
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": [], "total_pages": 0})
+    opensubtitles().search(replace(FILM, imdb_id="tt12x", tmdb_id="603"), SPANISH, timeout=5)
+    assert searched(mock) == [{"tmdb_id": "603"}, {"query": "the matrix", "year": "1999"}]
+
+
+def test_odd_names_do_not_hold_up_a_search(
+    mock: responses.RequestsMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    odd = ("2001." * 50)[:246]
+    about = {"feature_type": "Episode", "parent_title": "Breaking Bad", "title": "Pilot"}
+    about |= {"season_number": 1, "episode_number": 1}
+    items = [
+        os_item(
+            n,
+            "es",
+            feature_details=about,
+            release=f"{odd}{n:04}",
+            files=[{"file_id": n, "file_name": f"{odd}{n:04}"}],
+        )
+        for n in range(1, 101)
+    ]
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": items, "total_pages": 1})
+    names: list[float] = []
+    real = subliminal_adapter.OpenSubtitlesComSubtitle.get_matches
+
+    def measure(*args: Any) -> set[str]:
+        started = time.monotonic()
+        try:
+            return real(*args)
+        finally:
+            names.append(time.monotonic() - started)
+
+    monkeypatch.setattr(subliminal_adapter.OpenSubtitlesComSubtitle, "get_matches", measure)
+    started = time.monotonic()
+    found = opensubtitles().search(EPISODE, SPANISH, timeout=3)
+    assert time.monotonic() - started < 3
+    assert len(found) == 100
+    assert found[0].release == f"{odd}0001"
+    assert max(names) < 1
+
+
+def test_names_are_read_only_as_long_as_there_is_time(
+    mock: responses.RequestsMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def slow(*_: Any) -> set[str]:
+        time.sleep(0.3)
+        return {"source"}
+
+    monkeypatch.setattr(subliminal_adapter.OpenSubtitlesComSubtitle, "get_matches", slow)
+    items = [os_item(n, "es") for n in range(1, 21)]
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": items, "total_pages": 1})
+    started = time.monotonic()
+    found = opensubtitles().search(FILM, SPANISH, timeout=2)
+    assert time.monotonic() - started < 2
+    assert len(found) == 20
+    assert (found[0].matches, found[-1].matches) == ({"source"}, frozenset())

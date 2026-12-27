@@ -16,6 +16,7 @@ from pydantic import (
 from submon.db.models import (
     Actor,
     CheckState,
+    DownloadState,
     EventKind,
     Health,
     LanguageFrom,
@@ -26,6 +27,8 @@ from submon.db.models import (
     TrackKind,
 )
 from submon.downloads.accounts import AccountProblem
+from submon.downloads.queue import Answer, Question
+from submon.downloads.run import Problem
 from submon.downloads.search import Apart, Fit
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
 from submon.language import DetectionReason
@@ -287,12 +290,16 @@ class RootChange(BaseModel):
     exclusions: Annotated[list[Text], Field(max_length=200)] | None = None
     may_write: StrictBool | None = None
     """Allowing it tries it first. A new path takes the permission back, so it is given apart from that."""
+    shown_path: Text | None = None
+    """The path for which the owner gives that permission. It must be the one the folder has."""
+    leave_unfinished: StrictBool = False
+    """A new path, although a change of a file at the old one was interrupted and could not be finished."""
     confirm: bool = False
 
     @model_validator(mode="after")
-    def _one_at_a_time(self) -> Self:
-        if self.may_write and self.path is not None:
-            raise ValueError("not together with a path")
+    def _permission_is_for_the_shown_path(self) -> Self:
+        if self.may_write and (self.path is not None or self.shown_path is None):
+            raise ValueError("needs shown_path, and no other path")
         return self
 
 
@@ -957,3 +964,50 @@ class SearchItem(BaseModel):
     """As the provider counts them, also for other apps."""
     items: list[FoundItem]
     """The best first."""
+
+
+class DownloadBody(BaseModel):
+    search_id: Annotated[Text, StringConstraints(max_length=100)]
+    result_id: Annotated[Text, StringConstraints(max_length=100)]
+
+
+class AnswerBody(BaseModel):
+    answer: Answer
+
+
+class TimingItem(BaseModel):
+    verdict: Literal["already_synced", "corrected", "unconfirmed"]
+    """`unconfirmed`: it may be right or wrong. It is saved as it was fetched."""
+    reference: Literal["subtitle", "audio"]
+    """What it was last compared with: a text in the video, or its sound."""
+    offset: float | None
+    """Seconds by which it was moved. None when nothing was, or when parts were moved differently."""
+    scale: float | None
+    split: bool
+
+
+class DownloadItem(BaseModel):
+    id: int
+    file_id: int
+    language: str
+    """With its region only when the provider stated that."""
+    language_name: str
+    form: Form
+    release: str | None
+    machine_translated: bool | None
+    state: DownloadState
+    question: Question | None
+    """While it is `asking`. `mixed_languages`: the text is in more than one. With a question about the
+    language, `timing` can be unconfirmed too."""
+    detected: Detected | None
+    timing: TimingItem | None
+    path: str | None
+    """Below the library folder, once it was saved."""
+    error: Problem | None
+    """Why it was refused or failed. `folder_away` while it is `checking` or `saving`: SubMon waits for the
+    folder, for a day at most. It can be discarded meanwhile."""
+    retry_at: datetime | None
+    """The provider wants no download before. One that is `waiting` goes on by itself then."""
+    asked_at: datetime
+    ended_at: datetime | None
+    can_undo: bool

@@ -6,6 +6,7 @@ import os
 import stat
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from io import BufferedReader
 from pathlib import Path
 from typing import Self
 
@@ -45,16 +46,12 @@ class UnsupportedFilesystem(FileOpError):
     pass
 
 
-class ReadOnlyFolder(FileOpError):
-    pass
+class CannotWrite(FileOpError):
+    """The library refused a file. `code` is the errno."""
 
-
-class NoPermission(FileOpError):
-    pass
-
-
-class DiskFull(FileOpError):
-    pass
+    def __init__(self, code: int) -> None:
+        super().__init__(os.strerror(code))
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -70,7 +67,11 @@ class Entry:
 
 
 class Held:
-    """The folders of some files, held open, so that what happens to their paths redirects nothing."""
+    """The library folder and the folders of some files in it, held open until the end.
+
+    What happens to their paths meanwhile redirects nothing. No link is followed to them, not even one that is
+    the library folder itself, so its path must be the one it leads to.
+    """
 
     def __init__(self, root: Path, files: Iterable[str | Path]) -> None:
         self._folders: dict[Path, int] = {}
@@ -78,7 +79,10 @@ class Held:
             for folder in dict.fromkeys(Path(file).parent for file in files):
                 if not folder.is_relative_to(root):
                     raise OutsideRoot("the path is outside the library folder")
-                self._folders[folder] = _open_folder(folder)
+                if root not in self._folders:
+                    self._folders[root] = _open_folder(root)
+                if folder not in self._folders:
+                    self._folders[folder] = _open_folder(folder, above=root, held=self._folders[root])
         except BaseException:
             self.close()
             raise
@@ -102,11 +106,11 @@ class Held:
         return all(_leads_to(path, folder) for path, folder in self._folders.items())
 
 
-def _open_folder(path: Path) -> int:
-    """Follows no link on the way, so the folder is where its path says."""
-    here = os.open("/", os.O_PATH | os.O_DIRECTORY)
+def _open_folder(path: Path, *, above: Path = Path("/"), held: int | None = None) -> int:
+    """Follows no link on the way from the folder `above`, so the folder is where its path says."""
+    here = os.open("/" if held is None else ".", os.O_PATH | os.O_DIRECTORY, dir_fd=held)
     try:
-        for part in path.parts[1:]:
+        for part in path.relative_to(above).parts:
             if part == "..":
                 raise OutsideRoot("the path is not a plain one")
             # O_PATH, because a folder on the way may allow passing through but not reading.
@@ -142,7 +146,8 @@ class Fingerprint:
     sha256: str
 
 
-def fingerprint(file: Path | Entry) -> Fingerprint:
+@contextlib.contextmanager
+def _reading(file: Path | Entry) -> Iterator[BufferedReader]:
     path, folder = (file.name, file.folder) if isinstance(file, Entry) else (file, None)
     # O_NONBLOCK keeps a named pipe from blocking the open.
     try:
@@ -155,10 +160,21 @@ def fingerprint(file: Path | Entry) -> Fingerprint:
         if not stat.S_ISREG(os.fstat(handle).st_mode):
             raise UnsafeName(f"{file.name} is not a regular file")
         with os.fdopen(handle, "rb", closefd=False) as content:
-            digest = hashlib.file_digest(content, "sha256").hexdigest()
-            return Fingerprint(content.tell(), digest)
+            yield content
     finally:
         os.close(handle)
+
+
+def fingerprint(file: Path | Entry) -> Fingerprint:
+    with _reading(file) as content:
+        digest = hashlib.file_digest(content, "sha256").hexdigest()
+        return Fingerprint(content.tell(), digest)
+
+
+def is_beginning(entry: Entry, content: bytes) -> bool:
+    """Whether the file has nothing that is not in `content` too, as one that was cut off while written."""
+    with _reading(entry) as file:
+        return content.startswith(file.read(len(content) + 1))
 
 
 def move_no_replace(source: Entry, target: Entry) -> str:
@@ -207,13 +223,10 @@ def take_aside(source: Entry, private: Entry) -> None:
             _swap(source, private)
 
 
-def finish_claim(source: Entry, target: Entry) -> bool:
+def finish_claim(source: Entry, target: Entry) -> None:
     """Completes a move that stopped after claiming the target name."""
-    if not is_claim(source, target):
-        return False
     with _moving(source, target):
         _swap(source, target)
-    return True
 
 
 def is_claim(source: Entry, target: Entry) -> bool:
@@ -279,19 +292,25 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def write_new(entry: Entry, content: bytes, like: os.stat_result | None = None) -> None:
+def create_new(entry: Entry, *, private: bool = False) -> int:
+    """An empty file, open for writing. Raises FileExistsError when the name is taken."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    handle = os.open(entry.name, flags, 0o600 if like else 0o666, dir_fd=entry.folder)
-    try:
-        view = memoryview(content)
-        while view:
-            view = view[os.write(handle, view) :]
-        if like:
-            _copy_ownership(handle, like)
-        os.fsync(handle)
-    finally:
-        os.close(handle)
-    os.fsync(entry.folder)
+    return os.open(entry.name, flags, 0o600 if private else 0o666, dir_fd=entry.folder)
+
+
+def fill(handle: int, content: bytes, like: os.stat_result | None = None) -> None:
+    view = memoryview(content)
+    while view:
+        view = view[os.write(handle, view) :]
+    if like:
+        _copy_ownership(handle, like)
+    os.fsync(handle)
+
+
+def remove_opened(entry: Entry, handle: int) -> None:
+    """Removes the name only while it still leads to the open file."""
+    if os.path.samestat(os.stat(entry.name, dir_fd=entry.folder, follow_symlinks=False), os.fstat(handle)):
+        os.unlink(entry.name, dir_fd=entry.folder)
 
 
 def _copy_ownership(handle: int, like: os.stat_result) -> None:

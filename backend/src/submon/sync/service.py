@@ -1,3 +1,4 @@
+import threading
 import time
 from dataclasses import dataclass
 from enum import StrEnum
@@ -60,8 +61,14 @@ class SyncResult:
 
 
 def check_sync(
-    subtitle: Path, reference: Reference, *, thresholds: SyncThresholds | None = None, timeout: float = 600
+    subtitle: Path,
+    reference: Reference,
+    *,
+    thresholds: SyncThresholds | None = None,
+    timeout: float = 600,
+    cancel: threading.Event | None = None,
 ) -> SyncResult:
+    """Raises Cancelled once `cancel` is set."""
     limits = thresholds or DEFAULTS[reference.kind]
     deadline = time.monotonic() + timeout
 
@@ -75,10 +82,10 @@ def check_sync(
             spoken = _usable_spans(_read(reference.path), "reference", limits)
             speech = speech_mask(spoken)
         else:
-            speech = _listen(reference.path, deadline)
+            speech = _listen(reference.path, deadline, cancel)
 
-        best = align(before, speech, split=False, timeout=_left(deadline))
-        pieces = align(before, speech, split=True, timeout=_left(deadline))
+        best = align(before, speech, split=False, timeout=_left(deadline), cancel=cancel)
+        pieces = align(before, speech, split=True, timeout=_left(deadline), cancel=cancel)
     except SyncError as error:
         return refuse(str(error))
 
@@ -144,9 +151,9 @@ def _with_length(spans: list[Span]) -> list[Span]:
     return [(start, end) for start, end in spans if end > start]
 
 
-def _listen(video: Path, deadline: float) -> Mask:
+def _listen(video: Path, deadline: float, cancel: threading.Event | None) -> Mask:
     try:
-        info = probe(video, timeout=_left(deadline))
+        info = probe(video, timeout=_left(deadline), cancel=cancel)
     except MediaError:
         raise SyncError(f"{video.name} cannot be read as a video") from None
     if info.problems:
@@ -158,7 +165,7 @@ def _listen(video: Path, deadline: float) -> Mask:
     delay = tracks[chosen].delay
     if not abs(delay) <= MAX_SECONDS:
         raise SyncError(f"{video.name} has impossible timestamps")
-    speech = delayed(hear(video, chosen, timeout=_left(deadline)), delay)
+    speech = delayed(hear(video, chosen, timeout=_left(deadline), cancel=cancel), delay)
     return speech[: MAX_SECONDS * RATE]
 
 

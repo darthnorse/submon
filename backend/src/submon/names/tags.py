@@ -244,6 +244,11 @@ def display_name(tag: str) -> str:
     return f"{language_name(tag)}, region unknown" if tag in VARIANTS else language_name(tag)
 
 
+def plain_name(tag: str) -> str:
+    """Of a language that somebody chose, where a region that is not stated is nothing to point out."""
+    return language_name(tag) if tag in VARIANTS else display_name(tag)
+
+
 class Kind(Enum):
     LANGUAGE = auto()
     # A code not to be trusted beside words SubMon does not know.

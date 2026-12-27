@@ -1,12 +1,44 @@
+import os
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy import select
 
+from submon.api.errors import ApiError, not_found
 from submon.api.routes.providers import MOST_AT_ONCE, explained
-from submon.api.schemas import FoundItem, Id, SearchBody, SearchItem
-from submon.api.service import Service
+from submon.api.routes.roots import WRITE_PROBLEMS
+from submon.api.routes.servers import Looking, look
+from submon.api.schemas import (
+    AnswerBody,
+    Detected,
+    DownloadBody,
+    DownloadItem,
+    FoundItem,
+    Id,
+    Page,
+    SearchBody,
+    SearchItem,
+    TimingItem,
+)
+from submon.api.service import Service, Snapshot
+from submon.db.models import Download, DownloadState, MediaFile, shown
+from submon.downloads.queue import Downloads, Impossible, NotPossible
 from submon.downloads.search import Found, Results
+from submon.names.tags import plain_name
+
+_MOST_SHOWN = 25
+_UNDO_LIMIT = 30.0
+_IMPOSSIBLE: dict[Impossible, str] = {
+    **dict(WRITE_PROBLEMS.items()),
+    "unknown_download": "This download does not exist.",
+    "nothing_asked": "SubMon does not wait for an answer about this download any more.",
+    "nothing_to_undo": "This download has no saved file to remove.",
+    "changed_since": "The file was changed or removed after SubMon saved it, so it stays as it is.",
+    "not_allowed": "SubMon may not change files in this library folder. Allow it in the settings.",
+    "folder_away": "The library folder is not available. Is its disk or share mounted?",
+}
 
 router = APIRouter()
 
@@ -28,6 +60,81 @@ def search_for_file(id: Id, body: SearchBody, results: Searching) -> SearchItem:
         expires_at=search.expires_at,
         downloads_left=search.quota.remaining if search.quota else None,
         items=[_item(found) for found in search.found],
+    )
+
+
+def _downloads(request: Request) -> Downloads:
+    service: Service = request.app.state.service
+    return service.downloads
+
+
+Queue = Annotated[Downloads, Depends(_downloads)]
+
+
+@contextmanager
+def _possible() -> Iterator[None]:
+    try:
+        yield
+    except NotPossible as problem:
+        if problem.code == "unknown_download":
+            raise not_found("download") from None
+        raise ApiError(409, problem.code, _IMPOSSIBLE[problem.code]) from None
+
+
+@router.post("/downloads", status_code=202)
+def add_download(body: DownloadBody, downloads: Queue) -> DownloadItem:
+    """Gives the one there is when this result was asked for already and has not ended."""
+    with explained():
+        return _download(downloads.request(body.search_id, body.result_id))
+
+
+@router.get("/downloads")
+def list_downloads(file: Id, db: Snapshot) -> Page[DownloadItem]:
+    """The last ones for one video, the newest first."""
+    if db.get(MediaFile, file) is None:
+        raise not_found("file")
+    of_file = select(Download).where(Download.media_file_id == file)
+    rows = db.scalars(of_file.order_by(Download.id.desc()).limit(_MOST_SHOWN))
+    return Page.whole([_download(row) for row in rows])
+
+
+@router.post("/downloads/{id}/answer")
+def answer_download(id: Id, body: AnswerBody, downloads: Queue) -> DownloadItem:
+    """`discard` is also possible while nothing is asked, as long as nothing is being fetched or saved."""
+    with _possible():
+        return _download(downloads.answer(id, body.answer))
+
+
+@router.post("/downloads/{id}/undo")
+def undo_download(id: Id, downloads: Queue, looks: Looking) -> DownloadItem:
+    """Removes the file, unless it was changed after SubMon saved it."""
+    with _possible():
+        return _download(look(looks, lambda: downloads.undo(id), within=_UNDO_LIMIT))
+
+
+def _download(row: Download) -> DownloadItem:
+    asking, saved = row.state is DownloadState.ASKING, row.state is DownloadState.SAVED
+    has_file = saved or row.state is DownloadState.UNDONE
+    return DownloadItem.model_validate(
+        {
+            "id": row.id,
+            "file_id": row.media_file_id,
+            "language": row.language,
+            "language_name": plain_name(row.language),
+            "form": row.form,
+            "release": row.candidate["release"],
+            "machine_translated": row.candidate["machine_translated"],
+            "state": row.state,
+            "question": row.question if asking else None,
+            "detected": row.detected and Detected.model_validate(row.detected),
+            "timing": row.sync and TimingItem.model_validate(row.sync),
+            "path": shown(os.fsencode(row.saved_path)) if has_file and row.saved_path else None,
+            "error": row.error_code,
+            "retry_at": row.retry_at,
+            "asked_at": row.asked_at,
+            "ended_at": row.ended_at,
+            "can_undo": saved,
+        }
     )
 
 

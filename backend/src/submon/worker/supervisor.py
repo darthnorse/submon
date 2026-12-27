@@ -70,6 +70,14 @@ _RECENT = timedelta(hours=24)
 """How long the media server gets to notice a new file. Jellyfin looks by itself every 12 hours."""
 
 
+class Downloads(Protocol):
+    """The thread that fetches and saves subtitles, which ends together with the worker's own."""
+
+    def start(self) -> None: ...
+
+    def stop(self, timeout: float) -> None: ...
+
+
 type _Problem = tuple[str, str]
 """As it is stored: `problem` and `problem_code`."""
 
@@ -99,8 +107,12 @@ class Worker:
         config: Config,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        on_healthy: Callable[[int], None] = lambda root_id: None,
+        downloads: Downloads | None = None,
     ) -> None:
         self._sessions = sessions
+        self._downloads = downloads
+        self._on_healthy = on_healthy
         self._artwork = config.artwork
         self._clock = clock
         self._stopping = threading.Event()
@@ -134,6 +146,8 @@ class Worker:
 
     def start(self) -> None:
         self._thread.start()
+        if self._downloads:
+            self._downloads.start()
 
     def stop(self, timeout: float = 20) -> None:
         """Ends FFprobe and the language processes, and waits for everything but the media server.
@@ -143,7 +157,9 @@ class Worker:
         deadline = monotonic() + timeout
         self._stopping.set()
         self._wake.set()
-        self._thread.join(timeout)
+        if self._downloads:
+            self._downloads.stop(timeout)
+        self._thread.join(max(0.0, deadline - monotonic()))
         if self._scan:
             self._scan.join(max(0.0, deadline - monotonic()))
         # The thread that does this too may still be waiting for the database.
@@ -343,6 +359,10 @@ class Worker:
             with self._sessions.begin() as db:
                 end_scan(db, scan.id, ScanState.FAILED, "The scan ended because of an unexpected error.")
             raise
+        with self._sessions() as db:
+            health = db.scalar(select(Root.health).where(Root.id == scan.root_id))
+        if health is Health.OK:
+            self._on_healthy(scan.root_id)
 
     def _follow_server(self) -> None:
         if self._server and self._server.done:
@@ -468,8 +488,13 @@ class Worker:
         self._root_looks[root_id] = now
         with self._sessions.begin() as db:
             root = db.get(Root, root_id)
-            if root and check_health(db, root) is not Health.OK:
-                _log.warning("Reading the files of root %d waits for its next scan", root_id)
+            if not root:
+                return
+            health = check_health(db, root)
+        if health is Health.OK:
+            self._on_healthy(root_id)
+        else:
+            _log.warning("Reading the files of root %d waits for its next scan", root_id)
 
 
 class _Interrupted(Exception):

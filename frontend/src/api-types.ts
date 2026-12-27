@@ -258,6 +258,8 @@ export interface paths {
         /**
          * Remove Root
          * @description Forgets what is known about the folder. Its scan ends when it finds its own row gone.
+         *
+         *     `leave_unfinished` removes it although a change of a file was interrupted and could not be finished.
          */
         delete: operations["remove_root_api_v1_roots__id__delete"];
         options?: never;
@@ -740,6 +742,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/downloads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Downloads
+         * @description The last ones for one video, the newest first.
+         */
+        get: operations["list_downloads_api_v1_downloads_get"];
+        put?: never;
+        /**
+         * Add Download
+         * @description Gives the one there is when this result was asked for already and has not ended.
+         */
+        post: operations["add_download_api_v1_downloads_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/{id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Download
+         * @description `discard` is also possible while nothing is asked, as long as nothing is being fetched or saved.
+         */
+        post: operations["answer_download_api_v1_downloads__id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/{id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Download
+         * @description Removes the file, unless it was changed after SubMon saved it.
+         */
+        post: operations["undo_download_api_v1_downloads__id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -774,6 +840,12 @@ export interface components {
              * @default []
              */
             without?: number[];
+        };
+        /** @enum {string} */
+        Answer: "save" | "discard";
+        /** AnswerBody */
+        AnswerBody: {
+            answer: components["schemas"]["Answer"];
         };
         /** @enum {string} */
         Apart: "region_not_stated" | "other_region" | "forced_only";
@@ -935,6 +1007,52 @@ export interface components {
          * @enum {string}
          */
         DetectionReason: "detected" | "too_short" | "low_confidence" | "mixed" | "close_languages" | "unreadable";
+        /** DownloadBody */
+        DownloadBody: {
+            /** Search Id */
+            search_id: string;
+            /** Result Id */
+            result_id: string;
+        };
+        /** DownloadItem */
+        DownloadItem: {
+            /** Id */
+            id: number;
+            /** File Id */
+            file_id: number;
+            /** Language */
+            language: string;
+            /** Language Name */
+            language_name: string;
+            form: components["schemas"]["Form"];
+            /** Release */
+            release: string | null;
+            /** Machine Translated */
+            machine_translated: boolean | null;
+            state: components["schemas"]["DownloadState"];
+            question: components["schemas"]["Question"] | null;
+            detected: components["schemas"]["Detected"] | null;
+            timing: components["schemas"]["TimingItem"] | null;
+            /** Path */
+            path: string | null;
+            error: components["schemas"]["Problem"] | null;
+            /** Retry At */
+            retry_at: string | null;
+            /**
+             * Asked At
+             * Format: date-time
+             */
+            asked_at: string;
+            /** Ended At */
+            ended_at: string | null;
+            /** Can Undo */
+            can_undo: boolean;
+        };
+        /**
+         * DownloadState
+         * @enum {string}
+         */
+        DownloadState: "waiting" | "fetching" | "checking" | "asking" | "saving" | "saved" | "refused" | "failed" | "undone";
         /** EpisodeItem */
         EpisodeItem: {
             /** Id */
@@ -1001,7 +1119,7 @@ export interface components {
          * EventKind
          * @enum {string}
          */
-        EventKind: "added" | "back" | "replaced" | "gone" | "identified" | "moved" | "unidentified" | "renamed" | "corrected" | "profile_picked" | "profile_created" | "profile_changed" | "profile_folders_changed" | "profile_deleted" | "settings_changed";
+        EventKind: "added" | "back" | "replaced" | "gone" | "identified" | "moved" | "unidentified" | "renamed" | "corrected" | "profile_picked" | "profile_created" | "profile_changed" | "profile_folders_changed" | "profile_deleted" | "settings_changed" | "subtitle_saved" | "subtitle_undone";
         /** FileItem */
         FileItem: {
             /** Id */
@@ -1419,6 +1537,17 @@ export interface components {
             movie: components["schemas"]["Counts"];
             series: components["schemas"]["Counts"];
         };
+        /** Page[DownloadItem] */
+        Page_DownloadItem_: {
+            /** Items */
+            items: components["schemas"]["DownloadItem"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Pages */
+            pages: number;
+        };
         /** Page[EventItem] */
         Page_EventItem_: {
             /** Items */
@@ -1663,6 +1792,7 @@ export interface components {
          * @enum {string}
          */
         ProbeState: "pending" | "ok" | "partial" | "failed";
+        Problem: components["schemas"]["Unusable"] | components["schemas"]["SaveProblem"] | components["schemas"]["RefusalCode"] | ("video_changed" | "folder_away" | "not_allowed" | "name_too_long" | "discarded") | ("interrupted" | "unexpected" | "transient" | "rate_limit" | "permanent");
         /** ProfileChange */
         ProfileChange: {
             /** Rules */
@@ -1768,6 +1898,10 @@ export interface components {
             /** Vip */
             vip: boolean;
         };
+        /** @enum {string} */
+        Question: "other_language" | "mixed_languages" | "timing_unconfirmed";
+        /** @enum {string} */
+        RefusalCode: "no_app_key" | "no_account" | "auth" | "password_lost" | "language_not_offered" | "unknown_file" | "not_identified" | "search_again";
         /** RetryItem */
         RetryItem: {
             /**
@@ -1851,6 +1985,13 @@ export interface components {
             exclusions?: string[] | null;
             /** May Write */
             may_write?: boolean | null;
+            /** Shown Path */
+            shown_path?: string | null;
+            /**
+             * Leave Unfinished
+             * @default false
+             */
+            leave_unfinished?: boolean;
             /**
              * Confirm
              * @default false
@@ -1924,6 +2065,7 @@ export interface components {
             /** Files Seen */
             files_seen: number;
         };
+        SaveProblem: components["schemas"]["WriteProblem"] | "name_taken";
         /** ScanItem */
         ScanItem: {
             /** Id */
@@ -2148,6 +2290,25 @@ export interface components {
             /** Conflict */
             conflict: ("taken" | "twice") | null;
         };
+        /** TimingItem */
+        TimingItem: {
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "already_synced" | "corrected" | "unconfirmed";
+            /**
+             * Reference
+             * @enum {string}
+             */
+            reference: "subtitle" | "audio";
+            /** Offset */
+            offset: number | null;
+            /** Scale */
+            scale: number | null;
+            /** Split */
+            split: boolean;
+        };
         /** TitleChange */
         TitleChange: {
             /** Profile Id */
@@ -2289,6 +2450,8 @@ export interface components {
         TrackKind: "audio" | "subtitle";
         /** @enum {string} */
         UnknownReason: "pending" | "not_text" | "name_disagrees" | "too_short" | "low_confidence" | "mixed" | "close_languages" | "unreadable";
+        /** @enum {string} */
+        Unusable: "too_large" | "web_page" | "archive" | "empty" | "not_subtitle" | "too_few_lines";
         /** UserSignIn */
         UserSignIn: {
             /** Id */
@@ -2337,6 +2500,8 @@ export interface components {
         };
         /** @enum {string} */
         WithUsers: "jellyfin" | "emby";
+        /** @enum {string} */
+        WriteProblem: "folder_read_only" | "folder_not_permitted" | "disk_full" | "folder_not_supported" | "folder_not_writable" | "folder_elsewhere" | "unfinished_changes";
     };
     responses: never;
     parameters: never;
@@ -2887,7 +3052,9 @@ export interface operations {
     };
     remove_root_api_v1_roots__id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                leave_unfinished?: boolean;
+            };
             header?: never;
             path: {
                 id: number;
@@ -3969,6 +4136,136 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SearchItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_downloads_api_v1_downloads_get: {
+        parameters: {
+            query: {
+                file: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_DownloadItem_"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_download_api_v1_downloads_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    answer_download_api_v1_downloads__id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    undo_download_api_v1_downloads__id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadItem"];
                 };
             };
             /** @description Default Response */

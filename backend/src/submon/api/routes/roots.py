@@ -1,5 +1,6 @@
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -13,6 +14,7 @@ from submon.api.routes.scans import scan_item
 from submon.api.routes.servers import (
     ASK_LIMIT,
     CONFIRMABLE,
+    LOOK_LIMIT,
     FolderSessions,
     FreeSessions,
     Looking,
@@ -40,7 +42,7 @@ from submon.api.schemas import (
 from submon.api.service import Background, Database, Files, Snapshot
 from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Health, MediaFile, MediaServer, Root, Scan, ScanState
-from submon.library.folders import Looks
+from submon.library.folders import Looks, TooSlow
 from submon.library.roots import FolderProblem, WriteProblem, health_of, known_files, without_dots
 from submon.servers.base import Library
 from submon.worker.schedule import request_scan, stop_scan
@@ -62,11 +64,20 @@ _PROBLEMS: dict[FolderProblem, str] = {
     "other_kind": "This library holds another kind of video. Remove the folder and add it again.",
 }
 
-_WRITE_PROBLEMS: dict[WriteProblem, str] = {
+_UNFINISHED = (
+    "SubMon was interrupted while it changed a file in this folder, and could not finish that yet. If its "
+    "disk or share is away, bring it back and try again. Otherwise a file may keep a name that begins with "
+    ".submon-."
+)
+WRITE_PROBLEMS: dict[WriteProblem, str] = {
     "folder_read_only": "This folder is mounted read-only. Mount it with write access and try again.",
     "folder_not_permitted": "SubMon may not write in this folder. Check its owner and permissions.",
     "disk_full": "The disk of this folder is full.",
+    "folder_not_supported": "The disk or share of this folder cannot save a file without risk to others.",
     "folder_not_writable": "SubMon could not save a file in this folder. Its log has the details.",
+    "folder_elsewhere": "This folder leads to another place than when you allowed SubMon to save subtitles "
+    "in it. If that is right, allow it again.",
+    "unfinished_changes": _UNFINISHED,
 }
 
 router = APIRouter()
@@ -123,7 +134,46 @@ class _Move:
     roots: Sequence[Root]
 
 
-def _look_at_move(id: Id, body: RootChange, sessions: FreeSessions, looks: Looking) -> _Move | None:
+def _library_files(request: Request) -> Files:
+    files: Files = request.app.state.service.files
+    return files
+
+
+LibraryFiles = Annotated[Files, Depends(_library_files)]
+
+
+def _finish_changes(files: Files, looks: Looks, id: int) -> None:
+    """Before the folder is no longer where the journal says, as nobody would look for them there again."""
+    if not files.open_work(id):
+        return
+    try:
+        unfinished = looks.run(lambda stopped: files.recover(id), within=LOOK_LIMIT)
+    except TooSlow:
+        unfinished = 1
+    if unfinished:
+        raise _unfinished_changes()
+
+
+def _unfinished_changes() -> ApiError:
+    return ApiError(409, "unfinished_changes", _UNFINISHED, retryable=True)
+
+
+@contextmanager
+def _giving_up(files: Files, id: int, wanted: bool) -> Iterator[None]:
+    """Before the database forgets the folder's path, so that a crash in between brings nothing back there."""
+    given_up = files.give_up(id) if wanted else ()
+    if given_up is None:
+        raise _unfinished_changes()
+    try:
+        yield
+    except BaseException:
+        files.take_back(id, given_up)
+        raise
+
+
+def _look_at_move(
+    id: Id, body: RootChange, sessions: FreeSessions, looks: Looking, library_files: LibraryFiles
+) -> _Move | None:
     """None when the root stays where it is. Then nothing is asked and no folder looked at."""
     if body.path is None and body.link is None:
         return None
@@ -147,34 +197,50 @@ def _look_at_move(id: Id, body: RootChange, sessions: FreeSessions, looks: Looki
         files = [f"/{os.fsdecode(file)}" for file in known]
         found, check = _examine(looks, path, roots, id, everything, None, files, True)
     _refuse(check, confirmed=body.confirm)
+    if found != here and not body.leave_unfinished:
+        _finish_changes(library_files, looks, id)
     return _Move(None if found == here else found, link, server, roots)
 
 
+@dataclass(frozen=True)
+class _Tried:
+    raw_path: bytes
+    place: Path
+    """Where that path led, without links. A file could be saved there."""
+
+
 def _try_writing(
-    id: Id, body: RootChange, sessions: FreeSessions, looks: Looking, request: Request
-) -> bytes | None:
-    """The path of the folder in which a file could be saved. None when that was not asked for."""
+    id: Id, body: RootChange, sessions: FreeSessions, looks: Looking, files: LibraryFiles
+) -> _Tried | None:
+    """None when writing is not to be allowed."""
     if not body.may_write:
         return None
-    files: Files = request.app.state.service.files
     with sessions() as db:
         root = _get(db, id)
-        folder, health, detail = root.raw_path, root.health, root.health_detail
+        if root.path != body.shown_path:
+            raise changed_meanwhile()
+        raw_path, health, detail = root.raw_path, root.health, root.health_detail
         known = known_files(db, root)
-
-    def work() -> tuple[Health, str | None, WriteProblem | None]:
-        found, reason = health_of(folder, lambda: known)
-        if found is not Health.OK:
-            return found, reason, None
-        return found, None, files.why_not_writable(id, Path(os.fsdecode(folder)))
-
-    if health is Health.OK:
-        health, detail, problem = look(looks, work)
-        if problem:
-            raise ApiError(409, problem, _WRITE_PROBLEMS[problem])
     if health is not Health.OK:
-        raise ApiError(409, "folder_away", detail or "The folder is not as SubMon knows it.", retryable=True)
-    return folder
+        raise _away(detail)
+
+    def work() -> tuple[Path, Health, str | None, WriteProblem | None]:
+        # First, so that what is looked at next is the same place as the one that is tried.
+        place = Path(os.fsdecode(raw_path)).resolve()
+        found, reason = health_of(os.fsencode(place), lambda: known)
+        problem = files.why_not_writable(id, place) if found is Health.OK else None
+        return place, found, reason, problem
+
+    place, health, detail, problem = look(looks, work)
+    if health is not Health.OK:
+        raise _away(detail)
+    if problem:
+        raise ApiError(409, problem, WRITE_PROBLEMS[problem])
+    return _Tried(raw_path, place)
+
+
+def _away(detail: str | None) -> ApiError:
+    return ApiError(409, "folder_away", detail or "The folder is not as SubMon knows it.", retryable=True)
 
 
 @router.patch("/roots/{id}")
@@ -183,20 +249,31 @@ def change_root(
     body: RootChange,
     # Before `db`, so that nothing of the database is held while folders are looked at.
     move: Annotated[_Move | None, Depends(_look_at_move)],
-    tried: Annotated[bytes | None, Depends(_try_writing)],
+    tried: Annotated[_Tried | None, Depends(_try_writing)],
     db: Database,
     worker: Background,
+    files: LibraryFiles,
 ) -> RootItem:
+    with _giving_up(files, id, bool(move and move.path and body.leave_unfinished)):
+        item = _change(db, id, body, move, tried)
+    if move and move.link:
+        worker.read_server()
+    else:
+        worker.wake()
+    return item
+
+
+def _change(db: Session, id: int, body: RootChange, move: _Move | None, tried: _Tried | None) -> RootItem:
     lock_writes(db)
     root = _get(db, id)
     if move:
         if move.link:
             unchanged_server(db, move.server)
         _refuse_changed(db, move.roots)
-    if tried is not None and (root.raw_path != tried or root.health is not Health.OK):
+    if tried and (root.raw_path != tried.raw_path or root.health is not Health.OK):
         raise changed_meanwhile()
     if body.may_write is not None:
-        root.may_write = body.may_write
+        root.allowed_place = os.fsencode(tried.place) if tried else None
     if body.name is not None:
         root.name = body.name
     if move and move.link:
@@ -208,27 +285,40 @@ def change_root(
             stop_scan(db, scan)
         if move and move.path:
             root.raw_path = os.fsencode(move.path)
-            root.may_write = False
+            root.allowed_place = None
         root.exclusions = patterns
         db.flush()
         request_scan(db, id, Actor.OWNER)
     db.flush()
     [item] = _items(db, [root])
     db.commit()
-    if move and move.link:
-        worker.read_server()
-    else:
-        worker.wake()
     return item
 
 
-@router.delete("/roots/{id}", status_code=204)
-def remove_root(id: Id, db: Database, worker: Background) -> None:
-    """Forgets what is known about the folder. Its scan ends when it finds its own row gone."""
-    lock_writes(db)
-    _get(db, id)
-    db.execute(delete(Root).where(Root.id == id))
-    db.commit()
+def _finish_before_removal(
+    id: Id, sessions: FreeSessions, looks: Looking, files: LibraryFiles, leave_unfinished: bool = False
+) -> None:
+    with sessions() as db:
+        _get(db, id)
+    if not leave_unfinished:
+        _finish_changes(files, looks, id)
+
+
+# The dependency is there and not a parameter, as it only looks. It comes before `db`, so that nothing of the
+# database is held while folders are looked at.
+@router.delete("/roots/{id}", status_code=204, dependencies=[Depends(_finish_before_removal)])
+def remove_root(
+    id: Id, db: Database, worker: Background, files: LibraryFiles, leave_unfinished: bool = False
+) -> None:
+    """Forgets what is known about the folder. Its scan ends when it finds its own row gone.
+
+    `leave_unfinished` removes it although a change of a file was interrupted and could not be finished.
+    """
+    with _giving_up(files, id, leave_unfinished):
+        lock_writes(db)
+        _get(db, id)
+        db.execute(delete(Root).where(Root.id == id))
+        db.commit()
     worker.record_again()
 
 
@@ -359,7 +449,7 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
             kind=root.media_type,
             path=root.path,
             exclusions=root.exclusions,
-            may_write=root.may_write,
+            may_write=root.allowed_place is not None,
             health=root.health,
             health_message=root.health_detail,
             last_complete_scan=root.last_complete_scan,

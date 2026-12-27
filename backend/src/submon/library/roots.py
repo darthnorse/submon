@@ -30,7 +30,15 @@ type FolderProblem = Literal[
 ]
 """Why a folder cannot be a root, or not without the owner's word. The API finds the last five."""
 
-type WriteProblem = Literal["folder_read_only", "folder_not_permitted", "disk_full", "folder_not_writable"]
+type WriteProblem = Literal[
+    "folder_read_only",
+    "folder_not_permitted",
+    "disk_full",
+    "folder_not_supported",
+    "folder_not_writable",
+    "folder_elsewhere",
+    "unfinished_changes",
+]
 """Why SubMon cannot save files in a folder."""
 
 _EXAMPLES = 3

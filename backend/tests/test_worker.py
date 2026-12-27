@@ -1302,6 +1302,36 @@ def test_lost_mount_fails_no_file(films: Path, sessions: Sessions, probes: Probe
     assert set(probe_states(sessions).values()) == {ProbeState.OK}
 
 
+def test_a_healthy_folder_is_told_of_after_each_look(
+    films: Path, sessions: Sessions, probes: Probes, tmp_path: Path
+) -> None:
+    make_library(films, many(3))
+    root_id = add_root(sessions, films)
+    away = films.with_name("away")
+    told: list[int] = []
+    config = Config(folder=tmp_path / "config", port=8383, web=None)
+    set_to(sessions, schedule="manual")
+    worker = Worker(sessions, config, clock=Clock(), on_healthy=told.append)
+    worker.start()
+    try:
+        scan_once(sessions, worker, root_id)
+        until(idle(worker))
+        assert set(told) == {root_id}
+
+        told.clear()
+        films.rename(away)
+        scan_once(sessions, worker, root_id)
+        until(idle(worker))
+        assert told == []
+
+        away.rename(films)
+        scan_once(sessions, worker, root_id)
+        until(idle(worker))
+        assert set(told) == {root_id}
+    finally:
+        worker.stop()
+
+
 def test_changed_file_is_not_tried_in_a_loop(
     films: Path, sessions: Sessions, probes: Probes, tmp_path: Path
 ) -> None:

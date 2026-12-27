@@ -19,6 +19,10 @@ from submon.names.tags import (
 )
 
 _AFTER_STEM = ".-_ "
+# Plex takes "hi.sdh" for Southern Kurdish, and Jellyfin takes "ga" for a language of Ghana.
+_MISREAD = frozenset({"hi", "ga"})
+# Jellyfin shows no language for these two unless the plain one follows.
+_UNKNOWN_REGIONS = frozenset({"es-ES", "fr-FR"})
 
 
 @dataclass(frozen=True)
@@ -70,9 +74,11 @@ def _named(stem: str, language: str, form: Form, extension: str) -> str:
 
 
 def name_code(language: str) -> str:
-    """What says this language in a file name. A code that is also a country is replaced by one of three
-    letters."""
-    return Language.fromalpha2(language).alpha3b if language in COUNTRY_CODES else language
+    """What says this language in a file name, so that Plex, Jellyfin, Emby and SubMon all read it. A code
+    that is also a country is replaced by one of three letters."""
+    if language in COUNTRY_CODES or language in _MISREAD:
+        return str(Language.fromalpha2(language).alpha3b)
+    return f"{language}.{base_of(language)}" if language in _UNKNOWN_REGIONS else language
 
 
 def _without_marker(stem: str) -> str:

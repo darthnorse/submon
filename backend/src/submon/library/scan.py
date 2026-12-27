@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import (
     ACTIVE_SCANS,
+    Actor,
     CheckState,
     Event,
     EventKind,
@@ -75,6 +76,40 @@ def run_scan(sessions: sessionmaker[Session], scan_id: int, *, stop: Callable[[]
         _Run(sessions, scan_id).run(stop)
     except _Ended:
         _log.info("Scan %d ended because it was stopped or its folder was removed", scan_id)
+
+
+def look_into(root: Root, folder: PurePosixPath) -> Folder:
+    """One folder as a scan would read it."""
+    return SecondLook(Path(os.fsdecode(root.raw_path)), root.media_type, root.exclusions).at(folder)
+
+
+def store_subtitles(db: Session, root: Root, folder: Folder, *, told: bytes) -> None:
+    """Stores the subtitles of one folder without a scan. Nothing is marked as gone.
+
+    `told` is the path of a new one that the caller records itself. Call `lock_writes` first.
+    """
+    base = _raw(folder.path)
+    files = [file for file in join_pairs(folder.files) if file.kind == "subtitle"]
+    news = _store(db, SubtitleFile, root.id, base, files, scan=None)
+    if not news:
+        return
+    attach(db, root.id, base)
+    _mark_videos_of(db, root.id, base, news)
+    if root.last_complete_scan:
+        _record(db, root.id, base, [item for item in news if item.raw_path != told], Actor.SCHEDULE)
+
+
+def store_removal(db: Session, root_id: int, raw_path: bytes) -> None:
+    """SubMon removed this subtitle itself. The caller records that."""
+    gone = (
+        update(SubtitleFile)
+        .where(SubtitleFile.root_id == root_id, SubtitleFile.raw_path == raw_path)
+        .where(SubtitleFile.missing_since.is_(None))
+        .values(missing_since=datetime.now(UTC))
+        .returning(SubtitleFile.id)
+    )
+    ids = list(db.scalars(gone))
+    mark_stale(db, set().union(*links_of(db, ids).values()))
 
 
 class _Run:
@@ -190,11 +225,18 @@ class _Run:
             news = [
                 item
                 for model, kind in ((MediaFile, "video"), (SubtitleFile, "subtitle"))
-                for item in self._store(db, model, base, [file for file in files if file.kind == kind])
+                for item in _store(
+                    db,
+                    model,
+                    self._root_id,
+                    base,
+                    [file for file in files if file.kind == kind],
+                    scan=self._id,
+                )
             ]
             if news:
                 attach(db, self._root_id, base)
-                self._mark_videos_of(db, base, news)
+                _mark_videos_of(db, self._root_id, base, news)
                 self._record(db, base, news)
             scan.added += sum(item.kind is not EventKind.REPLACED for item in news)
             scan.changed += sum(item.kind is EventKind.REPLACED for item in news)
@@ -208,81 +250,9 @@ class _Run:
                 scan.links_skipped += folder.links
                 scan.last_folder = str(folder.path)
 
-    def _store(self, db: Session, model: _Model, base: bytes, files: Sequence[Found]) -> list[_News]:
-        columns = (model.id, model.raw_path, model.size, model.mtime_ns, model.version, model.missing_since)
-        rows = db.execute(select(*columns).where(inside(model, self._root_id, base)))
-        known = {row.raw_path: row for row in rows}
-        now = datetime.now(UTC)
-        news: list[_News] = []
-        new: list[dict[str, Any]] = []
-        seen: list[dict[str, Any]] = []
-        for file in files:
-            name = os.fsencode(file.name)
-            raw_path = base + b"/" + name if base else name
-            facts = {"size": file.size, "mtime_ns": file.mtime_ns, "last_seen_scan": self._id}
-            row = known.get(raw_path)
-            if row is None:
-                new.append(
-                    {"root_id": self._root_id, "raw_path": raw_path, "path": shown(raw_path)}
-                    | facts
-                    | ({"version_changed_at": now} if model is MediaFile else {"match": Match.NONE})
-                )
-                news.append(_News(EventKind.ADDED, "new_file", model, raw_path))
-                continue
-            changed = (row.size, row.mtime_ns) != (file.size, file.mtime_ns)
-            values: dict[str, Any] = {"id": row.id, "last_seen_scan": self._id}
-            if changed:
-                values |= facts | {"version": row.version + 1} | _unread(model, now)
-            if row.missing_since:
-                values["missing_since"] = None
-                reason = "found_again_changed" if changed else "found_again"
-                news.append(_News(EventKind.BACK, reason, model, raw_path))
-            elif changed:
-                news.append(_News(EventKind.REPLACED, "size_or_time_changed", model, raw_path))
-            if model is MediaFile and (changed or row.missing_since):
-                values["coverage_stale"] = True
-            seen.append(values)
-        if new:
-            db.execute(insert(model), new)
-        if seen:
-            db.execute(update(model), seen)
-        return news
-
-    def _mark_videos_of(self, db: Session, base: bytes, news: Sequence[_News]) -> None:
-        """A subtitle that changed or came back may belong to the same videos as before."""
-        paths = {item.raw_path for item in news if item.model is SubtitleFile}
-        if paths:
-            subtitles = self._ids(db, SubtitleFile, base)
-            links = links_of(db, [subtitles[path] for path in paths])
-            mark_stale(db, set().union(*links.values()))
-
     def _record(self, db: Session, base: bytes, news: Sequence[_News]) -> None:
-        if self._first:
-            return
-        videos, subtitles = self._ids(db, MediaFile, base), self._ids(db, SubtitleFile, base)
-        paths = {item.raw_path for item in news if item.model is SubtitleFile}
-        owners = _owners(db, [subtitles[path] for path in paths])
-        now = datetime.now(UTC)
-        rows = []
-        for item in news:
-            is_video = item.model is MediaFile
-            rows.append(
-                {
-                    "at": now,
-                    "kind": item.kind,
-                    "actor": self._actor,
-                    "reason": item.reason,
-                    "media_file_id": videos[item.raw_path]
-                    if is_video
-                    else owners.get(subtitles[item.raw_path]),
-                    "detail": {"type": "video" if is_video else "subtitle", "path": shown(item.raw_path)},
-                }
-            )
-        db.execute(insert(Event), rows)
-
-    def _ids(self, db: Session, model: _Model, base: bytes) -> dict[bytes, int]:
-        rows = db.execute(select(model.raw_path, model.id).where(inside(model, self._root_id, base)))
-        return {row.raw_path: row.id for row in rows}
+        if not self._first:
+            _record(db, self._root_id, base, news, self._actor)
 
     def _unseen(self) -> tuple[int, dict[PurePosixPath, list[_File]]]:
         """How many files were known before this scan, and by folder those it did not come across.
@@ -369,6 +339,89 @@ class _Run:
                 "Scan %d is %s: %d files, %d added, %d changed, %d missing",
                 *(self._id, state, scan.files_seen, scan.added, scan.changed, scan.missing),
             )
+
+
+def _store(
+    db: Session, model: _Model, root_id: int, base: bytes, files: Sequence[Found], *, scan: int | None
+) -> list[_News]:
+    """Without a scan, a running one still counts the files as not seen, and looks for them itself."""
+    columns = (model.id, model.raw_path, model.size, model.mtime_ns, model.version, model.missing_since)
+    rows = db.execute(select(*columns).where(inside(model, root_id, base)))
+    known = {row.raw_path: row for row in rows}
+    now = datetime.now(UTC)
+    news: list[_News] = []
+    new: list[dict[str, Any]] = []
+    seen: list[dict[str, Any]] = []
+    by_scan = {} if scan is None else {"last_seen_scan": scan}
+    for file in files:
+        name = os.fsencode(file.name)
+        raw_path = base + b"/" + name if base else name
+        facts = {"size": file.size, "mtime_ns": file.mtime_ns} | by_scan
+        row = known.get(raw_path)
+        if row is None:
+            new.append(
+                {"root_id": root_id, "raw_path": raw_path, "path": shown(raw_path)}
+                | facts
+                | ({"version_changed_at": now} if model is MediaFile else {"match": Match.NONE})
+            )
+            news.append(_News(EventKind.ADDED, "new_file", model, raw_path))
+            continue
+        changed = (row.size, row.mtime_ns) != (file.size, file.mtime_ns)
+        values: dict[str, Any] = {"id": row.id} | by_scan
+        if changed:
+            values |= facts | {"version": row.version + 1} | _unread(model, now)
+        if row.missing_since:
+            values["missing_since"] = None
+            reason = "found_again_changed" if changed else "found_again"
+            news.append(_News(EventKind.BACK, reason, model, raw_path))
+        elif changed:
+            news.append(_News(EventKind.REPLACED, "size_or_time_changed", model, raw_path))
+        if model is MediaFile and (changed or row.missing_since):
+            values["coverage_stale"] = True
+        seen.append(values)
+    if new:
+        db.execute(insert(model), new)
+    if seen:
+        db.execute(update(model), seen)
+    return news
+
+
+def _mark_videos_of(db: Session, root_id: int, base: bytes, news: Sequence[_News]) -> None:
+    """A subtitle that changed or came back may belong to the same videos as before."""
+    paths = {item.raw_path for item in news if item.model is SubtitleFile}
+    if paths:
+        subtitles = _ids(db, SubtitleFile, root_id, base)
+        links = links_of(db, [subtitles[path] for path in paths])
+        mark_stale(db, set().union(*links.values()))
+
+
+def _record(db: Session, root_id: int, base: bytes, news: Sequence[_News], actor: Actor) -> None:
+    if not news:
+        return
+    videos = _ids(db, MediaFile, root_id, base)
+    subtitles = _ids(db, SubtitleFile, root_id, base)
+    paths = {item.raw_path for item in news if item.model is SubtitleFile}
+    owners = _owners(db, [subtitles[path] for path in paths])
+    now = datetime.now(UTC)
+    rows = []
+    for item in news:
+        is_video = item.model is MediaFile
+        rows.append(
+            {
+                "at": now,
+                "kind": item.kind,
+                "actor": actor,
+                "reason": item.reason,
+                "media_file_id": videos[item.raw_path] if is_video else owners.get(subtitles[item.raw_path]),
+                "detail": {"type": "video" if is_video else "subtitle", "path": shown(item.raw_path)},
+            }
+        )
+    db.execute(insert(Event), rows)
+
+
+def _ids(db: Session, model: _Model, root_id: int, base: bytes) -> dict[bytes, int]:
+    rows = db.execute(select(model.raw_path, model.id).where(inside(model, root_id, base)))
+    return {row.raw_path: row.id for row in rows}
 
 
 def _locked(db: Session, *where: ColumnElement[bool]) -> Scan:

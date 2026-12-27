@@ -599,12 +599,28 @@ def test_suggest_name() -> None:
     assert suggest_name("Die Hard (1988).mkv", "en", "full", ".ass") == "Die Hard (1988).en.ass"
     assert suggest_name("Mr. Smith", "en", "sdh", ".srt") == "Mr. Smith.en.sdh.srt"
     assert suggest_name("Film.mkv", "my", "full", ".srt") == "Film.bur.srt"
+    assert suggest_name("Film.mkv", "es-ES", "sdh", ".srt") == "Film.es-ES.es.sdh.srt"
+    assert suggest_name("Film.mkv", "fr-FR", "forced", ".srt") == "Film.fr-FR.fr.forced.srt"
+    assert suggest_name("Film.mkv", "hi", "sdh", ".srt") == "Film.hin.sdh.srt"
 
 
 @pytest.mark.parametrize(
-    ("language", "code"), [("en", "en"), ("be", "bel"), ("br", "bre"), ("am", "amh"), ("es-419", "es-419")]
+    ("language", "code"),
+    [
+        ("en", "en"),
+        ("be", "bel"),
+        ("br", "bre"),
+        ("am", "amh"),
+        ("es", "es"),
+        ("es-419", "es-419"),
+        ("pt-PT", "pt-PT"),
+        ("hi", "hin"),
+        ("ga", "gle"),
+        ("es-ES", "es-ES.es"),
+        ("fr-FR", "fr-FR.fr"),
+    ],
 )
-def test_the_code_in_a_name_is_no_country(language: str, code: str) -> None:
+def test_the_code_in_a_name_is_read_right_by_media_servers(language: str, code: str) -> None:
     assert name_code(language) == code
 
 

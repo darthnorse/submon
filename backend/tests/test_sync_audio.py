@@ -107,11 +107,11 @@ def test_whole_check_respects_the_timeout(
 ) -> None:
     allowed: list[float] = []
 
-    def slow_probe(path: Path, *, timeout: float) -> MediaInfo:
+    def slow_probe(path: Path, *, timeout: float, **_: object) -> MediaInfo:
         time.sleep(1)
         return probe(path, timeout=timeout)
 
-    def refuse(*_: object, timeout: float) -> None:
+    def refuse(*_: object, timeout: float, **__: object) -> None:
         allowed.append(timeout)
         raise SyncError("stopped")
 

@@ -1,8 +1,7 @@
 import logging
-import os
 import re
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Protocol
@@ -16,7 +15,9 @@ from submon.config import Config
 from submon.db.engine import one_moment, open_database
 from submon.db.migrate import MigrationFailed, migrate
 from submon.db.models import MediaServer, Root
+from submon.downloads import run
 from submon.downloads.accounts import Accounts, Connect
+from submon.downloads.queue import Downloads
 from submon.downloads.search import Results
 from submon.library.roots import WriteProblem
 from submon.profiles.assign import make_first_profile
@@ -40,12 +41,22 @@ use that pool too.
 """
 
 
-class Files(Protocol):
+class Files(run.Files, Protocol):
     """What the API may have done to the files of a library. It comes from outside, see `create_app`."""
 
-    def why_not_writable(self, root_id: int, folder: Path) -> WriteProblem | None: ...
+    def why_not_writable(self, root_id: int, place: Path) -> WriteProblem | None: ...
 
-    def recover(self, roots: Sequence[tuple[int, Path]]) -> None: ...
+    def start(self, root_ids: Collection[int]) -> None: ...
+
+    def open_work(self, root_id: int) -> int: ...
+
+    def recover(self, root_id: int) -> int: ...
+
+    def recover_soon(self, root_id: int) -> None: ...
+
+    def give_up(self, root_id: int) -> Collection[str] | None: ...
+
+    def take_back(self, root_id: int, given_up: Collection[str]) -> None: ...
 
 
 class Service:
@@ -62,6 +73,7 @@ class Service:
         self._config = config
         self._connect = connect
         self._files = files
+        self._downloads: Downloads | None = None
         self._with_worker = worker
         self._working = False
         self._stopping = threading.Event()
@@ -91,6 +103,12 @@ class Service:
             raise RuntimeError("this SubMon was started without a way to change files")
         return self._files
 
+    @property
+    def downloads(self) -> Downloads:
+        if self._downloads is None:
+            raise RuntimeError("this SubMon was started without a way to change files")
+        return self._downloads
+
     def check_ready(self) -> None:
         # Read once: the thread that starts SubMon can clear it at any time.
         if problem := self._problem:
@@ -104,12 +122,23 @@ class Service:
             with self.sessions.begin() as db:
                 make_first_profile(db)
                 _note_lost_tokens(db)
-                roots = [(root.id, Path(os.fsdecode(root.raw_path))) for root in db.scalars(select(Root))]
-            if self._files:
-                self._files.recover(roots)
+                roots = db.scalars(select(Root.id)).all()
             self.accounts = Accounts(self.sessions, self._config.opensubtitles_key, self._connect)
             self.results = Results(self.sessions, self.accounts)
-            self.worker = Worker(self.sessions, self._config)
+            if self._files:
+                self._files.start(roots)
+                self._downloads = Downloads(
+                    *(self.sessions, self.accounts, self.results, self._files),
+                    on_change=lambda: self.worker.wake(),
+                )
+                self.worker = Worker(
+                    self.sessions,
+                    self._config,
+                    on_healthy=self._files.recover_soon,
+                    downloads=self._downloads,
+                )
+            else:
+                self.worker = Worker(self.sessions, self._config)
             if self._with_worker and not self._stopping.is_set():
                 self.worker.start()
                 self._working = True

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import os
 import platform
 import shutil
@@ -76,15 +77,9 @@ def kill_and_recover(folder: Path) -> None:
 
 def write_test(folder: Path) -> None:
     """What SubMon does before it is allowed to write in a folder."""
-    for steps in range(1, 80):
-        place = fresh(folder / str(steps))
-        killed = killed_child(place, "try", steps)
+    for place, _ in each_run(folder, "try", False, killed_child):
         service_for(place).recover()
-        if files(place) != START:
-            raise AssertionError("the test of a folder left a file")
-        if not killed:
-            return
-    raise AssertionError("the test of a folder never finished")
+        assert_settled(place, "try")
 
 
 def swapped_folder(folder: Path) -> None:
@@ -125,7 +120,9 @@ def swapped_at(place: Path, kind: str, step: int, undoing: bool) -> bool:
     library.unlink()
     (place / "moved").rename(library)
     service_for(place).recover()
-    expected = RESULT[kind] if finished and not undo else START
+    # An undo that finds the folder moved before its first change leaves everything as it is.
+    stays = step == 1 if undo else finished
+    expected = RESULT[kind] if stays else START
     if visible(place) != expected or Journal(place / "journal").unfinished():
         raise AssertionError(f"{kind} left {sorted(visible(place))}")
     return True
@@ -270,6 +267,8 @@ def main() -> int:
     parser.add_argument("--child", nargs=2, metavar=("ACTION", "NUMBER"), help=argparse.SUPPRESS)
     parser.add_argument("--disk-folder", type=Path, help="the same folder on one disk of the share")
     options = parser.parse_args()
+    # What recovery keeps after a kill is judged by the checks, not by who reads the output.
+    logging.getLogger("submon").addHandler(logging.NullHandler())
     if options.child:
         run_child(options.folder, options.child[0], int(options.child[1]))
         return 0
