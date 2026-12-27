@@ -37,6 +37,9 @@ export function stateOf({ scan, health_message }: Root): { text: string; isProbl
 
 export const isScanning = ({ scan }: Root) => scan?.state === "queued" || scan?.state === "running";
 
+/** The API could not finish a change of a file, and the owner may give that up. */
+export const UNFINISHED = "unfinished_changes";
+
 /** What the scan or the look at the folder came to, which the owner is asked to accept. */
 const missingIn = ({ scan, health_message }: Root) =>
   scan?.state === "needs_confirmation" ? scan.error : health_message;
@@ -64,12 +67,15 @@ export function RootFolder({ root, onRemoved }: Props) {
     }
     await lookAgain();
   });
-  const removing = useAction(async () => {
-    await ok(api.DELETE("/api/v1/roots/{id}", { params: { path: { id } } }));
+  const removing = useAction(async (leave_unfinished: boolean) => {
+    await ok(api.DELETE("/api/v1/roots/{id}", { params: { path: { id }, query: { leave_unfinished } } }));
     onRemoved();
   });
+  const isUnfinished = removing.problem?.code === UNFINISHED;
   const allowing = useAction(async (may_write: boolean) => {
-    await ok(api.PATCH("/api/v1/roots/{id}", { params: { path: { id } }, body: { may_write } }));
+    await ok(
+      api.PATCH("/api/v1/roots/{id}", { params: { path: { id } }, body: { may_write, shown_path: path } }),
+    );
     await askAgain(rootsQuery);
   });
   const accepting = useAccepting();
@@ -152,8 +158,13 @@ export function RootFolder({ root, onRemoved }: Props) {
         <Dialog
           title="Remove this folder from SubMon?"
           action={
-            <Button primary busy={removing.busy} waiting="Removing…" onClick={removing.start}>
-              Remove from SubMon
+            <Button
+              primary
+              busy={removing.busy}
+              waiting="Removing…"
+              onClick={() => removing.start(isUnfinished)}
+            >
+              {isUnfinished ? "Remove it anyway" : "Remove from SubMon"}
             </Button>
           }
           busy={removing.busy}

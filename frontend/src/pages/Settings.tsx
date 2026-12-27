@@ -33,7 +33,7 @@ import { Field } from "../components/Field";
 import { Folders, isConfirmable } from "../components/Folders";
 import { Heading } from "../components/Heading";
 import { PAUSED_TEXT, PauseButton } from "../components/Progress";
-import { isScanning, RootFolder } from "../components/RootFolder";
+import { isScanning, RootFolder, UNFINISHED } from "../components/RootFolder";
 import { SCHEDULES } from "../components/reasons";
 import { optionsOf, Select } from "../components/Select";
 import { ServerStatus } from "../components/ServerStatus";
@@ -279,10 +279,12 @@ function FolderForm({ root: now }: { root: Root }) {
   const [exclusions, setExclusions] = useState(root.exclusions.join("\n"));
   /** The path that SubMon is not sure about, which the owner may use all the same. */
   const [unsure, setUnsure] = useState<string | null>(null);
+  /** The owner was told of a change of a file that is unfinished, and may give that up. */
+  const [unfinished, setUnfinished] = useState<string | null>(null);
   const navigate = useNavigate();
   const isHere = useIsHere();
   const field = useId();
-  const saving = useAction(async (confirm: boolean) => {
+  const saving = useAction(async (confirm: boolean, leave_unfinished: boolean) => {
     const lines = linesOf(exclusions);
     const changes = {
       ...(path !== root.path && { path }),
@@ -292,9 +294,14 @@ function FolderForm({ root: now }: { root: Root }) {
     if (Object.keys(changes).length > 0) {
       const params = { path: { id: root.id } };
       try {
-        await ok(api.PATCH("/api/v1/roots/{id}", { params, body: { ...changes, confirm } }));
+        await ok(
+          api.PATCH("/api/v1/roots/{id}", { params, body: { ...changes, confirm, leave_unfinished } }),
+        );
       } catch (error) {
-        setUnsure(isConfirmable((error as { code?: string }).code) ? path : null);
+        const { code } = error as { code?: string };
+        // It is looked at after the path, so that the path is confirmed when this is refused.
+        if (code === UNFINISHED) setUnfinished(path);
+        else setUnsure(isConfirmable(code) ? path : null);
         if (!isHere.current) noteNotSaved(root.id, { root, problem: error as ApiProblem });
         throw error;
       }
@@ -308,7 +315,7 @@ function FolderForm({ root: now }: { root: Root }) {
       className="form"
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
-        saving.start(false);
+        saving.start(false, false);
       }}
     >
       <Field label="Path" value={path} onChange={setPath} />
@@ -332,8 +339,11 @@ function FolderForm({ root: now }: { root: Root }) {
         <Button primary busy={saving.busy} waiting="Saving…">
           Save
         </Button>
-        {unsure === path && !saving.busy && (
-          <Button onClick={() => saving.start(true)}>Use this folder anyway</Button>
+        {unfinished === path && !saving.busy ? (
+          <Button onClick={() => saving.start(unsure === path, true)}>Change the path anyway</Button>
+        ) : (
+          unsure === path &&
+          !saving.busy && <Button onClick={() => saving.start(true, false)}>Use this folder anyway</Button>
         )}
         <Link className="button" to="/settings/libraries">
           Cancel

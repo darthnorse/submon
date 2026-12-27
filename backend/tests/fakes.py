@@ -1,4 +1,8 @@
+import os
 from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
 
 from submon.providers.base import (
     Candidate,
@@ -44,3 +48,15 @@ class FakeProvider:
         self.calls += 1
         if self.failure:
             raise self.failure
+
+
+def refuse_new_files(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    """As a library folder that is mounted read-only, or not SubMon's. The tests may run as root."""
+    real = os.open
+
+    def refuse(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if flags & os.O_CREAT and str(path).startswith(".submon-"):
+            raise OSError(code, os.strerror(code))
+        return real(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refuse)

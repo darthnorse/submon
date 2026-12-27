@@ -99,8 +99,10 @@ class Worker:
         config: Config,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        on_healthy: Callable[[int], None] = lambda root_id: None,
     ) -> None:
         self._sessions = sessions
+        self._on_healthy = on_healthy
         self._artwork = config.artwork
         self._clock = clock
         self._stopping = threading.Event()
@@ -343,6 +345,10 @@ class Worker:
             with self._sessions.begin() as db:
                 end_scan(db, scan.id, ScanState.FAILED, "The scan ended because of an unexpected error.")
             raise
+        with self._sessions() as db:
+            health = db.scalar(select(Root.health).where(Root.id == scan.root_id))
+        if health is Health.OK:
+            self._on_healthy(scan.root_id)
 
     def _follow_server(self) -> None:
         if self._server and self._server.done:
@@ -468,8 +474,13 @@ class Worker:
         self._root_looks[root_id] = now
         with self._sessions.begin() as db:
             root = db.get(Root, root_id)
-            if root and check_health(db, root) is not Health.OK:
-                _log.warning("Reading the files of root %d waits for its next scan", root_id)
+            if not root:
+                return
+            health = check_health(db, root)
+        if health is Health.OK:
+            self._on_healthy(root_id)
+        else:
+            _log.warning("Reading the files of root %d waits for its next scan", root_id)
 
 
 class _Interrupted(Exception):

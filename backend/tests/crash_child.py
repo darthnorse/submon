@@ -16,6 +16,7 @@ OLD, NEW = b"old\r\n", b"new\n" * 1000
 KINDS = ["create", "rename", "replace"]
 START = {"film.srt": OLD}
 RESULT = {
+    "try": START,
     "create": {"film.srt": OLD, "new.srt": NEW},
     "rename": {"new.srt": OLD},
     "replace": {"film.srt": NEW},
@@ -48,8 +49,14 @@ def allow_only(method: str, put: Callable[[object, str, object], None] = setattr
 
 
 def burn_inside_moves(fuse: Fuse) -> None:
-    """Adds chances to die while a file has both names, is partly written, or its new name is only claimed."""
-    link, write, rename = os.link, os.write, os.rename
+    """Adds chances to die while a file is made, is partly written, has both names or is claimed."""
+    open_, link, write, rename = os.open, os.link, os.write, os.rename
+
+    def open_then_burn(path: str, flags: int, *args: int, **kwargs: int) -> int:
+        handle = open_(path, flags, *args, **kwargs)
+        if flags & os.O_CREAT:
+            fuse()
+        return handle
 
     def link_then_burn(*args: object, **kwargs: object) -> None:
         link(*args, **kwargs)  # type: ignore[arg-type]
@@ -63,6 +70,7 @@ def burn_inside_moves(fuse: Fuse) -> None:
         fuse()
         rename(*args, **kwargs)  # type: ignore[arg-type]
 
+    os.open = open_then_burn  # type: ignore[assignment]
     os.rename = burn_then_rename  # type: ignore[assignment]
     os.link = link_then_burn  # type: ignore[assignment]
     os.write = burn_then_write_a_part  # type: ignore[assignment]
@@ -80,7 +88,18 @@ def files(folder: Path) -> dict[str, bytes]:
 
 
 def visible(folder: Path) -> dict[str, bytes]:
-    return {name: content for name, content in files(folder).items() if not name.endswith(".bak")}
+    """Without backups, and without empty files that SubMon made but was killed before it could note that."""
+    noted = kept(folder)
+    return {
+        name: content
+        for name, content in files(folder).items()
+        if not name.endswith(".bak") and not (name in noted and not content)
+    }
+
+
+def kept(folder: Path) -> set[str]:
+    journal = Journal(folder / "journal")
+    return {name for path in journal.directory.glob("*.json") for name in journal.get(path.stem).kept}
 
 
 def states(folder: Path) -> list[State]:
@@ -100,14 +119,14 @@ def require(correct: bool, problem: str) -> None:
 
 def assert_settled(folder: Path, kind: str, *, undoing: bool = False) -> None:
     left, found = visible(folder), states(folder)
-    finished = left == RESULT[kind] and not undoing
+    finished = left == RESULT[kind] and not undoing and kind != "try"
     require(finished or left == START, f"{kind} left {sorted(left)}")
     # Only a change that was killed before its first journal entry leaves none.
     unrecorded = found == [] and not finished and not undoing
     end = State.COMMITTED if finished else State.ROLLED_BACK
     require(unrecorded or found == [end], f"{kind} ended as {found}")
     usual = (folder / "usual-access").stat().st_mode
-    modes = {path.stat().st_mode for path in (folder / "library").iterdir()}
+    modes = {path.stat().st_mode for path in (folder / "library").iterdir() if path.name in left}
     require(modes == {usual}, f"{kind} changed who may read a file")
     backups = [content for name, content in files(folder).items() if name.endswith(".bak")]
     require(backups == ([OLD] if kind == "replace" and finished else []), f"{kind} has the wrong backup")

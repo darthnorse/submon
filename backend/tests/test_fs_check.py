@@ -88,7 +88,10 @@ def broken(program: Path, folder: Path, **additions: str) -> Path:
             "race",
             {"primitives": NO_CLAIM, "service": "\n_require_absent = lambda _: None\n"},
         ),
-        ("kill_and_recover", {"primitives": REFUSE, "service": "\n_Change._twins = lambda *_: False\n"}),
+        (
+            "kill_and_recover",
+            {"primitives": REFUSE, "service": "\n_Change._are_one_file = lambda *_: False\n"},
+        ),
         ("kill_and_recover", {"primitives": CLAIM, "service": "\nfinish_claim = lambda *_: False\n"}),
         ("swapped_folder", {"primitives": "\nHeld.are_in_place = lambda _: True\n"}),
         ("swapped_folder", {"primitives": BY_PATH}),

@@ -11,17 +11,17 @@ from typing import Any, cast
 
 import pytest
 
+import crash_child
 from crash_child import KINDS, METHODS, RESULT, START, allow_only, change, move
+from fakes import refuse_new_files
 from submon.files import primitives
-from submon.files.journal import Journal, State
+from submon.files.journal import Journal, JournalUnusable, State
 from submon.files.primitives import (
-    DiskFull,
+    CannotWrite,
     FileOpError,
     FingerprintMismatch,
     Held,
-    NoPermission,
     OutsideRoot,
-    ReadOnlyFolder,
     RollbackConflict,
     TargetExists,
     UnsafeName,
@@ -464,7 +464,9 @@ def test_replacement_in_another_group_gives_that_group_no_extra_access(
     owner = types.SimpleNamespace(st_uid=os.getuid(), st_gid=os.getgid() + 1, st_mode=original)
     monkeypatch.setattr(os, "fchown", refuse(errno.EPERM))
     with Held(root, [root / "film.srt"]) as held:
-        primitives.write_new(held.entry(root / "film.srt"), NEW, cast(os.stat_result, owner))
+        handle = primitives.create_new(held.entry(root / "film.srt"), private=True)
+        primitives.fill(handle, NEW, cast(os.stat_result, owner))
+        os.close(handle)
     assert (root / "film.srt").stat().st_mode & 0o777 == expected
 
 
@@ -792,7 +794,8 @@ def before_call(patch: pytest.MonkeyPatch, number: int, act: Callable[[], None])
 
     def count(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
         def counted(*args: Any, **kwargs: Any) -> Any:
-            if not acting:
+            of_the_library = name != "unlink" or "dir_fd" in kwargs
+            if not acting and of_the_library:
                 calls.append(name)
                 if len(calls) == number:
                     acting.append(True)
@@ -875,23 +878,21 @@ def test_trying_a_folder_leaves_nothing(root: Path, journal: Journal) -> None:
         seen.append({path.name for path in root.iterdir()} - {"film.srt"})
 
     FileService(root, journal, on_step=look).can_write(root)
-    [made] = [names for names in seen if names]
+    made = {name for names in seen for name in names}
+    assert {name.rpartition(".")[2] for name in made} == {"tmp", "trial"}
     assert all(name.startswith(".submon-") for name in made)
-    assert len(made) == 1
+    assert max(map(len, seen)) == 1
     assert files(root) == {"film.srt": OLD}
     assert journal.unfinished() == []
 
 
 @pytest.mark.parametrize(
-    ("call", "code", "refusal"),
+    ("call", "code"),
     [
-        ("open", errno.EROFS, ReadOnlyFolder),
-        ("open", errno.EACCES, NoPermission),
-        ("open", errno.EPERM, NoPermission),
-        ("open", errno.ENOSPC, DiskFull),
-        ("write", errno.ENOSPC, DiskFull),
-        ("write", errno.EDQUOT, DiskFull),
-        ("write", errno.EIO, FileOpError),
+        ("open", errno.EROFS),
+        ("open", errno.EACCES),
+        ("write", errno.ENOSPC),
+        ("write", errno.EIO),
     ],
 )
 def test_folder_that_cannot_be_written_says_why(
@@ -900,19 +901,14 @@ def test_folder_that_cannot_be_written_says_why(
     monkeypatch: pytest.MonkeyPatch,
     call: str,
     code: int,
-    refusal: type[Exception],
 ) -> None:
-    real = os.open
-
-    def open_only_what_is_there(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
-        if flags & os.O_CREAT and str(path).startswith(".submon-"):
-            raise OSError(code, os.strerror(code))
-        return real(path, flags, *args, **kwargs)
-
-    monkeypatch.setattr(os, call, open_only_what_is_there if call == "open" else refuse(code))
-    with pytest.raises(FileOpError) as raised:
+    if call == "open":
+        refuse_new_files(monkeypatch, code)
+    else:
+        monkeypatch.setattr(os, call, refuse(code))
+    with pytest.raises(CannotWrite) as raised:
         FileService(root, journal).can_write(root)
-    assert raised.type is refusal
+    assert raised.value.code == code
     assert list(root.iterdir()) == []
     assert journal.unfinished() == []
 
@@ -935,7 +931,205 @@ def test_file_that_could_not_be_removed_again_is_a_refusal(
     """Some shares let everybody add files, and nobody remove them."""
     with monkeypatch.context() as patch:
         patch.setattr(os, "unlink", refuse(errno.EACCES))
-        with pytest.raises(NoPermission):
+        with pytest.raises(CannotWrite):
             FileService(root, journal).can_write(root)
     assert [op.state for op in FileService(root, journal).recover()] == [State.ROLLED_BACK]
     assert list(root.iterdir()) == []
+
+
+def test_filesystem_where_nothing_can_be_published_is_refused(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allow_only("claim", monkeypatch.setattr)
+    monkeypatch.setattr(os, "symlink", refuse(errno.EPERM))
+    with pytest.raises(UnsupportedFilesystem):
+        FileService(root, journal).can_write(root)
+    assert list(root.iterdir()) == []
+    assert journal.unfinished() == []
+
+
+def test_full_disk_of_the_journal_is_not_that_of_the_library(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Journal, "_write", refuse(errno.ENOSPC))
+    with pytest.raises(JournalUnusable):
+        FileService(root, journal).can_write(root)
+
+
+def test_library_folder_swapped_for_a_link_is_not_followed(root: Path, journal: Journal) -> None:
+    outside = root.parent / "outside"
+    root.rename(root.parent / "moved")
+    outside.mkdir()
+    write(outside / "film.srt", OLD)
+    root.symlink_to(outside)
+    service = FileService(root, journal)
+    for act in (
+        lambda: service.can_write(root),
+        lambda: service.create(root / "new.srt", NEW),
+        lambda: service.replace(root / "film.srt", NEW, fingerprint(root / "film.srt")),
+    ):
+        with pytest.raises(OutsideRoot):
+            act()
+    assert everything(outside) == {"film.srt": OLD}
+
+
+def stopped_at(state: State, times: int = 1) -> Callable[[State], None]:
+    seen: list[State] = []
+
+    def stop(now: State) -> None:
+        seen.append(now)
+        if seen.count(state) == times:
+            raise KeyboardInterrupt
+
+    return stop
+
+
+@pytest.mark.parametrize("content", [OTHER, b"", crash_child.NEW])
+@pytest.mark.parametrize("kind", ["create", "replace"])
+def test_file_that_another_program_put_under_the_private_name_is_kept(
+    root: Path, journal: Journal, caplog: pytest.LogCaptureFixture, kind: str, content: bytes
+) -> None:
+    write(root / "film.srt", OLD)
+    with pytest.raises(KeyboardInterrupt):
+        change(FileService(root, journal, on_step=stopped_at(State.STAGED)), root, kind)
+    [op] = journal.unfinished()
+    theirs = write(Path(op.shelf), content)
+    assert [each.state for each in FileService(root, journal).recover()] == [State.ROLLED_BACK]
+    assert files(root) == {"film.srt": OLD, theirs.name: content}
+    assert journal.get(op.id).kept == (theirs.name,)
+    assert theirs.name in caplog.text
+    assert str(root) not in caplog.text
+
+
+@pytest.mark.parametrize("content", [OTHER, crash_child.NEW + OTHER])
+def test_private_file_that_was_replaced_meanwhile_is_kept(
+    root: Path, journal: Journal, content: bytes
+) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        change(FileService(root, journal, on_step=stopped_at(State.STAGED, 3)), root, "create")
+    [op] = journal.unfinished()
+    save_over(Path(op.shelf), content)
+    FileService(root, journal).recover()
+    assert files(root) == {Path(op.shelf).name: content}
+
+
+@pytest.mark.parametrize("length", [0, 1, 1500, len(crash_child.NEW)])
+def test_private_file_that_was_cut_off_is_removed(root: Path, journal: Journal, length: int) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        change(FileService(root, journal, on_step=stopped_at(State.STAGED, 2)), root, "create")
+    [op] = journal.unfinished()
+    write(Path(op.shelf), crash_child.NEW[:length])
+    FileService(root, journal).recover()
+    assert files(root) == {}
+    assert [path.suffix for path in journal.directory.iterdir() if path.name != "lock"] == [".json"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_equal_file_of_another_program_is_not_taken_for_a_finished_change(
+    root: Path, journal: Journal, method: str, kind: str
+) -> None:
+    write(root / "film.srt", OLD)
+    target = target_of(kind, root)
+    with pytest.raises(KeyboardInterrupt):
+        change(FileService(root, journal, on_step=stopped_at(State.PUBLISHED)), root, kind)
+    [op] = journal.unfinished()
+    theirs = OLD if kind == "rename" else crash_child.NEW
+    write(target, theirs)
+    service = FileService(root, journal)
+    [ended] = service.recover()
+    assert ended.state in (State.ROLLED_BACK, State.FAILED)
+    with pytest.raises(FileOpError):
+        service.rollback(op.id)
+    left = files(root)
+    assert left.pop(target.name) == theirs
+    assert list(left.values()) == [OLD]
+    assert list(root.glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_undoing_changes_nothing_in_a_folder_that_was_moved_away(
+    tmp_path: Path, journal: Journal, method: str, kind: str
+) -> None:
+    root, away = tmp_path / "library", tmp_path / "away"
+    folder = root / "film"
+    folder.mkdir(parents=True)
+    write(folder / "film.srt", OLD)
+    op = change(FileService(root, journal), folder, kind)
+    before = everything(folder)
+
+    def move(state: State) -> None:
+        if state is State.ROLLING_BACK and folder.exists():
+            folder.rename(away)
+
+    with pytest.raises(OutsideRoot):
+        FileService(root, journal, on_step=move).rollback(op.id)
+    assert everything(away) == before
+    assert journal.get(op.id).state is State.COMMITTED
+    away.rename(folder)
+    assert FileService(root, journal).rollback(op.id).state is State.ROLLED_BACK
+    assert files(folder) == {"film.srt": OLD}
+
+
+def test_recovery_changes_nothing_in_a_folder_that_was_moved_away(
+    tmp_path: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, away = tmp_path / "library", tmp_path / "away"
+    folder = root / "film"
+    folder.mkdir(parents=True)
+    write(folder / "film.srt", OLD)
+    with pytest.raises(KeyboardInterrupt):
+        change(FileService(root, journal, on_step=stopped_at(State.PUBLISHED)), folder, "replace")
+    before, real = everything(folder), os.fsync
+
+    def move_then_sync(handle: int) -> None:
+        if folder.exists():
+            folder.rename(away)
+        real(handle)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", move_then_sync)
+        FileService(root, journal).recover()
+    assert everything(away) == before
+    away.rename(folder)
+    assert [op.state for op in FileService(root, journal).recover()] == [State.ROLLED_BACK]
+    assert files(folder) == {"film.srt": OLD}
+
+
+@pytest.mark.parametrize("code", [errno.EIO, errno.EACCES])
+@pytest.mark.parametrize("lasting", [False, True])
+@pytest.mark.parametrize("kind", KINDS)
+def test_folder_that_cannot_be_looked_at_after_saving(
+    root: Path,
+    journal: Journal,
+    method: str,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    lasting: bool,
+    code: int,
+) -> None:
+    write(root / "film.srt", OLD)
+    real, failing = os.open, []
+
+    def fail(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if failing and flags & os.O_PATH:
+            if not lasting:
+                failing.clear()
+            raise OSError(code, os.strerror(code))
+        return real(path, flags, *args, **kwargs)
+
+    seen: list[State] = []
+
+    def break_disk(state: State) -> None:
+        seen.append(state)
+        if seen.count(State.PUBLISHED) == 2 and state is State.PUBLISHED:
+            failing.append(True)
+
+    monkeypatch.setattr(os, "open", fail)
+    service = FileService(root, journal, on_step=break_disk)
+    if lasting:
+        with pytest.raises(FileOpError):
+            change(service, root, kind)
+        assert files(root) == {"film.srt": OLD}
+    else:
+        assert change(service, root, kind).state is State.COMMITTED
+    assert journal.unfinished() == []

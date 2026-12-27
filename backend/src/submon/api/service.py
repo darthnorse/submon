@@ -1,8 +1,7 @@
 import logging
-import os
 import re
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Protocol
@@ -41,9 +40,17 @@ use that pool too.
 class Files(Protocol):
     """What the API may have done to the files of a library. It comes from outside, see `create_app`."""
 
-    def why_not_writable(self, root_id: int, folder: Path) -> WriteProblem | None: ...
+    def why_not_writable(self, root_id: int, place: Path) -> WriteProblem | None: ...
 
-    def recover(self, roots: Sequence[tuple[int, Path]]) -> None: ...
+    def start(self, root_ids: Collection[int]) -> None: ...
+
+    def open_work(self, root_id: int) -> int: ...
+
+    def recover(self, root_id: int) -> int: ...
+
+    def recover_soon(self, root_id: int) -> None: ...
+
+    def leave(self, root_id: int) -> None: ...
 
 
 class Service:
@@ -97,10 +104,12 @@ class Service:
             with self.sessions.begin() as db:
                 make_first_profile(db)
                 _note_lost_tokens(db)
-                roots = [(root.id, Path(os.fsdecode(root.raw_path))) for root in db.scalars(select(Root))]
+                roots = db.scalars(select(Root.id)).all()
             if self._files:
-                self._files.recover(roots)
-            self.worker = Worker(self.sessions, self._config)
+                self._files.start(roots)
+                self.worker = Worker(self.sessions, self._config, on_healthy=self._files.recover_soon)
+            else:
+                self.worker = Worker(self.sessions, self._config)
             if self._with_worker and not self._stopping.is_set():
                 self.worker.start()
                 self._working = True

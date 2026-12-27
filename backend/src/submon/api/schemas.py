@@ -283,12 +283,16 @@ class RootChange(BaseModel):
     exclusions: Annotated[list[Text], Field(max_length=200)] | None = None
     may_write: StrictBool | None = None
     """Allowing it tries it first. A new path takes the permission back, so it is given apart from that."""
+    shown_path: Text | None = None
+    """The path for which the owner gives that permission. It must be the one the folder has."""
+    leave_unfinished: StrictBool = False
+    """A new path, although a change of a file at the old one was interrupted and could not be finished."""
     confirm: bool = False
 
     @model_validator(mode="after")
-    def _one_at_a_time(self) -> Self:
-        if self.may_write and self.path is not None:
-            raise ValueError("not together with a path")
+    def _permission_is_for_the_shown_path(self) -> Self:
+        if self.may_write and (self.path is not None or self.shown_path is None):
+            raise ValueError("needs shown_path, and no other path")
         return self
 
 

@@ -20,6 +20,7 @@ from crash_child import (
     each_run,
     files,
     fresh,
+    kept,
     service_for,
     states,
 )
@@ -116,7 +117,7 @@ def test_recovery_preserves_foreign_files(tmp_path: Path, kind: str, method: str
         recover(folder)
         left = files(folder)
         assert left[name] == OTHER
-        assert not [name for name in left if name.endswith(".tmp")]
+        assert not [name for name in left if name.endswith(".tmp") and name not in kept(folder)]
         if kind == "replace":
             backup = [content for name, content in left.items() if name.endswith(".bak")]
             assert backup in ([OLD], [])
@@ -291,16 +292,13 @@ def test_lost_or_changed_backup_keeps_the_new_file(tmp_path: Path, changed: bool
     assert files(folder) == {"film.srt": NEW} | ({backup.name: OTHER} if changed else {})
 
 
-def test_trying_a_folder_leaves_nothing_when_killed(tmp_path: Path) -> None:
-    left = []
-    for steps in range(1, 80):
-        folder = fresh(tmp_path / str(steps))
-        if not run_child(folder, "try", "renameat2", steps):
-            break
-        left.append({name for name in files(folder) if name not in START})
-        assert all(name.startswith(".submon-") for name in left[-1])
-        assert recover(folder) in ([State.ROLLED_BACK], [])
-        assert files(folder) == START
+@each_method
+def test_trying_a_folder_leaves_nothing_when_killed(tmp_path: Path, method: str) -> None:
+    found = set()
+    for folder in each_crash(tmp_path, "try", method):
+        for path in (folder / "library").glob(".submon-*"):
+            found.add("claim" if path.is_symlink() else path.suffix)
+        recover(folder)
+        assert_settled(folder, "try")
         assert Journal(folder / "journal").unfinished() == []
-    assert files(folder) == START
-    assert any(left)
+    assert found == {".tmp", ".trial"} | ({"claim"} if method == "claim" else set())

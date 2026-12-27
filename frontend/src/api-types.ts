@@ -258,6 +258,8 @@ export interface paths {
         /**
          * Remove Root
          * @description Forgets what is known about the folder. Its scan ends when it finds its own row gone.
+         *
+         *     `leave_unfinished` removes it although a change of a file was interrupted and could not be finished.
          */
         delete: operations["remove_root_api_v1_roots__id__delete"];
         options?: never;
@@ -1762,6 +1764,13 @@ export interface components {
             exclusions?: string[] | null;
             /** May Write */
             may_write?: boolean | null;
+            /** Shown Path */
+            shown_path?: string | null;
+            /**
+             * Leave Unfinished
+             * @default false
+             */
+            leave_unfinished?: boolean;
             /**
              * Confirm
              * @default false
@@ -2779,7 +2788,9 @@ export interface operations {
     };
     remove_root_api_v1_roots__id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                leave_unfinished?: boolean;
+            };
             header?: never;
             path: {
                 id: number;

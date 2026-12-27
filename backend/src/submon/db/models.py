@@ -236,6 +236,8 @@ class Root(_HasPath, Base):
     exclusions: Mapped[list[str]] = mapped_column(JSON, default=list)
     may_write: Mapped[bool] = mapped_column(default=False, server_default=false())
     """The owner allowed SubMon to save subtitles in it. A new path takes that back."""
+    allowed_place: Mapped[bytes | None]
+    """Where `raw_path` led when that was allowed, without links. Nothing is saved once it leads elsewhere."""
     health: Mapped[Health] = mapped_column(_one_of(Health), default=Health.OK)
     health_detail: Mapped[str | None]
     last_complete_scan: Mapped[datetime | None]
