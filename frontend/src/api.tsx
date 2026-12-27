@@ -192,13 +192,45 @@ export const isWorking = (progress: Progress | undefined): boolean =>
 export const isReading = ({ scans, probes, checks, paused, running }: Progress): boolean =>
   running !== null || (!paused && scans + probes + checks > 0);
 
+/** Whether something goes on that the titles show. */
+export const isChanging = (progress: Progress): boolean => isReading(progress) || progress.evaluations > 0;
+
+/** Whether nothing is left that could bring a title or change one. */
+export const isAtRest = (progress: Progress): boolean =>
+  !isChanging(progress) && progress.scans + progress.waiting === 0;
+
+/** What was seen of the work, whatever page is open. A list that was asked for before is out of date. */
+export interface Watched extends Progress {
+  /** When the server had named videos, or work had ended. */
+  changedAt: number;
+  /** When work had ended, or the server had named them all. */
+  endedAt: number;
+}
+
+function watched(now: Progress, before: Watched | undefined): Watched {
+  if (!before) return { ...now, changedAt: 0, endedAt: 0 };
+  const hasEnded =
+    (isChanging(before) && !isChanging(now)) ||
+    (!isAtRest(before) && isAtRest(now)) ||
+    (before.waiting > 0 && now.waiting === 0);
+  const hasChanged = hasEnded || now.waiting < before.waiting;
+  return {
+    ...now,
+    changedAt: hasChanged ? Date.now() : before.changedAt,
+    endedAt: hasEnded ? Date.now() : before.endedAt,
+  };
+}
+
 const PATIENCE = 10_000;
 /** The numbers seen last, and since when they are the same. */
 const seen: { progress?: Progress | undefined; since: number } = { since: 0 };
 
 export const progressQuery = queryOptions({
   queryKey: ["progress"],
-  queryFn: () => ok(api.GET("/api/v1/progress")),
+  queryFn: async () => {
+    const now = await ok(api.GET("/api/v1/progress"));
+    return watched(now, queryClient.getQueryData<Watched>(["progress"]));
+  },
   staleTime: 1_000,
   refetchInterval: ({ state: { data, dataUpdatedAt } }) => {
     if (!isWorking(data)) return false;

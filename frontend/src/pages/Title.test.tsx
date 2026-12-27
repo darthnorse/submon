@@ -416,6 +416,11 @@ test("a region that only the title of a track gives is said to come from it", as
     track(1, { language: "es-419", tag: "spa", title: "Spanish (Latin America)" }),
     track(2, { language: "es-419", tag: "es-419", title: "Latino" }),
     track(3, { language: "en", tag: "eng", title: "SDH" }),
+    track(4, { language: "pt-BR", tag: "por", title: "Brazil" }),
+    track(5, { language: "zh-Hans", tag: "chi", title: "Simplified" }),
+    ...["pob", "pb"].map((tag, n) => track(6 + n, { language: "pt-BR", tag, title: "Brazil" })),
+    ...["cht", "zht", "chs"].map((tag, n) => track(8 + n, { language: "zh-Hant", tag, title: "Chinese" })),
+    track(11, { language: "es-419", tag: "not_a_tag", title: "Latino" }),
   ];
   open(() => having({ tracks: beside, subtitles: [] }));
   await screen.findByRole("table");
@@ -424,6 +429,9 @@ test("a region that only the title of a track gives is said to come from it", as
     "Track label and title",
     "Track label",
     "Track label",
+    "Track label and title",
+    "Track label and title",
+    ...Array(6).fill("Track label"),
   ]);
 });
 
@@ -530,4 +538,20 @@ test.each([
   const settled = asked;
   await pass(60);
   expect(asked).toBe(settled);
+});
+
+test.each([
+  ["queued", null, "Waiting…"],
+  ["after_scan", "changed", "Waiting…"],
+  ["reading", null, "Reading…"],
+])("the button does not say that a video is read before it is: %s", async (state, reason, words) => {
+  const asked = later();
+  let now = having({ state: "failed", tracks: [] });
+  open(() => now, { "POST /files/5/retry": () => asked.answer });
+  fireEvent.click(await screen.findByRole("button", { name: "Read again" }));
+  expect(await screen.findByRole("button", { name: "Waiting…" })).toBeTruthy();
+  now = having({ state: "pending", read_before: true, tracks: [] });
+  await act(async () => asked.give([200, { state, reason }]));
+  expect(await screen.findByRole("button", { name: words })).toBeTruthy();
+  expect(screen.getAllByRole("button")).toHaveLength(1);
 });

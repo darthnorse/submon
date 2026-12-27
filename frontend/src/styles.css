@@ -903,6 +903,7 @@ tbody th {
   border-bottom: 1px solid var(--rule);
 }
 .title-head.pictured {
+  isolation: isolate;
   margin: -22px -32px 0;
   padding: 0;
   overflow: hidden;
@@ -924,7 +925,10 @@ tbody th {
 }
 /* What is written stands on this, so that it can be read on any picture. The rest shows more of it. */
 .pictured .over {
-  --veil: color-mix(in srgb, var(--ground) 66%, transparent);
+  --veil: light-dark(
+    color-mix(in srgb, var(--ground) 52%, transparent),
+    color-mix(in srgb, var(--ground) 66%, transparent)
+  );
   padding: 24px 32px;
   background: var(--veil);
 }
@@ -1207,14 +1211,35 @@ dialog > * + * {
     display: flex;
     margin-top: 5px;
   }
-  .title-head.pictured {
-    margin: -20px -16px 0;
-  }
-  .pictured .over {
-    padding: 20px 16px;
-  }
   .over {
     column-gap: 16px;
+  }
+  /* The picture only covers the row with the poster and the name: too much is written below it. */
+  .title-head.pictured {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 16px;
+    margin: -20px -16px 0;
+    padding: 20px 16px;
+  }
+  .pictured .over {
+    display: contents;
+  }
+  .background,
+  .pictured .over::after {
+    grid-area: 1 / 1 / 2 / -1;
+    inset: -20px -16px -16px;
+    width: calc(100% + 32px);
+    height: calc(100% + 36px);
+  }
+  .pictured .over::after {
+    background: var(--veil);
+  }
+  .pictured .over > * {
+    z-index: 1;
+  }
+  .pictured .about {
+    margin-top: 32px;
   }
   .about {
     grid-column: 1 / -1;

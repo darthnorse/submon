@@ -124,10 +124,20 @@ interface Subtitle {
   mayBeOfAnother: boolean;
 }
 
+/** Whether a label names this language and no variant of it. Labels of SubMon's own, such as "pob", do not. */
+function isWithoutVariant(tag: string | null, language: string) {
+  try {
+    return tag !== null && Intl.getCanonicalLocales(tag)[0] === language;
+  } catch {
+    return false;
+  }
+}
+
 function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
   const { index, language, tag, title, form, codec, is_text } = track;
   const label = tag ? `The track is labelled “${tag}”` : "The track has no label";
-  const isTold = language?.includes("-") && title && !/[-_]/.test(tag ?? "");
+  const [base = "", variant] = language?.split("-") ?? [];
+  const isTold = variant && title && isWithoutVariant(tag, base);
   return {
     key: `track ${index}`,
     language: names.exact(language),

@@ -3,7 +3,8 @@ import { lazy, type RefObject, useEffect, useEffectEvent, useId, useRef, useStat
 import { Link, Route, Routes, useSearchParams } from "react-router";
 import {
   forget,
-  isReading,
+  isAtRest,
+  isChanging,
   type ListedTitle,
   type MediaKind,
   type Profile,
@@ -107,23 +108,6 @@ const MOST_COLUMNS = 4;
 
 const LEAST_WAIT = 10_000;
 
-/** When something changed that the list may show: work has ended, or the server named videos. */
-function useChangedAt(progress: Progress | undefined, isBusy: boolean) {
-  const [changedAt, setChangedAt] = useState(0);
-  const before = useRef({ waiting: 0, isBusy: false });
-  const waiting = progress?.waiting;
-  useEffect(() => {
-    if (waiting === undefined) return;
-    const hasEnded = before.current.isBusy && !isBusy;
-    if (hasEnded || waiting < before.current.waiting) {
-      setChangedAt(Date.now());
-      forget(profilesQuery, rootsQuery);
-    }
-    before.current = { waiting, isBusy };
-  }, [waiting, isBusy]);
-  return changedAt;
-}
-
 function Library() {
   const [filters, change] = useFilters(FILTERS, ["selected"]);
   const roots = useQuery(rootsQuery);
@@ -136,9 +120,10 @@ function Library() {
   const names = useLanguageNames();
   const kind = kindOf(filters.kind, roots.data);
   const asked = askedBy(filters, kind);
-  const isBusy = progress !== undefined && (isReading(progress) || progress.evaluations > 0);
-  const changedAt = useChangedAt(progress, isBusy);
-  const { data, error, refetch, isPlaceholderData } = useQuery({
+  const isBusy = progress !== undefined && isChanging(progress);
+  const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
+  const [openedAt] = useState(() => Date.now());
+  const { data, error, errorUpdatedAt, refetch, isFetching, isPlaceholderData } = useQuery({
     ...titlesQuery(asked),
     enabled: !roots.isPending,
     placeholderData: keepPreviousData,
@@ -149,6 +134,18 @@ function Library() {
       return Math.max(1_000, Math.max(dataUpdatedAt, errorUpdatedAt) + wait - Date.now());
     },
   });
+  useEffect(() => {
+    if (changedAt) forget(profilesQuery, rootsQuery);
+  }, [changedAt]);
+  // The last state comes at once. Only what is loaded again and again has to wait.
+  const neededAt = data?.total === 0 ? Math.max(endedAt, openedAt) : endedAt;
+  const isOverdue = data !== undefined && data.askedAt < neededAt && errorUpdatedAt < neededAt && !isFetching;
+  useEffect(() => {
+    if (isOverdue) refetch();
+  }, [isOverdue, refetch]);
+  // Work can have come and gone unseen since an earlier visit.
+  const isCurrent =
+    data !== undefined && data.askedAt >= Math.max(changedAt, openedAt) && roots.dataUpdatedAt >= changedAt;
 
   const chosen = profiles.filter(({ id }) => id === asked.profile);
   const offered = languagesOf(profilesFor(asked, profiles), { isRequired: true });
@@ -214,10 +211,16 @@ function Library() {
       {data && names && !awaitsProfiles && (
         <>
           <p className="hidden" role="status">
-            {!isPlaceholderData && plural(data.total, "title")}
+            {!isPlaceholderData && (data.total > 0 || isCurrent) && plural(data.total, "title")}
           </p>
           {data.total === 0 ? (
-            <Nothing asked={data.asked} roots={roots.data} progress={progress} focusedRow={focusedRow} />
+            <Nothing
+              asked={data.asked}
+              isCurrent={isCurrent}
+              roots={roots.data}
+              progress={progress}
+              focusedRow={focusedRow}
+            />
           ) : (
             <Titles
               page={data}
@@ -397,6 +400,8 @@ function Waiting({ progress, server }: { progress: Progress | undefined; server:
 interface NothingProps {
   /** What the empty answer was given to. */
   asked: TitleFilters;
+  /** Whether nothing has changed since then. */
+  isCurrent: boolean;
   roots: Root[] | undefined;
   progress: Progress | undefined;
   focusedRow: RefObject<number | null>;
@@ -416,15 +421,15 @@ function Nothing({ focusedRow, ...known }: NothingProps) {
   );
 }
 
-function WhyNothing({ asked, roots, progress }: Omit<NothingProps, "focusedRow">) {
+function WhyNothing({ asked, isCurrent, roots, progress }: Omit<NothingProps, "focusedRow">) {
   const { kind } = asked;
   const of = kind === "movie" ? "movies" : "series";
   const its = roots?.filter((root) => root.kind === kind) ?? [];
   const isAway = its.some(({ health }) => health !== "ok");
   const isRead =
+    isCurrent &&
     progress !== undefined &&
-    !isReading(progress) &&
-    progress.scans + progress.waiting + progress.evaluations === 0 &&
+    isAtRest(progress) &&
     roots?.every((root) => root.last_complete_scan);
   const isKnown = isRead && !isAway;
   if (asked.q || asked.lang || asked.profile || asked.show !== "all")

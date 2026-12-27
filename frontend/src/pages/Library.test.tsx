@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type ListedTitle, type Profile, type Progress, queryClient } from "../api";
@@ -475,4 +475,169 @@ test("a list that takes long is loaded less often", async () => {
   expect(times()).toBe(1);
   await pass(10);
   expect(times()).toBe(2);
+});
+
+/** What the page says of an empty list, each time it says something else. */
+function saying() {
+  const said: string[] = [];
+  const look = () => {
+    const now = document.querySelector(".reason")?.textContent ?? "";
+    if (now && said.at(-1) !== now) said.push(now);
+  };
+  const observer = new MutationObserver(look);
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+  return { said, stop: () => observer.disconnect() };
+}
+const CERTAIN = /Nothing here matches\.|Nothing matches|names no|There are no/;
+
+test.each([
+  ["", "work ends", { probes: 2 }, {}],
+  ["?show=missing", "work ends", { probes: 2 }, {}],
+  ["", "the server has named all", { waiting: 3 }, {}],
+  ["", "all is named and the reading goes on", { waiting: 3, probes: 2 }, { probes: 2 }],
+])("an empty list from before is not taken for the last word (%s, %s)", async (at, _, before, after) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let progress: Progress = { ...idle, ...before };
+  let isDone = false;
+  let times = 0;
+  open(
+    (async () => {
+      times += 1;
+      const items = isDone ? THREE : [];
+      if (isDone) await new Promise<void>((resolve) => setTimeout(resolve, 3_000));
+      return listed(items);
+    }) as never,
+    {
+      "GET /progress": () => [200, progress],
+      "GET /roots": () => page({ ...root, videos: 3 }),
+    },
+    at,
+  );
+  await waitFor(() => expect(document.querySelector(".reason")).toBeTruthy());
+  const { said, stop } = saying();
+  isDone = true;
+  progress = { ...idle, ...after };
+  await pass(6);
+  stop();
+  expect(screen.getByRole("grid")).toBeTruthy();
+  expect(said.filter((each) => CERTAIN.test(each))).toEqual([]);
+  expect(times).toBe(2);
+});
+
+test("a list that was asked for before the work ended is asked for once more", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let progress: Progress = { ...idle, evaluations: 1 };
+  let times = 0;
+  open(
+    (async () => {
+      times += 1;
+      const items = times === 1 ? [] : THREE;
+      await new Promise<void>((resolve) => setTimeout(resolve, 5_000));
+      return listed(items);
+    }) as never,
+    { "GET /progress": () => [200, progress], "GET /roots": () => page({ ...root, videos: 3 }) },
+  );
+  await pass(1);
+  progress = idle;
+  const { said, stop } = saying();
+  await pass(12);
+  stop();
+  expect(times).toBe(2);
+  expect(said.filter((each) => CERTAIN.test(each))).toEqual([]);
+  expect(screen.getByRole("grid")).toBeTruthy();
+});
+
+test("the last state of a list comes at once, and only once", async () => {
+  let probes = 5;
+  const times = counted(() => ({ probes }));
+  await screen.findByRole("grid");
+  await pass(1);
+  expect(times()).toBe(1);
+  probes = 0;
+  await pass(3);
+  expect(times()).toBe(2);
+  await pass(60);
+  expect(times()).toBe(2);
+});
+
+test("a last load that fails is not repeated without a pause", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let progress: Progress = { ...idle, probes: 1 };
+  let times = 0;
+  open(
+    (async () => {
+      times += 1;
+      if (times === 1) return listed(THREE);
+      await new Promise<void>((resolve) => setTimeout(resolve, 500));
+      return refusal(500, "failed", "It did not work.");
+    }) as never,
+    { "GET /progress": () => [200, progress] },
+  );
+  await screen.findByRole("grid");
+  progress = idle;
+  await pass(8);
+  expect(times).toBe(2);
+  await pass(10);
+  expect(times).toBe(3);
+});
+
+test("an empty list from an earlier visit is not taken for the last word", async () => {
+  const slow = later();
+  let visits = 0;
+  open(
+    () => {
+      visits += 1;
+      return visits === 1 ? listed([]) : (slow.answer as Promise<never>);
+    },
+    { "GET /roots": () => page({ ...root, videos: 3 }) },
+  );
+  await screen.findByText("The media server names no movies in your folders.");
+  cleanup();
+  show(
+    <Routes>
+      <Route path="/library/*" element={<Library />} />
+    </Routes>,
+    "/library",
+  );
+  expect(await screen.findByText("SubMon has not found any movies yet.")).toBeTruthy();
+  await act(async () => slow.give(listed(THREE)));
+  expect(await screen.findByRole("grid")).toBeTruthy();
+});
+
+test("folders from before the work are not taken for what is in them now", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let progress: Progress = { ...idle, probes: 1 };
+  const slow = later();
+  let asked = 0;
+  open(() => listed([]), {
+    "GET /progress": () => [200, progress],
+    "GET /roots": () => {
+      asked += 1;
+      return asked === 1 ? page(root) : slow.answer;
+    },
+  });
+  await waitFor(() => expect(document.querySelector(".reason")).toBeTruthy());
+  progress = idle;
+  await pass(4);
+  expect(screen.queryByText("There are no movies in your folders.")).toBeNull();
+  await act(async () => slow.give(page({ ...root, videos: 3 })));
+  expect(await screen.findByText("The media server names no movies in your folders.")).toBeTruthy();
+});
+
+test("work that ends again while the last state is loaded asks for it once more", async () => {
+  let probes = 1;
+  let takes = 0;
+  const slowly = () => new Promise<void>((resolve) => setTimeout(resolve, takes));
+  const times = counted(() => ({ probes, waiting: 1 }), slowly);
+  await screen.findByRole("grid");
+  takes = 9_000;
+  for (const now of [0, 1, 0]) {
+    probes = now;
+    await pass(3);
+  }
+  expect(times()).toBe(2);
+  await pass(8);
+  expect(times()).toBe(3);
+  await pass(120);
+  expect(times()).toBe(3);
 });

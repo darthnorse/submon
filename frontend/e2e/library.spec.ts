@@ -267,6 +267,16 @@ test("a header can be read on any picture, and nothing moves when one comes", as
     await page.unroute(pictures);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
+      const box = async (part: string) => {
+        const found = await page.locator(`.title-head ${part}`).boundingBox();
+        if (!found) throw new Error(`${part} is not shown.`);
+        return { ...found, end: found.y + found.height };
+      };
+      const [picture, poster, below] = [await box(".background"), await box(".poster"), await box(".about")];
+      expect(picture.width).toBe(width);
+      expect(picture.end).toBeGreaterThan(poster.end);
+      if (width === 390) expect(picture.end).toBeLessThan(below.y);
+      else expect(picture.end).toBeGreaterThan(below.end);
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
         for (const part of [page.locator(".named"), about]) {

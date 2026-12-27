@@ -16,13 +16,16 @@ interface Props {
 export function FileState({ file, onAsked }: Props) {
   const { state, missing_since, root_health, read_before, message } = file;
   const [told, setTold] = useState<string | null>(null);
+  const [isBeingRead, setIsBeingRead] = useState(false);
   const [before, setBefore] = useState({ state, message });
   const result = useRef<HTMLParagraphElement>(null);
   const reading = useAction(async () => {
     setTold(null);
+    setIsBeingRead(false);
     setBefore({ state, message });
     const answer = await ok(api.POST("/api/v1/files/{id}/retry", { params: { path: { id: file.id } } }));
     setTold(retried(answer));
+    setIsBeingRead(answer.state === "reading");
     await onAsked();
   });
   const isPending = state === "pending";
@@ -75,7 +78,11 @@ export function FileState({ file, onAsked }: Props) {
       </p>
       {reading.problem && <Failure problem={reading.problem} />}
       {(state === "failed" || state === "partial" || (isPending && told && !isAway)) && (
-        <Button busy={reading.busy || isPending} waiting="Reading…" onClick={reading.start}>
+        <Button
+          busy={reading.busy || isPending}
+          waiting={isBeingRead ? "Reading…" : "Waiting…"}
+          onClick={reading.start}
+        >
           Read again
         </Button>
       )}
