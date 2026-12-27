@@ -4,12 +4,11 @@ import {
   ApiProblem,
   api,
   askAgain,
-  forget,
+  forgetCoverage,
   type Language,
   ok,
   type Profile,
   profilesQuery,
-  progressQuery,
   queryClient,
   type Root,
   useAction,
@@ -18,7 +17,16 @@ import {
 import { Button } from "./Button";
 import { Choice } from "./Choice";
 import { Dialog } from "./Dialog";
-import { changeDraft, dropDraft, leaveRest, moveDraft, takeRest, useDraft } from "./drafts";
+import {
+  changeDraft,
+  dropDraft,
+  holdDraft,
+  leaveRest,
+  moveDraft,
+  releaseDraft,
+  takeRest,
+  useDraft,
+} from "./drafts";
 import { Failure } from "./Failure";
 import { Field } from "./Field";
 import { Heading } from "./Heading";
@@ -83,6 +91,7 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
   const saving = useAction(async (from: Profile, draft: Draft, isMade: boolean) => {
     let sent = withTyped(draft, roots).edited;
     // The folder leaves its field now, so that one typed during saving is told from it.
+    holdDraft(id, draft);
     changeDraft(id, (now) => now && withTyped(now, roots));
     let latest = from;
     let isMadeNow = isMade;
@@ -136,7 +145,8 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
         throw new ApiProblem(code, "This was not saved, because the profile was changed somewhere else.");
       throw error;
     } finally {
-      forget(profilesQuery, progressQuery);
+      releaseDraft(id);
+      forgetCoverage();
     }
     setIsSaved(true);
   });
@@ -158,6 +168,7 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
   const tab = TABS.find(([key]) => key === params.get("tab"))?.[0] ?? "";
   const policyIsSame = isSame({ ...edited, ...policyOf(stored) }, edited);
   const isNowhere = typed !== null && !placeOf(typed, roots);
+  const isNamed = edited.name.trim() !== "";
   const canCount = edited.count_text || edited.count_picture;
 
   return (
@@ -228,6 +239,7 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
         <div className={isUnsaved ? "saving is-unsaved" : "saving"} ref={bar}>
           {saving.problem && <Failure problem={saving.problem} />}
           {!canCount && <p className="need">Let text or pictures count, or both.</p>}
+          {!isNamed && <p className="need">Give the profile a name.</p>}
           {isNowhere && tab !== "use" && (
             <p className="need">The folder under Name and use is in no library yet.</p>
           )}
@@ -236,7 +248,7 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
               primary
               busy={saving.busy}
               waiting="Saving…"
-              disabled={!isUnsaved || !canCount || isNowhere || !edited.name.trim()}
+              disabled={!isUnsaved || !canCount || isNowhere || !isNamed}
               onClick={() => draft && saving.start(stored, draft, false)}
             >
               Save changes
@@ -327,7 +339,7 @@ function Removing({ profile: { id, name, is_default }, onRemoved, forgetDraft }:
     onRemoved();
     if (isHere.current) navigate("/profiles", { replace: true });
     queryClient.setQueryData(profilesQuery.queryKey, (now) => now?.filter((each) => each.id !== id));
-    forget(profilesQuery, progressQuery);
+    forgetCoverage();
   });
   return (
     <div className="apart">

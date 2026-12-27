@@ -35,7 +35,7 @@ import { Pager } from "../components/Pager";
 import { whyNoLanguages } from "../components/reasons";
 import { Search } from "../components/Search";
 import { Select } from "../components/Select";
-import { KINDS, kindOf, languagesOf, numberIn, profilesFor } from "../components/scope";
+import { KINDS, kindOf, languagesOf, numberIn, profilesFor, useChosenProfile } from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { TitleTable } from "../components/TitleTable";
 import { plural } from "../components/text";
@@ -77,18 +77,21 @@ const FILTERS = {
 type Filters = typeof FILTERS;
 
 /** An address can be typed, or come from an older SubMon. What makes no sense in it is not asked for. */
-function askedBy({ show, lang, profile, q, sort, page }: Filters, kind: MediaKind): TitleFilters {
+function askedBy(
+  { show, lang, q, sort, page }: Filters,
+  kind: MediaKind,
+  profile: number | undefined,
+): TitleFilters {
   const one = <Key extends string>(options: readonly (readonly [Key, string])[], value: string) =>
     options.find(([key]) => key === value)?.[0] ?? (options[0]?.[0] as Key);
   const query = q.trim().slice(0, 200);
-  const profileId = numberIn(profile);
   return {
     kind,
     show: one(SHOW, show),
     sort: one(SORT, sort),
     page: numberIn(page) ?? 1,
     ...(/^[a-z]{2,3}$/.test(lang) && { lang }),
-    ...(profileId && { profile: profileId }),
+    ...(profile && { profile }),
     ...(query && { q: query }),
   };
 }
@@ -99,7 +102,7 @@ const MOST_COLUMNS = 4;
 function Library() {
   const [filters, change] = useFilters(FILTERS, ["selected"]);
   const roots = useQuery(rootsQuery);
-  const { data: profiles = [], isPending: awaitsProfiles } = useQuery(profilesQuery);
+  const { profiles, awaitsProfiles, chosen, isKnown } = useChosenProfile(filters.profile);
   const { data: progress } = useQuery(progressQuery);
   const { data: servers } = useQuery({
     ...serversQuery,
@@ -107,12 +110,12 @@ function Library() {
   });
   const names = useLanguageNames();
   const kind = kindOf(filters.kind, roots.data);
-  const asked = askedBy(filters, kind);
+  const asked = askedBy(filters, kind, chosen);
   const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
   const [openedAt] = useState(() => Date.now());
   const { data, error, errorUpdatedAt, refetch, isFetching, isPlaceholderData } = useQuery({
     ...titlesQuery(asked),
-    enabled: !roots.isPending,
+    enabled: !roots.isPending && isKnown,
     placeholderData: keepPreviousData,
     refetchInterval: pacedBy(progress),
   });
@@ -134,7 +137,6 @@ function Library() {
   const isCurrent =
     data !== undefined && data.askedAt >= Math.max(changedAt, openedAt) && roots.dataUpdatedAt >= changedAt;
 
-  const chosen = profiles.filter(({ id }) => id === asked.profile);
   const offered = languagesOf(profilesFor(asked, profiles), { isRequired: true });
   const table = useRef<HTMLDivElement>(null);
   const focusedRow = useRef<number | null>(null);
@@ -166,10 +168,10 @@ function Library() {
               ]}
               onChange={(lang) => change({ lang })}
             />
-            {(profiles.length > 1 || asked.profile) && (
+            {(profiles.length > 1 || chosen) && (
               <Select
                 label="Profile"
-                value={chosen.length > 0 ? `${asked.profile}` : ""}
+                value={`${chosen ?? ""}`}
                 options={[["", "All"], ...profiles.map(({ id, name }) => [`${id}`, name] as const)]}
                 onChange={(profile) => change({ profile, lang: "" })}
               />

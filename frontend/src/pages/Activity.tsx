@@ -15,7 +15,7 @@ import { Empty } from "../components/Empty";
 import { EventList } from "../components/EventList";
 import { Failure } from "../components/Failure";
 import { Folded } from "../components/Folded";
-import { useFilters } from "../components/filters";
+import { useFilters, useTyped } from "../components/filters";
 import { Heading } from "../components/Heading";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Pager } from "../components/Pager";
@@ -140,6 +140,7 @@ function Day({
   value: string;
   onChange: (value: string) => void;
 }) {
+  const { typed, setTyped, sent, send } = useTyped(value, onChange);
   const id = useId();
   return (
     <div className="field">
@@ -147,10 +148,17 @@ function Day({
       <input
         id={id}
         type="date"
-        value={value}
+        value={typed}
         min="2000-01-01"
         max="2199-12-31"
-        onChange={({ target }) => target.validity.valid && onChange(target.value)}
+        onChange={({ target }) => {
+          // While its year is typed it is a day in the year 2, which must stay in the field.
+          setTyped(target.value);
+          if (target.validity.valid) send(target.value);
+        }}
+        // Setting what is there already would undo what "Show everything" sets next: React keeps such an update and
+        // applies it once more.
+        onBlur={() => typed !== sent && setTyped(sent)}
       />
     </div>
   );

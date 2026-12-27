@@ -8,9 +8,10 @@ import { dayName } from "./text";
 interface Line {
   language: string;
   name: string;
-  /** For each day. Null when nothing was recorded, or no video needed the language. */
-  values: (number | null)[];
+  values: Value[];
 }
+/** Of a day. Null when no video needed the language, and undefined when nothing was recorded. */
+type Value = number | null | undefined;
 
 const DAY = 86_400_000;
 const numberOf = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY;
@@ -28,14 +29,14 @@ export function linesOf(
   const days = Array.from({ length: numberOf(history.to) - first + 1 }, (_, at) => dayOf(first + at));
   const lines = its.map(({ language, points }): Line => {
     const values = new Map(points.map(({ day, percent }) => [day, percent]));
-    return { language, name: nameOf(language), values: days.map((day) => values.get(day) ?? null) };
+    return { language, name: nameOf(language), values: days.map((day) => values.get(day)) };
   });
-  return { days, recorded, lines: lines.filter(({ values }) => values.some((value) => value !== null)) };
+  return { days, recorded, lines: lines.filter(({ values }) => values.some((value) => value != null)) };
 }
 
 /** From a round number below everything that is shown, up to 100. */
 export function axisOf(lines: readonly Line[]) {
-  const values = lines.flatMap(({ values }) => values.filter((value) => value !== null));
+  const values = lines.flatMap(({ values }) => values.filter((value) => value != null));
   const least = Math.min(...values, 100);
   const low = least < 40 ? 0 : least < 75 ? 50 * Math.floor(least / 50) : 10 * Math.floor((least - 1) / 10);
   const step = 100 - low > 50 ? 25 : 100 - low > 20 ? 10 : 5;
@@ -44,11 +45,11 @@ export function axisOf(lines: readonly Line[]) {
 }
 
 /** Days beside each other that have a value. What is between them is a gap. */
-export function runsOf(values: readonly (number | null)[]) {
+export function runsOf(values: readonly Value[]) {
   const runs: [at: number, value: number][][] = [];
   values.forEach((value, at) => {
-    if (value === null) return;
-    if (at > 0 && values[at - 1] !== null) runs.at(-1)?.push([at, value]);
+    if (value == null) return;
+    if (at > 0 && values[at - 1] != null) runs.at(-1)?.push([at, value]);
     else runs.push([[at, value]]);
   });
   return runs;
@@ -76,7 +77,8 @@ const DASHES = [undefined, "7 4", "2 4", "12 4 2 4"];
 /** More lines than this cannot be told apart, and have a row each. */
 const MOST_TOGETHER = DASHES.length;
 
-const said = (value: number | null | undefined) => (value == null ? "not recorded" : `${value}%`);
+const said = (value: Value) =>
+  value === undefined ? "not recorded" : value === null ? "not needed" : `${value}%`;
 /** What the picture shows until a day is chosen. */
 const LAST_RECORDED = "Last recorded";
 const short = (day: string) => dayName(day, { day: "numeric", month: "short" });
@@ -93,9 +95,7 @@ export function HistoryChart({ days, lines }: Props) {
   const last = days.length - 1;
   const at = chosen === null ? null : Math.min(chosen, last);
   const { low } = axisOf(lines);
-  const spoken = lines.map(
-    (line) => `${line.name} ${said(at === null ? lastOf(line).value : line.values[at])}`,
-  );
+  const spoken = lines.map((line) => `${line.name} ${said(at === null ? latestOf(line) : line.values[at])}`);
 
   function onKeyDown(event: KeyboardEvent) {
     const now = at ?? last;
@@ -170,8 +170,11 @@ function Curve({ line, dash, x, y }: { line: Line; dash: string | undefined } & 
   });
 }
 
+/** What was recorded last, which can be that no video needs the language. */
+const latestOf = ({ values }: Line) => values.findLast((value) => value !== undefined);
+/** Where the line ends. */
 const lastOf = ({ values }: Line) => {
-  const at = values.findLastIndex((value) => value !== null);
+  const at = values.findLastIndex((value) => value != null);
   return { at, value: values[at] ?? 0 };
 };
 
@@ -240,10 +243,10 @@ function Together({ days, lines, at }: ShownProps) {
         </div>
       </div>
       <div className="ends">
-        {lines.map(({ language, name }, place) => (
-          <span key={language} style={{ translate: `0 calc(${labels[place]}px - 50%)` }}>
+        {lines.map((line, place) => (
+          <span key={line.language} style={{ translate: `0 calc(${labels[place]}px - 50%)` }}>
             <Key dash={DASHES[place]} />
-            <bdi>{name}</bdi> <b>{ends[place]?.value}%</b>
+            <bdi>{line.name}</bdi> <b>{said(latestOf(line))}</b>
           </span>
         ))}
       </div>
@@ -299,7 +302,7 @@ function Rows({ days, lines, at }: ShownProps) {
               <Mark at={at ?? lastOf(line).at} line={line} x={x} y={y} />
             </svg>
           </div>
-          <b className="num">{at === null ? `${lastOf(line).value}%` : said(line.values[at])}</b>
+          <b className="num">{said(at === null ? latestOf(line) : line.values[at])}</b>
         </div>
       ))}
       <div className="in-row">

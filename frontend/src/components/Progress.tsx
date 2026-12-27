@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
+  ApiProblem,
   api,
   forget,
   isReading,
@@ -18,7 +19,7 @@ import {
 import { Button } from "./Button";
 import { Failure } from "./Failure";
 import { isScanning } from "./RootFolder";
-import { plural } from "./text";
+import { isolated, plural } from "./text";
 
 const lookAgain = () => forget(progressQuery, rootsQuery, { queryKey: ["scans"] });
 
@@ -150,12 +151,30 @@ function Scanning({ root, files, isPaused, onStopped }: ScanningProps) {
   );
 }
 
+/** Whether it is not about one folder, so that asking for the next one makes no sense. */
+const isOfAll = ({ code }: ApiProblem) => code === "offline" || code === "signed_out";
+
 /** Scans every folder, one after another. */
 export function ScanNow() {
   const { data: roots = [] } = useQuery(rootsQuery);
   const scanning = useAction(async () => {
-    for (const { id } of roots) await ok(api.POST("/api/v1/scans", { body: { root_id: id } }));
+    const names = new Map<string, string[]>();
+    let last: ApiProblem | undefined;
+    for (const { id, name } of roots) {
+      try {
+        if (last && isOfAll(last)) throw last;
+        await ok(api.POST("/api/v1/scans", { body: { root_id: id } }));
+      } catch (error) {
+        if (!(error instanceof ApiProblem)) throw error;
+        last = error;
+        names.set(error.message, [...(names.get(error.message) ?? []), isolated(name)]);
+      }
+    }
     lookAgain();
+    if (!last) return;
+    if (roots.length === 1) throw last;
+    const told = [...names].map(([message, its]) => `${its.join(", ")}: ${message}`);
+    throw new ApiProblem(last.code, told.join(" "));
   });
   if (roots.length === 0) return null;
   return (

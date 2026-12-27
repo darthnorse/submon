@@ -21,7 +21,20 @@ const pathOf = ({ root_id, folder }: ProfileFolder, roots: readonly Root[]) =>
 export function ProfileFolders({ profile, others, roots, draft, onChange }: Props) {
   const { edited, typed } = draft;
   const part = useRef<HTMLDivElement>(null);
-  if (roots.length === 0) return <p>No library was added yet.</p>;
+  if (roots.length === 0)
+    return (
+      <>
+        <p>No library was added yet.</p>
+        {typed && (
+          <p className="need">
+            The library of the folder that you chose is gone.{" "}
+            <button type="button" onClick={() => onChange((now) => ({ ...now, typed: null }))}>
+              Leave the folder out
+            </button>
+          </p>
+        )}
+      </>
+    );
   const { root_id, folder } = typed ?? { root_id: null, folder: "" };
   const isWhole = folder.trim().startsWith("/");
   const place = placeOf({ root_id, folder }, roots);

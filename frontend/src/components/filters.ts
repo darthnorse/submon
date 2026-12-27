@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useSearchParams } from "react-router";
 
 /** Filters that live in the address, so that a page can be shared, loaded again and gone back to. */
@@ -23,4 +24,24 @@ export function useFilters<T extends Record<string, string>>(
   }
 
   return [values, change];
+}
+
+/** What is in a field until it is sent, and whatever somebody else puts in its place, such as "Show everything" or
+ * the back button. */
+export function useTyped(value: string, onChange: (value: string) => void) {
+  const [typed, setTyped] = useState(value);
+  const [seen, setSeen] = useState(value);
+  const [sent, setSent] = useState(value);
+  if (value !== seen) {
+    setSeen(value);
+    if (value !== sent) {
+      setTyped(value);
+      setSent(value);
+    }
+  }
+  function send(next: string) {
+    setSent(next);
+    onChange(next);
+  }
+  return { typed, setTyped, sent, send };
 }

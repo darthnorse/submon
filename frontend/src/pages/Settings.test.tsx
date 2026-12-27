@@ -374,7 +374,8 @@ test("only changed settings are saved, and a change made meanwhile is kept", asy
   await press("Save");
   type("Look for changes", "manual");
   give([200, { ...settings, probe_workers: 6 }]);
-  expect(await screen.findByText("Saved")).toBeTruthy();
+  await screen.findByRole("button", { name: "Save" });
+  expect(screen.queryByText("Saved")).toBeNull();
   expect(sent.map(({ body }) => body)).toEqual([{ probe_workers: 6 }]);
   expect(videos.value).toBe("6");
   expect(screen.getByLabelText<HTMLSelectElement>("Look for changes").value).toBe("manual");

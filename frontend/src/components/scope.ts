@@ -1,4 +1,5 @@
-import type { MediaKind, Profile, Root } from "../api";
+import { useQuery } from "@tanstack/react-query";
+import { type MediaKind, type Profile, profilesQuery, type Root } from "../api";
 
 /** What the library and the coverage map show, by the filters in their addresses. */
 
@@ -28,6 +29,18 @@ export function profilesFor(
   if (chosen.length > 0) return chosen;
   const inUse = profiles.filter((each) => usedFor(kind, each));
   return inUse.length > 0 ? inUse : profiles.slice(0, 1);
+}
+
+/** The profile of a filter in the address. Only one that exists filters: it can have been deleted since. */
+export function useChosenProfile(asked: string) {
+  const { data, isPending } = useQuery(profilesQuery);
+  return {
+    profiles: data ?? [],
+    awaitsProfiles: isPending,
+    chosen: data?.find(({ id }) => `${id}` === asked)?.id,
+    /** Until then it is not known what to ask for. */
+    isKnown: asked === "" || !isPending,
+  };
 }
 
 /** The filters of the API know only required ones. */

@@ -124,3 +124,11 @@ test("saving does not go on from a page that was left", async () => {
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
   expect(onSaved).not.toHaveBeenCalled();
 });
+
+test("what was counted before the languages were saved is old", async () => {
+  const { onSaved } = showPage(() => [200, profile(2, "en")]);
+  queryClient.setQueryData(["overview", {}], {});
+  await save();
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(queryClient.getQueryState(["overview", {}])?.isInvalidated).toBe(true);
+});

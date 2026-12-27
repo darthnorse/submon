@@ -51,6 +51,7 @@ function useTitle(id: number) {
     ...answer,
     followOn: () => {
       readAt.current = Date.now();
+      forget(progressQuery, { queryKey: ["activity"] });
       return askAgain(query);
     },
   };
@@ -64,6 +65,11 @@ export default function TitlePage() {
 function Known({ id }: { id: number }) {
   const { data: title, error, refetch, followOn } = useTitle(id);
   const names = useLanguageNames();
+  const { data: progress } = useQuery(progressQuery);
+  const endedAt = progress?.endedAt ?? 0;
+  useEffect(() => {
+    if (endedAt) forget(titleQuery(id));
+  }, [endedAt, id]);
   if (error instanceof ApiProblem && error.code === "not_found") return <NotThere />;
   if (error && !title) return <Failure problem={error} onRetry={refetch} />;
   if (!title || !names) return null;

@@ -461,3 +461,15 @@ test("what is not in the numbers yet is asked for the kind that is shown", async
   await square(/Paper Boats/);
   expect(kinds).toEqual(["movie"]);
 });
+
+test.each([
+  ["that is there is asked for from the start", "2", "2"],
+  ["that is gone filters nothing", "77", undefined],
+])("a profile %s", async (_, at, wanted) => {
+  const late = later();
+  const asked = open({ "GET /profiles": () => late.answer }, `?profile=${at}`);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  late.give(page(family, { ...family, id: 2, name: "Kids" }));
+  await square(/Part 2/);
+  expect(asked.map(({ profile }) => profile)).toEqual([wanted]);
+});

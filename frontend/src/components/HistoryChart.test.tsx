@@ -40,8 +40,8 @@ test("a chart begins with the first recorded day, and a day without a record is 
   const { days, lines } = linesOf(TWO, ["sv", "en"], of);
   expect([days[0], days.at(-1), days.length]).toEqual(["2026-12-22", "2026-12-26", 5]);
   expect(lines.map(({ name, values }) => [name, values])).toEqual([
-    ["Swedish", [60, 61, null, null, 64]],
-    ["English", [90, 91, null, null, 94]],
+    ["Swedish", [60, 61, undefined, undefined, 64]],
+    ["English", [90, 91, undefined, undefined, 94]],
   ]);
   expect(runsOf([60, 61, null, null, 64])).toEqual([[[0, 60], [1, 61]], [[4, 64]]]); // biome-ignore format: As pairs.
 });
@@ -139,4 +139,30 @@ test("one day is no history", () => {
   document.body.replaceChildren();
   open(history(one), ["en"], { isAway: true });
   expect(screen.getByText("Nothing is recorded while a folder is not available.")).toBeTruthy();
+});
+
+test("a day on which no video needed a language is told from one without a record", () => {
+  open(
+    history({
+      en: { "2026-12-23": 90, "2026-12-24": 90, "2026-12-26": 91 },
+      sv: { "2026-12-23": 60, "2026-12-24": null, "2026-12-26": null },
+    }),
+  );
+  const slider = screen.getByRole("slider");
+  expect(slider.getAttribute("aria-valuetext")).toBe("Last recorded: Swedish not needed, English 91%");
+  expect(document.querySelector(".ends")?.textContent).toBe("Swedish not neededEnglish 91%");
+  fireEvent.focus(slider);
+  fireEvent.keyDown(slider, { key: "ArrowLeft" });
+  expect(slider.getAttribute("aria-valuetext")).toContain("Swedish not recorded, English not recorded");
+  fireEvent.keyDown(slider, { key: "ArrowLeft" });
+  expect(slider.getAttribute("aria-valuetext")).toContain("Swedish not needed, English 90%");
+  expect(document.querySelector(".told")?.textContent).toContain("not needed Swedish");
+  const details = screen.getByText("As a table").closest("details") as HTMLDetailsElement;
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  const rows = within(screen.getByRole("table")).getAllByRole("row");
+  expect(rows.slice(1).map((row) => row.children[1]?.textContent)).toEqual([
+    ...["not needed", "not recorded", "not needed", "60%"],
+  ]);
+  expect(runsOf([60, null, undefined, 64])).toEqual([[[0, 60]], [[3, 64]]]);
 });

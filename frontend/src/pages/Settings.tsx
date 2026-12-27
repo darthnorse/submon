@@ -19,7 +19,6 @@ import {
   rootsQuery,
   type Server,
   serversQuery,
-  sessionQuery,
   settingsQuery,
   useAction,
   useIsHere,
@@ -28,7 +27,6 @@ import {
 import { Button } from "../components/Button";
 import { Choice } from "../components/Choice";
 import { ConnectServer } from "../components/ConnectServer";
-import { forgetEverywhere } from "../components/drafts";
 import { Empty } from "../components/Empty";
 import { Failure } from "../components/Failure";
 import { Field } from "../components/Field";
@@ -38,6 +36,7 @@ import { isScanning, RootFolder } from "../components/RootFolder";
 import { SCHEDULES } from "../components/reasons";
 import { optionsOf, Select } from "../components/Select";
 import { ServerStatus } from "../components/ServerStatus";
+import { leaveEverywhere } from "../components/signOut";
 import { isolated } from "../components/text";
 import { useTheme } from "../components/theme";
 
@@ -368,6 +367,7 @@ function ReadingForm({ stored }: { stored: Values }) {
   const [changes, setChanges] = useState<Changes>({});
   const [saved, setSaved] = useState(false);
   const values = { ...stored, ...changes };
+  const hasChanges = Object.keys(changes).length > 0;
   const saving = useAction(async () => {
     await save(changes);
     // What was changed while this was on its way still has to be saved.
@@ -414,10 +414,10 @@ function ReadingForm({ stored }: { stored: Values }) {
         </div>
         {saving.problem && <Failure problem={saving.problem} />}
         <div className="buttons">
-          <Button primary busy={saving.busy} waiting="Saving…" disabled={Object.keys(changes).length === 0}>
+          <Button primary busy={saving.busy} waiting="Saving…" disabled={!hasChanges}>
             Save
           </Button>
-          <p role="status">{saved && "Saved"}</p>
+          <p role="status">{saved && !hasChanges && "Saved"}</p>
         </div>
       </form>
       <div className="apart pause">
@@ -455,10 +455,9 @@ function Appearance() {
 function Account() {
   const navigate = useNavigate();
   const signOut = useAction(async () => {
-    const session = await ok(api.POST("/api/v1/logout"));
-    forgetEverywhere();
+    await ok(api.POST("/api/v1/logout"));
     navigate("/", { replace: true });
-    queryClient.setQueryData(sessionQuery.queryKey, session);
+    leaveEverywhere();
   });
   return (
     <>

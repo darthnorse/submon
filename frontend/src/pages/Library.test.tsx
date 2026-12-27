@@ -673,3 +673,23 @@ test("on a phone the filters are behind a button that says how many are set", as
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(folded().textContent).toBe("Filters and order, 2 set");
 });
+
+test.each([
+  ["that is there is asked for from the start", "2", "2"],
+  ["that is gone filters nothing", "77", undefined],
+])("a profile %s", async (_, at, wanted) => {
+  const asked: unknown[] = [];
+  const late = later();
+  open(
+    ({ query }) => {
+      asked.push(query.profile);
+      return listed(THREE);
+    },
+    { "GET /profiles": () => late.answer },
+    `?profile=${at}`,
+  );
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  late.give(page(profile(1, ["en"]), profile(2, ["sv"])));
+  await screen.findByRole("grid");
+  expect(asked).toEqual([wanted]);
+});

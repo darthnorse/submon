@@ -561,3 +561,45 @@ test("when work ends, the numbers are loaded again at once", async () => {
   await act(() => queryClient.refetchQueries(progressQuery));
   expect(await screen.findByRole("heading", { name: "Swedish 81%" })).toBeTruthy();
 });
+
+test("a folder that cannot be scanned is named, and the others are scanned", async () => {
+  let looks = 0;
+  const sent = open(overview, {
+    "GET /roots": () => {
+      looks += 1;
+      return page(root, { ...root, id: 2, name: "Shows" }, { ...root, id: 3, name: "More" });
+    },
+    "POST /scans": ({ body }) =>
+      body.root_id === 2 ? refusal(409, "root_unavailable", "The folder is not there.") : [200, {}],
+  });
+  await screen.findByRole("button", { name: /Scan now/ });
+  const before = looks;
+  fireEvent.click(screen.getByRole("button", { name: /Scan now/ }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Shows.*: The folder is not there\./);
+  expect(sent.map(({ body }) => body.root_id)).toEqual([1, 2, 3]);
+  await waitFor(() => expect(looks).toBeGreaterThan(before));
+});
+
+test.each([
+  ["that is there is asked for from the start", "2", "2"],
+  ["that is gone filters nothing", "77", undefined],
+])("a profile %s", async (_, at, wanted) => {
+  const asked: unknown[] = [];
+  const late = later();
+  open(
+    overview,
+    {
+      "GET /overview": ({ query }) => {
+        asked.push(query.profile);
+        return [200, overview()];
+      },
+      "GET /profiles": () => late.answer,
+    },
+    `?profile=${at}`,
+  );
+  await screen.findByLabelText("Show");
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  late.give(page({ id: 1, name: "Family", rules: [] }, { id: 2, name: "Kids", rules: [] }));
+  await screen.findByRole("heading", { name: "Swedish 80%" });
+  expect(asked).toEqual([wanted]);
+});

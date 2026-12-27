@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Link, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { type Profile, profilesQuery, queryClient, type Rule } from "../api";
+import { type Profile, profilesQuery, queryClient, type Rule, rootsQuery } from "../api";
 import { forgetDrafts } from "../components/drafts";
 import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
 import Profiles from "./Profiles";
@@ -909,4 +909,73 @@ test("the buttons to save stand above the keyboard of a phone, until nothing is 
   expect(lifted()).toBe("0px");
   await press("Discard");
   expect(lifted()).toBe("");
+});
+
+test("a change that is taken back while it is saved is the newest one", async () => {
+  const slow = later();
+  const { saves } = open({ "PUT /profiles/1": () => slow.answer });
+  await choose("English: when", "unless");
+  await press("Save changes");
+  await choose("English: when", "always");
+  await waitFor(() => expect(saves()).toHaveLength(1));
+  const rules = [rule("en", { unless_audio: true }), family.rules[1]];
+  await act(async () => slow.give([200, { ...family, version: 4, rules }]));
+  expect(await screen.findByRole("button", { name: "Discard" })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "English: when" })).toHaveProperty("value", "always");
+  expect(screen.queryByText("Saved.")).toBeNull();
+  expect(button("Save changes")).toHaveProperty("disabled", false);
+});
+
+test("a change that is taken back while saving fails is none", async () => {
+  const slow = later();
+  open({ "PUT /profiles/1": () => slow.answer });
+  await choose("English: when", "unless");
+  await press("Save changes");
+  await choose("English: when", "always");
+  await act(async () => slow.give(refusal(503, "busy", "SubMon is busy.")));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Discard" })).toBeNull());
+  expect(sessionStorage.length).toBe(0);
+});
+
+const COUNTED = [
+  ["titles", {}],
+  ["title", 1],
+  ["overview", {}],
+  ["atlas", {}],
+];
+test.each([
+  ["", keepsFolders(family)],
+  [", also when only a part was saved", () => refusal(503, "busy", "SubMon is busy.")],
+] as const)("what was counted before a profile was saved is old%s", async (_, folders) => {
+  open({ "PUT /profiles/1/folders": folders }, "/profiles/1?tab=use");
+  await screen.findByRole("textbox", { name: "Name" });
+  for (const queryKey of COUNTED) queryClient.setQueryData(queryKey, {});
+  type("Name", "Everyone");
+  await choose("Library folder", "1");
+  await press("Add folder");
+  await press("Save changes");
+  await waitFor(() =>
+    expect(COUNTED.map((queryKey) => queryClient.getQueryState(queryKey)?.isInvalidated)).toEqual(
+      COUNTED.map(() => true),
+    ),
+  );
+});
+
+test("a profile without a name says why it cannot be saved", async () => {
+  open({}, "/profiles/1?tab=use");
+  await screen.findByRole("textbox", { name: "Name" });
+  type("Name", " ");
+  expect(button("Save changes")).toHaveProperty("disabled", true);
+  expect(screen.getByText("Give the profile a name.")).toBeTruthy();
+});
+
+test("a chosen folder whose library is gone can be left out", async () => {
+  let there = roots;
+  open({ "GET /roots": () => page(...there) }, "/profiles/1?tab=use");
+  await choose("Library folder", "1");
+  there = [];
+  await act(() => queryClient.refetchQueries(rootsQuery));
+  expect(await screen.findByText("No library was added yet.")).toBeTruthy();
+  await press("Leave the folder out");
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
 });

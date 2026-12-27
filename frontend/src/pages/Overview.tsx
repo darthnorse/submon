@@ -10,7 +10,6 @@ import {
   type Overview as Numbers,
   overviewQuery,
   pacedBy,
-  profilesQuery,
   progressQuery,
   reviewQuery,
   rootsQuery,
@@ -31,6 +30,7 @@ import { useIsNarrow } from "../components/narrow";
 import { Progress, ScanNow } from "../components/Progress";
 import { SERVER_PROBLEMS } from "../components/reasons";
 import { Select } from "../components/Select";
+import { useChosenProfile } from "../components/scope";
 import { plural, when } from "../components/text";
 
 const SHOW = [
@@ -53,23 +53,24 @@ export default function Overview() {
   const [filters, change] = useFilters(FILTERS);
   const folders = useQuery(rootsQuery);
   const roots = folders.data;
-  const { data: profiles = [] } = useQuery(profilesQuery);
+  const { profiles, chosen: profile, isKnown } = useChosenProfile(filters.profile);
   const { data: progress } = useQuery(progressQuery);
   const names = useLanguageNames();
   const isNarrow = useIsNarrow();
   const kind = SHOW.find(([key]) => key === filters.kind)?.[0] ?? "";
-  const profile = profiles.find(({ id }) => `${id}` === filters.profile)?.id;
   const days = DAYS.find(([key]) => key === filters.days)?.[0] ?? "30";
   const scope: Scope = { ...(kind && { kind }), ...(profile && { profile }) };
   const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
 
   const { data, error, refetch, isPlaceholderData } = useQuery({
     ...overviewQuery(scope),
+    enabled: isKnown,
     placeholderData: keepPreviousData,
     refetchInterval: pacedBy(progress),
   });
   const history = useQuery({
     ...coverageHistoryQuery({ ...scope, days: Number(days) }),
+    enabled: isKnown,
     placeholderData: keepPreviousData,
   });
   useEffect(() => {

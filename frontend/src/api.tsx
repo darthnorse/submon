@@ -344,6 +344,25 @@ export function forget(...queries: { queryKey: readonly unknown[] }[]) {
   for (const { queryKey } of queries) queryClient.invalidateQueries({ queryKey });
 }
 
+/** After a change of a profile. Whatever is worked out from it may be so before anybody sees the work. */
+export const forgetCoverage = () =>
+  forget(
+    profilesQuery,
+    progressQuery,
+    ...["titles", "title", "overview", "atlas", "coverage history", "activity"].map((key) => ({
+      queryKey: [key],
+    })),
+  );
+
+/** All but the session: whoever signs in next must not see what somebody else did. */
+export function forgetAnswers() {
+  const filters = {
+    predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => queryKey[0] !== sessionQuery.queryKey[0],
+  };
+  queryClient.cancelQueries(filters);
+  queryClient.removeQueries(filters);
+}
+
 /** Asks for something that is on the page once more, whatever was asked before. */
 export async function askAgain<Data>(query: {
   queryKey: DataTag<readonly unknown[], Data, Error>;

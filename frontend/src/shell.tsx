@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { Failure } from "./components/Failure";
 import { Heading } from "./components/Heading";
+import "./components/signOut";
 import { isolated, plural } from "./components/text";
 import { useTheme } from "./components/theme";
 

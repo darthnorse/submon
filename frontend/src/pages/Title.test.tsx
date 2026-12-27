@@ -142,6 +142,7 @@ const lane = (subtitle_id: number, values: Partial<Lane> = {}): Lane => ({
   complete: true,
   ...values,
 });
+const idle = { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null };
 const lanes = (...items: Lane[]) => page(...items);
 
 function open(now: () => Title, more: Answers = {}) {
@@ -151,10 +152,7 @@ function open(now: () => Title, more: Answers = {}) {
     "GET /languages": () => page(...languages),
     "GET /activity": () => page(),
     "GET /profiles": () => page(profile(1, "Family"), profile(2, "Kids")),
-    "GET /progress": () => [
-      200,
-      { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null },
-    ],
+    "GET /progress": () => [200, idle],
     ...more,
   });
   show(
@@ -609,4 +607,42 @@ test("what the bars mean is said once one is drawn, and only then", async () => 
   answer = lanes(lane(8));
   fireEvent.click(again);
   expect(await screen.findByText(BARS)).toBeTruthy();
+});
+
+test("when work ends the title is loaded again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let evaluations = 3;
+  let asked = 0;
+  open(
+    () => {
+      asked += 1;
+      return title;
+    },
+    { "GET /progress": () => [200, { ...idle, evaluations }] },
+  );
+  await screen.findByRole("table");
+  await pass(3);
+  const before = asked;
+  evaluations = 0;
+  await pass(5);
+  expect(asked).toBe(before + 1);
+});
+
+test("a picked profile is followed by the history and the progress", async () => {
+  const times = { activity: 0, progress: 0 };
+  open(() => title, {
+    "GET /activity": () => {
+      times.activity += 1;
+      return page();
+    },
+    "GET /progress": () => {
+      times.progress += 1;
+      return [200, idle];
+    },
+    "PATCH /titles/1": () => [200, { profile_id: 2, differs: false }],
+  });
+  const select = await screen.findByRole("combobox", { name: "Profile" });
+  await waitFor(() => expect(times).toEqual({ activity: 1, progress: 1 }));
+  fireEvent.change(select, { target: { value: "2" } });
+  await waitFor(() => expect(times).toEqual({ activity: 2, progress: 2 }));
 });

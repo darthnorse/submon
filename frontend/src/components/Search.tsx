@@ -1,4 +1,5 @@
-import { useEffect, useEffectEvent, useId, useState } from "react";
+import { useEffect, useEffectEvent, useId } from "react";
+import { useTyped } from "./filters";
 
 interface Props {
   value: string;
@@ -9,25 +10,12 @@ interface Props {
 
 /** Waits a moment while the owner types. */
 export function Search({ value, onChange, hint }: Props) {
-  const [typed, setTyped] = useState(value);
-  const [seen, setSeen] = useState(value);
-  const [sent, setSent] = useState(value);
+  const { typed, setTyped, sent, send } = useTyped(value, onChange);
   const id = useId();
-  if (value !== seen) {
-    setSeen(value);
-    // Somebody else changed it, such as "Show everything" or the back button.
-    if (value !== sent) {
-      setTyped(value);
-      setSent(value);
-    }
-  }
-  const send = useEffectEvent(() => {
-    setSent(typed);
-    onChange(typed);
-  });
+  const sendIt = useEffectEvent(() => send(typed));
   useEffect(() => {
     if (typed === sent) return;
-    const timer = setTimeout(send, 300);
+    const timer = setTimeout(sendIt, 300);
     return () => clearTimeout(timer);
   }, [typed, sent]);
   return (

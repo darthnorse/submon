@@ -1,4 +1,4 @@
-import { expect, heading, PASSWORD, setPassword, test } from "./submon";
+import { expect, heading, makeLibrary, PASSWORD, setPassword, test } from "./submon";
 
 test("signing out, and in again to the same page", async ({ page, context }) => {
   await setPassword(page);
@@ -74,4 +74,47 @@ test("by keyboard: the skip link, and the name of the page in the tab", async ({
   await expect(page.getByRole("main")).toBeFocused();
   await page.goto("/nothing-here");
   await expect(heading(page, "There is no page here")).toBeVisible();
+});
+
+test("signing out in one tab ends the others, with what was typed there", async ({ page, context }) => {
+  await setPassword(page);
+  await page.goto("/profiles/new?a=1#name");
+  await page.getByLabel("Name").fill("Guests");
+  const other = await context.newPage();
+  await other.goto("/settings/account");
+  await other.getByRole("button", { name: "Sign out" }).click();
+  await expect(heading(other, "Sign in")).toBeVisible();
+  await expect(heading(page, "Sign in")).toBeVisible();
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Name")).toHaveValue("");
+  expect(page.url()).toMatch(/\/profiles\/new\?a=1#name$/);
+});
+
+test("a date is typed, changed and taken back", async ({ page, submon }) => {
+  await makeLibrary(page, submon);
+  await page.goto("/activity?tab=history");
+  const from = page.getByLabel("From", { exact: true });
+  const typeDay = async (keys: string) => {
+    // On the month, which comes first in English.
+    await from.click({ position: { x: 12, y: 12 } });
+    await page.keyboard.type(keys, { delay: 30 });
+  };
+  await typeDay("12242098");
+  await expect(from).toHaveValue("2098-12-24");
+  await expect(page).toHaveURL(/from=2098-12-24$/);
+  await typeDay("11152097");
+  await expect(from).toHaveValue("2097-11-15");
+  await expect(page).toHaveURL(/from=2097-11-15$/);
+  await page.getByRole("link", { name: "Show everything" }).click();
+  await expect(from).toHaveValue("");
+  await page.goBack();
+  await expect(from).toHaveValue("2097-11-15");
+  await from.click({ position: { x: 12, y: 12 } });
+  await page.keyboard.type("120102", { delay: 30 });
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(from).not.toBeFocused();
+  await expect(page).toHaveURL(/from=2097-12-01$/);
+  await expect(from).toHaveValue("2097-12-01");
 });

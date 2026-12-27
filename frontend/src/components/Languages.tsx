@@ -3,7 +3,7 @@ import { useState } from "react";
 import {
   ApiProblem,
   api,
-  forget,
+  forgetCoverage,
   isReading,
   type Language,
   languagesQuery,
@@ -131,7 +131,7 @@ function Chooser({ languages, profile: current, onSaved }: ChooserProps) {
         `The languages were changed somewhere else to: ${names.join(", ") || "none"}. Save again to use yours instead.`,
       );
     }
-    forget(profilesQuery, progressQuery);
+    forgetCoverage();
     if (isHere.current) onSaved();
   });
 

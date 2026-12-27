@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { Profile } from "../api";
 import { afterSaving, type Draft, type Edited, editedOf, isSame } from "./profile";
 import { HEARING_IMPAIRED } from "./reasons";
+import { lastSignOut, onSignOut } from "./signOut";
 
 /** What was typed for a profile that does not exist yet. */
 export interface Fresh {
@@ -11,8 +12,6 @@ export interface Fresh {
 }
 
 const KEY = "drafts";
-/** For all tabs, another value whenever the owner signs out in one. A session that ran out leaves it as it is. */
-const SIGNED_OUT = "signed-out";
 
 type Check = (value: unknown) => boolean;
 const isText: Check = (value) => typeof value === "string";
@@ -62,7 +61,7 @@ const listeners = new Set<() => void>();
 function load() {
   try {
     const stored = JSON.parse(sessionStorage.getItem(KEY) ?? "null");
-    if (stored?.signedOut !== localStorage.getItem(SIGNED_OUT)) return;
+    if (stored?.signedOut !== lastSignOut()) return;
     if (Array.isArray(stored?.profiles))
       for (const draft of stored.profiles) if (isDraft(draft)) drafts.set(draft.base.id, draft);
     if (isFresh(stored?.fresh)) fresh = stored.fresh;
@@ -76,8 +75,8 @@ function store() {
   try {
     if (drafts.size === 0 && !fresh) sessionStorage.removeItem(KEY);
     else {
-      const signedOut = localStorage.getItem(SIGNED_OUT);
-      sessionStorage.setItem(KEY, JSON.stringify({ profiles: [...drafts.values()], fresh, signedOut }));
+      const kept = { profiles: [...drafts.values()], fresh, signedOut: lastSignOut() };
+      sessionStorage.setItem(KEY, JSON.stringify(kept));
     }
   } catch {
     // Then it lasts as long as the page.
@@ -89,14 +88,29 @@ function hasChanged() {
   for (const listener of listeners) listener();
 }
 
+/** Those that are on their way to the server. A change that is taken back meanwhile is one too: it differs from
+ * what will be stored. */
+const saving = new Set<number>();
+
 /** With what is there now, which can be newer than what was drawn. */
 export function changeDraft(id: number, to: (now: Draft | undefined) => Draft | undefined) {
   const next = to(drafts.get(id));
-  if (next && (next.typed || !isSame(next.edited, editedOf(next.base)))) drafts.set(id, next);
+  if (next && (saving.has(id) || next.typed || !isSame(next.edited, editedOf(next.base))))
+    drafts.set(id, next);
   else drafts.delete(id);
   hasChanged();
 }
 export const dropDraft = (id: number) => changeDraft(id, () => undefined);
+
+/** Until `releaseDraft`, every change is kept. */
+export function holdDraft(id: number, draft: Draft) {
+  saving.add(id);
+  changeDraft(id, (now) => now ?? draft);
+}
+export function releaseDraft(id: number) {
+  saving.delete(id);
+  changeDraft(id, (now) => now);
+}
 
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
@@ -118,19 +132,7 @@ export function forgetDrafts() {
   hasChanged();
 }
 
-addEventListener("storage", ({ key }) => {
-  if (key === SIGNED_OUT) forgetDrafts();
-});
-
-/** Because the owner signed out, here and in the other tabs. */
-export function forgetEverywhere() {
-  forgetDrafts();
-  try {
-    localStorage.setItem(SIGNED_OUT, `${Date.now()}`);
-  } catch {
-    // Then the other tabs keep theirs.
-  }
-}
+onSignOut(forgetDrafts);
 
 /** The draft of a deleted profile goes on with the one that was made in its place. */
 export function moveDraft(old: number, made: Profile, sent: Edited) {

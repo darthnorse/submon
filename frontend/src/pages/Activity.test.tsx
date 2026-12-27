@@ -198,3 +198,20 @@ test.each([
     expect(times).toBeLessThanOrEqual(settled + 1);
   },
 );
+
+test("a year that is being typed stays in its field, and is asked for once it is whole", async () => {
+  const asked = open("?tab=history&from=2026-12-20");
+  await screen.findAllByRole("listitem");
+  const from = screen.getByLabelText<HTMLInputElement>("From");
+  for (const day of ["0002-12-20", "0020-12-20", "0202-12-20"]) {
+    fireEvent.change(from, { target: { value: day } });
+    expect(from.value).toBe(day);
+  }
+  expect(address).toContain("from=2026-12-20");
+  fireEvent.change(from, { target: { value: "2025-12-20" } });
+  await waitFor(() => expect(asked.at(-1)).toMatchObject({ from: "2025-12-20" }));
+  expect(asked).toHaveLength(2);
+  fireEvent.change(from, { target: { value: "0002-12-20" } });
+  fireEvent.blur(from);
+  expect(from.value).toBe("2025-12-20");
+});

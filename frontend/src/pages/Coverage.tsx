@@ -27,7 +27,7 @@ import { STATUSES } from "../components/Mark";
 import { NoLanguages, NothingAdded } from "../components/NoLanguages";
 import { Pager } from "../components/Pager";
 import { Select } from "../components/Select";
-import { KINDS, languagesOf, numberIn, profilesFor } from "../components/scope";
+import { KINDS, languagesOf, numberIn, profilesFor, useChosenProfile } from "../components/scope";
 import { bandOf } from "../components/squares";
 import { Tabs } from "../components/Tabs";
 
@@ -45,13 +45,12 @@ const SHOW: Record<MediaKind, readonly (readonly [string, string])[]> = {
   ],
 };
 
-function askedBy({ lang, profile, gaps, page }: Filters, kind: MediaKind): AtlasFilters {
-  const profileId = numberIn(profile);
+function askedBy({ lang, gaps, page }: Filters, kind: MediaKind, profile: number | undefined): AtlasFilters {
   return {
     kind,
     page: numberIn(page) ?? 1,
     ...(/^[a-z]{2,3}$/.test(lang) && { lang }),
-    ...(profileId && { profile: profileId }),
+    ...(profile && { profile }),
     ...(gaps === "1" && { gaps: true }),
   };
 }
@@ -64,21 +63,22 @@ const kindWithin = (roots: Root[] | undefined): MediaKind =>
 export default function Coverage() {
   const [filters, change] = useFilters(FILTERS);
   const roots = useQuery(rootsQuery);
-  const { data: profiles = [] } = useQuery(profilesQuery);
+  const { profiles, chosen, isKnown } = useChosenProfile(filters.profile);
   const { data: progress } = useQuery(progressQuery);
   const names = useLanguageNames();
   // Shows come first: a list does not show where in them the gaps are.
   const kind = KINDS.find(([key]) => key === filters.kind)?.[0] ?? kindWithin(roots.data);
-  const asked = askedBy(filters, kind);
+  const asked = askedBy(filters, kind, chosen);
+  const canAsk = !roots.isPending && isKnown;
   const { data, error, refetch, isPlaceholderData } = useQuery({
     ...atlasQuery(asked),
-    enabled: !roots.isPending,
+    enabled: canAsk,
     placeholderData: keepPreviousData,
     refetchInterval: pacedBy(progress),
   });
   const { data: numbers } = useQuery({
-    ...overviewQuery({ kind, ...(asked.profile && { profile: asked.profile }) }),
-    enabled: !roots.isPending,
+    ...overviewQuery({ kind, ...(chosen && { profile: chosen }) }),
+    enabled: canAsk,
     refetchInterval: pacedBy(progress),
   });
   const endedAt = progress?.endedAt ?? 0;
@@ -136,10 +136,10 @@ export default function Coverage() {
               options={SHOW[kind]}
               onChange={(gaps) => change({ gaps })}
             />
-            {(profiles.length > 1 || asked.profile) && (
+            {(profiles.length > 1 || chosen) && (
               <Select
                 label="Profile"
-                value={profiles.some(({ id }) => id === asked.profile) ? `${asked.profile}` : ""}
+                value={`${chosen ?? ""}`}
                 options={[["", "All"], ...profiles.map(({ id, name }) => [`${id}`, name] as const)]}
                 onChange={(profile) => change({ profile, lang: "" })}
               />
