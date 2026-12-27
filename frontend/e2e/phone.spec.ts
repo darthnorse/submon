@@ -65,6 +65,42 @@ async function expectTouchable(page: Page) {
   await expect.poll(wrong).toEqual([]);
 }
 
+/** Playwright has no keyboard on the screen. As that of a phone does, this one leaves the page as large as it is. */
+async function giveKeyboard(page: Page) {
+  await page.addInitScript(() => {
+    let covered = 0;
+    const view = Object.defineProperties(new EventTarget(), {
+      scale: { value: 1 },
+      offsetTop: { value: 0 },
+      height: { get: () => innerHeight - covered },
+    });
+    Object.defineProperty(window, "visualViewport", { value: view });
+    addEventListener("keyboard", (event) => {
+      covered = (event as CustomEvent<number>).detail;
+      view.dispatchEvent(new Event("resize"));
+    });
+  });
+}
+const openKeyboard = (page: Page, height: number) =>
+  page.evaluate((detail) => dispatchEvent(new CustomEvent("keyboard", { detail })), height);
+
+/** Each field that gets the focus is seen, between the top and the buttons to save. */
+async function expectFieldsUncovered(page: Page, keyboard: number) {
+  const fields = page.locator(".profiles > section").locator("input:enabled, select:enabled");
+  for (const field of await fields.all()) {
+    await field.focus();
+    await expect
+      .poll(async () => {
+        const [its, bar] = await Promise.all([field.boundingBox(), page.locator(".saving").boundingBox()]);
+        const window = page.viewportSize();
+        if (!its || !bar || !window) return "gone";
+        if (its.y < 0 || its.y + its.height > bar.y + 1) return `covered: ${its.y} ${its.height} ${bar.y}`;
+        return bar.y + bar.height > window.height - keyboard + 1 ? "behind the keyboard" : "seen";
+      })
+      .toBe("seen");
+  }
+}
+
 /** The screen upright, on a narrower phone, and on its side. */
 async function look(page: Page, name: string) {
   await expect(page.locator("main h1")).toBeVisible();
@@ -244,6 +280,7 @@ test.describe("with the example library", () => {
   });
 
   test("the map and the profiles with a finger", async ({ page, submon }) => {
+    await giveKeyboard(page);
     await makeExample(page, submon, ["en", "es", "sv", "da", "ar", "pt", "zh", "he"]);
     await page.goto("/overview");
     await tap(page.getByRole("link", { name: "Coverage" }));
@@ -298,6 +335,23 @@ test.describe("with the example library", () => {
     await tap(page.getByRole("button", { name: "Add folder" }));
     await expect(page.getByText("Not saved yet")).toBeVisible();
     await look(page, "41-profile-use");
+    for (const [width, height, keyboard] of [
+      [390, 844, 336],
+      [844, 390, 200],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      for (const tab of ["Languages", "Preferences", "Name and use"]) {
+        await tap(page.getByRole("link", { name: tab }));
+        for (const covered of [0, keyboard]) {
+          await openKeyboard(page, covered);
+          await expectFieldsUncovered(page, covered);
+          if (PICTURES)
+            await photograph(page, `${PICTURES}/phone-41-${tab.slice(0, 4)}-${width}-${covered}.png`, false);
+        }
+        await openKeyboard(page, 0);
+      }
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
     await tap(page.getByRole("button", { name: "Discard" }));
     await tap(page.getByRole("link", { name: "New profile" }));
     await page.getByLabel("Name").fill("Kids");

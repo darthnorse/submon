@@ -1,10 +1,15 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation } from "react-router";
-import { expect, test } from "vitest";
-import type { AtlasItem } from "../api";
-import { type Answers, later, page, refusal, serve, show } from "../test-api";
+import { afterEach, expect, test, vi } from "vitest";
+import { type AtlasItem, queryClient } from "../api";
+import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
 import { device } from "../test-setup";
 import Coverage from "./Coverage";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const languages = [
   ["en", "English"],
@@ -282,4 +287,177 @@ test("for a finger a season opens as a list, whose rows open", async () => {
   expect(sheet.getByRole("link", { name: "Open the episode" })).toBeTruthy();
   fireEvent.click(sheet.getByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+/** The places of the squares on the page, by the id of the episode. */
+function layOut(places: Record<string, [left: number, top: number]>) {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const [left, top] = places[(this as HTMLElement).dataset.key ?? ""] ?? [0, 0];
+    return new DOMRect(left, top, 20, 20);
+  });
+}
+
+test("arrows go up and down to the nearest square of the next row", async () => {
+  open();
+  const first = await square(/Season 1, episode 1/);
+  layOut({ 2: [0, 0], 3: [24, 0], 4: [48, 0], 5: [0, 50], 1: [60, 50], v999: [30, 100] });
+  const press = (key: string) => {
+    fireEvent.keyDown(document.activeElement as Element, { key });
+    return document.activeElement?.getAttribute("aria-label");
+  };
+  first.focus();
+  press("ArrowRight");
+  press("ArrowRight");
+  expect(press("ArrowDown")).toMatch(/^Specials, episode 1/);
+  expect(press("ArrowDown")).toMatch(/^Not a known episode/);
+  expect(press("ArrowDown")).toMatch(/^Not a known episode/);
+  expect(press("ArrowUp")).toMatch(/^Season 2, episode 1/);
+  expect(press("ArrowUp")).toMatch(/^Season 1, episode 1/);
+});
+
+test("when the square with the tab stop goes, the first one has it", async () => {
+  let now = harbour;
+  open({ "GET /atlas": () => [200, atlas("es", now)] });
+  (await square(/Season 2, episode 1/)).focus();
+  const { seasons, ...rest } = harbour as unknown as { seasons: unknown[] };
+  now = { ...rest, seasons: seasons.slice(0, 2) } as unknown as AtlasItem;
+  await act(() => queryClient.refetchQueries({ queryKey: ["atlas"] }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Season 2, episode 1/ })).toBeNull());
+  const stops = [...document.querySelectorAll(".square[tabindex='0']")];
+  expect(stops.map((each) => plain(each.getAttribute("aria-label")))).toEqual([
+    "Season 1, episode 1: Part 1, embedded",
+  ]);
+});
+
+test("an open square closes when the focus goes elsewhere", async () => {
+  open();
+  fireEvent.click(await square(/Season 1, episode 2/));
+  await screen.findByRole("dialog");
+  act(() => screen.getByRole("link", { name: "Harbour Lights" }).focus());
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a square that knows more than the page of its title keeps what it says", async () => {
+  const other = structuredClone(title);
+  const [first] = other.seasons[0]?.episodes[0]?.languages ?? [];
+  if (first) first.status = "embedded";
+  open({ "GET /titles/7": () => [200, other] });
+  fireEvent.click(await square(/Season 1, episode 2/));
+  const popover = within(await screen.findByRole("dialog"));
+  await popover.findByText("Swedish");
+  const [spanish] = popover.getAllByRole("definition");
+  expect(spanish?.textContent).toBe("Missing");
+});
+
+test("a video that is no known episode tells of itself, not of the one beside it", async () => {
+  const lost = (id: number, status: string) => ({
+    file_ids: [id],
+    languages: [
+      { language: "es", required: true, status: "not_needed" },
+      { language: "sv", required: true, status },
+    ],
+  });
+  open({
+    "GET /titles/7": () => [200, { ...title, unnumbered: [lost(998, "missing"), lost(999, "embedded")] }],
+  });
+  fireEvent.click(await square(/Not a known episode/));
+  const popover = within(await screen.findByRole("dialog"));
+  await popover.findByText("Swedish");
+  expect(popover.getAllByRole("definition").map(({ textContent }) => textContent)).toEqual([
+    "Not needed",
+    "Embedded",
+  ]);
+});
+
+test("a show is drawn when it comes near the window", async () => {
+  const near = new Map<Element, () => void>();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      tell: (seen: { isIntersecting: boolean }[]) => void;
+      constructor(tell: (seen: { isIntersecting: boolean }[]) => void) {
+        this.tell = tell;
+      }
+      observe(element: Element) {
+        this.tell([{ isIntersecting: false }]);
+        near.set(element, () => this.tell([{ isIntersecting: true }]));
+      }
+      disconnect() {}
+    },
+  );
+  const shows = [1, 2, 3, 4, 5].map((id) => ({ ...harbour, id, name: `Show ${id}` }) as AtlasItem);
+  open({ "GET /atlas": () => [200, atlas("es", ...shows)] });
+  await screen.findByRole("link", { name: "Show 5" });
+  const drawn = () =>
+    [...document.querySelectorAll(".band")].map((band) => band.querySelectorAll(".square").length);
+  expect(drawn()).toEqual([6, 6, 6, 0, 0]);
+  const last = [...near.keys()].find((each) => each.closest(".band")?.textContent?.includes("Show 5"));
+  act(() => near.get(last as Element)?.());
+  expect(drawn()).toEqual([6, 6, 6, 0, 6]);
+});
+
+test("while files are read the map is loaded again now and then, and at once when that ends", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let probes = 99;
+  const count = () => {
+    // It is asked for less often while nothing in it changes.
+    probes = Math.max(0, probes - 1);
+    return probes;
+  };
+  const asked = open({ "GET /progress": () => [200, { ...idle, probes: count() }] });
+  await square(/Part 2/);
+  await pass(8);
+  expect(asked).toHaveLength(1);
+  await pass(4);
+  expect(asked).toHaveLength(2);
+  probes = 0;
+  await pass(3);
+  expect(asked).toHaveLength(3);
+  await pass(60);
+  expect(asked).toHaveLength(3);
+});
+
+test("when another square is opened from the keyboard, the focus goes into what it opens", async () => {
+  open();
+  const [one, two] = [await square(/Season 1, episode 1/), await square(/Season 1, episode 2/)];
+  fireEvent.click(one);
+  fireEvent.click(two);
+  const popover = await screen.findByRole("dialog");
+  expect(plain(popover.getAttribute("aria-label"))).toBe("Season 1, episode 2: Part 2");
+  expect(popover.contains(document.activeElement)).toBe(true);
+  act(() => two.focus());
+  fireEvent.click(one);
+  const next = await screen.findByRole("dialog");
+  expect(next.contains(document.activeElement)).toBe(true);
+});
+
+test("a movie tells its reason and the other languages", async () => {
+  const movie = { ...title, id: 21, kind: "movie", files: [file(103, "forced_only")], seasons: [] };
+  const languages = [
+    { language: "es", required: true, status: "missing" },
+    { language: "sv", required: true, status: "external" },
+  ];
+  open({ "GET /titles/21": () => [200, { ...movie, languages }] }, "?kind=movie");
+  fireEvent.click(await square(/Paper Boats/));
+  const popover = within(await screen.findByRole("dialog"));
+  await popover.findByText("Swedish");
+  expect(popover.getAllByRole("definition").map(({ textContent }) => textContent)).toEqual([
+    expect.stringMatching(/^Missing.+/),
+    "External",
+  ]);
+});
+
+test("what is not in the numbers yet is asked for the kind that is shown", async () => {
+  const kinds: unknown[] = [];
+  open(
+    {
+      "GET /overview": ({ query }) => {
+        kinds.push(query.kind);
+        return [200, { languages: [], left_out: none, attention: [] }];
+      },
+    },
+    "?kind=movie",
+  );
+  await square(/Paper Boats/);
+  expect(kinds).toEqual(["movie"]);
 });

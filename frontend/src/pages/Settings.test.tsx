@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router";
 import { expect, test } from "vitest";
 import type { Root, Server } from "../api";
 import { queryClient, rootsQuery } from "../api";
+import { keepFresh, keptFresh } from "../components/drafts";
 import { type Answers, later, page, refusal, type Sent, serve, show } from "../test-api";
 import Settings from "./Settings";
 
@@ -576,4 +577,12 @@ test("a question stays while its answer is carried out, and shows how that faile
   expect((await question.findByRole("alert")).textContent).toContain("SubMon is busy.");
   fireEvent.click(question.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("signing out forgets what was not saved", async () => {
+  keepFresh({ name: "Guests", from: "" });
+  open("account", { "POST /logout": () => [200, { state: "signed_out" }] });
+  fireEvent.click(await screen.findByRole("button", { name: /Sign out/ }));
+  await waitFor(() => expect(sessionStorage.length).toBe(0));
+  expect(keptFresh()).toBeNull();
 });

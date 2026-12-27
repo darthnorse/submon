@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   ApiProblem,
@@ -18,9 +18,11 @@ import {
 import { Button } from "./Button";
 import { Choice } from "./Choice";
 import { Dialog } from "./Dialog";
+import { changeDraft, dropDraft, leaveRest, moveDraft, takeRest, useDraft } from "./drafts";
 import { Failure } from "./Failure";
 import { Field } from "./Field";
 import { Heading } from "./Heading";
+import { useAboveKeyboard } from "./keyboard";
 import type { Names } from "./LanguageTag";
 import { useLeaving } from "./Leaving";
 import { ProfileFolders } from "./ProfileFolders";
@@ -35,7 +37,6 @@ import {
   hasSameRest,
   isSame,
   policyOf,
-  useDraft,
   withTyped,
 } from "./profile";
 import { Rules } from "./Rules";
@@ -61,7 +62,7 @@ interface Props {
 }
 
 export function ProfileEditor({ id, profiles, languages, names, roots, children }: Props) {
-  const { draft, change } = useDraft(id);
+  const draft = useDraft(id);
   const found = profiles.find((each) => each.id === id);
   // Deleted somewhere else while it was changed here: what was typed is still there to be saved.
   const stored = found ?? draft?.base;
@@ -71,74 +72,84 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
   const isHere = useIsHere();
   const navigate = useNavigate();
   const isUnsaved = draft !== undefined;
+  const bar = useRef<HTMLDivElement>(null);
+  useAboveKeyboard(bar, isUnsaved);
   const leaving = useLeaving({
     isUnsaved,
     children: `Your changes to ${isolated(stored?.name ?? "")} are lost then.`,
-    onLeave: () => change(() => undefined),
+    onLeave: () => dropDraft(id),
   });
-  const saving = useAction(async (stored: Profile, draft: Draft) => {
-    const { edited } = withTyped(draft, roots);
+  const saving = useAction(async (from: Profile, draft: Draft, isMade: boolean) => {
+    let sent = withTyped(draft, roots).edited;
     // The folder leaves its field now, so that one typed during saving is told from it.
-    change((now) => now && withTyped(now, roots));
-    let latest = stored;
+    changeDraft(id, (now) => now && withTyped(now, roots));
+    let latest = from;
+    let isMadeNow = isMade;
+    let isRestSaved = false;
     const keep = (saved: Profile) => {
       latest = saved;
       queryClient.setQueryData(profilesQuery.queryKey, (now) =>
         now?.map((each) => (each.id === saved.id ? saved : each)),
       );
-      change((now) => now && afterSaving(now, edited, saved));
+      changeDraft(saved.id, (now) => now && afterSaving(now, sent, saved));
     };
     try {
-      if (!found) {
-        const body = { ...policyOf(edited), name: edited.name };
-        latest = await ok(api.POST("/api/v1/profiles", { body }));
-      } else if (!hasSameRest(edited, editedOf(stored))) {
-        const body = {
-          ...policyOf(edited),
-          name: edited.name,
-          version: stored.version,
-          make_default: edited.makes_default,
-        };
-        keep(await ok(api.PUT("/api/v1/profiles/{id}", { params: { path: { id } }, body })));
-      }
-      if (!hasSameFolders(edited, latest)) {
-        const params = { path: { id: latest.id } };
-        const body = { version: latest.version, folders: edited.folders };
-        try {
-          const saved = await ok(api.PUT("/api/v1/profiles/{id}/folders", { params, body }));
-          if (found) keep(saved);
-          else latest = saved;
-        } catch (error) {
-          if (latest === stored || !(error instanceof ApiProblem)) throw error;
-          throw new ApiProblem(error.code, `Everything but the folders was saved. ${error.message}`);
+      if (!found && !isMade) {
+        const body = { ...policyOf(sent), name: sent.name };
+        const made = await ok(api.POST("/api/v1/profiles", { body }));
+        queryClient.setQueryData(profilesQuery.queryKey, (now) => now && [...now, made]);
+        moveDraft(id, made, sent);
+        sent = { ...sent, name: made.name };
+        if (isHere.current) {
+          leaveRest(id, made.id, sent);
+          leaving.letGo();
+          navigate(`/profiles/${made.id}`, { replace: true });
+          return;
         }
+        dropDraft(id);
+        latest = made;
+        isMadeNow = true;
+      }
+      if (!hasSameRest(sent, editedOf(latest))) {
+        const params = { path: { id: latest.id } };
+        const { version } = latest;
+        const body = { ...policyOf(sent), name: sent.name, version, make_default: sent.makes_default };
+        keep(await ok(api.PUT("/api/v1/profiles/{id}", { params, body })));
+        isRestSaved = true;
+      }
+      if (!hasSameFolders(sent, latest)) {
+        isRestSaved ||= isMadeNow;
+        const params = { path: { id: latest.id } };
+        const body = { version: latest.version, folders: sent.folders };
+        keep(await ok(api.PUT("/api/v1/profiles/{id}/folders", { params, body })));
       }
     } catch (error) {
-      const { code } = error as ApiProblem;
-      if (code === "profile_changed" || code === "not_found") {
-        await askAgain(profilesQuery).catch(() => {});
-        if (code === "profile_changed")
-          throw new ApiProblem(code, "This was not saved, because the profile was changed somewhere else.");
-      }
+      if (!(error instanceof ApiProblem)) throw error;
+      const { code, message } = error;
+      const isChanged = code === "profile_changed";
+      if (isChanged || code === "not_found") await askAgain(profilesQuery).catch(() => {});
+      const why = isChanged ? "The profile was changed somewhere else meanwhile." : message;
+      if (isRestSaved) throw new ApiProblem(code, `Everything but the folders was saved. ${why}`);
+      if (isMadeNow) throw new ApiProblem(code, `The profile is there again, but not all was saved. ${why}`);
+      if (isChanged)
+        throw new ApiProblem(code, "This was not saved, because the profile was changed somewhere else.");
       throw error;
     } finally {
       forget(profilesQuery, progressQuery);
     }
-    if (!isHere.current) return;
-    if (found) setIsSaved(true);
-    else {
-      change(() => undefined);
-      await askAgain(profilesQuery).catch(() => {});
-      leaving.letGo();
-      navigate(`/profiles/${latest.id}`, { replace: true });
-    }
+    setIsSaved(true);
   });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Something is left only when the page opens.
+  useEffect(() => {
+    const sent = found && takeRest(id);
+    if (sent) saving.start(found, { base: found, edited: sent, typed: null }, true);
+  }, []);
 
   if (!stored) return children;
   const { base, edited, typed }: Draft = draft ?? { base: stored, edited: editedOf(stored), typed: null };
   const edit = (to: (now: Draft) => Draft) => {
     setIsSaved(false);
-    change((now) => to(now ?? { base: stored, edited: editedOf(stored), typed: null }));
+    changeDraft(id, (now) => to(now ?? { base: stored, edited: editedOf(stored), typed: null }));
   };
   const set = (some: Partial<Edited>) => edit((now) => ({ ...now, edited: { ...now.edited, ...some } }));
   const elsewhere =
@@ -206,17 +217,13 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
               Use this profile where no other is set
             </label>
             {found && (
-              <Removing
-                profile={found}
-                onRemoved={leaving.letGo}
-                forgetDraft={() => change(() => undefined)}
-              />
+              <Removing profile={found} onRemoved={leaving.letGo} forgetDraft={() => dropDraft(id)} />
             )}
           </div>
         )}
       </section>
       <aside>
-        <div className={isUnsaved ? "saving is-unsaved" : "saving"}>
+        <div className={isUnsaved ? "saving is-unsaved" : "saving"} ref={bar}>
           {saving.problem && <Failure problem={saving.problem} />}
           {!canCount && <p className="need">Let text or pictures count, or both.</p>}
           <div className="buttons">
@@ -225,7 +232,7 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
               busy={saving.busy}
               waiting="Saving…"
               disabled={!isUnsaved || !canCount || !edited.name.trim()}
-              onClick={() => draft && saving.start(stored, draft)}
+              onClick={() => draft && saving.start(stored, draft, false)}
             >
               Save changes
             </Button>
@@ -233,7 +240,7 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
               <Button
                 busy={saving.busy}
                 onClick={() => {
-                  change(() => undefined);
+                  dropDraft(id);
                   saving.forgive();
                   setDiscards((now) => now + 1);
                 }}

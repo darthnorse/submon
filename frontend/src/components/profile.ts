@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { Policy, Profile, ProfileFolder, Root } from "../api";
 import type { Names } from "./LanguageTag";
 import { HEARING_IMPAIRED, PROFILE_OPTIONS } from "./reasons";
@@ -15,7 +14,7 @@ export interface Draft {
   /** The profile as the owner saw it when the first change was made, or as it was last saved. */
   base: Profile;
   edited: Edited;
-  /** A folder that is being typed and was not added yet, as it was typed. */
+  /** A folder that was chosen or typed and not added yet, as it was typed. Empty is the whole library. */
   typed: ProfileFolder | null;
 }
 
@@ -68,49 +67,35 @@ export const afterSaving = (now: Draft, sent: Edited, saved: Profile): Draft => 
   },
 });
 
-/** The path below a folder of the library as it is stored, also when the whole one was pasted. */
-export function belowRoot(text: string, root: string) {
-  const path = text.trim();
-  const below = root && (path === root || path.startsWith(`${root}/`)) ? path.slice(root.length) : path;
-  return below
-    .split("/")
-    .filter((part) => part && part !== ".")
-    .join("/");
+/** The folder that is meant by what was typed, also when its whole path was pasted. */
+export function placeOf({ root_id, folder }: ProfileFolder, roots: readonly Root[]): ProfileFolder {
+  const path = folder.trim();
+  const tidy = (text: string) =>
+    text
+      .split("/")
+      .filter((part) => part && part !== ".")
+      .join("/");
+  if (!path.startsWith("/")) return { root_id, folder: tidy(path) };
+  const [root] = roots
+    .filter((each) => `${path}/`.startsWith(`${each.path}/`))
+    .sort((one, other) => other.path.length - one.path.length);
+  // The API refuses one that starts with a slash. Without it, another folder would be meant.
+  return root
+    ? { root_id: root.id, folder: tidy(path.slice(root.path.length)) }
+    : { root_id, folder: `/${tidy(path)}` };
 }
 
 /** With the folder that is being typed among the others. Whoever saves means it too. */
 export function withTyped(draft: Draft, roots: readonly Root[]): Draft {
   const { edited, typed } = draft;
-  if (!typed?.folder.trim()) return draft;
-  const root = roots.find(({ id }) => id === typed.root_id);
-  const place = { ...typed, folder: belowRoot(typed.folder, root?.path ?? "") };
+  if (!typed) return draft;
+  const place = placeOf(typed, roots);
   const folders = hasFolder(edited.folders, place) ? edited.folders : [...edited.folders, place];
   return { ...draft, edited: { ...edited, folders }, typed: null };
 }
 
 export const hasFolder = (folders: readonly ProfileFolder[], { root_id, folder }: ProfileFolder) =>
   folders.some((each) => each.root_id === root_id && each.folder === folder);
-
-/** Of each profile, until it is saved or given up. A page that goes for another reason, such as when the owner has
- * to sign in again, finds it here. */
-const drafts = new Map<number, Draft>();
-
-export function useDraft(id: number) {
-  const [draft, setDraft] = useState(() => drafts.get(id));
-  return {
-    draft,
-    /** With what is there now, which can be newer than what was drawn. */
-    change(to: (now: Draft | undefined) => Draft | undefined) {
-      let next = to(drafts.get(id));
-      if (next && !next.typed && isSame(next.edited, editedOf(next.base))) next = undefined;
-      if (next) drafts.set(id, next);
-      else drafts.delete(id);
-      setDraft(next);
-    },
-  };
-}
-
-export const forgetDrafts = () => drafts.clear();
 
 /** What another one did to a profile, in sentences. */
 export function changesBetween(before: Profile, now: Profile, names: Names): string[] {

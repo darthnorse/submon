@@ -89,22 +89,25 @@ interface VariantsProps {
 
 function Variants({ rule, variants, onChange }: VariantsProps) {
   // Those that do not count keep their place too, so that nothing moves away when a box is ticked.
-  const [order, setOrder] = useState(() => {
-    const others = variants.map(({ code }) => code).filter((code) => !rule.choices.includes(code));
-    return [...rule.choices, ...others];
-  });
-  const accept = (codes: readonly string[], inOrder: readonly string[]) =>
+  const [kept, setKept] = useState<readonly string[]>(() => [
+    ...new Set([...rule.choices, ...variants.map(({ code }) => code)]),
+  ]);
+  const isCounted = (code: string) => rule.choices.includes(code);
+  // After discarding, or a change somewhere else, the rule has an order of its own.
+  const order =
+    `${kept.filter(isCounted)}` === `${rule.choices}`
+      ? kept
+      : [...rule.choices, ...kept.filter((code) => !isCounted(code))];
+  const accept = (codes: readonly string[], inOrder: readonly string[]) => {
+    setKept(inOrder);
     onChange({ ...rule, choices: inOrder.filter((code) => codes.includes(code)) });
+  };
   return (
     <ol className="rows">
       {order.map((code, place) => {
         const name = variants.find((each) => each.code === code)?.name ?? code;
-        const counts = rule.choices.includes(code);
-        const move = (by: -1 | 1) => {
-          const next = moved(order, code, by);
-          setOrder(next);
-          accept(rule.choices, next);
-        };
+        const counts = isCounted(code);
+        const move = (by: -1 | 1) => accept(rule.choices, moved([...order], code, by));
         return (
           <li key={code}>
             <label>

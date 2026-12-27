@@ -20,6 +20,9 @@
   --left: max(var(--side), env(safe-area-inset-left));
   --right: max(var(--side), env(safe-area-inset-right));
   --below: env(safe-area-inset-bottom);
+  /* Set by keyboard.ts. */
+  --keyboard: 0px;
+  --covered: 0px;
   scroll-padding-block: 1rem calc(3rem + var(--below));
 }
 :root[data-theme="light"] {
@@ -698,6 +701,17 @@ tbody th {
 }
 .shape-unknown {
   border: 2px dashed var(--unknown);
+}
+/* Its four corners. Dashes would close at this size. */
+:is(.square, .squares i, .mark i, .beside i).shape-unknown {
+  --across: linear-gradient(90deg, var(--unknown) 32%, transparent 0 68%, var(--unknown) 0);
+  --along: linear-gradient(var(--unknown) 32%, transparent 0 68%, var(--unknown) 0);
+  border: 0;
+  background:
+    var(--across) top / 100% 2px no-repeat,
+    var(--across) bottom / 100% 2px no-repeat,
+    var(--along) left / 2px 100% no-repeat,
+    var(--along) right / 2px 100% no-repeat;
 }
 .shape-not_needed {
   background: linear-gradient(var(--unknown), var(--unknown)) center / 60% 2px no-repeat;
@@ -1678,17 +1692,6 @@ button[aria-expanded="true"]::before {
 .coverage :is(.square, .squares i, .mark i).shape-both {
   background: linear-gradient(135deg, var(--embedded) 43%, transparent 0 57%, var(--external) 0);
 }
-/* Dashes as wide as these would close at this size. */
-.coverage :is(.square, .squares i, .mark i).shape-unknown {
-  --across: linear-gradient(90deg, var(--unknown) 32%, transparent 0 68%, var(--unknown) 0);
-  --along: linear-gradient(var(--unknown) 32%, transparent 0 68%, var(--unknown) 0);
-  border: 0;
-  background:
-    var(--across) top / 100% 2px no-repeat,
-    var(--across) bottom / 100% 2px no-repeat,
-    var(--along) left / 2px 100% no-repeat,
-    var(--along) right / 2px 100% no-repeat;
-}
 .coverage :is(.square, .squares i, .mark i).shape-not_needed {
   background: linear-gradient(var(--unknown), var(--unknown)) center / 60% 2px no-repeat;
 }
@@ -1803,6 +1806,14 @@ button.run {
 }
 .profiles aside h2 + * {
   margin-top: 10px;
+}
+/* What is not saved yet is in sight wherever the page is. */
+.saving.is-unsaved {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding-block: 10px;
+  background: var(--ground);
 }
 .saving > * + * {
   margin-top: 12px;
@@ -2012,7 +2023,6 @@ dialog > * + * {
     margin-top: 0;
     padding: 18px 0;
   }
-  /* What is not saved yet is in sight wherever the page is, and above the line about the work. */
   .saving {
     order: 1;
     padding-block: 10px;
@@ -2021,15 +2031,22 @@ dialog > * + * {
   .profiles > aside > .saving {
     border-top: 1px solid var(--rule);
   }
-  .saving.is-unsaved {
-    position: sticky;
-    bottom: 0;
-    z-index: 2;
-    padding-bottom: calc(10px + var(--below));
+  /* Above the line about the work, or above the keyboard, which covers that line. */
+  :root:has(.is-unsaved) {
+    --under: var(--below);
+    scroll-padding-bottom: calc(max(var(--under), var(--keyboard)) + var(--covered) + 2rem);
   }
-  body:has(.working) .saving.is-unsaved {
-    bottom: calc(1.4rem + 11px + var(--below));
-    padding-bottom: 10px;
+  :root:has(.is-unsaved):has(.working) {
+    --under: calc(1.4rem + 11px + var(--below));
+  }
+  :root:has(.is-unsaved) body {
+    padding-bottom: calc(3rem + var(--below) + var(--keyboard));
+  }
+  .saving.is-unsaved {
+    top: auto;
+    bottom: max(var(--under), var(--keyboard));
+    max-height: calc((100dvh - var(--keyboard)) / 2);
+    overflow-y: auto;
   }
   .rule {
     grid-template-columns: minmax(0, 1fr) auto;

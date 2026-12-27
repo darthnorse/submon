@@ -17,6 +17,7 @@ import {
   useIsHere,
 } from "../api";
 import { Button } from "../components/Button";
+import { type Fresh, keepFresh, keptFresh } from "../components/drafts";
 import { Empty } from "../components/Empty";
 import { Failure } from "../components/Failure";
 import { Field } from "../components/Field";
@@ -26,7 +27,7 @@ import { useLeaving } from "../components/Leaving";
 import { ProfileEditor } from "../components/ProfileEditor";
 import { policyOf } from "../components/profile";
 import { numberIn } from "../components/scope";
-import { plural } from "../components/text";
+import { isolated, plural } from "../components/text";
 
 export default function Profiles() {
   const { data: progress } = useQuery(progressQuery);
@@ -63,7 +64,7 @@ export default function Profiles() {
           <Routes>
             <Route index element={<Navigate to={`/profiles/${profiles.data[0]?.id ?? "new"}`} replace />} />
             <Route path="new" element={<NewProfile profiles={profiles.data} />} />
-            <Route path=":id" element={<Chosen profiles={profiles.data} />} />
+            <Route path=":id" element={<Chosen />} />
           </Routes>
         </div>
       )}
@@ -81,7 +82,9 @@ const usedBy = ({ is_default, movies, series }: Profile) =>
     .filter(Boolean)
     .join(", ");
 
-function Chosen({ profiles }: { profiles: Profile[] }) {
+function Chosen() {
+  // Read here, because a page that was just opened can be drawn before the one around it is.
+  const { data: profiles = [] } = useQuery(profilesQuery);
   const id = numberIn(useParams().id ?? "") ?? 0;
   const { data: progress } = useQuery(progressQuery);
   const languages = useQuery({
@@ -121,19 +124,25 @@ function Chosen({ profiles }: { profiles: Profile[] }) {
 const PLAIN: Policy = { rules: [], count_text: true, count_picture: true, hearing_impaired: "accept" };
 
 function NewProfile({ profiles }: { profiles: Profile[] }) {
-  const [name, setName] = useState("");
-  const [from, setFrom] = useState("");
+  const [{ name, from }, setFresh] = useState(() => keptFresh() ?? { name: "", from: "" });
+  const say = (some: Partial<Fresh>) => {
+    const next = { name, from, ...some };
+    setFresh(next);
+    keepFresh(next.name.trim() ? next : null);
+  };
   const isHere = useIsHere();
   const navigate = useNavigate();
   const { letGo, question } = useLeaving({
     isUnsaved: name.trim() !== "",
     children: "The new profile is not made then.",
+    onLeave: () => keepFresh(null),
   });
   const making = useAction(async () => {
     const policy = policyOf(profiles.find(({ id }) => `${id}` === from) ?? PLAIN);
     const made = await ok(api.POST("/api/v1/profiles", { body: { ...policy, name } }));
     queryClient.setQueryData(profilesQuery.queryKey, (now) => now && [...now, made]);
     forget(profilesQuery);
+    if (keptFresh()?.name === name) keepFresh(null);
     if (!isHere.current) return;
     letGo();
     navigate(`/profiles/${made.id}`, { replace: true });
@@ -150,14 +159,14 @@ function NewProfile({ profiles }: { profiles: Profile[] }) {
           making.start();
         }}
       >
-        <Field label="Name" value={name} onChange={setName} />
+        <Field label="Name" value={name} onChange={(name) => say({ name })} />
         <label className="input">
           <b>Languages</b>
-          <select value={from} onChange={({ target }) => setFrom(target.value)}>
+          <select value={from} onChange={({ target }) => say({ from: target.value })}>
             <option value="">None yet</option>
             {profiles.map((profile) => (
               <option key={profile.id} value={profile.id}>
-                As in {profile.name}
+                As in {isolated(profile.name)}
               </option>
             ))}
           </select>

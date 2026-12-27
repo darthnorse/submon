@@ -9,6 +9,8 @@ const own = (browser: string | undefined) => (browser ? { executablePath: browse
 export default defineConfig({
   testDir: "e2e",
   outputDir: `${folder}/results`,
+  // Every test has libraries of its own, gigabytes together.
+  preserveOutput: "failures-only",
   workers: 1,
   timeout: 60_000,
   forbidOnly: Boolean(process.env.CI),

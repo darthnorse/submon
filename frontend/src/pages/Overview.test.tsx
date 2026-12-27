@@ -420,6 +420,30 @@ test("a scan that ended does not stay when the folders cannot be loaded once", a
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
 });
 
+test("the last scan does not stay either when the folders cannot be loaded once", async () => {
+  let ended = false;
+  let asked = 0;
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  serve({
+    "GET /progress": () => [200, { ...idle, ...(!ended && scanningFilms) }],
+    "GET /servers": () => page(),
+    "GET /roots": () => {
+      if (ended) asked += 1;
+      return asked === 1
+        ? refusal(500, "internal_error", "It failed.")
+        : page(films(ended ? "done" : "running"));
+    },
+  });
+  show(<Progress />);
+  await screen.findByRole("button", { name: "Stop" });
+  ended = true;
+  await pass(20);
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  const enough = asked;
+  await pass(60);
+  expect(asked).toBe(enough);
+});
+
 test("a held scan that somebody asks for elsewhere is no longer called held", async () => {
   let by = "schedule";
   counted(() => ({ ...scanningFilms, scans: 2, paused: true }), {

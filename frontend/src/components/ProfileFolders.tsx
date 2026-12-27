@@ -3,7 +3,7 @@ import type { Profile, ProfileFolder, Root } from "../api";
 import { Button } from "./Button";
 import { Field } from "./Field";
 import { Path } from "./Path";
-import { belowRoot, type Draft, hasFolder, withTyped } from "./profile";
+import { type Draft, hasFolder, placeOf, withTyped } from "./profile";
 import { plural } from "./text";
 
 interface Props {
@@ -14,22 +14,29 @@ interface Props {
   onChange: (to: (now: Draft) => Draft) => void;
 }
 
+function pathOf({ root_id, folder }: ProfileFolder, roots: readonly Root[]) {
+  if (folder.startsWith("/")) return folder;
+  return [roots.find(({ id }) => id === root_id)?.path, folder].filter(Boolean).join("/");
+}
+
 /** Where a profile is used: whole library folders, or folders in them. */
 export function ProfileFolders({ profile, others, roots, draft, onChange }: Props) {
   const { edited, typed } = draft;
   const part = useRef<HTMLDivElement>(null);
-  const root = roots.find(({ id }) => id === typed?.root_id) ?? roots[0];
-  const place = root && { root_id: root.id, folder: belowRoot(typed?.folder ?? "", root.path) };
-  const owner = place && others.find(({ folders }) => hasFolder(folders, place));
-  const isListed = place !== undefined && hasFolder(edited.folders, place);
+  const first = roots[0];
+  if (!first) return <p>No library was added yet.</p>;
+  const meant = typed ?? { root_id: first.id, folder: "" };
+  const place = placeOf(meant, roots);
+  const isNowhere = place.folder.startsWith("/");
+  const owner = others.find(({ folders }) => hasFolder(folders, place));
+  const isListed = hasFolder(edited.folders, place);
   const say = (change: Partial<ProfileFolder>) =>
-    root &&
     onChange((now) => {
-      const next = { root_id: root.id, folder: "", ...now.typed, ...change };
-      return { ...now, typed: next.folder || next.root_id !== roots[0]?.id ? next : null };
+      const next = { ...meant, ...now.typed, ...change };
+      // The first library is there before anybody has chosen one.
+      return { ...now, typed: next.folder.trim() || next.root_id !== first.id ? next : null };
     });
 
-  if (!root) return <p>No library was added yet.</p>;
   return (
     <div ref={part}>
       {edited.folders.length > 0 && (
@@ -37,8 +44,7 @@ export function ProfileFolders({ profile, others, roots, draft, onChange }: Prop
           {edited.folders.map((each) => (
             <Folder
               key={`${each.root_id} ${each.folder}`}
-              place={each}
-              root={roots.find(({ id }) => id === each.root_id)}
+              path={pathOf(each, roots)}
               videos={
                 profile.folders.find((one) => one.root_id === each.root_id && one.folder === each.folder)
                   ?.videos
@@ -61,21 +67,13 @@ export function ProfileFolders({ profile, others, roots, draft, onChange }: Prop
         className="add-folder"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!place || owner || isListed) return;
-          onChange((now) =>
-            place.folder
-              ? withTyped(now, roots)
-              : {
-                  ...now,
-                  typed: null,
-                  edited: { ...now.edited, folders: [...now.edited.folders, place] },
-                },
-          );
+          if (!owner && !isListed && !isNowhere)
+            onChange((now) => withTyped({ ...now, typed: now.typed ?? meant }, roots));
         }}
       >
         <label className="input">
           <b>Library folder</b>
-          <select value={root.id} onChange={({ target }) => say({ root_id: Number(target.value) })}>
+          <select value={place.root_id} onChange={({ target }) => say({ root_id: Number(target.value) })}>
             {roots.map(({ id, name }) => (
               <option key={id} value={id}>
                 {name}
@@ -90,7 +88,7 @@ export function ProfileFolders({ profile, others, roots, draft, onChange }: Prop
           hint="Such as Kids. Empty for all of it."
           optional
         />
-        <Button disabled={owner !== undefined || isListed}>Add folder</Button>
+        <Button disabled={owner !== undefined || isListed || isNowhere}>Add folder</Button>
       </form>
       <p role="status">
         {owner ? (
@@ -101,20 +99,24 @@ export function ProfileFolders({ profile, others, roots, draft, onChange }: Prop
           isListed && typed && "It is in the list already."
         )}
       </p>
+      {typed && !owner && !isListed && (
+        <p className={isNowhere ? "need" : "quiet"}>
+          <bdi>{pathOf(place, roots)}</bdi> {isNowhere ? "is in no library folder." : "is saved too."}
+        </p>
+      )}
     </div>
   );
 }
 
 interface FolderProps {
-  place: ProfileFolder;
-  root: Root | undefined;
+  /** The whole one. */
+  path: string;
   /** Undefined for one that is not saved yet. */
   videos: number | undefined;
   onRemove: () => void;
 }
 
-function Folder({ place, root, videos, onRemove }: FolderProps) {
-  const path = [root?.path, place.folder].filter(Boolean).join("/");
+function Folder({ path, videos, onRemove }: FolderProps) {
   return (
     <li className="place">
       <Path>{path}</Path>

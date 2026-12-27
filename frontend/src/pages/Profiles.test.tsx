@@ -1,9 +1,9 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Link, Route, Routes, useNavigate } from "react-router";
-import { beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type Profile, profilesQuery, queryClient, type Rule } from "../api";
-import { forgetDrafts } from "../components/profile";
-import { type Answers, later, page, refusal, serve, show } from "../test-api";
+import { forgetDrafts } from "../components/drafts";
+import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
 import Profiles from "./Profiles";
 
 const variants = [
@@ -44,6 +44,14 @@ function Elsewhere() {
   go = useNavigate();
   return <Link to="/library">Library</Link>;
 }
+
+/** What stores the folders of a profile, and says which came. */
+const keepsFolders =
+  (profile: Profile): Answers[string] =>
+  ({ body }) => {
+    const folders = (body.folders as Profile["folders"]).map((each) => ({ ...each, videos: 1 }));
+    return [200, { ...profile, version: profile.version + 1, folders }];
+  };
 
 /** Stores as the API does, for two profiles. */
 function open(more: Answers = {}, at = "/profiles/1") {
@@ -105,6 +113,10 @@ const names = () => screen.getAllByRole("heading", { level: 3 }).map(({ textCont
 const saved = () => screen.findByText("Saved.");
 
 beforeEach(forgetDrafts);
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 test("the address without a profile opens the default one", async () => {
   open({}, "/profiles");
@@ -321,7 +333,7 @@ test("a profile that was deleted elsewhere can be saved again", async () => {
   expect(await screen.findByText(/was deleted somewhere else/)).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "Swedish: when" })).toHaveProperty("value", "unless");
   await press("Save changes");
-  await waitFor(() => expect(stored.get(9)?.folders).toEqual(kids.folders));
+  await waitFor(() => expect(stored.get(9)?.folders).toHaveLength(1));
   await waitFor(() => expect(screen.queryByText(/was deleted somewhere else/)).toBeNull());
   expect(saves().map(({ method, path }) => `${method} ${path}`)).toEqual([
     "PUT /profiles/2",
@@ -529,4 +541,291 @@ test("a title shows what the rules on the screen would make of it", async () => 
     await screen.findByText("There is only a forced one, which does not cover the whole video."),
   ).toBeTruthy();
   expect(previews().at(-1)?.body.title_id).toBe(21);
+});
+
+test("a whole library that is chosen is told and saved without a click more", async () => {
+  const { saves } = open({ "PUT /profiles/1/folders": keepsFolders(family) }, "/profiles/1?tab=use");
+  await choose("Library folder", "2");
+  expect(screen.getByText("is saved too.", { exact: false }).textContent).toBe("/media/series is saved too.");
+  await press("Save changes");
+  await saved();
+  expect(saves().map(({ body }) => body)).toEqual([{ version: 3, folders: [{ root_id: 2, folder: "" }] }]);
+});
+
+test("a pasted path finds its library, and one of no library is not made into a folder", async () => {
+  const outside = "Enter a folder as its path below the library folder.";
+  const { saves } = open(
+    {
+      "PUT /profiles/1/folders": (asked) =>
+        (asked.body.folders as Profile["folders"]).some(({ folder }) => folder.startsWith("/"))
+          ? refusal(422, "folder_outside", outside)
+          : keepsFolders(family)(asked),
+    },
+    "/profiles/1?tab=use",
+  );
+  await screen.findByRole("textbox", { name: "Folder in it" });
+  type("Folder in it", "/mnt/other/Kids");
+  await press("Save changes");
+  expect(await screen.findByText(outside, { exact: false })).toBeTruthy();
+  await press(/^Remove .*other/);
+  type("Folder in it", "/media/series/Kids/");
+  expect(screen.getByText("is saved too.", { exact: false }).textContent).toBe(
+    "/media/series/Kids is saved too.",
+  );
+  await press("Save changes");
+  await saved();
+  expect(saves().at(-1)?.body.folders).toEqual([{ root_id: 2, folder: "Kids" }]);
+});
+
+test("open variants follow an order that was changed elsewhere", async () => {
+  const { save, saves } = open();
+  await press(/^Spanish: .*variants count/);
+  save(1, { rules: [rule("en"), rule("es", { choices: ["es", "es-ES", "es-419"] })] });
+  await act(() => queryClient.refetchQueries({ queryKey: profilesQuery.queryKey }));
+  await waitFor(() =>
+    expect(screen.getAllByRole("checkbox").map((box) => box.closest("label")?.textContent)).toEqual([
+      "Spanish, region unknown",
+      "European Spanish",
+      "Latin American Spanish",
+    ]),
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: "European Spanish" }));
+  await press("Save changes");
+  await saved();
+  expect(saves()[0]?.body.rules).toMatchObject([{}, { choices: ["es", "es-419"] }]);
+});
+
+/** Kids, deleted elsewhere while it is on the screen. Saved again it is 9. */
+function openDeleted(more: Answers = {}) {
+  const gone = open(
+    {
+      "PUT /profiles/2": () => refusal(404, "not_found", "There is no such profile."),
+      "POST /profiles": ({ body }) => {
+        if (gone.stored.has(9)) return refusal(409, "name_taken", "Another profile has this name.");
+        const made = { ...kids, ...(body as Partial<Profile>), id: 9, version: 1, folders: [] };
+        gone.stored.set(9, made);
+        return [201, made];
+      },
+      "PUT /profiles/9": ({ body }) => {
+        const { make_default, ...change } = body as unknown as Profile & { make_default: boolean };
+        return [200, gone.save(9, { ...change, is_default: make_default, version: change.version })];
+      },
+      "PUT /profiles/9/folders": ({ body }) => [
+        200,
+        gone.save(9, {
+          folders: (body.folders as Profile["folders"]).map((each) => ({ ...each, videos: 1 })),
+        }),
+      ],
+      "POST /profiles/9/preview": () => [200, { now: [], after: [], title: null }],
+      ...more,
+    },
+    "/profiles/2?tab=use",
+  );
+  return gone;
+}
+const calls = (sent: { method: string; path: string }[]) =>
+  sent.map(({ method, path }) => `${method} ${path}`);
+
+test("a deleted profile that is saved again is the default when that was ticked", async () => {
+  const { stored, saves } = openDeleted();
+  fireEvent.click(await screen.findByRole("checkbox"));
+  stored.delete(2);
+  await press("Save changes");
+  await screen.findByText(/was deleted somewhere else/);
+  await press("Save changes");
+  await saved();
+  expect(stored.get(9)).toMatchObject({ is_default: true, folders: [{ root_id: 1, folder: "Kids" }] });
+  expect(calls(saves())).toEqual([
+    "PUT /profiles/2",
+    "POST /profiles",
+    "PUT /profiles/9",
+    "PUT /profiles/9/folders",
+  ]);
+});
+
+test("when the folders of a profile that was made again are refused, it is not made twice", async () => {
+  const { stored, saves } = openDeleted({
+    "PUT /profiles/9/folders": () => refusal(409, "folder_taken", "Family has it."),
+  });
+  await screen.findByRole("textbox", { name: "Name" });
+  type("Name", "Children");
+  stored.delete(2);
+  await press("Save changes");
+  await screen.findByText(/was deleted somewhere else/);
+  await press("Save changes");
+  expect(await screen.findByText(/Family has it\./)).toBeTruthy();
+  expect(await screen.findByRole("heading", { level: 2, name: "Children" })).toBeTruthy();
+  await press("Save changes");
+  await waitFor(() => expect(saves()).toHaveLength(4));
+  expect(calls(saves()).filter((call) => call === "POST /profiles")).toHaveLength(1);
+  expect(screen.queryByText(/Another profile has this name/)).toBeNull();
+});
+
+test("what is changed while a deleted profile is made again stays unsaved", async () => {
+  const slow = later();
+  const { stored } = openDeleted({ "POST /profiles": () => slow.answer });
+  await screen.findByRole("textbox", { name: "Name" });
+  type("Name", "Children");
+  stored.delete(2);
+  await press("Save changes");
+  await screen.findByText(/was deleted somewhere else/);
+  await press("Save changes");
+  type("Name", "Young ones");
+  const made = { ...kids, id: 9, name: "Children", folders: [] };
+  stored.set(9, made);
+  await act(async () => slow.give([201, made]));
+  await waitFor(() => expect(stored.get(9)?.folders).toHaveLength(1));
+  expect(await screen.findByRole("heading", { level: 2, name: "Children" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Name and use" }));
+  expect(await screen.findByRole("textbox", { name: "Name" })).toHaveProperty("value", "Young ones");
+});
+
+test("folders that were not saved because of a change elsewhere do not deny the rest", async () => {
+  open(
+    { "PUT /profiles/1/folders": () => refusal(409, "profile_changed", "Load it again.") },
+    "/profiles/1?tab=use",
+  );
+  await screen.findByRole("textbox", { name: "Name" });
+  type("Name", "Everyone");
+  type("Folder in it", "Classics");
+  await press("Save changes");
+  expect(await screen.findByText(/^Everything but the folders was saved/)).toBeTruthy();
+  expect(screen.queryByText(/This was not saved/)).toBeNull();
+});
+
+test("the name of a new profile outlives signing in again", async () => {
+  open({}, "/profiles/new");
+  await screen.findByRole("textbox", { name: "Name" });
+  type("Name", "Guests");
+  await choose("Languages", "2");
+  cleanup();
+  open({}, "/profiles/new");
+  expect(await screen.findByRole("textbox", { name: "Name" })).toHaveProperty("value", "Guests");
+  expect(screen.getByRole("combobox", { name: "Languages" })).toHaveProperty("value", "2");
+  fireEvent.click(screen.getByRole("link", { name: "Library" }));
+  await press("Leave without saving");
+  await act(async () => go(-1));
+  expect(await screen.findByRole("textbox", { name: "Name" })).toHaveProperty("value", "");
+});
+
+test("a name does not turn the words before it around", async () => {
+  open({}, "/profiles/new");
+  await screen.findByRole("combobox", { name: "Languages" });
+  expect(screen.getByRole("option", { name: /Kids/ }).textContent).toBe("As in \u2068Kids\u2069");
+});
+
+test("when the coverage is counted anew, the profiles and the preview are too", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let evaluations = 9;
+  const { save, previews } = open({ "GET /progress": () => [200, { ...idle, evaluations }] });
+  await screen.findByRole("link", { name: "96 movies" });
+  await pass(3);
+  const before = previews().length;
+  save(1, { movies: 97, version: 2 });
+  evaluations = 0;
+  await pass(4);
+  expect(screen.getByRole("link", { name: "97 movies" })).toBeTruthy();
+  expect(previews().length).toBeGreaterThan(before);
+});
+
+/** As after a reload: only what the browser stored is left. */
+async function reload(at = "/profiles/1") {
+  cleanup();
+  vi.resetModules();
+  const [{ serve, show }, { default: Page }] = await Promise.all([
+    import("../test-api"),
+    import("./Profiles"),
+  ]);
+  serve({
+    "GET /profiles": () => page(family, kids),
+    "GET /languages": () => page(...languages),
+    "GET /roots": () => page(...roots),
+    "GET /progress": () => [200, idle],
+    "POST /profiles/1/preview": () => [200, { now: [], after: [], title: null }],
+  });
+  show(
+    <Routes>
+      <Route path="/profiles/*" element={<Page />} />
+    </Routes>,
+    at,
+  );
+}
+
+test("a change outlives a reload, until it is saved or discarded", async () => {
+  open();
+  await choose("English: when", "unless");
+  await reload();
+  expect(await screen.findByRole("combobox", { name: "English: when" })).toHaveProperty("value", "unless");
+  await press("Discard");
+  await reload();
+  expect(await screen.findByRole("combobox", { name: "English: when" })).toHaveProperty("value", "always");
+  expect(sessionStorage.length).toBe(0);
+});
+
+test.each([
+  ["no JSON", "{"],
+  ["nothing", "null"],
+  ["a list", "[]"],
+  ["a draft without its parts", '{"profiles":[{"base":{"id":1}}],"fresh":4}'],
+  [
+    "a rule without its variants",
+    JSON.stringify({
+      profiles: [
+        {
+          base: family,
+          edited: { ...family, makes_default: false, rules: [{ language: "en" }] },
+          typed: null,
+        },
+      ],
+    }),
+  ],
+])("stored drafts that are %s are left alone", async (_, text) => {
+  sessionStorage.setItem("drafts", text);
+  await reload();
+  expect(await screen.findByRole("combobox", { name: "English: when" })).toHaveProperty("value", "always");
+  expect(button("Save changes")).toHaveProperty("disabled", true);
+});
+
+test("where the browser stores nothing, the page works all the same", async () => {
+  vi.stubGlobal("sessionStorage", {
+    getItem() {
+      throw new DOMException("no", "SecurityError");
+    },
+    setItem() {
+      throw new DOMException("no", "SecurityError");
+    },
+    removeItem() {
+      throw new DOMException("no", "SecurityError");
+    },
+  });
+  await reload();
+  await choose("English: when", "unless");
+  expect(button("Discard")).toBeTruthy();
+});
+
+test("the buttons to save stand above the keyboard of a phone, until nothing is unsaved", async () => {
+  const view = Object.assign(new EventTarget(), { scale: 1, offsetTop: 0, height: innerHeight });
+  vi.stubGlobal("visualViewport", view);
+  const lifted = () => document.documentElement.style.getPropertyValue("--keyboard");
+  open();
+  await choose("English: when", "unless");
+  expect(lifted()).toBe("0px");
+  const shown = vi.spyOn(Element.prototype, "scrollIntoView");
+  const field = screen.getByRole("combobox", { name: "English: when" });
+  field.focus();
+  shown.mockClear();
+  view.height -= 300;
+  view.dispatchEvent(new Event("resize"));
+  expect(lifted()).toBe("300px");
+  expect(shown.mock.contexts).toEqual([field]);
+  view.offsetTop = 100;
+  view.dispatchEvent(new Event("scroll"));
+  expect(lifted()).toBe("200px");
+  expect(shown).toHaveBeenCalledTimes(1);
+  view.scale = 2;
+  view.dispatchEvent(new Event("scroll"));
+  expect(lifted()).toBe("0px");
+  await press("Discard");
+  expect(lifted()).toBe("");
 });

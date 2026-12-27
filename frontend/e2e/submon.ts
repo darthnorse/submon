@@ -100,9 +100,9 @@ interface Fixtures {
 const REFUSED_STYLE = "Refused to apply a stylesheet because";
 let photographs = 0;
 
-export async function photograph(page: Page, path: string) {
+export async function photograph(page: Page, path: string, fullPage = true) {
   if (page.context().browser()?.browserType().name() === "webkit") photographs += 1;
-  await page.screenshot({ path, fullPage: true });
+  await page.screenshot({ path, fullPage });
 }
 
 /** Every test has a SubMon of its own, before its first setup. */

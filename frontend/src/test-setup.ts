@@ -6,6 +6,7 @@ export const device = { dark: false, isTouched: false, changed: new Set<() => vo
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   history.replaceState(null, "", "/");
   device.dark = false;
   device.isTouched = false;

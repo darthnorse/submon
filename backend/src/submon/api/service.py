@@ -30,8 +30,8 @@ MOST_SESSIONS = 10
 
 FastAPI validates what a handler returns in one of AnyIO's 40 threads, while the session is still open. This
 must stay below those 40, or all of them wait for a connection that only a free thread can give back. It must
-also stay below the 15 connections of SQLAlchemy's pool, because the check for a session, the worker and
-`Worker.progress` use that pool too.
+also stay below the 15 connections of SQLAlchemy's pool, because the check for a session and the worker
+use that pool too.
 """
 
 

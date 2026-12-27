@@ -33,9 +33,12 @@ export function Progress() {
   const { data: progress, error, refetch } = useQuery(progressQuery);
   const { data: roots = [] } = useQuery({
     ...rootsQuery,
-    // For what the numbers below do not tell, and for when loading them once has failed.
+    // For what the numbers below do not tell, and for when loading them once has failed. A folder
+    // that is scanning when no scan is left is out of date.
     refetchInterval: ({ state }) =>
-      progress && isReading(progress) && state.data?.some(isScanning) ? 15_000 : false,
+      progress && (isReading(progress) || progress.scans === 0) && state.data?.some(isScanning)
+        ? 15_000
+        : false,
   });
   // Mostly the scans of the folders are others only when these numbers are, which are asked for all the time.
   const scans = progress && `${progress.scans} ${progress.running?.id}`;
