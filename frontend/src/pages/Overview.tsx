@@ -28,6 +28,7 @@ import { History, hasLines } from "../components/HistoryChart";
 import { LanguageBar, SEGMENTS } from "../components/LanguageBar";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Legend } from "../components/Legend";
+import { useIsNarrow } from "../components/narrow";
 import { Progress, ScanNow } from "../components/Progress";
 import { SERVER_PROBLEMS } from "../components/reasons";
 import { Select } from "../components/Select";
@@ -58,6 +59,7 @@ export default function Overview() {
   const { data: profiles = [] } = useQuery(profilesQuery);
   const { data: progress } = useQuery(progressQuery);
   const names = useLanguageNames();
+  const isNarrow = useIsNarrow();
   const kind = SHOW.find(([key]) => key === filters.kind)?.[0] ?? "";
   const profile = profiles.find(({ id }) => `${id}` === filters.profile)?.id;
   const days = DAYS.find(([key]) => key === filters.days)?.[0] ?? "30";
@@ -80,11 +82,11 @@ export default function Overview() {
     placeholderData: keepPreviousData,
   });
   useEffect(() => {
-    if (endedAt)
-      forget(
-        ...["overview", "coverage history", "activity", "review"].map((key) => ({ queryKey: [key] })),
-        rootsQuery,
-      );
+    if (changedAt) forget(...["coverage history", "activity", "review"].map((key) => ({ queryKey: [key] })));
+  }, [changedAt]);
+  // These are slower, so that they do not follow every video that the media server has named.
+  useEffect(() => {
+    if (endedAt) forget({ queryKey: ["overview"] }, rootsQuery);
   }, [endedAt]);
 
   const isAway = roots?.some(({ health }) => health !== "ok") ?? false;
@@ -98,10 +100,17 @@ export default function Overview() {
   });
   const awaitsLongest = mayBeLonger && !longest.data;
   const untold = (mayBeLonger ? [history, longest] : [history]).find(({ error, data }) => error && !data);
+  // In the order of the picture, for the keyboard.
+  const scanNow = (
+    <div className="buttons">
+      <ScanNow />
+    </div>
+  );
   return (
     <>
       <div className="head overview">
         <Heading>Overview</Heading>
+        {isNarrow && scanNow}
         {roots?.length !== 0 && (
           <div className="controls">
             <Select label="Show" value={kind} options={SHOW} onChange={(kind) => change({ kind })} />
@@ -115,9 +124,7 @@ export default function Overview() {
             )}
           </div>
         )}
-        <div className="buttons">
-          <ScanNow />
-        </div>
+        {!isNarrow && scanNow}
       </div>
       {error && !data && <Failure problem={error} onRetry={refetch} />}
       <div className="split numbers">

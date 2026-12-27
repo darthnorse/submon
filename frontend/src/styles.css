@@ -1688,9 +1688,6 @@ dialog > * + * {
   .period {
     display: contents;
   }
-  .overview > .controls {
-    order: 1;
-  }
   .controls > button {
     justify-self: start;
   }

@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
-import { type Overview as Numbers, progressQuery, queryClient } from "../api";
+import { type Overview as Numbers, progressQuery, queryClient, rootsQuery } from "../api";
+import { Progress } from "../components/Progress";
 import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
 import Overview from "./Overview";
 
@@ -372,12 +373,81 @@ test("a scan that ends or begins is seen without asking for the folders all the 
   );
   await screen.findByRole("button", { name: "Stop" });
   await pass(5);
-  const before = times["/roots"];
+  const before = times["/roots"] ?? 0;
   await pass(30);
-  expect(times["/roots"]).toBe(before);
+  expect(times["/roots"]).toBeLessThanOrEqual(before + 2);
   id = 0;
   await pass(4);
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+});
+
+const films = (state: string) => ({ ...root, scan: { id: 3, state, started_by: "owner" } });
+const scanningFilms = { scans: 1, running: { id: 3, root_id: 1, root_name: "Films", files_seen: 1 } };
+
+test("a scan that ended while another page was open does not stay", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  serve({
+    "GET /progress": () => [200, { ...idle, probes: 9 }],
+    "GET /roots": () => page(films("done")),
+    "GET /servers": () => page(),
+  });
+  queryClient.setQueryData(rootsQuery.queryKey, [films("running")] as never);
+  show(<Progress />);
+  await screen.findByRole("button", { name: "Stop" });
+  await pass(16);
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(screen.getByText("9 videos to read")).toBeTruthy();
+});
+
+test("a scan that ended does not stay when the folders cannot be loaded once", async () => {
+  let ended = false;
+  let failures = 0;
+  counted(() => (ended ? { probes: 9 } : { ...scanningFilms, probes: 9 }), {
+    "GET /roots": () => {
+      if (ended && failures === 0) {
+        failures += 1;
+        return refusal(500, "internal_error", "It failed.");
+      }
+      return page(films(ended ? "done" : "running"));
+    },
+  });
+  await screen.findByRole("button", { name: "Stop" });
+  ended = true;
+  await pass(4);
+  expect(failures).toBe(1);
+  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  await pass(16);
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+});
+
+test("a held scan that somebody asks for elsewhere is no longer called held", async () => {
+  let by = "schedule";
+  counted(() => ({ ...scanningFilms, scans: 2, paused: true }), {
+    "GET /roots": () =>
+      page(films("running"), {
+        ...root,
+        id: 2,
+        name: "Shows",
+        scan: { id: 4, state: "queued", started_by: by },
+      }),
+  });
+  await screen.findByText("Goes on when SubMon is no longer paused");
+  by = "owner";
+  await pass(16);
+  expect(screen.queryByText("Goes on when SubMon is no longer paused")).toBeNull();
+  expect(screen.getByText("Shows")).toBeTruthy();
+});
+
+test("when the server has named some videos, what tells of them is loaded again", async () => {
+  let waiting = 10;
+  const times = counted(() => ({ waiting }));
+  await screen.findByRole("heading", { name: "Swedish 80%" });
+  await pass(3);
+  const before = { ...times };
+  waiting = 5;
+  await pass(4);
+  for (const path of ["/activity", "/review", "/coverage/history"])
+    expect([path, times[path]]).toEqual([path, (before[path] ?? 0) + 1]);
 });
 
 test("nothing is said to need no look before that is known", async () => {

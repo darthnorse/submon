@@ -972,6 +972,35 @@ def test_progress(home: Home) -> None:
     assert (running["scans"], running["running"]) == (1, expected)
 
 
+def test_the_progress_is_of_one_moment(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    sessions = sessions_of(home.client)
+    with sessions.begin() as db:
+        scan = Scan(root_id=root, state=ScanState.RUNNING, started_by=Actor.OWNER, files_seen=7)
+        db.add(scan)
+        db.flush()
+        id = scan.id
+
+    def turn(state: ScanState) -> None:
+        with sessions.begin() as db:
+            db.execute(update(Scan).where(Scan.id == id).values(state=state))
+
+    during = home.ask("GET", "/progress")
+    turn(ScanState.DONE)
+    after = home.ask("GET", "/progress")
+    assert ((during["scans"], after["scans"]), after["running"]) == ((1, 0), None)
+    for number in range(1, 30):
+        turn(ScanState.RUNNING)
+        with before_statement(sessions, number, lambda: turn(ScanState.DONE)) as seen:
+            found = home.ask("GET", "/progress")
+        assert found in (during, after), seen[min(number, len(seen)) - 1]
+        if len(seen) < number:
+            break
+    assert 3 < number < 29
+
+
 def test_settings(home: Home) -> None:
     defaults = {"probe_workers": 4, "language_workers": 4, "schedule": "nightly", "paused": False}
     limits = {"most_probe_workers": 16, "most_language_workers": 8}

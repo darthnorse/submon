@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import {
   api,
   forget,
+  isReading,
   isWorking,
   ok,
   progressQuery,
@@ -30,8 +31,13 @@ interface Stopped {
 /** Everything that SubMon does or still has to do, with the ways to hold it back. */
 export function Progress() {
   const { data: progress, error, refetch } = useQuery(progressQuery);
-  const { data: roots = [] } = useQuery(rootsQuery);
-  // The scans of the folders are others only when these numbers are, which are asked for all the time.
+  const { data: roots = [] } = useQuery({
+    ...rootsQuery,
+    // For what the numbers below do not tell, and for when loading them once has failed.
+    refetchInterval: ({ state }) =>
+      progress && isReading(progress) && state.data?.some(isScanning) ? 15_000 : false,
+  });
+  // Mostly the scans of the folders are others only when these numbers are, which are asked for all the time.
   const scans = progress && `${progress.scans} ${progress.running?.id}`;
   const seen = useRef(scans);
   useEffect(() => {

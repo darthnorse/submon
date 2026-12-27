@@ -581,7 +581,7 @@ def test_worker_is_there_for_handlers(owner: TestClient) -> None:
         db.add(Setting(name="made", value=1))
         db.commit()
         worker.wake()
-        return worker.progress().scans
+        return worker.progress(db).scans
 
     owner.app.post("/api/v1/scan")(progress)  # type: ignore[attr-defined]
     assert owner.post("/api/v1/scan").json() == 0
@@ -612,7 +612,7 @@ def test_many_requests_at_once(owner: TestClient) -> None:
             now += 1
             most = max(most, now)
         time.sleep(0.02)
-        worker.progress()
+        worker.progress(db)
         with lock:
             now -= 1
         return {"state": "seen"}
@@ -634,7 +634,7 @@ def test_sessions_leave_connections_and_threads_for_others(owner: TestClient) ->
 
     assert owner.portal
     pool = sessions_of(owner).kw["bind"].pool
-    # The session check, the worker's threads and `Worker.progress` take connections of their own.
+    # The session check, the worker's threads and the artwork take connections of their own.
     assert pool.size() + pool._max_overflow >= service.MOST_SESSIONS + 5
     assert owner.portal.call(threads) > service.MOST_SESSIONS
 

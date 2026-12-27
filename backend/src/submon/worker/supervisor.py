@@ -168,18 +168,17 @@ class Worker:
         self._unrecorded = True
         self._wake.set()
 
-    def progress(self) -> Progress:
+    def progress(self, db: Session) -> Progress:
         scans = select(func.count(Scan.id)).where(Scan.state.in_(ACTIVE_SCANS))
         videos = select(func.count(MediaFile.id))
         waiting = videos.where(MediaFile.identity == Identity.PENDING, MediaFile.missing_since.is_(None))
-        with self._sessions() as db:
-            return Progress(
-                scans=db.scalar(scans) or 0,
-                waiting=db.scalar(waiting) or 0,
-                probes=count_probes(db, skip=self._probes.held),
-                checks=count_checks(db, skip=self._checks.held),
-                evaluations=db.scalar(videos.where(MediaFile.coverage_stale)) or 0,
-            )
+        return Progress(
+            scans=db.scalar(scans) or 0,
+            waiting=db.scalar(waiting) or 0,
+            probes=count_probes(db, skip=self._probes.held),
+            checks=count_checks(db, skip=self._checks.held),
+            evaluations=db.scalar(videos.where(MediaFile.coverage_stale)) or 0,
+        )
 
     def is_held(self, model: type[MediaFile | SubtitleFile], id: int) -> bool:
         """Whether a file gave no result when it was tried, so that it waits for the next scan of its root."""

@@ -68,7 +68,7 @@ from submon.worker.schedule import (
     request_scan,
     stop_scan,
 )
-from submon.worker.supervisor import Worker
+from submon.worker.supervisor import Progress, Worker
 
 type Sessions = sessionmaker[Session]
 type Stepping = tuple[Worker, Clock, Callable[[], None]]
@@ -161,6 +161,11 @@ def releasing(*held: threading.Event) -> Iterator[None]:
             event.set()
 
 
+def progress_of(worker: Worker) -> Progress:
+    with worker._sessions() as db:
+        return worker.progress(db)
+
+
 def until(happened: Callable[[], object]) -> None:
     deadline = time.monotonic() + 60
     while not happened():
@@ -179,7 +184,7 @@ def children() -> set[int]:
 
 def idle(worker: Worker) -> Callable[[], bool]:
     def nothing_left() -> bool:
-        left = worker.progress()
+        left = progress_of(worker)
         return (left.scans, left.probes, left.checks, left.evaluations) == (0, 0, 0, 0)
 
     return nothing_left
@@ -238,7 +243,7 @@ def test_die_hard(films: Path, sessions: Sessions, tmp_path: Path) -> None:
             row = db.scalars(select(SubtitleFile)).one()
             assert (row.check_state, row.language, row.language_from) == (CheckState.DONE, "sv", "both")
             assert db.scalar(select(func.count(models.Track.id))) == 3
-        progress = worker.progress()
+        progress = progress_of(worker)
         assert (progress.waiting, progress.evaluations) == (1, 0)
 
 
@@ -396,12 +401,12 @@ def test_check_process_that_cannot_start_is_tried_again(
     with working(sessions, tmp_path) as worker:
         ask(sessions, worker, root_id)
         until(lambda: worker._checks.not_before)
-        assert worker.progress().checks == 1
+        assert progress_of(worker).checks == 1
         monkeypatch.setattr(checkers, "_PROGRAM", answering(ENGLISH))
 
         def checked() -> bool:
             worker.wake()
-            return worker.progress().checks == 0
+            return progress_of(worker).checks == 0
 
         until(checked)
     with sessions() as db:
@@ -574,12 +579,12 @@ def test_server_away(films: Path, sessions: Sessions, probes: Probes, tmp_path: 
         assert connection(sessions).problem_code == "busy"
         assert connection(sessions).last_read is None
         assert set(probe_states(sessions).values()) == {ProbeState.OK}
-        assert worker.progress().waiting == 3
+        assert progress_of(worker).waiting == 3
 
         server.replies.clear()
         clock.now += timedelta(minutes=11)
         worker.wake()
-        until(lambda: worker.progress().waiting == 0)
+        until(lambda: progress_of(worker).waiting == 0)
         until(lambda: connection(sessions).last_read)
         assert connection(sessions).last_read == clock.now
         assert connection(sessions).problem is None
@@ -821,7 +826,7 @@ def test_owner_can_have_the_server_asked_again(
         until(lambda: connection(sessions).problem)
         server.replies.clear()
         worker.read_server()
-        until(lambda: worker.progress().waiting == 0)
+        until(lambda: progress_of(worker).waiting == 0)
 
 
 def test_new_videos_do_not_wait_for_pictures(
@@ -854,7 +859,7 @@ def test_new_videos_do_not_wait_for_pictures(
             scan_once(sessions, worker, other)
             until(lambda: worker._server_due)
             second_due.set()
-            until(lambda: worker.progress().waiting == 0)
+            until(lambda: progress_of(worker).waiting == 0)
             all_known.set()
             until(lambda: pictures(sessions) == 3)
 
@@ -1078,7 +1083,7 @@ def stepping(sessions: Sessions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     worker = make_worker(sessions, tmp_path, clock)
 
     def work() -> None:
-        until(lambda: worker._step() and not worker.progress().evaluations and not worker._server)
+        until(lambda: worker._step() and not progress_of(worker).evaluations and not worker._server)
 
     yield worker, clock, work
     worker._stopping.set()
@@ -1123,7 +1128,7 @@ def test_many_files_are_calculated_in_batches_that_let_others_write(
     monkeypatch.setattr(supervisor, "refresh", lambda db: real(db, limit=2))
     left_when_recorded: list[int] = []
     monkeypatch.setattr(
-        supervisor, "record_day", lambda *args: left_when_recorded.append(worker.progress().evaluations)
+        supervisor, "record_day", lambda *args: left_when_recorded.append(progress_of(worker).evaluations)
     )
     assert [0 < worker._step() < 0.1 for _ in range(3)] == [True, True, False]
     assert left_when_recorded == [0]

@@ -216,6 +216,9 @@ test.describe("with the example library", () => {
       });
     const scan = await middle(page.getByRole("button", { name: "Scan now" }));
     expect(Math.abs(scan - (await middle(heading(page, "Overview"))))).toBeLessThan(12);
+    // The keyboard goes from the top to the bottom.
+    const inHead = page.locator(".overview").locator("button, select");
+    expect(await inHead.evaluateAll((all) => all.map((each) => each.tagName))).toEqual(["BUTTON", "SELECT"]);
     await look(page, "28-overview");
     const today = await chart.getAttribute("aria-valuetext");
     await chart.tap({ position: { x: 180, y: 120 } });
