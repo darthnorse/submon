@@ -25,7 +25,7 @@ FILM = VideoQuery(MediaKind.MOVIE, "The Matrix", "The.Matrix.1999.1080p.BluRay.x
 EPISODE = VideoQuery(
     MediaKind.EPISODE, "Breaking Bad", "Breaking.Bad.S01E01.720p.HDTV-LOL.mkv", season=1, episode=1
 )
-KEY, USER, PASSWORD = "key-7f3a", "user-7f3a", "password-7f3a"
+KEY, USER, PASSWORD = "key-s3cret", "user-s3cret", "password-s3cret"
 SUBVAULT = "https://api.subvault.tv"
 SUBTIS = "https://api.subt.is/v1"
 OPENSUBTITLES = "https://api.opensubtitles.com/api/v1"
@@ -105,7 +105,7 @@ SPANISH = frozenset({"es"})
 def mock() -> Any:
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
         for base in (OPENSUBTITLES, OPENSUBTITLES_VIP):
-            mock.post(f"{base}/login", json={"token": "token-7f3a"})
+            mock.post(f"{base}/login", json={"token": "token-s3cret"})
         yield mock
 
 
@@ -330,7 +330,7 @@ def test_rejected_login_is_auth(mock: responses.RequestsMock) -> None:
 def test_search_is_logged_in(mock: responses.RequestsMock) -> None:
     stub_opensubtitles(mock)
     opensubtitles().search(FILM, SPANISH, timeout=5)
-    assert mock.calls[-1].request.headers["Authorization"] == "Bearer token-7f3a"
+    assert mock.calls[-1].request.headers["Authorization"] == "Bearer token-s3cret"
 
 
 def test_expired_token_logs_in_again(mock: responses.RequestsMock) -> None:
@@ -360,8 +360,8 @@ def test_secrets_do_not_leak(
     mock.get(re.compile(".*"), status=500, body=f"{KEY} {PASSWORD}")
     error = failure(lambda: adapter.search(case.video, SPANISH, timeout=5))
     seen = f"{caplog.text} {error!r} {error} {adapter!r} {found!r} {vars(adapter)!r}"
-    assert "7f3a" not in seen
-    assert "7f3a" not in str(file_request.headers)
+    assert "s3cret" not in seen
+    assert "s3cret" not in str(file_request.headers)
 
 
 @every_provider
