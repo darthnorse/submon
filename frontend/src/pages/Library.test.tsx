@@ -707,3 +707,306 @@ test("when the profiles cannot be loaded nothing is shown as if it were of the a
   await waitFor(() => expect(asked).toEqual(["2"]));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
+
+const KIDS = profile(2, ["sv"], { name: "Kids", movies: 0 });
+const asEnglish = { ...none, language: "en", required: true };
+const impact = (more: object = {}): [number, unknown] => [
+  200,
+  {
+    ...{ titles: 2, videos: 2, titles_changed: 2, videos_changed: 2, picks: 2, seen: "shown" },
+    now: [{ ...asEnglish, missing: 7 }],
+    after: [{ ...asEnglish, language: "sv", missing: 1234 }],
+    ...more,
+  },
+];
+/** Two pages of three among 140 movies. */
+const paged = ({ query }: Asked) =>
+  listed(query.page === "2" ? [title(4, "Dune"), title(5, "Eraserhead"), title(6, "Fargo")] : THREE, {
+    total: 140,
+    page: Number(query.page),
+    pages: 2,
+    kinds: { movie: { titles: 140, videos: 140 }, series: { titles: 4, videos: 9 } },
+  });
+async function select(titles: Parameters<typeof open>[0] = () => listed(THREE), more: Answers = {}, at = "") {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  const kept = (path: string, answer: Answers[string] | undefined, first: [number, unknown]) => ({
+    [`POST ${path}`]: (asked: Asked) => {
+      sent.push({ path, body: asked.body });
+      return answer?.(asked) ?? first;
+    },
+  });
+  open(
+    titles,
+    {
+      "GET /profiles": () => page(profile(1, ["en", "sv"]), KIDS),
+      ...more,
+      ...kept("/titles/profile/preview", more["POST /titles/profile/preview"], impact()),
+      ...kept("/titles/profile", more["POST /titles/profile"], [204, null]),
+    },
+    at,
+  );
+  await screen.findByRole("row", { name: /Alien/ });
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  return sent;
+}
+const box = (name: string) => screen.getByRole<HTMLInputElement>("checkbox", { name });
+const ticked = () =>
+  screen
+    .getAllByRole<HTMLInputElement>("checkbox")
+    .filter((each) => each.checked)
+    .map((each) => each.getAttribute("aria-label") ?? "all");
+const number = () =>
+  within(screen.getByRole("region", { name: "Selected titles" })).getByRole("status").textContent;
+const row = (name: RegExp) => screen.getByRole("row", { name });
+const press = (key: string, more = {}) =>
+  fireEvent.keyDown(document.activeElement as HTMLElement, { key, ...more });
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+test("with one profile there is nothing to select titles for", async () => {
+  open(() => listed(THREE));
+  await screen.findByRole("grid");
+  expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+test("while selecting, a row is ticked and not opened", async () => {
+  await select();
+  expect(number()).toBe("None selected");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Set profile" }).disabled).toBe(true);
+  fireEvent.click(screen.getByText("Brazil", { selector: "th *" }));
+  fireEvent.click(box("Casablanca"));
+  expect(ticked()).toEqual(["Brazil", "Casablanca"]);
+  expect(chosen().map((each) => each.textContent)).toEqual([
+    expect.stringContaining("Brazil"),
+    expect.stringContaining("Casablanca"),
+  ]);
+  expect(number()).toBe("2 selected");
+  expect(address.path).toBe("/library");
+  fireEvent.click(row(/Brazil/));
+  expect(ticked()).toEqual(["Casablanca"]);
+  click("Clear");
+  expect(number()).toBe("None selected");
+  fireEvent.click(row(/Alien/));
+  click("Done");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Selected titles" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Brazil" })).toBeTruthy();
+  click("Select");
+  expect(number()).toBe("None selected");
+});
+
+test("on a phone a tap ticks, too", async () => {
+  device.dark = true;
+  await select();
+  fireEvent.click(screen.getAllByRole("img", { name: "Swedish: missing" })[1] as HTMLElement);
+  expect(ticked()).toEqual(["Brazil"]);
+  expect(address.all).toBe("/library");
+});
+
+test("a range is ticked with Shift, and a row with Space", async () => {
+  await select(() => listed([...THREE, title(4, "Dune"), title(5, "Eraserhead")]));
+  fireEvent.click(row(/Brazil/));
+  fireEvent.click(row(/Dune/), { shiftKey: true });
+  expect(ticked()).toEqual(["Brazil", "Casablanca", "Dune"]);
+  click("Clear");
+  row(/Alien/).focus();
+  press(" ");
+  expect(ticked()).toEqual(["Alien"]);
+  press("ArrowDown");
+  press("ArrowDown");
+  expect(ticked()).toEqual(["Alien"]);
+  press("ArrowDown", { shiftKey: true });
+  expect(ticked()).toEqual(["Alien", "Casablanca", "Dune"]);
+  expect(document.activeElement).toBe(row(/Dune/));
+  press(" ");
+  expect(ticked()).toEqual(["Alien", "Casablanca"]);
+  press("Home", { shiftKey: true });
+  expect(ticked()).toEqual(["Alien", "Brazil", "Casablanca", "Dune"]);
+  press("Enter");
+  expect(address.path).toBe("/library");
+});
+
+test("ticks stay when the page is turned or something else is searched", async () => {
+  await select((asked) => (asked.query.q ? listed([title(1, "Alien"), title(9, "Aliens")]) : paged(asked)));
+  fireEvent.click(row(/Alien/));
+  click("Next");
+  await screen.findByRole("row", { name: /Dune/ });
+  fireEvent.click(row(/Dune/));
+  expect(number()).toBe("2 selected");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "alien" } });
+  await screen.findByRole("row", { name: /Aliens/ });
+  expect(ticked()).toEqual(["Alien"]);
+  expect(number()).toBe("2 selected");
+});
+
+test("the box in the head ticks the page, and then all that match can be selected", async () => {
+  const sent = await select(paged, {}, "?show=missing&lang=sv&sort=year");
+  fireEvent.click(row(/Alien/));
+  expect(box("All on this page").indeterminate).toBe(true);
+  expect(screen.queryByRole("button", { name: /^Select all/ })).toBeNull();
+  fireEvent.click(box("All on this page"));
+  expect(number()).toBe("3 selected");
+  click("Select all 140 movies");
+  expect(number()).toBe("140 selected");
+  expect(screen.queryByRole("button", { name: /^Select all/ })).toBeNull();
+  click("Next");
+  await screen.findByRole("row", { name: /Dune/ });
+  expect(box("All on this page").checked).toBe(true);
+  fireEvent.click(row(/Dune/));
+  expect(number()).toBe("139 selected");
+  click("Set profile");
+  await screen.findByRole("dialog");
+  const titles = { kind: "movie", show: "missing", lang: "sv", without: [4] };
+  await waitFor(() => expect(sent[0]?.body).toEqual({ titles, profile_id: null }));
+});
+
+test.each([
+  ["a filter", () => fireEvent.change(screen.getByLabelText("Subtitles"), { target: { value: "missing" } })],
+  ["the kind", () => fireEvent.click(screen.getByRole("link", { name: /^Series/ }))],
+])("all that match ends with another value of %s", async (_, change) => {
+  await select(paged);
+  fireEvent.click(box("All on this page"));
+  click("Select all 140 movies");
+  fireEvent.click(row(/Brazil/));
+  expect(number()).toBe("139 selected");
+  change();
+  await waitFor(() => expect(number()).toBe("2 selected"));
+});
+
+test("what was ticked elsewhere is not dropped without a word", async () => {
+  await select((asked) => (asked.query.q ? listed([title(9, "Zelig")]) : paged(asked)), {}, "");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "zelig" } });
+  fireEvent.click(await screen.findByText("Zelig", { selector: "th *" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
+  await screen.findByRole("row", { name: /Brazil/ });
+  fireEvent.click(box("All on this page"));
+  expect(number()).toBe("4 selected");
+  expect(screen.getByRole("button", { name: "Select all 140 movies instead" })).toBeTruthy();
+});
+
+test("the dialog tells what would change, and that is what is set", async () => {
+  let evaluations = 0;
+  const lists: string[] = [];
+  const sent = await select(
+    () => {
+      lists.push(evaluations ? "early" : "done");
+      return listed(THREE);
+    },
+    {
+      "GET /progress": () => [200, { ...idle, evaluations }],
+      "POST /titles/profile": () => {
+        evaluations = 2;
+        return [204, null];
+      },
+    },
+  );
+  fireEvent.click(row(/Alien/));
+  fireEvent.click(row(/Brazil/));
+  const choice = screen.getByRole("combobox", { name: "Profile to set" });
+  expect(
+    within(choice)
+      .getAllByRole("option")
+      .map((each) => each.textContent),
+  ).toEqual(["As set for its folder", "Profile 1", "Kids"]);
+  fireEvent.change(choice, { target: { value: "2" } });
+  click("Set profile");
+  const dialog = within(await screen.findByRole("dialog", { name: /Set .Kids. for 2 titles\?/ }));
+  expect(await dialog.findByText("2 titles get another profile.")).toBeTruthy();
+  expect(dialog.getAllByRole("definition").map((each) => each.textContent)).toEqual([
+    "1,234, new",
+    "7, no longer wanted",
+  ]);
+  expect(sent).toEqual([{ path: "/titles/profile/preview", body: { titles: [1, 2], profile_id: 2 } }]);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  fireEvent.click(dialog.getByRole("button", { name: "Set profile" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sent.at(-1)).toEqual({
+    path: "/titles/profile",
+    body: { titles: [1, 2], profile_id: 2, seen: "shown" },
+  });
+  expect(ticked()).toEqual([]);
+  expect(number()).toMatch(/^.Kids. is set for 2 titles\.$/);
+  await waitFor(() => expect(lists.at(-1)).toBe("early"));
+  evaluations = 0;
+  await pass(4);
+  expect(lists.at(-1)).toBe("done");
+  fireEvent.click(row(/Alien/));
+  expect(number()).toBe("1 selected");
+  fireEvent.click(row(/Alien/));
+  expect(number()).toBe("None selected");
+});
+
+test("titles that changed meanwhile are told, and shown anew before anything is set", async () => {
+  let titles = 2;
+  const sent = await select(() => listed(THREE), {
+    "POST /titles/profile/preview": () => impact({ titles, titles_changed: titles, seen: `${titles}` }),
+    "POST /titles/profile": ({ body }) => {
+      if (body.seen === "1") return [204, null];
+      titles = 1;
+      return refusal(409, "titles_changed", "These are other titles by now.");
+    },
+  });
+  fireEvent.click(row(/Alien/));
+  fireEvent.click(row(/Brazil/));
+  click("Set profile");
+  const dialog = within(await screen.findByRole("dialog", { name: "Let 2 titles follow their folders?" }));
+  await dialog.findByText("2 titles get another profile.");
+  fireEvent.click(dialog.getByRole("button", { name: "Set profile" }));
+  expect((await dialog.findByRole("alert")).textContent).toContain("These are other titles by now.");
+  expect(await dialog.findByText("1 title gets another profile.")).toBeTruthy();
+  expect(dialog.getByText("1 of them is no longer in the library.")).toBeTruthy();
+  expect(ticked()).toEqual(["Alien", "Brazil"]);
+  expect(sent.map(({ path }) => path.split("/").at(-1))).toEqual(["preview", "profile", "preview"]);
+  fireEvent.click(dialog.getByRole("button", { name: "Set profile" }));
+  await waitFor(() => expect(number()).toBe("1 title follows its folder now."));
+  expect(sent.at(-1)?.body.seen).toBe("1");
+});
+
+test("another refusal keeps the selection, too", async () => {
+  await select(() => listed(THREE), {
+    "POST /titles/profile": () => refusal(503, "busy", "SubMon is busy."),
+  });
+  fireEvent.click(row(/Alien/));
+  click("Set profile");
+  const dialog = within(await screen.findByRole("dialog"));
+  await dialog.findByText("2 titles get another profile.");
+  fireEvent.click(dialog.getByRole("button", { name: "Set profile" }));
+  expect((await dialog.findByRole("alert")).textContent).toContain("SubMon is busy.");
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(ticked()).toEqual(["Alien"]);
+});
+
+test.each([
+  [{ titles_changed: 0, picks: 0 }, "Nothing would change. They follow their folders already.", false],
+  [
+    { titles_changed: 0, picks: 2 },
+    "They keep the profile that they have. They would follow their folders from now on.",
+    true,
+  ],
+])("when no title gets another profile, it says so: %o", async (counts, said, canSet) => {
+  await select(() => listed(THREE), { "POST /titles/profile/preview": () => impact(counts) });
+  fireEvent.click(row(/Alien/));
+  click("Set profile");
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(await dialog.findByText(said)).toBeTruthy();
+  expect(dialog.queryAllByRole("definition")).toEqual([]);
+  expect(dialog.queryByRole("button", { name: "Set profile" }) !== null).toBe(canSet);
+});
+
+test("Escape ends the selection, but not from the search or a dialog", async () => {
+  await select();
+  fireEvent.click(row(/Alien/));
+  fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Escape" });
+  expect(ticked()).toEqual(["Alien"]);
+  click("Set profile");
+  fireEvent.keyDown(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }), {
+    key: "Escape",
+  });
+  expect(ticked()).toEqual(["Alien"]);
+  click("Cancel");
+  row(/Alien/).focus();
+  press("Escape");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getByRole("button", { name: "Select" })).toBeTruthy();
+});

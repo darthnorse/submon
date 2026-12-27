@@ -11,10 +11,11 @@ import {
 } from "../api";
 import { Failure } from "./Failure";
 import { LanguageMark, type Names } from "./LanguageTag";
+import { MissingChange } from "./MissingChange";
 import { policyOf } from "./profile";
 import { whyGap } from "./reasons";
 import { Search } from "./Search";
-import { count, isolated } from "./text";
+import { isolated } from "./text";
 
 /** What was typed or ticked last, once nothing more came for a moment. */
 function useSettled(value: string) {
@@ -68,13 +69,18 @@ export function ProfilePreview({ profile, policy, isChanged, hasOthers, names }:
                   <bdi>{names.of(code)}</bdi>
                 </dt>
                 <dd>
-                  <Change
-                    now={now?.find(({ language }) => language === code)}
-                    after={after?.find(({ language }) => language === code)}
-                    isWanted={policy.rules.some(({ language }) => language === code)}
-                    isOptional={policy.rules.some(({ language, required }) => language === code && !required)}
-                    isKnown={now !== undefined && isCurrent}
-                  />
+                  {now !== undefined && isCurrent ? (
+                    <MissingChange
+                      now={now.find(({ language }) => language === code)}
+                      after={after?.find(({ language }) => language === code)}
+                      isWanted={policy.rules.some(({ language }) => language === code)}
+                      isOptional={policy.rules.some(
+                        ({ language, required }) => language === code && !required,
+                      )}
+                    />
+                  ) : (
+                    "…"
+                  )}
                 </dd>
               </Fragment>
             ))}
@@ -89,50 +95,6 @@ export function ProfilePreview({ profile, policy, isChanged, hasOthers, names }:
         {title && isCurrent && data.title && <OfTitle found={data.title} names={names} />}
         {title && !isCurrent && !error && <p className="quiet">Working it out…</p>}
       </section>
-    </>
-  );
-}
-
-type Counts = Preview["now"][number];
-
-interface ChangeProps {
-  now: Counts | undefined;
-  after: Counts | undefined;
-  isWanted: boolean;
-  isOptional: boolean;
-  isKnown: boolean;
-}
-
-/** "120 becomes 80". */
-function Change({ now, after, isWanted, isOptional, isKnown }: ChangeProps) {
-  if (!isKnown) return "…";
-  if (!isWanted) return `${count(now?.missing ?? 0)}, no longer wanted`;
-  if (!now) {
-    const { missing = 0, unknown = 0 } = after ?? {};
-    return (
-      <>
-        <b>{count(missing)}</b>, new{isOptional && <span className="quiet">, optional</span>}
-        {unknown > 0 && <span className="quiet block">Unknown: {count(unknown)}</span>}
-      </>
-    );
-  }
-  const said = (key: "missing" | "unknown") => {
-    const [before, then] = [now[key], after?.[key] ?? 0];
-    return before === then ? (
-      count(then)
-    ) : (
-      <>
-        {count(before)} becomes <b>{count(then)}</b>
-      </>
-    );
-  };
-  return (
-    <>
-      {said("missing")}
-      {isOptional && <span className="quiet">, optional</span>}
-      {(now.unknown > 0 || (after?.unknown ?? 0) > 0) && (
-        <span className="quiet block">Unknown: {said("unknown")}</span>
-      )}
     </>
   );
 }

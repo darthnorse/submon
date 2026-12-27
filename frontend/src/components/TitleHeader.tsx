@@ -7,7 +7,7 @@ import { NameList } from "./Inspector";
 import type { Names } from "./LanguageTag";
 import { Mark } from "./Mark";
 import { Path } from "./Path";
-import { PROFILE_FROM } from "./reasons";
+import { AS_ITS_FOLDER, PROFILE_FROM } from "./reasons";
 import { count, isolated, plural, runningTime } from "./text";
 
 interface Props {
@@ -187,7 +187,7 @@ function PickedProfile({ title, names, onAsked }: Props) {
   const picked = stored.differs ? DIFFERS : `${stored.profile_id ?? ""}`;
   const options = [
     ...(stored.differs ? [[DIFFERS, "Not the same for all files"] as const] : []),
-    ["", "As set for its folder"] as const,
+    ["", AS_ITS_FOLDER] as const,
     ...profiles.map((profile) => [`${profile.id}`, profile.name] as const),
   ];
   const sources = [...new Set(files.map(({ profile_source }) => profile_source))];

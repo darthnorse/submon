@@ -370,6 +370,9 @@ export const HEARING_IMPAIRED_CHOICES: typeof HEARING_IMPAIRED = {
   reject: "Do not count",
 };
 
+/** Of a profile that is picked for titles: none. */
+export const AS_ITS_FOLDER = "As set for its folder";
+
 /** For the filter of the history. */
 export const EVENT_KINDS: Record<EventKind, string> = {
   added: "New",
@@ -403,5 +406,5 @@ export const EVENT_REASONS: Readonly<Record<string, string>> = {
   title_corrected: "The title was corrected on the media server.",
   ids_changed: "The media server says that this title is another one.",
   name_changed: "The media server gives another name or year.",
-  owner_picked: "It was chosen on the page of the title.",
+  owner_picked: "It was chosen for this title.",
 };

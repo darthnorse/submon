@@ -17,8 +17,10 @@ export function useAboveKeyboard(of: RefObject<HTMLElement | null>, isOn: boolea
     const show = () => {
       measure();
       const field = document.activeElement;
-      if (field?.matches("input, select") && !element.contains(field))
-        field.scrollIntoView({ block: "nearest" });
+      if (!field?.matches("input, select") || element.contains(field)) return;
+      // The bars of Safari change their size while the page is scrolled. A field that has left the window stays out.
+      const { top } = field.getBoundingClientRect();
+      if (top >= 0 && top < innerHeight) field.scrollIntoView({ block: "nearest" });
     };
     show();
     const observer = new ResizeObserver(show);

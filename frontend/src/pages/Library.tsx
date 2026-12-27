@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { lazy, type RefObject, useEffect, useRef, useState } from "react";
+import { type ComponentProps, lazy, type RefObject, useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useSearchParams } from "react-router";
 import {
   forget,
@@ -20,6 +20,7 @@ import {
   titlesQuery,
 } from "../api";
 import { Away } from "../components/Away";
+import { Button } from "../components/Button";
 import { Empty } from "../components/Empty";
 import { Failure } from "../components/Failure";
 import { Folded } from "../components/Folded";
@@ -32,7 +33,9 @@ import { STATUSES } from "../components/Mark";
 import { NothingAdded } from "../components/NoLanguages";
 import { useIsNarrow } from "../components/narrow";
 import { Pager } from "../components/Pager";
+import { PickBar } from "../components/PickBar";
 import { ProfileFilter } from "../components/ProfileFilter";
+import { countOf, filtersOf, isTicked, NO_PICKS, type Picks, selectionOf, tick } from "../components/picks";
 import { whyNoLanguages } from "../components/reasons";
 import { Search } from "../components/Search";
 import { Select } from "../components/Select";
@@ -149,6 +152,8 @@ function Library() {
   const offered = languagesOf(profilesFor(asked, profiles), { isRequired: true });
   const table = useRef<HTMLDivElement>(null);
   const focusedRow = useRef<number | null>(null);
+  const picking = usePicking(filtersOf(asked), profiles.length > 1);
+  const { picks } = picking;
 
   return (
     <>
@@ -159,6 +164,11 @@ function Library() {
           <Folded
             name="Filters and order"
             isSet={[asked.show !== "all", asked.lang, asked.profile, asked.sort !== "name"]}
+            beside={
+              profiles.length > 1 && (
+                <Button onClick={picks ? picking.end : picking.begin}>{picks ? "Done" : "Select"}</Button>
+              )
+            }
           >
             <Select
               label="Subtitles"
@@ -224,6 +234,9 @@ function Library() {
               focusedRow={focusedRow}
               isOld={isPlaceholderData}
               selected={filters.selected}
+              {...(picks && {
+                ticks: { isOn: (id: number) => isTicked(picks, id), onTick: picking.tick },
+              })}
               onSelect={(id) => change({ selected: `${id}` })}
               onTurn={(page) => {
                 change({ page: `${page}` });
@@ -233,8 +246,59 @@ function Library() {
           )}
         </>
       )}
+      {picks && names && (
+        <PickBar
+          selected={countOf(picks, data?.total ?? 0)}
+          titles={selectionOf(picks)}
+          profiles={profiles}
+          names={names}
+          onClear={picking.clear}
+        >
+          {data && !isPlaceholderData && picking.canTakeAll(data) && (
+            <Button onClick={picking.takeAll}>
+              {`Select all ${kind === "movie" ? plural(data.total, "movie") : plural(data.total, "series", "series")}${picking.isMixed ? " instead" : ""}`}
+            </Button>
+          )}
+        </PickBar>
+      )}
     </>
   );
+}
+
+/** Which titles are ticked, while the owner selects some. `filters` are those of the list that is asked for. */
+function usePicking(filters: string, isPossible: boolean) {
+  const [held, setHeld] = useState<Picks | null>(null);
+  const picks = isPossible ? held : null;
+  if (held?.all && held.all.filters !== filters) setHeld({ ...held, all: null });
+  const isPicking = picks !== null;
+  useEffect(() => {
+    if (!isPicking) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      // There it closes the dialog, or empties the field.
+      const isElsewhere =
+        event.target instanceof Element && event.target.closest("dialog, input[type=search]");
+      if (event.key === "Escape" && !isElsewhere) setHeld(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isPicking]);
+  const places = [...(picks?.ids.values() ?? [])];
+  return {
+    picks,
+    /** Whether some were ticked with other filters, and would not be among all that these find. */
+    isMixed: places.some((each) => each !== filters),
+    canTakeAll: ({ items, pages, total }: TitleList) =>
+      picks !== null &&
+      !picks.all &&
+      pages > 1 &&
+      items.every(({ id }) => picks.ids.has(id)) &&
+      places.filter((each) => each === filters).length < total,
+    begin: () => setHeld(NO_PICKS),
+    end: () => setHeld(null),
+    clear: () => setHeld(NO_PICKS),
+    takeAll: () => setHeld((now) => now && { ...now, all: { filters, without: new Set() } }),
+    tick: (ids: number[], isOn: boolean) => setHeld((now) => now && tick(now, ids, isOn, filters)),
+  };
 }
 
 /** The chosen title, or the first. It stays when a reload takes it off the page, with the place it had. */
@@ -261,12 +325,13 @@ interface TitlesProps {
   focusedRow: RefObject<number | null>;
   isOld: boolean;
   selected: string;
+  ticks?: ComponentProps<typeof TitleTable>["ticks"];
   onSelect: (id: number) => void;
   onTurn: (page: number) => void;
 }
 
 function Titles(props: TitlesProps) {
-  const { page, names, profiles, focusedRow, isOld, selected, onSelect, onTurn } = props;
+  const { page, names, profiles, focusedRow, isOld, selected, ticks, onSelect, onTurn } = props;
   const isNarrow = useIsNarrow();
   const { items, asked } = page;
   const shown = profilesFor(asked, profiles);
@@ -298,6 +363,7 @@ function Titles(props: TitlesProps) {
             focusedRow={focusedRow}
             whyEmpty={whyEmpty}
             isOld={isOld}
+            {...(ticks && { ticks })}
             {...(!isNarrow && {
               selection: { id: isListed ? current?.id : undefined, onSelect, ...where },
             })}

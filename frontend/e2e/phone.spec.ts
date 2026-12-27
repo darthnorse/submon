@@ -12,6 +12,7 @@ import {
   PASSWORD,
   PICTURES,
   photograph,
+  send,
   setPassword,
   test,
 } from "./submon";
@@ -43,7 +44,7 @@ async function expectTouchable(page: Page) {
       );
       const targets = [...document.querySelectorAll("a:not(.skip), button, input, select, textarea, summary")]
         .filter(isShown)
-        .filter((element) => !element.closest(".working, .is-unsaved"))
+        .filter((element) => !element.closest(".working, .is-unsaved, .picks"))
         .map((element) => ({ element, on: place(element), box: place(element).getBoundingClientRect() }));
       const crowded = targets.flatMap(({ on, box }, at) =>
         targets.slice(at + 1).flatMap((other) => {
@@ -238,6 +239,80 @@ test.describe("with the example library", () => {
     await tap(page.getByRole("link", { name: "Videos not fully read" }));
     await expect(page.getByRole("button", { name: "Read again" })).toHaveCount(2);
     await look(page, "25-review-videos");
+  });
+
+  test("a profile for many movies with a finger", async ({ page, submon }) => {
+    await makeExample(page, submon);
+    const [family] = (await (await page.request.get("/api/v1/profiles")).json()).items;
+    const rules = [{ language: "da", choices: ["da"], required: true, unless_audio: false }];
+    const danish = await send(page, "POST", "/profiles", { ...family, name: "Danish only", rules });
+    await page.goto("/library");
+    const bar = page.getByRole("region", { name: "Selected titles" });
+    const number = bar.getByRole("status");
+    const rows = page.locator("tbody tr");
+    const turn = async (to: "Next" | "Previous", place: string) => {
+      await tap(page.getByRole("button", { name: to }));
+      await expect(page.getByText(place, { exact: true })).toBeVisible();
+      await expect(page.getByRole("table")).toHaveAttribute("aria-busy", "false");
+    };
+    await tap(page.getByRole("button", { name: "Select" }));
+    await expect(number).toHaveText("None selected");
+    await look(page, "43-selecting");
+    await tap(rows.nth(1));
+    await tap(rows.nth(2).getByRole("checkbox"));
+    await expect(number).toHaveText("2 selected");
+    expect(page.url()).toMatch(/library$/);
+
+    // At the end of the page the bar stands below all of it, on its side and on the narrowest phone too.
+    for (const [width, height] of [
+      [320, 568],
+      [844, 390],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await expect(bar).toBeInViewport({ ratio: 1 });
+      const pager = page.getByRole("navigation", { name: "Pages" });
+      const [end, begin] = [await pager.boundingBox(), await bar.boundingBox()];
+      expect(end && begin && end.y + end.height <= begin.y).toBe(true);
+      await expectNoSidewaysScrolling(page);
+    }
+    await turn("Next", "2 of 2");
+    await tap(rows.first());
+    await expect(number).toHaveText("3 selected");
+    await turn("Previous", "1 of 2");
+    await expect(rows.getByRole("checkbox", { checked: true })).toHaveCount(2);
+
+    await tap(page.locator("thead label"));
+    await expect(number).toHaveText("26 selected");
+    await tap(page.getByRole("button", { name: "Select all 46 movies" }));
+    await turn("Next", "2 of 2");
+    await tap(rows.first());
+    await expect(number).toHaveText("45 selected");
+    const left = (await rows.first().getByRole("checkbox").getAttribute("aria-label")) ?? "";
+    await page.getByLabel("Profile to set").selectOption("Danish only");
+    await look(page, "44-selected");
+    await tap(page.getByRole("button", { name: "Set profile" }));
+    const dialog = page.getByRole("dialog", { name: /Danish only.* for 45 titles/ });
+    await expect(dialog.getByText("45 titles get another profile.")).toBeVisible();
+    await expect(dialog.locator("dt")).toHaveText(["Danish", "English", "Spanish", "Swedish"]);
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    await look(page, "45-set");
+    await tap(dialog.getByRole("button", { name: "Set profile" }));
+    await expect(dialog).toHaveCount(0);
+    await expect(number).toContainText("is set for 45 titles.");
+    await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
+    // Without a reload, once it is worked out.
+    await expect(rows.nth(1).getByRole("img", { name: /^Danish/ })).toBeVisible({ timeout: 30_000 });
+    await expect(rows.nth(1).getByRole("img")).toHaveCount(1, { timeout: 30_000 });
+    await expect(rows.first().getByRole("img")).toHaveCount(4);
+    await look(page, "46-set");
+    await tap(page.getByRole("button", { name: "Done" }));
+    await expect(bar).toHaveCount(0);
+    const found = await (await page.request.get(`/api/v1/titles?kind=movie&profile=${danish.id}`)).json();
+    expect(found.total).toBe(45);
+    await tap(page.getByRole("link", { name: left, exact: true }));
+    await expect(page.getByLabel("Profile")).toHaveValue("");
   });
 
   test("the overview and the activity with a finger", async ({ page, submon }) => {

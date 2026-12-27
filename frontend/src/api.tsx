@@ -42,6 +42,9 @@ export type AtlasItem = Atlas["items"][number];
 export type Policy = Omit<Schemas["NewProfile"], "name">;
 export type ProfileFolder = Schemas["ProfileFolder"];
 export type Preview = Schemas["PreviewItem"];
+export type PickPreview = Schemas["PickPreview"];
+type PickQuestion = Schemas["PickPreviewBody"];
+export type TitleSelection = PickQuestion["titles"];
 type QueryOf<Path extends keyof paths> = paths[Path] extends { get: { parameters: { query?: infer Query } } }
   ? NonNullable<Query>
   : never;
@@ -264,6 +267,15 @@ export const previewQuery = (id: number, version: number, policy: string, title:
       const found = await ok(api.POST("/api/v1/profiles/{id}/preview", { params, body, signal }));
       return { ...found, asked: { version } };
     },
+  });
+
+/** What another profile would change for some titles. Always asked anew, because it is about to be done. */
+export const pickPreviewQuery = (body: PickQuestion) =>
+  queryOptions({
+    queryKey: ["pick preview", body],
+    queryFn: ({ signal }) => ok(api.POST("/api/v1/titles/profile/preview", { body, signal })),
+    staleTime: 0,
+    gcTime: 0,
   });
 
 export const activityQuery = (query: EventFilters) =>

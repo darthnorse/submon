@@ -916,6 +916,90 @@ details > .scrolls {
 .old tbody {
   opacity: 0.55;
 }
+.titles .tick-box {
+  width: 0;
+  padding: 9px 4px 9px 12px;
+}
+.tick-box > label {
+  display: flex;
+  align-items: center;
+}
+.titles tr:has(.tick-box) > .tick-box + th {
+  padding-left: 0;
+}
+/* Shift and a click would mark the text in between. */
+.titles tbody tr:has(.tick-box) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+.titles tbody tr:has(.tick-box :checked) {
+  background: var(--raised);
+}
+.titles thead tr:has(.tick-box) > th {
+  vertical-align: middle;
+}
+.picks {
+  position: sticky;
+  bottom: max(var(--under), var(--keyboard));
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 14px;
+  max-height: calc((100dvh - var(--keyboard)) / 2);
+  overflow-y: auto;
+  padding-block: 10px;
+  background: var(--ground);
+  border-top: 1px solid var(--rule);
+  /* No row shows between it and the lower edge of the screen. */
+  box-shadow: 0 var(--below) var(--ground);
+}
+.picks > [role="status"] {
+  min-width: 7rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.picks > .set {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+  max-width: 100%;
+}
+.picks select {
+  flex: 1;
+  min-width: 0;
+}
+.picks .set > button {
+  flex: none;
+}
+.impact > * + * {
+  margin-top: 10px;
+}
+.impact .facts {
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
+}
+.impact dt {
+  overflow-wrap: anywhere;
+}
+/* Above the line about the work, or above the keyboard, which covers that line. */
+:root:has(.is-unsaved, .picks) {
+  --under: var(--below);
+  scroll-padding-bottom: calc(max(var(--under), var(--keyboard)) + var(--covered) + 2rem);
+}
+:root:has(.is-unsaved, .picks):has(.working) {
+  --under: calc(1.4rem + 11px + var(--below));
+}
+:root:has(.is-unsaved) body {
+  padding-bottom: calc(3rem + var(--below) + var(--keyboard));
+}
+/* So that it stays where it is when the end of the page is reached. */
+:root:has(.picks) body {
+  padding-bottom: max(var(--under), var(--keyboard));
+}
+main:has(> .picks) {
+  padding-bottom: 0;
+}
 .split .pager {
   padding-top: 14px;
   border-top: 1px solid var(--line);
@@ -2032,17 +2116,6 @@ dialog > * + * {
   .profiles > aside > .saving {
     border-top: 1px solid var(--rule);
   }
-  /* Above the line about the work, or above the keyboard, which covers that line. */
-  :root:has(.is-unsaved) {
-    --under: var(--below);
-    scroll-padding-bottom: calc(max(var(--under), var(--keyboard)) + var(--covered) + 2rem);
-  }
-  :root:has(.is-unsaved):has(.working) {
-    --under: calc(1.4rem + 11px + var(--below));
-  }
-  :root:has(.is-unsaved) body {
-    padding-bottom: calc(3rem + var(--below) + var(--keyboard));
-  }
   .saving.is-unsaved {
     top: auto;
     bottom: max(var(--under), var(--keyboard));
@@ -2100,6 +2173,15 @@ dialog > * + * {
   }
   .controls > button {
     justify-self: start;
+  }
+  .folded {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .picks > .set {
+    flex: 1 1 18rem;
   }
   .split {
     grid-template-columns: minmax(0, 1fr);
@@ -2324,8 +2406,11 @@ dialog > * + * {
   .order button {
     justify-content: center;
   }
-  .titles tbody th {
+  .titles tbody :is(th, .tick-box) {
     padding-block: 12px;
+  }
+  .titles thead tr:has(.tick-box) > th {
+    padding-block: 0;
   }
   .season button,
   .variants > button {

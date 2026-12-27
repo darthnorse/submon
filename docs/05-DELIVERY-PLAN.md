@@ -15,7 +15,7 @@ Use incremental vertical slices, test-driven core logic, Git commits after verif
 ### 1: Inventory and profiles, read-only first
 - Bootstrap monorepo, Docker with appdata and read-only roots, health, initial setup/auth, migrations.
 - Scanner with generation/health/checkpoints, incremental stat/probe cache, external file discovery and baseline filename classification. Metadata from filesystem, manual correction. All I/O bounded.
-- Deterministic profile evaluator and coverage rollups, profile editor/preview and effective assignment source. Local content-language detector with per-file evidence. Read-only audit page incl. unknown languages, safe rename suggestions (dry-run only; applying them is stage 3).
+- Deterministic profile evaluator and coverage rollups, profile editor/preview and effective assignment source. One profile picked for many titles at once, after a preview of the impact. Local content-language detector with per-file evidence. Read-only audit page incl. unknown languages, safe rename suggestions (dry-run only; applying them is stage 3).
 - UI real API: overview, movie/series list/inspector, coverage atlas, missing reasons, job events. Initial dark and light design, filters.
 - Gate: synthetic corpus yields correct statuses, no writes to media, absent root does not delete inventory, changed/replaced versions re-index, deleted subtitles disappear only after successful scan, incremental rescan mostly cache hits. User can use app as auditor on read-only mounted NAS.
 
@@ -40,7 +40,7 @@ Use incremental vertical slices, test-driven core logic, Git commits after verif
 - Gate: restarts do not duplicate writes, quotas respected, integration loss or path mismatch leaves the inventory correct.
 
 ### 5: Production usability
-- Saved views, bulk profile assignment with impact preview, advanced policies, historical coverage snapshots, notifications, backup/restore, logs/support bundle.
+- Saved views, profile assignment by rules (genre, tag, audio) and for seasons, advanced policies, historical coverage snapshots, notifications, backup/restore, logs/support bundle.
 - Responsive testing and accessibility, stable API and docs. Docker release with reproducible pinned deps, migrations and restore procedures. unRAID template and integration guides.
 - Gate: full scale synthetic load, UI correctness and security review, verified restore and rollback. Pilot limited library, then read-only full scan, review findings, explicitly enable selected recovery and automation only when comfortable.
 

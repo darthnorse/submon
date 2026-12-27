@@ -223,6 +223,11 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
               draft={{ base, edited, typed }}
               onChange={edit}
             />
+            {profiles.length > 1 && (
+              <p className="onward">
+                <Link to="/library">Choose it for single titles</Link>
+              </p>
+            )}
             <h3>All other folders</h3>
             <label className="tick">
               <input

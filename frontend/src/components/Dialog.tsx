@@ -4,7 +4,7 @@ import { Button } from "./Button";
 interface Props {
   title: string;
   children: ReactNode;
-  /** The button that goes on. */
+  /** The button that goes on. Without one there is only the way back. */
   action: ReactNode;
   /** While its action runs, which closing would neither stop nor tell about. */
   busy: boolean;

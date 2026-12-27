@@ -47,7 +47,7 @@ export function serve(answers: Answers): Sent[] {
     const [status, body] = answer
       ? await answer({ ...sent, query: Object.fromEntries(url.searchParams) })
       : refusal(404, "not_found", `No ${method} ${path}`);
-    return Response.json(body, { status });
+    return status === 204 ? new Response(null, { status }) : Response.json(body, { status });
   });
   return changes;
 }

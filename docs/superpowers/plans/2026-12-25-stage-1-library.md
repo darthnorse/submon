@@ -53,6 +53,7 @@ These answer the outline's open questions. The first six change what the outline
 | 15 | **A picked profile is stored on the files, not on the title** | Titles merge, split and change ids with the media server; files do not. Three rounds of rules for moving a title's pick along kept leaving gaps |
 | 14 | **A show page is a list of seasons and episodes**, not squares: number, name, audio and subtitles per episode. The squares stay on the Coverage page | Owner's choice, 2026-12-25, with Bazarr's show page as the reference |
 | 15 | **The server can be away.** Everything already known keeps working. New videos wait as "not identified yet". A title the server drops stays while its file is on disk | A server restart or an emptied trash must not empty SubMon |
+| 16 | **A profile can be picked for many titles at once**, in the Library and in stage 1 rather than stage 5. Rules by genre, tag or audio stay in stage 5 | Owner's request, 2026-12-27, after using every page |
 
 ## Review Focus
 

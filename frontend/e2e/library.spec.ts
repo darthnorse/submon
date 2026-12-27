@@ -2,9 +2,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import {
   expect,
+  expectAccessible,
   expectNoSidewaysScrolling,
   heading,
   makeExample,
+  PICTURES,
+  photograph,
   send,
   takeAway,
   test,
@@ -179,6 +182,61 @@ test("the table can be read with one language, with eight, and with two profiles
   await openTitle(page, "Die Hard");
   await page.getByLabel("Profile").selectOption("As set for its folder");
   await expect(page.getByText("used where none is set, with Swedish, English")).toBeVisible();
+});
+
+test("a profile for several movies, with the keyboard and the mouse", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  const [family] = (await (await page.request.get("/api/v1/profiles")).json()).items;
+  const rules = [{ language: "da", choices: ["da"], required: true, unless_audio: false }];
+  await send(page, "POST", "/profiles", { ...family, name: "Danish only", rules });
+  await page.goto("/library");
+  const number = page.getByRole("region", { name: "Selected titles" }).getByRole("status");
+  const rows = page.locator("tbody tr");
+  await page.getByRole("button", { name: "Select" }).click();
+  await rows.nth(1).click();
+  await rows.nth(3).click({ modifiers: ["Shift"] });
+  await expect(number).toHaveText("3 selected");
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
+  await expect(rows.nth(3)).toBeFocused();
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowDown");
+  await expect(number).toHaveText("5 selected");
+  await page.keyboard.press("Space");
+  await expect(number).toHaveText("4 selected");
+  // The row with the focus is never below the bar.
+  await page.keyboard.press("End");
+  const bar = page.locator(".picks");
+  const [low, begin] = [await rows.last().boundingBox(), await bar.boundingBox()];
+  expect(low && begin && low.y + low.height <= begin.y).toBe(true);
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expectAccessible(page);
+  await expectNoSidewaysScrolling(page);
+  if (PICTURES) await photograph(page, `${PICTURES}/47-selected-1440-dark.png`, false);
+  await page.emulateMedia({ colorScheme: "light" });
+  if (PICTURES) await photograph(page, `${PICTURES}/47-selected-1440-light.png`, false);
+  await page.getByLabel("Profile to set").selectOption("Danish only");
+  await page.getByRole("button", { name: "Set profile" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("4 titles get another profile.")).toBeVisible();
+  if (PICTURES) await photograph(page, `${PICTURES}/48-set-1440-light.png`, false);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(number).toHaveText("4 selected");
+  await page.getByRole("button", { name: "Set profile" }).click();
+  await dialog.getByRole("button", { name: "Set profile" }).click();
+  await expect(number).toContainText("is set for 4 titles.");
+  await expect(rows.nth(1)).toContainText("Danish only", { timeout: 30_000 });
+  await rows.nth(1).focus();
+  await page.keyboard.press("Escape");
+  await expect(bar).toHaveCount(0);
+  await page.goto("/activity?tab=history&kind=profile_picked");
+  await expect(page.locator("li.event")).toHaveCount(4);
+
+  await page.goto("/profiles");
+  await page.getByRole("link", { name: "Name and use" }).click();
+  await page.getByRole("link", { name: "Choose it for single titles" }).click();
+  await expect(heading(page, "Library")).toBeVisible();
 });
 
 /** The least contrast of any text here with any point of what is behind it. */
