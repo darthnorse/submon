@@ -1,7 +1,7 @@
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { ApiProblem, api, ok, queryClient, sessionQuery, useAction } from "./api";
+import { ApiProblem, api, ok, progressQuery, queryClient, sessionQuery, useAction } from "./api";
 import { Failure } from "./components/Failure";
 
 function answers(...given: (Response | Error)[]) {
@@ -119,4 +119,46 @@ test("an action that fails can be tried again", async () => {
   expect(result.current.problem?.message).toBe("Busy.");
   await act(() => result.current.start());
   expect(result.current.problem).toBeNull();
+});
+
+test("progress is asked for often only while it moves, and not at all without work", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const progress = {
+    scans: 0,
+    waiting: 9,
+    probes: 5,
+    checks: 0,
+    evaluations: 0,
+    paused: false,
+    running: null,
+  };
+  const asked = vi.fn(async () => json(progress));
+  vi.stubGlobal("fetch", asked);
+  queryClient.clear();
+  const asksWithin = async (seconds: number) => {
+    asked.mockClear();
+    for (let second = 0; second < seconds; second++) {
+      if (progress.probes > 0) progress.probes -= 1;
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+    }
+    return asked.mock.calls.length;
+  };
+  const { unmount } = renderHook(() => useQuery(progressQuery), {
+    wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+  });
+  progress.probes = 60;
+  expect(await asksWithin(60)).toBeGreaterThanOrEqual(28);
+  await asksWithin(20);
+  const slow = await asksWithin(60);
+  expect(slow).toBeGreaterThanOrEqual(3);
+  expect(slow).toBeLessThanOrEqual(5);
+  progress.probes = 60;
+  await asksWithin(16);
+  expect(await asksWithin(20)).toBeGreaterThanOrEqual(9);
+  progress.probes = 0;
+  progress.waiting = 0;
+  await asksWithin(16);
+  expect(await asksWithin(60)).toBe(0);
+  unmount();
+  vi.useRealTimers();
 });

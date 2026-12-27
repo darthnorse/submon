@@ -4,7 +4,7 @@ import {
   ApiProblem,
   api,
   forget,
-  isWorking,
+  isReading,
   type Language,
   languagesQuery,
   ok,
@@ -14,6 +14,7 @@ import {
   queryClient,
   type Rule,
   useAction,
+  useIsHere,
 } from "../api";
 import { Button } from "./Button";
 import { Failure } from "./Failure";
@@ -22,11 +23,19 @@ import { folded, plural } from "./text";
 
 const SHOWN_AT_FIRST = 12;
 
-/** The codes: first those the library has, the most frequent at the top, then all others by name. */
-export const inOrder = (languages: Language[]): string[] =>
-  languages
-    .toSorted((a, b) => b.files - a.files || a.name.localeCompare(b.name, "en"))
+/** What browsers call languages that have another code here. */
+const ALIASES: Record<string, string> = { no: "nb", fil: "tl" };
+
+/** The codes: those the library has, the most frequent at the top, then those of the browser, then by name. */
+export function inOrder(languages: Language[], ofBrowser: readonly string[] = []): string[] {
+  const own = ofBrowser
+    .map((tag) => tag.toLowerCase().split("-")[0] ?? "")
+    .map((code) => ALIASES[code] ?? code);
+  const place = ({ code }: Language) => (own.includes(code) ? own.indexOf(code) : own.length);
+  return languages
+    .toSorted((a, b) => b.files - a.files || place(a) - place(b) || a.name.localeCompare(b.name, "en"))
     .map(({ code }) => code);
+}
 
 /** Whether those the library has are still before all others. */
 export function foundFirst(languages: Language[], order: string[]): boolean {
@@ -69,7 +78,7 @@ export function Languages({ onSaved }: { onSaved: () => void }) {
   const progress = useQuery(progressQuery);
   const languages = useQuery({
     ...languagesQuery,
-    refetchInterval: isWorking(progress.data) ? 5_000 : false,
+    refetchInterval: progress.data && isReading(progress.data) ? 5_000 : false,
   });
   const profiles = useQuery(profilesQuery);
   const profile = profiles.data?.[0];
@@ -85,33 +94,45 @@ interface ChooserProps {
   onSaved: () => void;
 }
 
-function Chooser({ languages, profile, onSaved }: ChooserProps) {
+function Chooser({ languages, profile: current, onSaved }: ChooserProps) {
+  // What the choice began with. The query may load what somebody else saved meanwhile.
+  const [profile, setProfile] = useState(current);
   const [wanted, setWanted] = useState(() => profile.rules.map(({ language }) => language));
   // Kept while the counts grow, so that nothing moves away from under the pointer.
-  const [order, setOrder] = useState(() => inOrder(languages));
+  const [order, setOrder] = useState(() => inOrder(languages, navigator.languages));
   const [text, setText] = useState("");
   const [showsAll, setShowsAll] = useState(false);
+
+  const isHere = useIsHere();
+  const byCode = new Map(languages.map((language) => [language.code, language]));
 
   const save = useAction(async () => {
     const { id, version, name, count_text, count_picture, hearing_impaired } = profile;
     const rules = rulesFor(wanted, profile, languages);
     const body = { version, name, count_text, count_picture, hearing_impaired, rules };
     try {
-      await ok(api.PUT("/api/v1/profiles/{id}", { params: { path: { id } }, body }));
+      const saved = await ok(api.PUT("/api/v1/profiles/{id}", { params: { path: { id } }, body }));
+      setProfile(saved);
+      queryClient.setQueryData(profilesQuery.queryKey, (now) =>
+        now?.map((each) => (each.id === id ? saved : each)),
+      );
     } catch (error) {
       if ((error as ApiProblem).code !== "profile_changed") throw error;
-      await queryClient.refetchQueries(profilesQuery);
+      const stored = (await queryClient.fetchQuery({ ...profilesQuery, staleTime: 0 })).find(
+        (each) => each.id === id,
+      );
+      if (!stored) throw error;
+      setProfile(stored);
+      const names = stored.rules.map(({ language }) => byCode.get(language)?.name ?? language);
       throw new ApiProblem(
         "profile_changed",
-        "The languages were changed somewhere else meanwhile. Save again to use yours.",
+        `The languages were changed somewhere else to: ${names.join(", ") || "none"}. Save again to use yours instead.`,
       );
     }
-    await queryClient.refetchQueries(profilesQuery);
-    forget(progressQuery);
-    onSaved();
+    forget(profilesQuery, progressQuery);
+    if (isHere.current) onSaved();
   });
 
-  const byCode = new Map(languages.map((language) => [language.code, language]));
   const listed = order.flatMap((code) => byCode.get(code) ?? []);
   const matches = matching(listed, text);
   const found = listed.filter(({ files }) => files > 0).length;
@@ -136,7 +157,7 @@ function Chooser({ languages, profile, onSaved }: ChooserProps) {
           <button
             type="button"
             className={hasRightOrder ? "unseen" : undefined}
-            onClick={() => setOrder(inOrder(languages))}
+            onClick={() => setOrder(inOrder(languages, navigator.languages))}
           >
             Sort again
           </button>

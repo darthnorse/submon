@@ -1,6 +1,5 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { expect, test, vi } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { expect, test } from "vitest";
 import {
   type FolderCheck,
   type Library,
@@ -11,6 +10,7 @@ import {
   rootsQuery,
   type Server,
 } from "../api";
+import { type Answers, page, refusal, show as render, type Sent, serve } from "../test-api";
 import { Folders } from "./Folders";
 
 const server = { id: 1, name: "Living room", roots_to_link: [] } as unknown as Server;
@@ -40,32 +40,22 @@ const library = (name: string, folders: LibraryFolder[], values: Partial<Library
   ...values,
 });
 
-type Sent = { method: string; path: string; body: Record<string, unknown> };
+type Answer = (sent: Sent) => [number, unknown];
 
-function show(libraries: Library[], answer: (sent: Sent) => [number, unknown], connected = server) {
-  const sent: Sent[] = [];
-  vi.stubGlobal("fetch", async (request: Request) => {
-    const path = new URL(request.url).pathname.replace("/api/v1", "");
-    if (request.method === "GET") return Response.json({ items: [], total: 0, page: 1, pages: 1 });
-    const asked = { method: request.method, path, body: await request.json() };
-    sent.push(asked);
-    const [status, body] = answer(asked);
-    return Response.json(body, { status });
+function show(libraries: Library[], answer: Answer, connected = server, more: Answers = {}) {
+  const sent = serve({
+    "GET /roots": () => page(),
+    "POST /roots": answer,
+    "POST /roots/check": answer,
+    "PATCH /roots/7": answer,
+    ...more,
   });
-  queryClient.clear();
   queryClient.setQueryData(librariesQuery(1).queryKey, libraries);
   queryClient.setQueryData(rootsQuery.queryKey, []);
-  render(
-    <QueryClientProvider client={queryClient}>
-      <Folders server={connected} />
-    </QueryClientProvider>,
-  );
+  render(<Folders server={connected} />);
   return sent;
 }
 
-const refusal = (code: string, message: string) => ({
-  error: { code, message, retryable: false, correlation_id: "c" },
-});
 let id = 0;
 const added = ({ body }: Sent): [number, Partial<Root>] => {
   id += 1;
@@ -75,7 +65,7 @@ const row = (name: string) => within(screen.getByRole("group", { name: `/data/${
 
 test("folders are added one after another, and one that fails stops no other", async () => {
   const sent = show([library("Films", [folder("a"), folder("b"), folder("c")])], (asked) =>
-    asked.body.path === "/media/b" ? [409, refusal("empty", "This folder is empty.")] : added(asked),
+    asked.body.path === "/media/b" ? refusal(409, "empty", "This folder is empty.") : added(asked),
   );
   fireEvent.click(screen.getByRole("button", { name: "Add 3 folders" }));
   await waitFor(() =>
@@ -111,7 +101,7 @@ test("a changed path is checked before it can be added", async () => {
   fireEvent.change(row("a").getByLabelText("In SubMon"), { target: { value: "/films" } });
   fireEvent.click(row("a").getByRole("button", { name: "Check" }));
   expect(await row("a").findByText("38 of 40 videos found")).toBeTruthy();
-  expect(row("a").getByText(/Heat\/Heat\.mkv/)).toBeTruthy();
+  expect(screen.getByRole("group", { name: "/data/a" }).textContent).toContain("Not found: Heat/Heat.mkv");
   expect(row("a").getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
   fireEvent.change(row("a").getByLabelText("In SubMon"), { target: { value: "/other" } });
   expect(row("a").getByRole<HTMLInputElement>("checkbox").disabled).toBe(true);
@@ -154,4 +144,108 @@ test("libraries that SubMon does not read are named with the reason", () => {
 test("when nothing was found, it says how folders get into SubMon", () => {
   show([library("Films", [folder("a", { problem: "not_found", suggestion: null })])], added);
   expect(screen.getByText(/have to be mounted/).textContent).toContain("/data/a");
+});
+
+const boxOf = (name: string) => row(name).getByRole<HTMLInputElement>("checkbox");
+const typePath = (name: string, value: string) =>
+  fireEvent.change(row(name).getByLabelText("In SubMon"), { target: { value } });
+
+test("the typed path of a folder that needs its library is checked as that folder", async () => {
+  const roots_to_link = [{ id: 7, name: "Films", path: "/media/own", kind: "movie" as const }];
+  const connected = { ...server, roots_to_link };
+  const answer: Answer = ({ path, body }) => {
+    if (path === "/roots/7") return [200, { id: 7, path: "/media/own" }];
+    return [
+      200,
+      check("/media/own", body.root_id === 7 ? {} : { confirmed: false, problem: "already_added" }),
+    ];
+  };
+  const lost = folder("a", { problem: "not_found", suggestion: null });
+  const sent = show([library("Films", [lost])], answer, connected);
+  typePath("a", "/media//own/ ");
+  fireEvent.click(row("a").getByRole("button", { name: "Check" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add 1 folder" }));
+  await waitFor(() =>
+    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /roots/check",
+      "PATCH /roots/7",
+    ]),
+  );
+});
+
+test("looking again tells when it fails, and keeps the libraries", async () => {
+  const gone = refusal(424, "unreachable", "The media server could not be reached.");
+  show([library("Films", [folder("a")])], added, server, { "GET /servers/1/libraries": () => gone });
+  fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("could not be reached");
+  expect(boxOf("a").checked).toBe(true);
+});
+
+test("a folder refused as unsure while it is added can be added all the same", async () => {
+  const sent = show([library("Films", [folder("a")])], (asked) =>
+    asked.body.confirm ? added(asked) : refusal(409, "not_in_sample", "No video was named in time."),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 folder" }));
+  expect((await row("a").findByRole("alert")).textContent).toContain("No video was named in time.");
+  expect(row("a").queryByText("40 of 40 videos found")).toBeNull();
+  const box = row("a").getByRole<HTMLInputElement>("checkbox", { name: "Add it anyway" });
+  expect(box.checked).toBe(false);
+  expect(screen.queryByRole("button", { name: /^Add \d/ })).toBeNull();
+  fireEvent.click(box);
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 folder" }));
+  await waitFor(() => expect(row("a").getByText(/^Added/)).toBeTruthy());
+  expect(sent.map(({ body }) => body.confirm)).toEqual([false, true]);
+});
+
+test("a yes that was given holds when the next try fails for another reason", async () => {
+  let tries = 0;
+  const sent = show([library("Films", [folder("a")])], (asked) => {
+    tries += 1;
+    if (tries === 1) return refusal(409, "few_files_found", "Too few.");
+    return tries === 2 ? refusal(424, "unreachable", "The media server could not be reached.") : added(asked);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 folder" }));
+  fireEvent.click(await row("a").findByRole("checkbox", { name: "Add it anyway" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 folder" }));
+  await row("a").findByText(/could not be reached/);
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 folder" }));
+  await waitFor(() => expect(sent.map(({ body }) => body.confirm)).toEqual([false, true, true]));
+});
+
+test("looking again drops old errors and checks, and keeps typed paths", async () => {
+  const libraries = [library("Films", [folder("a"), folder("b"), folder("c")])];
+  const answer: Answer = ({ path }) =>
+    path === "/roots/check"
+      ? refusal(424, "unreachable", "Not checked.")
+      : refusal(409, "not_in_sample", "Not named.");
+  show(libraries, answer, server, { "GET /servers/1/libraries": () => page(...libraries) });
+  typePath("b", "/films");
+  fireEvent.click(row("b").getByRole("button", { name: "Check" }));
+  await row("b").findByText("Not checked.");
+  fireEvent.click(screen.getByRole("button", { name: "Add 2 folders" }));
+  await row("c").findByText("Not named.");
+  fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+  await screen.findByRole("button", { name: "Add 2 folders" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(row("a").getByText("40 of 40 videos found")).toBeTruthy();
+  expect(row("b").getByLabelText<HTMLInputElement>("In SubMon").value).toBe("/films");
+  expect(row("b").getByRole("button", { name: "Check" })).toBeTruthy();
+});
+
+test("a library without folders is not said to hold something else, and names may be the same", () => {
+  const complaints: unknown[] = [];
+  const { error } = console;
+  console.error = (...given) => complaints.push(given);
+  const other = library("Same", [], { id: null, kind: null, problem: "other_kind" });
+  show([library("Empty", []), other, other], added);
+  console.error = error;
+  expect(screen.getByText("Empty").closest("li")?.textContent).toMatch(/no folder/i);
+  expect(screen.getAllByText("Same")).toHaveLength(2);
+  expect(complaints).toEqual([]);
+});
+
+test("every name in a path has a direction of its own", () => {
+  show([library("Films", [folder("סדרות/ילדים")])], added);
+  const names = [...(row("סדרות/ילדים").getByText("סדרות").closest(".path")?.querySelectorAll("bdi") ?? [])];
+  expect(names.map((name) => name.textContent)).toEqual(["data", "סדרות", "ילדים"]);
 });

@@ -1,6 +1,6 @@
 import { QueryClient, queryOptions } from "@tanstack/react-query";
 import createClient, { type Middleware } from "openapi-fetch";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { components, paths } from "./api-types";
 
 type Schemas = components["schemas"];
@@ -138,15 +138,40 @@ export const isWorking = (progress: Progress | undefined): boolean =>
   progress !== undefined &&
   progress.scans + progress.waiting + progress.probes + progress.checks + progress.evaluations > 0;
 
+/** Whether files are being read. What only waits for the media server can wait for days. */
+export const isReading = ({ scans, probes, checks, paused, running }: Progress): boolean =>
+  running !== null || (!paused && scans + probes + checks > 0);
+
+const PATIENCE = 10_000;
+/** The numbers seen last, and since when they are the same. */
+const seen: { progress?: Progress | undefined; since: number } = { since: 0 };
+
 export const progressQuery = queryOptions({
   queryKey: ["progress"],
   queryFn: () => ok(api.GET("/api/v1/progress")),
   staleTime: 1_000,
-  refetchInterval: ({ state }) => (isWorking(state.data) ? 2_000 : false),
+  refetchInterval: ({ state: { data, dataUpdatedAt } }) => {
+    if (!isWorking(data)) return false;
+    // The query keeps the same object for as long as nothing in it changes.
+    if (data !== seen.progress) Object.assign(seen, { progress: data, since: dataUpdatedAt });
+    return dataUpdatedAt - seen.since < PATIENCE ? 2_000 : 15_000;
+  },
 });
 
 export function forget(...queries: { queryKey: readonly unknown[] }[]) {
   for (const { queryKey } of queries) queryClient.invalidateQueries({ queryKey });
+}
+
+/** For what comes after an answer: whether the owner is still where it was asked for. */
+export function useIsHere() {
+  const isHere = useRef(false);
+  useEffect(() => {
+    isHere.current = true;
+    return () => {
+      isHere.current = false;
+    };
+  }, []);
+  return isHere;
 }
 
 /** For what a button does: one at a time, however often it is clicked, with the problem of the last try. */

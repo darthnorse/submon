@@ -21,6 +21,7 @@ const ABOUT_THE_ADDRESS = ["unreachable", "encryption_required", "wrong_server"]
 
 export function PlexSignIn({ way, onBlocked, ...connecting }: Props) {
   const [started, setStarted] = useState<{ signIn: SignIn; way: Props["way"] } | null>(null);
+  const [asked, setAsked] = useState(way);
   const [blocked, setBlocked] = useState(false);
   const opened = useRef<Window | null>(null);
 
@@ -30,11 +31,12 @@ export function PlexSignIn({ way, onBlocked, ...connecting }: Props) {
     const isBlocked = !withCode && !popup;
     setBlocked(isBlocked);
     if (isBlocked) onBlocked();
+    opened.current = popup;
+    const link = withCode || isBlocked;
+    setAsked(link ? "code" : "window");
     try {
-      const link = withCode || isBlocked;
       const signIn = await ok(api.POST("/api/v1/servers/plex/sign-in", { body: { link } }));
-      if (popup && signIn.window) popup.location.href = signIn.window;
-      opened.current = popup;
+      if (popup && !popup.closed && signIn.window) popup.location.href = signIn.window;
       setStarted({ signIn, way: link ? "code" : "window" });
     } catch (error) {
       popup?.close();
@@ -63,7 +65,11 @@ export function PlexSignIn({ way, onBlocked, ...connecting }: Props) {
     if (isReady) opened.current?.close();
   }, [isReady]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Another way leaves the window behind as well.
+  useEffect(() => () => opened.current?.close(), [way]);
+
   const again = () => {
+    connecting.forgive();
     setStarted(null);
     begin.start(way === "code");
   };
@@ -75,7 +81,7 @@ export function PlexSignIn({ way, onBlocked, ...connecting }: Props) {
     return (
       <div className="form">
         {blocked && <Blocked />}
-        {begin.problem && <Failure problem={begin.problem} />}
+        {begin.problem && asked === way && <Failure problem={begin.problem} />}
         <Button primary busy={begin.busy} waiting="Asking Plex…" onClick={() => begin.start(way === "code")}>
           {way === "code" ? "Get a code" : "Sign in with Plex"}
         </Button>

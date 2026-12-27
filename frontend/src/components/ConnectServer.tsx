@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 import {
   type ApiProblem,
   api,
@@ -11,6 +11,7 @@ import {
   type ServerKind,
   serversQuery,
   useAction,
+  useIsHere,
 } from "../api";
 import { Button } from "./Button";
 import { Choice } from "./Choice";
@@ -33,6 +34,8 @@ export interface Connecting {
   connect: (send: Send) => Promise<void>;
   busy: boolean;
   problem: ApiProblem | null;
+  /** Takes the problem away. */
+  forgive: () => void;
 }
 
 type Way = "window" | "code" | "password" | "token";
@@ -63,22 +66,29 @@ export function ConnectServer({ server, onConnected }: Props) {
   const [way, setWay] = useState<Way>(server ? (WAYS[server.kind][0]?.[0] ?? "token") : "token");
   const [question, setQuestion] = useState<{ send: Send } | null>(null);
 
+  const isHere = useIsHere();
+  const form = useRef(0);
+
   const action = useAction(async (send: Send, confirm: boolean) => {
+    const sentFrom = form.current;
     try {
       const connected = await send({ ...(server && { id: server.id }), confirm });
+      const goesOn = isHere.current;
       queryClient.setQueryData(serversQuery.queryKey, [connected]);
       queryClient.removeQueries(librariesQuery(connected.id));
       forget(serversQuery, progressQuery);
       setQuestion(null);
-      onConnected(connected);
+      if (goesOn) onConnected(connected);
     } catch (error) {
       const { code } = error as ApiProblem;
+      if (code === "one_server") forget(serversQuery);
+      // The owner went on to another form, which this is not about.
+      if (sentFrom !== form.current) return;
       if (code === "another_server" && !confirm) {
         setQuestion({ send });
         return;
       }
       setQuestion(null);
-      if (code === "one_server") forget(serversQuery);
       throw error;
     }
   });
@@ -86,7 +96,15 @@ export function ConnectServer({ server, onConnected }: Props) {
     connect: (send) => action.start(send, false),
     busy: action.busy,
     problem: action.problem,
+    forgive: action.forgive,
   };
+
+  function change(to: ServerKind, by: Way) {
+    form.current += 1;
+    setKind(to);
+    setWay(by);
+    action.forgive();
+  }
 
   return (
     <div className="connect">
@@ -94,21 +112,14 @@ export function ConnectServer({ server, onConnected }: Props) {
         label="Kind"
         value={kind}
         options={Object.entries(KINDS) as [ServerKind, string][]}
-        onChange={(chosen) => {
-          setKind(chosen);
-          setWay(WAYS[chosen][0]?.[0] ?? "token");
-          action.forgive();
-        }}
+        onChange={(chosen) => change(chosen, WAYS[chosen][0]?.[0] ?? "token")}
       />
       {kind && (
         <Choice
           label="How to connect"
           value={way}
           options={WAYS[kind]}
-          onChange={(chosen) => {
-            setWay(chosen);
-            action.forgive();
-          }}
+          onChange={(chosen) => change(kind, chosen)}
         />
       )}
       {kind && (way === "window" || way === "code") && (

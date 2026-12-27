@@ -4,10 +4,11 @@ import { Link, Navigate, useNavigate, useParams } from "react-router";
 import {
   api,
   forget,
-  isWorking,
+  isReading,
   languagesQuery,
   ok,
   type Profile,
+  type Progress,
   profilesQuery,
   progressQuery,
   queryClient,
@@ -25,6 +26,7 @@ import { Field } from "../components/Field";
 import { Folders } from "../components/Folders";
 import { Heading } from "../components/Heading";
 import { Languages } from "../components/Languages";
+import { Path } from "../components/Path";
 import { count, plural } from "../components/text";
 import { HOME } from "../shell";
 
@@ -36,10 +38,16 @@ const NAMES: Record<Step, string> = {
   languages: "Wanted languages",
 };
 
+/** The step without which SubMon has nothing to show. */
+export function missingStep(servers: Server[], roots: Root[]): Step | null {
+  if (servers.length === 0) return "server";
+  return roots.length === 0 ? "libraries" : null;
+}
+
 /** The first step that is not done, as far as the server knows. Null when all are. */
 export function nextStep(servers: Server[], roots: Root[], profile: Profile | undefined): Step | null {
-  if (servers.length === 0) return "server";
-  if (roots.length === 0) return "libraries";
+  const missing = missingStep(servers, roots);
+  if (missing) return missing;
   // SubMon makes a first profile by itself. Every time somebody saves it, its version goes up.
   if (profile?.version === 1) return "languages";
   return null;
@@ -194,6 +202,11 @@ function ServerStep({ server }: { server: Server | undefined }) {
   const [changes, setChanges] = useState(false);
   const navigate = useNavigate();
   const goOn = () => navigate("/setup/libraries");
+  // Its address may have changed by itself, when the server began to use https.
+  const { start: change, busy } = useAction(async () => {
+    await queryClient.refetchQueries(serversQuery);
+    setChanges(true);
+  });
   return (
     <>
       <Heading level={2}>{NAMES.server}</Heading>
@@ -208,7 +221,7 @@ function ServerStep({ server }: { server: Server | undefined }) {
             <dd>{KINDS[server.kind]}</dd>
             <dt>Address</dt>
             <dd>
-              <span className="path">{server.address}</span>
+              <Path>{server.address}</Path>
             </dd>
           </dl>
           {server.problem_message && <p className="need">{server.problem_message}</p>}
@@ -216,7 +229,9 @@ function ServerStep({ server }: { server: Server | undefined }) {
             <Button primary onClick={goOn}>
               Continue
             </Button>
-            <Button onClick={() => setChanges(true)}>Connect again or change it</Button>
+            <Button busy={busy} onClick={change}>
+              Connect again or change it
+            </Button>
           </div>
         </>
       ) : (
@@ -285,8 +300,7 @@ interface DoneProps {
 }
 
 function Done({ server, roots, next }: DoneProps) {
-  const { data: progress, dataUpdatedAt } = useQuery(progressQuery);
-  const isBusy = isWorking(progress);
+  const { data: progress, dataUpdatedAt, error, refetch } = useQuery(progressQuery);
   // Together with the numbers about the work, so that the page does not show two different moments.
   useEffect(() => {
     if (dataUpdatedAt) forget(rootsQuery);
@@ -299,11 +313,10 @@ function Done({ server, roots, next }: DoneProps) {
         <Heading>{title}</Heading>
       </div>
       <section className="part">
+        {error && !progress && <Failure problem={error} onRetry={refetch} />}
         {roots.length > 0 && progress && (
           <>
-            <p role="status">
-              {isBusy ? "SubMon is reading your files. You can use it meanwhile." : "Everything is read."}
-            </p>
+            <p role="status">{readingState(progress, roots)}</p>
             <table>
               <thead>
                 <tr>
@@ -318,7 +331,10 @@ function Done({ server, roots, next }: DoneProps) {
                 {roots.map((root) => (
                   <tr key={root.id}>
                     <th scope="row">
-                      <bdi>{root.name}</bdi> <span className="path quiet block">{root.path}</span>
+                      <bdi>{root.name}</bdi>{" "}
+                      <span className="quiet block">
+                        <Path>{root.path}</Path>
+                      </span>
                     </th>
                     <td className={stateOf(root).isProblem ? "need" : undefined}>{stateOf(root).text}</td>
                     <td className="num">{count(root.videos)}</td>
@@ -347,6 +363,18 @@ function Done({ server, roots, next }: DoneProps) {
   );
 }
 
+export function readingState(progress: Progress, roots: Root[]): string {
+  const { scans, probes, checks, paused, running, waiting } = progress;
+  if (paused && !running && scans + probes + checks > 0)
+    return "SubMon is paused. It reads the rest when it goes on.";
+  const isScanning = roots.some(({ scan }) => scan?.state === "queued" || scan?.state === "running");
+  if (isReading(progress) || isScanning) return "SubMon is reading your files. You can use it meanwhile.";
+  if (roots.some((root) => root.scan?.state !== "done" || stateOf(root).isProblem))
+    return "Not every folder could be read. The list says why.";
+  if (waiting > 0) return "The files are read. SubMon still has to ask the media server about some of them.";
+  return "Everything is read.";
+}
+
 function stateOf({ scan, health_message }: Root): { text: string; isProblem: boolean } {
   switch (scan?.state) {
     case "queued":
@@ -354,7 +382,7 @@ function stateOf({ scan, health_message }: Root): { text: string; isProblem: boo
     case "running":
       return { text: `Scanning, ${plural(scan.files_seen, "file")} so far`, isProblem: false };
     case "done":
-      return { text: "Scanned", isProblem: false };
+      return { text: health_message ?? "Scanned", isProblem: health_message != null };
     case undefined:
       return { text: "Not scanned yet", isProblem: false };
     default:

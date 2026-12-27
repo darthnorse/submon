@@ -3,7 +3,7 @@ import { Component, type ComponentType, lazy, type ReactNode, Suspense, useEffec
 import { BrowserRouter, Link, NavLink, Route, Routes, useLocation } from "react-router";
 import {
   forget,
-  isWorking,
+  isReading,
   languagesQuery,
   type Progress,
   progressQuery,
@@ -162,7 +162,7 @@ function Working() {
   const { data } = useQuery(progressQuery);
   const working = data && workingOn(data);
   const wasWorking = useRef(false);
-  const isBusy = isWorking(data);
+  const isBusy = data !== undefined && isReading(data);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: The schedule can start work at any time, so another page looks again.
   useEffect(() => forget(progressQuery), [pathname]);

@@ -127,6 +127,8 @@ h2:focus {
   visibility: hidden;
 }
 .path {
+  direction: ltr;
+  unicode-bidi: isolate;
   font:
     0.875rem / 1.45 ui-monospace,
     Consolas,

@@ -20,6 +20,7 @@ import {
 import { Button } from "./Button";
 import { Empty } from "./Empty";
 import { Failure } from "./Failure";
+import { Path } from "./Path";
 import { count, plural } from "./text";
 
 type Problem = NonNullable<FolderCheck["problem"]>;
@@ -61,19 +62,43 @@ const NO_SUGGESTION: Record<NonNullable<LibraryFolder["problem"]>, string> = {
 /** What is entered for one folder of the server. */
 interface Entry {
   path: string;
+  /** Entered by the owner, not suggested. */
+  typed: boolean;
   /** Of exactly this path. Null after it was changed. */
   check: FolderCheck | null;
+  /** It could not be found for certain that this is the folder. The owner has to say so. */
+  unsure: boolean;
   wanted: boolean;
   problem?: ApiProblem;
 }
 
-const suggested = ({ suggestion }: LibraryFolder): Entry => ({
-  path: suggestion?.path ?? "",
-  check: suggestion,
-  wanted: suggestion?.confirmed ?? false,
+const isConfirmable = (code: string | null | undefined) => CONFIRMABLE.some((each) => each === code);
+const checked = (check: FolderCheck, typed: boolean): Entry => ({
+  path: check.path,
+  typed,
+  check,
+  unsure: isConfirmable(check.problem),
+  wanted: check.confirmed,
 });
+const unchecked = (path: string, typed: boolean): Entry => ({
+  path,
+  typed,
+  check: null,
+  unsure: false,
+  wanted: false,
+});
+const suggested = ({ suggestion }: LibraryFolder): Entry =>
+  suggestion ? checked(suggestion, false) : unchecked("", false);
 const canAdd = ({ check }: Entry) =>
-  check !== null && (check.problem === null || CONFIRMABLE.includes(check.problem));
+  check !== null && (check.problem === null || isConfirmable(check.problem));
+/** The folder that is here already and only needs its library, as after another server was connected. */
+const rootToLink = ({ roots_to_link }: Server, path: string) => {
+  const plain = path
+    .trim()
+    .replace(/\/+/g, "/")
+    .replace(/(.)\/$/, "$1");
+  return roots_to_link.find((root) => root.path === plain);
+};
 const keyOf = (library: Library, folder: LibraryFolder) => JSON.stringify([library.id, folder.server_folder]);
 
 interface Props {
@@ -98,10 +123,13 @@ export function Folders({ server, children }: Props) {
 
   const change = (key: string, entry: Entry) => setEntries((now) => ({ ...now, [key]: entry }));
 
-  async function add(library: Library, folder: LibraryFolder, { path, check }: Entry): Promise<Root> {
+  async function add(
+    library: Library,
+    folder: LibraryFolder,
+    { path, unsure: confirm }: Entry,
+  ): Promise<Root> {
     const link = { library_id: library.id ?? "", server_folder: folder.server_folder };
-    const confirm = check?.problem != null;
-    const known = server.roots_to_link.find((root) => root.path === path);
+    const known = rootToLink(server, path);
     if (known)
       return ok(
         api.PATCH("/api/v1/roots/{id}", { params: { path: { id: known.id } }, body: { link, confirm } }),
@@ -119,12 +147,20 @@ export function Folders({ server, children }: Props) {
           root,
         ]);
         queryClient.setQueryData(librariesQuery(server.id).queryKey, (now) => withRoot(now, key, root.id));
-      } catch (problem) {
-        change(key, { ...entry, problem: problem as ApiProblem });
+      } catch (error) {
+        const problem = error as ApiProblem;
+        const unsure = isConfirmable(problem.code);
+        change(key, { ...entry, problem, ...(unsure && { unsure, wanted: false }) });
       }
     }
     forget(rootsQuery, serversQuery, progressQuery);
   });
+
+  function lookAgain() {
+    const typed = Object.entries(entries).filter(([, { typed }]) => typed);
+    setEntries(Object.fromEntries(typed.map(([key, { path }]) => [key, unchecked(path, true)])));
+    refetch();
+  }
 
   if (error && !libraries) return <Failure problem={error} onRetry={refetch} />;
   if (!libraries)
@@ -146,8 +182,8 @@ export function Folders({ server, children }: Props) {
       {nothingFound && (
         <p className="advice">
           None of these folders were found. They have to be mounted into SubMon before it can read them, such
-          as <span className="path">{nothingFound.folder.server_folder}</span> of the server as{" "}
-          <span className="path">/media/{lastPart(nothingFound.folder.server_folder)}</span>.
+          as <Path>{nothingFound.folder.server_folder}</Path> of the server as{" "}
+          <Path>{`/media/${lastPart(nothingFound.folder.server_folder)}`}</Path>.
         </p>
       )}
       {read.length === 0 && <Empty title="This server has no library of movies or series." />}
@@ -176,7 +212,7 @@ export function Folders({ server, children }: Props) {
                   <OnServer folder={folder} />
                   <div>
                     <span className="label">Added to SubMon as</span>
-                    <span className="path">{roots?.find(({ id }) => id === folder.root_id)?.path}</span>
+                    <Path>{roots?.find(({ id }) => id === folder.root_id)?.path ?? ""}</Path>
                   </div>
                 </fieldset>
               ),
@@ -187,36 +223,39 @@ export function Folders({ server, children }: Props) {
         <section className="library">
           <h3>Not read</h3>
           <ul className="lines">
-            {leftOut.map(({ name, problem }) => (
-              <li key={name}>
+            {leftOut.map(({ name, problem }, place) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: These have no id, and names may be the same.
+              <li key={place}>
                 <b>
                   <bdi>{name}</bdi>
                 </b>
-                <span>
-                  {problem === "mixed"
-                    ? "It has movies and series in one library. SubMon needs a library for each on the server."
-                    : "It holds neither movies nor series."}
-                </span>
+                <span>{LEFT_OUT[problem ?? ""] ?? "The server names no folder for it."}</span>
               </li>
             ))}
           </ul>
         </section>
       )}
+      {error && !isFetching && <Failure problem={error} />}
       <div className="buttons">
         {waiting.length > 0 || adding.busy ? (
-          <Button primary busy={adding.busy} waiting="Adding…" onClick={adding.start}>
+          <Button primary busy={adding.busy} waiting="Adding…" disabled={isFetching} onClick={adding.start}>
             Add {plural(waiting.length, "folder")}
           </Button>
         ) : (
           children
         )}
-        <Button busy={isFetching} waiting="Looking…" onClick={refetch}>
+        <Button busy={isFetching} waiting="Looking…" disabled={adding.busy} onClick={lookAgain}>
           Look again
         </Button>
       </div>
     </>
   );
 }
+
+const LEFT_OUT: Record<string, string> = {
+  mixed: "It has movies and series in one library. SubMon needs a library for each on the server.",
+  other_kind: "It holds neither movies nor series.",
+};
 
 const LIBRARY_PROBLEM = "The media server did not say which videos this library has. Look again in a moment.";
 
@@ -241,13 +280,16 @@ interface FolderEntryProps {
 }
 
 function FolderEntry({ server, library, folder, entry, busy, onChange }: FolderEntryProps) {
-  const { path, check, wanted, problem } = entry;
+  const { path, check, unsure, wanted, problem } = entry;
   const checking = useAction(async () => {
     const link = { library_id: library.id ?? "", server_folder: folder.server_folder };
-    const found = await ok(
-      api.POST("/api/v1/roots/check", { body: { ...link, server_id: server.id, path } }),
-    );
-    onChange({ path: found.path, check: found, wanted: found.confirmed });
+    const root_id = rootToLink(server, path)?.id ?? null;
+    const body = { ...link, server_id: server.id, path, root_id };
+    try {
+      onChange(checked(await ok(api.POST("/api/v1/roots/check", { body })), true));
+    } catch (error) {
+      onChange({ ...unchecked(path, true), problem: error as ApiProblem });
+    }
   });
   const id = useId();
   const isChanged = check === null && path !== "";
@@ -274,7 +316,7 @@ function FolderEntry({ server, library, folder, entry, busy, onChange }: FolderE
             spellCheck={false}
             autoCapitalize="none"
             autoComplete="off"
-            onChange={(event) => onChange({ path: event.target.value, check: null, wanted: false })}
+            onChange={(event) => onChange(unchecked(event.target.value, true))}
           />
           {isChanged && (
             <Button busy={checking.busy} waiting="Checking…">
@@ -282,9 +324,7 @@ function FolderEntry({ server, library, folder, entry, busy, onChange }: FolderE
             </Button>
           )}
         </form>
-        {checking.problem && <Failure problem={checking.problem} />}
-        {problem && <Failure problem={problem} />}
-        {check && <Found check={check} />}
+        {problem ? <Failure problem={problem} /> : check && <Found check={check} />}
         {!check && !path && folder.problem && <p className="need">{NO_SUGGESTION[folder.problem]}</p>}
       </div>
       <label className="add">
@@ -292,9 +332,9 @@ function FolderEntry({ server, library, folder, entry, busy, onChange }: FolderE
           type="checkbox"
           checked={wanted}
           disabled={busy || !canAdd(entry)}
-          onChange={(event) => onChange({ path, check, wanted: event.target.checked })}
+          onChange={(event) => onChange({ ...entry, wanted: event.target.checked })}
         />{" "}
-        {check?.problem && canAdd(entry) ? "Add it anyway" : "Add"}
+        {unsure ? "Add it anyway" : "Add"}
       </label>
     </fieldset>
   );
@@ -304,7 +344,7 @@ function OnServer({ folder }: { folder: LibraryFolder }) {
   return (
     <div>
       <span className="label">On the server</span>
-      <span className="path">{folder.server_folder}</span>
+      <Path>{folder.server_folder}</Path>
     </div>
   );
 }
@@ -318,7 +358,7 @@ function Found({ check }: { check: FolderCheck }) {
       </p>
       {examples[0] && (
         <p className="quiet">
-          Not found: <span className="path">{examples[0]}</span>
+          Not found: <Path>{examples[0]}</Path>
         </p>
       )}
     </>
