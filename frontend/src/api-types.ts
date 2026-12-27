@@ -403,6 +403,43 @@ export interface paths {
         patch: operations["change_title_api_v1_titles__id__patch"];
         trace?: never;
     };
+    "/api/v1/titles/profile/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Profile Of Titles
+         * @description What the same titles and profile would change at `POST /titles/profile`. Nothing is stored.
+         */
+        post: operations["preview_profile_of_titles_api_v1_titles_profile_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/titles/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pick Profile For Titles */
+        post: operations["pick_profile_for_titles_api_v1_titles_profile_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/titles/{id}/poster": {
         parameters: {
             query?: never;
@@ -677,6 +714,29 @@ export interface components {
          * @enum {string}
          */
         Actor: "schedule" | "owner" | "server";
+        /**
+         * AllMatching
+         * @description The titles that `GET /titles` finds with the same filters, on all of its pages.
+         */
+        AllMatching: {
+            kind?: components["schemas"]["MediaKind"] | null;
+            /** @default all */
+            show?: components["schemas"]["Show"];
+            /** Lang */
+            lang?: string | null;
+            /** Profile */
+            profile?: number | null;
+            /**
+             * Q
+             * @default
+             */
+            q?: string;
+            /**
+             * Without
+             * @default []
+             */
+            without?: number[];
+        };
         /** AssignedFolder */
         AssignedFolder: {
             /** Root Id */
@@ -1386,6 +1446,41 @@ export interface components {
             /** Differs */
             differs: boolean;
         };
+        /** PickBody */
+        PickBody: {
+            /** Titles */
+            titles: number[] | components["schemas"]["AllMatching"];
+            /** Profile Id */
+            profile_id: number | null;
+            /** Seen */
+            seen: string;
+        };
+        /** PickPreview */
+        PickPreview: {
+            /** Titles */
+            titles: number;
+            /** Videos */
+            videos: number;
+            /** Titles Changed */
+            titles_changed: number;
+            /** Videos Changed */
+            videos_changed: number;
+            /** Picks */
+            picks: number;
+            /** Now */
+            now: components["schemas"]["WantedLanguage"][];
+            /** After */
+            after: components["schemas"]["WantedLanguage"][];
+            /** Seen */
+            seen: string;
+        };
+        /** PickPreviewBody */
+        PickPreviewBody: {
+            /** Titles */
+            titles: number[] | components["schemas"]["AllMatching"];
+            /** Profile Id */
+            profile_id: number | null;
+        };
         /**
          * Place
          * @description What a video is. `season` and `episode` are empty for a movie and when the server gives none.
@@ -1893,6 +1988,8 @@ export interface components {
             /** Most Language Workers */
             most_language_workers: number;
         };
+        /** @enum {string} */
+        Show: "all" | "missing" | "unknown" | "embedded" | "external" | "unreadable";
         /**
          * Square
          * @description An episode, or a video of a show that is no known one, which only has a `file_id`.
@@ -2106,6 +2203,25 @@ export interface components {
             code: string;
             /** Name */
             name: string;
+        };
+        /** WantedLanguage */
+        WantedLanguage: {
+            /** Embedded */
+            embedded: number;
+            /** External */
+            external: number;
+            /** Missing */
+            missing: number;
+            /** Unknown */
+            unknown: number;
+            /** Not Needed */
+            not_needed: number;
+            /** Percent */
+            percent: number | null;
+            /** Language */
+            language: string;
+            /** Required */
+            required: boolean;
         };
         /** @enum {string} */
         WithUsers: "jellyfin" | "emby";
@@ -3034,6 +3150,70 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Pick"];
                 };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    preview_profile_of_titles_api_v1_titles_profile_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PickPreviewBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PickPreview"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    pick_profile_for_titles_api_v1_titles_profile_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PickBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Default Response */
             default: {

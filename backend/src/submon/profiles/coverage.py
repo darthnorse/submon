@@ -1,5 +1,5 @@
 from collections import Counter, defaultdict
-from collections.abc import Hashable, Iterable, Mapping, Sequence
+from collections.abc import Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import astuple, dataclass, field, replace
 from datetime import date
 from pathlib import PurePath
@@ -45,7 +45,7 @@ from submon.db.models import (
 )
 from submon.kinds import Match, MediaKind
 from submon.library.languages import is_picture
-from submon.profiles.assign import Assignments
+from submon.profiles.assign import Assignments, other_picks
 from submon.profiles.evaluate import evaluate, what_matters
 from submon.profiles.model import Facts, Outcome, Policy, Rule, Status, Sub
 
@@ -87,6 +87,24 @@ class Impact:
 
     now: Mapping[str, Counts]
     after: Mapping[str, Counts]
+
+
+type Wanted = tuple[str, bool]
+"""A language, and whether it is required."""
+
+
+@dataclass(frozen=True)
+class PickImpact:
+    """What a profile picked for titles would change."""
+
+    videos: int
+    titles_changed: int
+    """Those with a present file that would get another profile than the one in effect."""
+    videos_changed: int
+    picks: int
+    """How many titles have a file, missing ones included, that something else is picked for."""
+    now: Mapping[Wanted, Counts]
+    after: Mapping[Wanted, Counts]
 
 
 @dataclass(frozen=True)
@@ -332,6 +350,89 @@ def _preview(db: Session, profile_id: int, policy: Policy) -> Impact:
     )
 
 
+def preview_pick(db: Session, titles: Collection[int], profile_id: int | None) -> PickImpact:
+    """What picking the profile for these titles, or None, would change. Writes nothing.
+
+    Files marked for a refresh are read anew, so that this also holds right after another change."""
+    with one_moment(db):
+        return _preview_pick(db, titles, profile_id)
+
+
+def _preview_pick(db: Session, titles: Collection[int], profile_id: int | None) -> PickImpact:
+    rows = db.execute(
+        select(
+            *(MediaFile.id, MediaFile.root_id, MediaFile.raw_path, MediaFile.missing_since),
+            *(MediaFile.identity, MediaFile.version, MediaFile.tracks_version, MediaFile.probe_state),
+            *(MediaFile.pinned_profile_id, MediaFile.facts_id, MediaFile.coverage_stale, Root.health),
+            *video_columns(Root.media_type, MediaFile.id),
+        )
+        .join(MediaFileTitle, MediaFileTitle.media_file_id == MediaFile.id)
+        .join(Root, Root.id == MediaFile.root_id)
+        .where(among(MediaFileTitle.title_id, titles), MediaFile.missing_since.is_(None))
+    ).all()
+    assignments = Assignments(db)
+    effective = {
+        file.id: tuple(
+            assignments.profile_of(file.root_id, file.raw_path, picked)[0]
+            for picked in (file.pinned_profile_id, profile_id)
+        )
+        for file in rows
+    }
+
+    in_order = sorted(rule_languages(db), key=lambda rule: rule.profile_id != profile_id)
+    places = {language: place for place, language in enumerate(dict.fromkeys(r.language for r in in_order))}
+    policies = {
+        id: profile.policy
+        for id, profile in _load_profiles(db, {rule.profile_id for rule in in_order}).items()
+    }
+    files = {file.id: file for file in rows if _can_count(file, file.health)}
+    anew = [file for file in files.values() if file.coverage_stale or file.facts_id is None]
+    # Those that are read anew have no facts of their own yet, so the file stands for them.
+    keys = {id: file.facts_id for id, file in files.items()} | {file.id: -file.id for file in anew}
+    stored = select(TrackFacts.id, TrackFacts.facts).where(among(TrackFacts.id, set(keys.values())))
+    facts = {id: _from_json(found) for id, found in db.execute(stored)}
+    facts |= {-id: found.facts for id, found in _find(db, anew).items()}
+
+    def count(which: int) -> dict[Wanted, Counts]:
+        known: dict[tuple[int, int], list[tuple[Wanted, int]]] = {}
+        worst: dict[tuple[Wanted, Hashable], int] = {}
+        for row in rows:
+            id = effective[row.id][which]
+            if id not in policies or row.id not in files:
+                continue
+            same = id, keys[row.id]
+            if same not in known:
+                policy = policies[id]
+                outcomes = zip(policy.rules, evaluate(facts[keys[row.id]], policy), strict=True)
+                known[same] = [
+                    ((rule.language, rule.required), _WORST_FIRST.index(outcome.status))
+                    for rule, outcome in outcomes
+                ]
+            video = row.title_id, row.episode_id, row.file_id
+            for wanted, place in known[same]:
+                worst[wanted, video] = min(worst.get((wanted, video), place), place)
+        counts: defaultdict[Wanted, Counts] = defaultdict(Counter)
+        for (wanted, _), place in worst.items():
+            counts[wanted][_WORST_FIRST[place]] += 1
+        return {
+            wanted: counts[wanted]
+            for wanted in sorted(counts, key=lambda wanted: (places[wanted[0]], not wanted[1]))
+        }
+
+    changed = [row for row in rows if effective[row.id][0] != effective[row.id][1]]
+    videos, videos_changed = (
+        len({(row.title_id, row.episode_id, row.file_id) for row in some}) for some in (rows, changed)
+    )
+    return PickImpact(
+        videos=videos,
+        titles_changed=len({row.title_id for row in changed}),
+        videos_changed=videos_changed,
+        picks=len(other_picks(db, titles, profile_id)),
+        now=count(0),
+        after=count(1),
+    )
+
+
 def preview_title(db: Session, title_id: int, policy: Policy) -> list[TitleOutcome]:
     """What the policy would make of a title, whichever profile it has."""
     rows = db.execute(
@@ -526,10 +627,7 @@ def _calculate(db: Session, files: Sequence[Any]) -> None:
     counted = {
         file.id: (file, profile_id)
         for file in files
-        if (profile_id := effective[file.id][0]) is not None
-        and file.missing_since is None
-        and file.identity is Identity.KNOWN
-        and roots[file.root_id].health is Health.OK
+        if (profile_id := effective[file.id][0]) is not None and _can_count(file, roots[file.root_id].health)
     }
     facts = {id: found.facts for id, found in _find(db, [file for file, _ in counted.values()]).items()}
     facts_ids = _store_facts(db, set(facts.values()))
@@ -569,6 +667,11 @@ def _calculate(db: Session, files: Sequence[Any]) -> None:
     db.execute(old, execution_options={"synchronize_session": False})
     if rows:
         db.execute(insert(Coverage), rows)
+
+
+def _can_count(file: Any, health: Health) -> bool:
+    """Whether a file is in the coverage once it has a profile. `health` is that of its root."""
+    return file.missing_since is None and file.identity is Identity.KNOWN and health is Health.OK
 
 
 @dataclass(frozen=True)

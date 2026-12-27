@@ -1,10 +1,13 @@
 import os
+from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, select, update
+from sqlalchemy import ColumnElement, insert, select, update
 from sqlalchemy.orm import Session
 
+from submon.db.engine import among, lock_writes
 from submon.db.models import (
     Actor,
     Event,
@@ -60,45 +63,55 @@ class Pick:
 
 
 def picked_profile(db: Session, title_id: int) -> Pick:
-    present = _of_title(title_id) & MediaFile.missing_since.is_(None)
+    present = _of_titles([title_id]) & MediaFile.missing_since.is_(None)
     picked = db.scalars(select(MediaFile.pinned_profile_id).where(present).distinct()).all()
     return Pick(picked[0] if len(picked) == 1 else None, differs=len(picked) > 1)
 
 
-def pick_profile(db: Session, title_id: int, profile_id: int | None) -> None:
-    """The owner picks a profile for a title, or None to leave it to the folders and the default.
+def pick_profile(db: Session, titles: Collection[int], profile_id: int | None) -> None:
+    """The owner picks a profile for titles, or None to leave them to the folders and the default.
 
     Missing files get it too, for when they return.
     """
-    others = _of_title(title_id) & MediaFile.pinned_profile_id.is_distinct_from(profile_id)
-    # Before the old picks are read, as it takes the write lock.
-    files = db.scalars(
-        update(MediaFile).where(others).values(coverage_stale=True).returning(MediaFile.id)
-    ).all()
-    if not files:
+    lock_writes(db)
+    # Read for all titles before anything is changed, as two of them can have the same file.
+    before = other_picks(db, titles, profile_id)
+    if not before:
         return
-    before = set(db.scalars(select(MediaFile.pinned_profile_id).where(others)))
-    db.execute(update(MediaFile).where(others).values(pinned_profile_id=profile_id))
-    names = dict(
-        db.execute(
-            select(Profile.id, Profile.name).where(Profile.id.in_({*before, profile_id} - {None}))
-        ).all()
+    others = _of_titles(before) & MediaFile.pinned_profile_id.is_distinct_from(profile_id)
+    db.execute(
+        update(MediaFile).where(others).values(pinned_profile_id=profile_id, coverage_stale=True),
+        execution_options={"synchronize_session": False},
     )
-    detail = {
-        "type": "title",
-        "from": sorted((names[id] if id else None for id in before), key=lambda name: name or ""),
-        "to": names[profile_id] if profile_id else None,
+    wanted = {profile_id}.union(*before.values()) - {None}
+    names = dict(db.execute(select(Profile.id, Profile.name).where(Profile.id.in_(wanted))).all())
+    shared = {
+        "at": datetime.now(UTC),
+        "kind": EventKind.PROFILE_PICKED,
+        "actor": Actor.OWNER,
+        "reason": "owner_picked",
     }
-    db.add(
-        Event(
-            at=datetime.now(UTC),
-            kind=EventKind.PROFILE_PICKED,
-            actor=Actor.OWNER,
-            reason="owner_picked",
-            title_id=title_id,
-            detail=detail,
-        )
+    to = names[profile_id] if profile_id else None
+    events = []
+    for title_id, picks in before.items():
+        old = sorted((names[id] if id else None for id in picks), key=lambda name: name or "")
+        events.append({**shared, "title_id": title_id, "detail": {"type": "title", "from": old, "to": to}})
+    db.execute(insert(Event), events)
+
+
+def other_picks(db: Session, titles: Collection[int], profile_id: int | None) -> dict[int, set[int | None]]:
+    """What is picked now for the files that `profile_id` is not picked for, by title."""
+    picks = (
+        select(MediaFileTitle.title_id, MediaFile.pinned_profile_id)
+        .join(MediaFile, MediaFile.id == MediaFileTitle.media_file_id)
+        .where(among(MediaFileTitle.title_id, titles))
+        .where(MediaFile.pinned_profile_id.is_distinct_from(profile_id))
+        .distinct()
     )
+    found: defaultdict[int, set[int | None]] = defaultdict(set)
+    for title_id, picked in db.execute(picks):
+        found[title_id].add(picked)
+    return found
 
 
 def make_first_profile(db: Session) -> None:
@@ -112,5 +125,7 @@ def make_first_profile(db: Session) -> None:
     db.add(ProfileRule(profile_id=profile.id, position=0, language="en", choices=list(all_choices("en"))))
 
 
-def _of_title(title_id: int) -> ColumnElement[bool]:
-    return MediaFile.id.in_(select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id == title_id))
+def _of_titles(titles: Collection[int]) -> ColumnElement[bool]:
+    return MediaFile.id.in_(
+        select(MediaFileTitle.media_file_id).where(among(MediaFileTitle.title_id, titles))
+    )

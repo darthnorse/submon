@@ -28,7 +28,7 @@ from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind
 from submon.language import DetectionReason
 from submon.library.review import Suggestion
 from submon.library.roots import FolderProblem
-from submon.library.titles import LaneProblem, Place
+from submon.library.titles import LaneProblem, Place, Show
 from submon.names.tags import known_languages
 from submon.profiles.coverage import Tally
 from submon.profiles.model import CoverageReason
@@ -392,9 +392,12 @@ class LanguageCounts(Counts):
     language: str
 
 
-class TitleLanguage(LanguageCounts):
+class WantedLanguage(LanguageCounts):
     required: bool
     """Optional languages are in no other count or filter."""
+
+
+class TitleLanguage(WantedLanguage):
     status: CoverageStatus | None
     """When it is about a single video."""
 
@@ -550,6 +553,49 @@ class Pick(BaseModel):
 class TitleChange(BaseModel):
     profile_id: Id | None
     """Null leaves the choice to the folders and the default."""
+
+
+_Titles = Annotated[list[Id], Field(max_length=5000)]
+
+
+class AllMatching(BaseModel):
+    """The titles that `GET /titles` finds with the same filters, on all of its pages."""
+
+    # A misspelt filter would otherwise find everything.
+    model_config = ConfigDict(extra="forbid")
+
+    kind: MediaKind | None = None
+    show: Show = "all"
+    lang: Language | None = None
+    profile: Id | None = None
+    q: SearchText = ""
+    without: _Titles = []
+
+
+class PickPreviewBody(BaseModel):
+    titles: Annotated[_Titles, Field(min_length=1)] | AllMatching
+    profile_id: Id | None
+    """Null leaves the choice to the folders and the default."""
+
+
+class PickBody(PickPreviewBody):
+    seen: Text
+    """That of the preview."""
+
+
+class PickPreview(BaseModel):
+    titles: int
+    """Those that exist. Of the ids that were sent, some may not."""
+    videos: int
+    titles_changed: int
+    """Those that would get another profile than the one in effect, for some of their files at least."""
+    videos_changed: int
+    picks: int
+    """How many titles have another pick now. Without any, nothing would change."""
+    now: list[WantedLanguage]
+    after: list[WantedLanguage]
+    seen: str
+    """Stands for these titles and the profile, so that nothing else is changed than what was shown."""
 
 
 class LanguageStatus(BaseModel):

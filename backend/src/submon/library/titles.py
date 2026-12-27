@@ -90,9 +90,15 @@ def count_titles(db: Session, filters: Filters) -> dict[MediaKind, tuple[int, in
 
 
 def find_titles(
-    db: Session, filters: Filters, *, kind: MediaKind | None, sort: Sort, skip: int, limit: int
+    db: Session,
+    filters: Filters,
+    *,
+    kind: MediaKind | None,
+    sort: Sort = "name",
+    skip: int = 0,
+    limit: int | None = None,
 ) -> dict[int, int]:
-    """Titles in order, with how many of their videos fit."""
+    """Titles in order, with how many of their videos fit. Without a `limit` all of them."""
     fit = _fitting(filters, kind)
     found = (
         select(MediaTitle.id, fit.c.videos)

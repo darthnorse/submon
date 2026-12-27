@@ -1,7 +1,9 @@
+import hashlib
+import json
 import mimetypes
 import os
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePath
@@ -15,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from submon.api.errors import ApiError, not_found
 from submon.api.routes.servers import FolderSessions, FreeSessions, Looking, look
 from submon.api.schemas import (
+    AllMatching,
     Id,
     KindCount,
     KindCounts,
@@ -24,6 +27,9 @@ from submon.api.schemas import (
     ListedTitle,
     PageNumber,
     Pick,
+    PickBody,
+    PickPreview,
+    PickPreviewBody,
     RetryItem,
     RetryReason,
     SearchText,
@@ -31,6 +37,7 @@ from submon.api.schemas import (
     TitleChange,
     TitleDetail,
     TitlePage,
+    WantedLanguage,
     turn_to,
 )
 from submon.api.service import Background, Database, Snapshot
@@ -63,7 +70,7 @@ from submon.library.titles import (
 from submon.library.tracks import path_in, retry_probe
 from submon.library.walk import NotAsSeen, Seen
 from submon.profiles.assign import pick_profile
-from submon.profiles.coverage import COUNTS
+from submon.profiles.coverage import COUNTS, Counts, Tally, Wanted, preview_pick
 from submon.worker.schedule import request_scan
 from submon.worker.supervisor import Worker
 
@@ -130,13 +137,68 @@ def get_title(
 def change_title(id: Id, body: TitleChange, db: Database, worker: Background) -> Pick:
     lock_writes(db)
     _get(db, id)
-    if body.profile_id is not None and db.get(Profile, body.profile_id) is None:
-        raise not_found("profile")
-    pick_profile(db, id, body.profile_id)
+    _check_profile(db, body.profile_id)
+    pick_profile(db, [id], body.profile_id)
     pick = pick_of(db, id)
     db.commit()
     worker.wake()
     return pick
+
+
+@router.post("/titles/profile/preview")
+def preview_profile_of_titles(body: PickPreviewBody, db: Snapshot) -> PickPreview:
+    """What the same titles and profile would change at `POST /titles/profile`. Nothing is stored."""
+    _check_profile(db, body.profile_id)
+    titles = _chosen(db, body.titles)
+    impact = preview_pick(db, titles, body.profile_id)
+    return PickPreview(
+        titles=len(titles),
+        videos=impact.videos,
+        titles_changed=impact.titles_changed,
+        videos_changed=impact.videos_changed,
+        picks=impact.picks,
+        now=_wanted(impact.now),
+        after=_wanted(impact.after),
+        seen=_seen(titles, body.profile_id),
+    )
+
+
+@router.post("/titles/profile", status_code=204)
+def pick_profile_for_titles(body: PickBody, db: Database, worker: Background) -> None:
+    lock_writes(db)
+    _check_profile(db, body.profile_id)
+    titles = _chosen(db, body.titles)
+    if _seen(titles, body.profile_id) != body.seen:
+        raise ApiError(
+            409, "titles_changed", "These are other titles by now. Nothing was changed. Check them again."
+        )
+    pick_profile(db, titles, body.profile_id)
+    db.commit()
+    worker.wake()
+
+
+def _check_profile(db: Session, id: int | None) -> None:
+    if id is not None and db.get(Profile, id) is None:
+        raise not_found("profile")
+
+
+def _chosen(db: Session, titles: Collection[int] | AllMatching) -> list[int]:
+    if isinstance(titles, AllMatching):
+        filters = Filters(titles.show, titles.lang, titles.profile, titles.q)
+        left_out = set(titles.without)
+        return [id for id in find_titles(db, filters, kind=titles.kind) if id not in left_out]
+    return list(db.scalars(select(MediaTitle.id).where(among(MediaTitle.id, titles))))
+
+
+def _seen(titles: Collection[int], profile_id: int | None) -> str:
+    return hashlib.sha256(json.dumps([profile_id, sorted(titles)]).encode()).hexdigest()
+
+
+def _wanted(counts: Mapping[Wanted, Counts]) -> list[WantedLanguage]:
+    return [
+        WantedLanguage.of(Tally.of(found), language=language, required=required)
+        for (language, required), found in counts.items()
+    ]
 
 
 @router.get("/titles/{id}/poster", response_class=Response)

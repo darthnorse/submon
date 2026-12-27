@@ -304,7 +304,7 @@ def test_precedence(world: World) -> None:
     world.assign(root, "", folder)
     plain, inside, chosen = world.film(root=other), world.film(root=root), world.film(root=root)
     with world.sessions.begin() as db:
-        pick_profile(db, chosen.places[0][0], picked)
+        pick_profile(db, [chosen.places[0][0]], picked)
     chosen.picked = picked
     world.refresh()
     world.check()
@@ -702,7 +702,7 @@ def test_pick_profile(world: World) -> None:
 
     def pick(profile: int | None) -> Pick:
         with world.sessions.begin() as db:
-            pick_profile(db, title, profile)
+            pick_profile(db, [title], profile)
         with world.sessions() as db:
             pins = db.scalars(select(MediaFile.pinned_profile_id).order_by(MediaFile.id)).all()
             assert pins == [profile] * 3 + [None]

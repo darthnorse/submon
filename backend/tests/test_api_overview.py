@@ -325,7 +325,7 @@ def test_activity(owner: Owner, simple: World) -> None:
     )
     with simple.sessions.begin() as db:
         family = simple.default
-        pick_profile(db, film.places[0][0], family)
+        pick_profile(db, [film.places[0][0]], family)
         [picked] = db.scalars(select(Event.id).where(Event.kind == "profile_picked"))
 
     def ids(**query: object) -> list[int]:
