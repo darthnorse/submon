@@ -36,3 +36,16 @@ test("a session that ran out takes nothing with it", async () => {
   expect(queryClient.getQueryData(["profiles"])).toEqual([]);
   expect(keptFresh()).toEqual({ name: "Guests", from: "" });
 });
+
+test("a session that was asked for before signing out does not bring it back", async () => {
+  const { answer, give } = later();
+  const wanted = vi.fn(() => answer);
+  serve({ "GET /session": wanted });
+  signedIn();
+  const asking = queryClient.fetchQuery({ ...sessionQuery, staleTime: 0 }).catch(() => null);
+  await waitFor(() => expect(wanted).toHaveBeenCalled());
+  dispatchEvent(new StorageEvent("storage", { key: "signed-out", newValue: "1" }));
+  await act(async () => give([200, { state: "signed_in" }]));
+  await asking;
+  expect(session()).toBe("signed_out");
+});

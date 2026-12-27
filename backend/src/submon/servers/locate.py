@@ -30,7 +30,7 @@ def locate(
         try:
             return here, identify(kind, here, within=end - monotonic())
         except UntrustedCertificate as error:
-            error.redirected = len(passed) > 1
+            error.asked = passed[0]
             raise
         except Moved as error:
             if error.to is None:

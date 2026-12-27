@@ -49,7 +49,7 @@ from submon.db.models import (
     SubtitleVideo,
 )
 from submon.kinds import Form, Match, MediaKind
-from submon.language import MAX_BYTES, DetectionReason
+from submon.language import MAX_BYTES, DetectionReason, Ranking, detect_language
 from submon.language import LanguageResult as LanguageOfText
 from submon.library.folders import Looks, TooSlow
 from submon.library.languages import resolve_language
@@ -1081,33 +1081,68 @@ def test_review_tabs(owner: Owner, world: World) -> None:
     assert (second["state"], second["places"]) == ("partial", [])
 
 
-def test_an_example_of_a_name_with_its_language(owner: Owner, world: World) -> None:
+@pytest.fixture
+def detected(monkeypatch: pytest.MonkeyPatch) -> dict[str, LanguageOfText]:
+    """What the detector makes of texts that it ranks like this, one window after the other."""
+    rankings: dict[str, list[Ranking]] = {
+        "sure": [[("sr", 0.97), ("sl", 0.03)]],
+        "close": [[("hr", 0.5), ("sr", 0.4), ("sl", 0.1)]],
+        "unsure": [[("nb", 0.6), ("da", 0.4)]],
+        "mixed": [[("nb", 0.95), ("da", 0.05)], [("fr", 0.95), ("da", 0.05)]],
+    }
+    text = to_srt(make_cues("en", count=50, seed=1)).encode()
+    found = {}
+    for name, windows in rankings.items():
+        seen: dict[str, Ranking] = {}
+
+        def rank(text: str, windows: list[Ranking] = windows, seen: dict[str, Ranking] = seen) -> Ranking:
+            return seen.setdefault(text, windows[len(seen) % len(windows)])
+
+        monkeypatch.setattr("submon.language._rank", rank)
+        found[name] = detect_language(text)
+    return found
+
+
+def test_an_example_of_a_name_with_its_language(
+    owner: Owner, world: World, detected: dict[str, LanguageOfText]
+) -> None:
     latin = world.profile(Policy((Rule("es", ("es-419", "es")),)))
     first = world.film(name="Film", path="Film/Film.mkv")
     other = world.film(name="Other", path="Other/Other.mkv", picked=latin)
+    cam = world.film(name="Cam", path="Cam.TS.mkv")
+    tape = world.film(name="Tape", path="Tape.ts")
     world.refresh()
     unknown = {"language": None, "needs_review": True, "review_reason": "low_confidence"}
     found = {
         subtitle(world, first.root, "Film/Film.forcés.srt", first, form=Form.FORCED, **unknown): None,
-        subtitle(world, first.root, "Film/Film.srt", first, **unknown): ("sr", None),
-        subtitle(world, first.root, "Film/Film.1.srt", first, **unknown): (None, "be"),
+        subtitle(world, first.root, "Film/Film.srt", first, **unknown): detected["sure"],
+        subtitle(world, first.root, "Film/Film.1.srt", first, **unknown): detected["close"],
+        subtitle(world, first.root, "Film/Film.2.srt", first, **unknown): detected["unsure"],
+        subtitle(world, first.root, "Film/Film.3.srt", first, **unknown): detected["mixed"],
         subtitle(world, other.root, "Other/Other.sordos.srt", other, form=Form.SDH, **unknown): None,
+        subtitle(world, cam.root, "Cam.TS.srt", cam, **unknown): detected["sure"],
+        subtitle(world, tape.root, "Tape.ts.srt", tape, **unknown): detected["sure"],
         subtitle(world, first.root, "Stray.srt", **unknown): None,
     }
     with world.sessions.begin() as db:
         for id, result in found.items():
             if result:
-                language, runner_up = result
-                shared = {"reason": "low_confidence", "detector_version": 1, "version": 1}
-                values = {"subtitle_file_id": id, "language": language, "runner_up": runner_up, **shared}
+                values = {
+                    **{"subtitle_file_id": id, "detector_version": 1, "version": 1},
+                    **{"language": result.language, "reason": result.reason, "runner_up": result.runner_up},
+                }
                 db.execute(insert(LanguageResult).values(values))
         wanted = db.scalar(select(ProfileRule.language).join(Profile).where(Profile.is_default).limit(1))
     examples = {item["path"]: item["example"] for item in review(owner, "language")["items"]}
     assert examples == {
         "Film/Film.forcés.srt": f"Film.{wanted}.forced.srt",
         "Film/Film.srt": "Film.sr.srt",
-        "Film/Film.1.srt": "Film.1.bel.srt",
+        "Film/Film.1.srt": "Film.1.hr.srt",
+        "Film/Film.2.srt": f"Film.2.{wanted}.srt",
+        "Film/Film.3.srt": f"Film.3.{wanted}.srt",
         "Other/Other.sordos.srt": "Other.es-419.sdh.srt",
+        "Cam.TS.srt": "Cam.TS.sr.srt",
+        "Tape.ts.srt": "Tape.sr.srt",
         "Stray.srt": f"Stray.{wanted}.srt",
     }
     assert review(owner, "unmatched")["items"][0]["example"] is None

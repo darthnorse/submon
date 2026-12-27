@@ -463,3 +463,26 @@ test.each([
   await square(/Part 2/);
   expect(asked.map(({ profile }) => profile)).toEqual([wanted]);
 });
+
+test("when the profiles cannot be loaded nothing is shown as if it were of the asked one", async () => {
+  const asked: unknown[] = [];
+  let fails = true;
+  open(
+    {
+      "GET /atlas": ({ query }) => {
+        asked.push(query.profile);
+        return [200, atlas("es", harbour)];
+      },
+      "GET /profiles": () =>
+        fails ? refusal(500, "broken", "Profiles are not there now.") : page(family, { ...family, id: 2 }),
+    },
+    "?profile=2",
+  );
+  const failure = await screen.findByRole("alert");
+  expect(failure.textContent).toContain("Profiles are not there now.");
+  expect(asked).toEqual([]);
+  fails = false;
+  fireEvent.click(within(failure).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(asked).toEqual(["2"]));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});

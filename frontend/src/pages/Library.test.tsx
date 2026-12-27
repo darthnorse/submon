@@ -682,3 +682,28 @@ test.each([
   await screen.findByRole("grid");
   expect(asked).toEqual([wanted]);
 });
+
+test("when the profiles cannot be loaded nothing is shown as if it were of the asked one", async () => {
+  const asked: unknown[] = [];
+  let fails = true;
+  open(
+    ({ query }) => {
+      asked.push(query.profile);
+      return listed(THREE);
+    },
+    {
+      "GET /profiles": () =>
+        fails
+          ? refusal(500, "broken", "Profiles are not there now.")
+          : page(profile(1, ["en"]), profile(2, ["sv"])),
+    },
+    "?profile=2",
+  );
+  const failure = await screen.findByRole("alert");
+  expect(failure.textContent).toContain("Profiles are not there now.");
+  expect(asked).toEqual([]);
+  fails = false;
+  fireEvent.click(within(failure).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(asked).toEqual(["2"]));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});

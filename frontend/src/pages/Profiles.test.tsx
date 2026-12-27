@@ -941,6 +941,7 @@ const COUNTED = [
   ["title", 1],
   ["overview", {}],
   ["atlas", {}],
+  ["review", "language", 1],
 ];
 test.each([
   ["", keepsFolders(family)],
@@ -977,4 +978,26 @@ test("a chosen folder whose library is gone can be left out", async () => {
   expect(await screen.findByText("No library was added yet.")).toBeTruthy();
   await press("Leave the folder out");
   expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+});
+
+test("a folder removed and a default taken back while a deleted profile is made again are kept", async () => {
+  const slow = later();
+  const { stored, saves } = openDeleted({ "POST /profiles": () => slow.answer });
+  fireEvent.click(await screen.findByRole("checkbox"));
+  stored.delete(2);
+  await press("Save changes");
+  await screen.findByText(/was deleted somewhere else/);
+  await press("Save changes");
+  await press(/^Remove .*Kids/);
+  fireEvent.click(screen.getByRole("checkbox"));
+  const made = { ...kids, id: 9, version: 1, folders: [] };
+  stored.set(9, made);
+  await act(async () => slow.give([201, made]));
+  await waitFor(() => expect(stored.get(9)?.folders).toHaveLength(1));
+  expect(await screen.findByRole("button", { name: "Discard" })).toBeTruthy();
+  expect(screen.queryByText("Saved.")).toBeNull();
+  expect(stored.get(9)?.is_default).toBe(false);
+  await press("Save changes");
+  await saved();
+  expect(saves().at(-1)).toMatchObject({ path: "/profiles/9/folders", body: { folders: [] } });
 });

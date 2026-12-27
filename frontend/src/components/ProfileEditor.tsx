@@ -19,6 +19,7 @@ import { Choice } from "./Choice";
 import { Dialog } from "./Dialog";
 import {
   changeDraft,
+  draftOf,
   dropDraft,
   holdDraft,
   leaveRest,
@@ -109,7 +110,9 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
         const made = await ok(api.POST("/api/v1/profiles", { body }));
         queryClient.setQueryData(profilesQuery.queryKey, (now) => now && [...now, made]);
         moveDraft(id, made, sent);
-        sent = { ...sent, name: made.name };
+        // Nobody was asked yet to make it the default, so that this can still be taken back.
+        const makes_default = sent.makes_default && draftOf(id)?.edited.makes_default !== false;
+        sent = { ...sent, name: made.name, makes_default };
         if (isHere.current) {
           leaveRest(id, made.id, sent);
           leaving.letGo();
@@ -146,6 +149,7 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
       throw error;
     } finally {
       releaseDraft(id);
+      releaseDraft(latest.id);
       forgetCoverage();
     }
     setIsSaved(true);

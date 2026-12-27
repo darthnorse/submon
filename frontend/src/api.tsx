@@ -88,12 +88,20 @@ async function problemIn(response: Response): Promise<ApiProblem> {
 const notReady = (problem: ApiProblem): Session =>
   problem.code === "starting" ? { state: "starting" } : { state: "failed", problem };
 
+/** Counts the sessions. A refusal of an earlier one can come late, and says nothing of the one there is now. */
+let sessions = 0;
+const askedIn = new WeakMap<Request, number>();
+
 const refusals: Middleware = {
-  async onResponse({ response }) {
+  onRequest({ request }) {
+    askedIn.set(request, sessions);
+  },
+  async onResponse({ request, response }) {
     if (response.ok) return;
     const problem = await problemIn(response);
     if (problem.code === "signed_out") {
-      queryClient.setQueryData<Session>(sessionQuery.queryKey, { state: "signed_out" });
+      if (askedIn.get(request) === sessions)
+        queryClient.setQueryData<Session>(sessionQuery.queryKey, { state: "signed_out" });
     } else if (NOT_READY.includes(problem.code)) {
       queryClient.setQueryData(sessionQuery.queryKey, notReady(problem));
     }
@@ -349,18 +357,18 @@ export const forgetCoverage = () =>
   forget(
     profilesQuery,
     progressQuery,
-    ...["titles", "title", "overview", "atlas", "coverage history", "activity"].map((key) => ({
+    ...["titles", "title", "overview", "atlas", "coverage history", "activity", "review"].map((key) => ({
       queryKey: [key],
     })),
   );
 
-/** All but the session: whoever signs in next must not see what somebody else did. */
-export function forgetAnswers() {
-  const filters = {
-    predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => queryKey[0] !== sessionQuery.queryKey[0],
-  };
-  queryClient.cancelQueries(filters);
-  queryClient.removeQueries(filters);
+/** After signing in or out. Whoever signs in next must not see what somebody else did, and no answer that is
+ * still on its way may undo it. */
+export function changeSession(session: Session) {
+  sessions += 1;
+  queryClient.cancelQueries();
+  queryClient.setQueryData<Session>(sessionQuery.queryKey, session);
+  queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== sessionQuery.queryKey[0] });
 }
 
 /** Asks for something that is on the page once more, whatever was asked before. */

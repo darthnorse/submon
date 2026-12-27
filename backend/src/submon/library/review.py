@@ -19,6 +19,7 @@ from submon.db.models import (
     shown,
 )
 from submon.kinds import Match
+from submon.language import DetectionReason
 from submon.library.sidecars import inside
 from submon.library.titles import UNREADABLE
 from submon.names.fold import same_name
@@ -110,19 +111,29 @@ def example_names(
     for profile, choices in db.execute(rules):
         first.setdefault(profile, choices[0])
     usual = next(iter(first.values()), None)
-    profiles = dict(
-        db.execute(
-            select(SubtitleVideo.subtitle_file_id, func.min(MediaFile.profile_id))
+    videos = {
+        row.subtitle_file_id: row
+        for row in db.execute(
+            select(
+                SubtitleVideo.subtitle_file_id,
+                func.min(MediaFile.profile_id).label("profile"),
+                func.min(MediaFile.raw_path).label("raw_path"),
+            )
             .join(MediaFile, MediaFile.id == SubtitleVideo.media_file_id)
             .where(SubtitleVideo.subtitle_file_id.in_([subtitle.id for subtitle, _ in subtitles]))
             .group_by(SubtitleVideo.subtitle_file_id)
-        ).all()
-    )
+        )
+    }
     examples = {}
     for subtitle, result in subtitles:
-        found = result and (result.language or result.runner_up)
-        if language := found or first.get(profiles.get(subtitle.id)) or usual:
-            name = example_name(_name(subtitle.raw_path), language, subtitle.form)
+        video = videos.get(subtitle.id)
+        # For the other reasons it is the language that comes after the likeliest one.
+        is_close = result and result.reason == DetectionReason.CLOSE_LANGUAGES
+        found = result and (result.runner_up if is_close else result.language)
+        if language := found or (video and first.get(video.profile)) or usual:
+            name = example_name(
+                _name(subtitle.raw_path), language, subtitle.form, _name(video.raw_path) if video else None
+            )
             examples[subtitle.id] = shown(os.fsencode(name))
     return examples
 

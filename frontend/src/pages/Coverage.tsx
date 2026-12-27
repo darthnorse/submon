@@ -63,7 +63,7 @@ const kindWithin = (roots: Root[] | undefined): MediaKind =>
 export default function Coverage() {
   const [filters, change] = useFilters(FILTERS);
   const roots = useQuery(rootsQuery);
-  const { profiles, chosen, isKnown } = useChosenProfile(filters.profile);
+  const { profiles, chosen, isKnown, failed, retry } = useChosenProfile(filters.profile);
   const { data: progress } = useQuery(progressQuery);
   const names = useLanguageNames();
   // Shows come first: a list does not show where in them the gaps are.
@@ -155,6 +155,7 @@ export default function Coverage() {
       </div>
       <Away roots={roots.data} kind={kind} />
       {roots.error && !roots.data && <Failure problem={roots.error} onRetry={roots.refetch} />}
+      {failed && <Failure problem={failed} onRetry={retry} />}
       {error && !data && <Failure problem={error} onRetry={refetch} />}
       {roots.data && roots.data.length > 0 && numbers && (
         <Incomplete roots={roots.data} progress={progress} leftOut={numbers.left_out} />

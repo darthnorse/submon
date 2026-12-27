@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { api, forgetAnswers, ok, queryClient, sessionQuery, useAction } from "../api";
+import { api, changeSession, ok, useAction } from "../api";
 import { Button } from "../components/Button";
 import { Failure } from "../components/Failure";
 import { Field } from "../components/Field";
@@ -12,9 +12,8 @@ export default function SignIn() {
   const navigate = useNavigate();
   const { start, busy, problem } = useAction(async () => {
     const session = await ok(api.POST("/api/v1/login", { body: { password } }));
-    forgetAnswers();
     navigate({ pathname, search, hash }, { replace: true });
-    queryClient.setQueryData(sessionQuery.queryKey, session);
+    changeSession(session);
   });
 
   return (

@@ -110,7 +110,7 @@ const MOST_COLUMNS = 4;
 function Library() {
   const [filters, change] = useFilters(FILTERS, ["selected"]);
   const roots = useQuery(rootsQuery);
-  const { profiles, awaitsProfiles, chosen, isKnown } = useChosenProfile(filters.profile);
+  const { profiles, awaitsProfiles, chosen, isKnown, failed, retry } = useChosenProfile(filters.profile);
   const { data: progress } = useQuery(progressQuery);
   const { data: servers } = useQuery({
     ...serversQuery,
@@ -203,6 +203,7 @@ function Library() {
           No languages are wanted yet. <Link to="/profiles">Choose languages</Link>
         </p>
       )}
+      {failed && <Failure problem={failed} onRetry={retry} />}
       {error && !data && <Failure problem={error} onRetry={refetch} />}
       {data && names && !awaitsProfiles && (
         <>

@@ -120,7 +120,8 @@ const subscribe = (listener: () => void) => {
     listeners.delete(listener);
   };
 };
-export const useDraft = (id: number) => useSyncExternalStore(subscribe, () => drafts.get(id));
+export const draftOf = (id: number) => drafts.get(id);
+export const useDraft = (id: number) => useSyncExternalStore(subscribe, () => draftOf(id));
 
 export const keptFresh = () => fresh;
 export function keepFresh(next: Fresh | null) {
@@ -136,11 +137,12 @@ export function forgetDrafts() {
 
 onSignOut(forgetDrafts);
 
-/** The draft of a deleted profile goes on with the one that was made in its place. */
+/** The draft of a deleted profile goes on with the one that was made in its place. It is held there too, until
+ * the rest of it is saved. */
 export function moveDraft(old: number, made: Profile, sent: Edited) {
   const now = drafts.get(old);
   // Being the default cannot be asked for when a profile is made.
-  if (now) changeDraft(made.id, () => afterSaving(now, { ...sent, makes_default: false }, made));
+  if (now) holdDraft(made.id, afterSaving(now, { ...sent, makes_default: false }, made));
 }
 
 /** What the page of a profile that was just made has still to save, so that it tells of what goes wrong. */

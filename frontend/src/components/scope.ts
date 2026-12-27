@@ -34,13 +34,17 @@ export function profilesFor(
 
 /** The profile of a filter in the address. Only one that exists filters: it can have been deleted since. */
 export function useChosenProfile(asked: string) {
-  const { data, isPending } = useQuery(profilesQuery);
+  const { data, error, isPending, refetch } = useQuery(profilesQuery);
+  const wanted = numberIn(asked);
+  /** Without the list it is not known what to ask for. */
+  const isKnown = wanted === undefined || data !== undefined;
   return {
     profiles: data ?? [],
     awaitsProfiles: isPending,
-    chosen: data?.find(({ id }) => `${id}` === asked)?.id,
-    /** Until then it is not known what to ask for. */
-    isKnown: asked === "" || !isPending,
+    chosen: data?.find(({ id }) => id === wanted)?.id,
+    isKnown,
+    failed: isKnown ? null : error,
+    retry: refetch,
   };
 }
 

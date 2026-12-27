@@ -633,6 +633,8 @@ def test_suggested_names_read_back(form: str) -> None:
         ("Film.forced.subs.srt", "sv", "forced", "Film.forced.subs.sv.forced.srt"),
         ("The Deaf.forced.srt", "sv", "forced", "The Deaf.sv.forced.srt"),
         ("Forced.srt", "sv", "forced", "Forced.sv.forced.srt"),
+        ("Movie.2021.TS.srt", "sv", "full", "Movie.2021.TS.sv.srt"),
+        ("Movie.2021.TS.forced.srt", "sv", "forced", "Movie.2021.TS.sv.forced.srt"),
         # Neither says anything of the form, so it stays a part of the name.
         ("The Deaf.srt", "sv", "full", "The Deaf.sv.srt"),
     ],
@@ -650,6 +652,14 @@ def test_example_names_read_back(form: Form) -> None:
             assert parse_subtitle(name, ["Film (2001).mkv"]) == SubtitleName(
                 "exact", ("Film (2001).mkv",), tag, form, ()
             ), name
+
+
+@pytest.mark.parametrize("video", ["Movie.2021.TS.mkv", "Movie.mkv", "Movie.ts"])
+def test_an_example_belongs_to_its_video(video: str) -> None:
+    for name in (video.rpartition(".")[0], video):
+        example = example_name(f"{name}.srt", "sv", Form.FULL, video)
+        read = parse_subtitle(example, [video])
+        assert (read.match, read.videos, read.language) == ("exact", (video,), "sv"), example
 
 
 @pytest.mark.parametrize("hostile", ["pt-" * 3000 + "ús", "es-419-" * 1500 + "ús"])

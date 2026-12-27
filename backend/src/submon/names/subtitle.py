@@ -51,17 +51,24 @@ def suggest_name(video: str, language: str, form: Form, extension: str) -> str:
     stem, _, suffix = video.rpartition(".")
     if not stem or suffix.lower() not in VIDEOS:
         stem = video
-    marker = "" if form == Form.FULL else f".{form}"
-    return f"{stem}.{name_code(language)}{marker}{extension}"
+    return _named(stem, language, form, extension)
 
 
-def example_name(name: str, language: str, form: Form) -> str:
+def example_name(name: str, language: str, form: Form, video: str | None = None) -> str:
     """The name of a subtitle with its language in it, when `name` does not say one and its video may not be
-    known. What says the form at its end is replaced by SubMon's own word."""
+    known. What says the form at its end is replaced by SubMon's own word. Of the whole name of the video only
+    its stem stays, as "ts" can be a language too."""
     stem, dot, ending = name.rpartition(".")
     if form != Form.FULL:
         stem = _without_marker(stem)
-    return suggest_name(stem, language, form, dot + ending)
+    if video and same_name(stem) == same_name(video):
+        stem = _stem(video)
+    return _named(stem, language, form, dot + ending)
+
+
+def _named(stem: str, language: str, form: Form, extension: str) -> str:
+    marker = "" if form == Form.FULL else f".{form}"
+    return f"{stem}.{name_code(language)}{marker}{extension}"
 
 
 def name_code(language: str) -> str:

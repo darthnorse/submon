@@ -205,6 +205,20 @@ def test_a_certificate_that_fails_after_a_hop(home: Home, tmp_path: Path) -> Non
         assert got_no_secret(home.fake)
 
 
+def test_a_certificate_that_fails_after_a_hop_between_encrypted_addresses(
+    home: Home, tls: ssl.SSLContext, tmp_path: Path
+) -> None:
+    """The plain address was not asked, so typing it can help."""
+    folder = tmp_path / "other"
+    folder.mkdir()
+    with serving(like(home), tls) as asked, serving(like(home), own_certificate(folder)) as other:
+        send(asked, f"{named(other, 'https')}{{}}")
+        body = home.server(address=named(asked, "https"))
+        message = home.refused("POST", "/servers/test", body, 424, "unreachable")
+        assert f"certificate of {named(other, 'https')}" in message
+        assert "type yours with http://" in message
+
+
 def test_a_certificate_that_fails_after_a_hop_rules_out_the_plain_form_of_what_was_asked(
     home: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

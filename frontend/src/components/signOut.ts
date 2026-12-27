@@ -1,4 +1,4 @@
-import { forgetAnswers, queryClient, type Session, sessionQuery } from "../api";
+import { changeSession } from "../api";
 
 /** For all tabs, another value whenever the owner signs out in one. A session that ran out leaves it as it is. */
 const KEY = "signed-out";
@@ -14,8 +14,7 @@ export const lastSignOut = () => localStorage.getItem(KEY);
 
 function leave() {
   for (const listener of listeners) listener();
-  queryClient.setQueryData<Session>(sessionQuery.queryKey, { state: "signed_out" });
-  forgetAnswers();
+  changeSession({ state: "signed_out" });
 }
 
 addEventListener("storage", ({ key }) => {

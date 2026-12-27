@@ -3,6 +3,7 @@ import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import {
   api,
+  changeSession,
   forget,
   isReading,
   languagesQuery,
@@ -155,7 +156,7 @@ function PasswordStep() {
   const { start, busy, problem } = useAction(async () => {
     const session = await ok(api.POST("/api/v1/setup", { body: { password } }));
     navigate("/setup/server", { replace: true });
-    queryClient.setQueryData(sessionQuery.queryKey, session);
+    changeSession(session);
   });
 
   function submit(event: FormEvent) {

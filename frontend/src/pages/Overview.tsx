@@ -49,7 +49,7 @@ export default function Overview() {
   const [filters, change] = useFilters(FILTERS);
   const folders = useQuery(rootsQuery);
   const roots = folders.data;
-  const { profiles, chosen: profile, isKnown } = useChosenProfile(filters.profile);
+  const { profiles, chosen: profile, isKnown, failed, retry } = useChosenProfile(filters.profile);
   const { data: progress } = useQuery(progressQuery);
   const names = useLanguageNames();
   const isNarrow = useIsNarrow();
@@ -115,6 +115,7 @@ export default function Overview() {
         )}
         {!isNarrow && scanNow}
       </div>
+      {failed && <Failure problem={failed} onRetry={retry} />}
       {error && !data && <Failure problem={error} onRetry={refetch} />}
       <div className="split numbers">
         <section aria-labelledby="coverage">
