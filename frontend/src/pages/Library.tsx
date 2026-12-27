@@ -140,9 +140,14 @@ function Library() {
   // The last state comes at once. Only what is loaded again and again has to wait.
   const neededAt = data?.total === 0 ? Math.max(endedAt, openedAt) : endedAt;
   const isOverdue = data !== undefined && data.askedAt < neededAt && errorUpdatedAt < neededAt && !isFetching;
+  // Once for each need: after the clock was set back, every answer would seem too old.
+  const need = `${neededAt} ${JSON.stringify(asked)}`;
+  const loadedFor = useRef("");
   useEffect(() => {
-    if (isOverdue) refetch();
-  }, [isOverdue, refetch]);
+    if (!isOverdue || loadedFor.current === need) return;
+    loadedFor.current = need;
+    refetch();
+  }, [isOverdue, need, refetch]);
   // Work can have come and gone unseen since an earlier visit.
   const isCurrent =
     data !== undefined && data.askedAt >= Math.max(changedAt, openedAt) && roots.dataUpdatedAt >= changedAt;

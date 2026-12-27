@@ -641,3 +641,16 @@ test("work that ends again while the last state is loaded asks for it once more"
   await pass(120);
   expect(times()).toBe(3);
 });
+
+test("a clock that is set back does not make the list load without a pause", async () => {
+  let probes = 1;
+  const times = counted(() => ({ probes }));
+  await screen.findByRole("grid");
+  probes = 0;
+  await pass(3);
+  expect(times()).toBe(2);
+  vi.setSystemTime(Date.now() - 3_600_000);
+  fireEvent.change(screen.getByRole("combobox", { name: "Order" }), { target: { value: "year" } });
+  await pass(8);
+  expect(times()).toBeLessThanOrEqual(4);
+});

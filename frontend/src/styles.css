@@ -15,7 +15,12 @@
   --unknown: light-dark(#757b81, #888e94);
   --on-gap: light-dark(#ffffff, #1f1900);
   --on-fill: #14181c;
-  scroll-padding-block: 1rem 3rem;
+  /* Beside everything that goes to the edge, and at least as wide as a notch. */
+  --side: 32px;
+  --left: max(var(--side), env(safe-area-inset-left));
+  --right: max(var(--side), env(safe-area-inset-right));
+  --below: env(safe-area-inset-bottom);
+  scroll-padding-block: 1rem calc(3rem + var(--below));
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -29,7 +34,7 @@
 }
 body {
   margin: 0;
-  padding-bottom: 3rem;
+  padding-bottom: calc(3rem + var(--below));
   background: var(--ground);
   color: var(--text);
   font:
@@ -156,7 +161,7 @@ h2:focus {
   align-items: center;
   gap: 0 28px;
   min-height: 54px;
-  padding: 0 32px;
+  padding: env(safe-area-inset-top) var(--right) 0 var(--left);
   background: var(--bar);
   border-bottom: 1px solid var(--rule);
 }
@@ -201,13 +206,13 @@ h2:focus {
 main {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 22px 32px 48px;
+  padding: 22px var(--right) 48px var(--left);
 }
 .working {
   position: fixed;
   inset: auto 0 0;
   z-index: 3;
-  padding: 5px 32px;
+  padding: 5px var(--right) calc(5px + var(--below)) var(--left);
   background: var(--bar);
   border-top: 1px solid var(--rule);
   color: var(--quiet);
@@ -427,6 +432,7 @@ input[type="radio"] {
   position: relative;
   flex: 1 0 auto;
   max-width: 100%;
+  padding: 0;
   background: var(--ground);
 }
 .choice input {
@@ -762,9 +768,13 @@ tbody th {
   font-size: 0.9375rem;
   font-weight: 400;
 }
-.tag:hover .tip,
 .tag:focus .tip {
   display: block;
+}
+@media (hover: hover) {
+  .tag:hover .tip {
+    display: block;
+  }
 }
 .pager {
   display: flex;
@@ -904,7 +914,7 @@ tbody th {
 }
 .title-head.pictured {
   isolation: isolate;
-  margin: -22px -32px 0;
+  margin: -22px calc(-1 * var(--right)) 0 calc(-1 * var(--left));
   padding: 0;
   overflow: hidden;
 }
@@ -929,7 +939,7 @@ tbody th {
     color-mix(in srgb, var(--ground) 52%, transparent),
     color-mix(in srgb, var(--ground) 66%, transparent)
   );
-  padding: 24px 32px;
+  padding: 24px var(--right) 24px var(--left);
   background: var(--veil);
 }
 .pictured .over::after {
@@ -1102,6 +1112,7 @@ summary {
 
 dialog {
   width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top) - var(--below));
   padding: 20px 24px;
   background: var(--ground);
   color: var(--text);
@@ -1130,21 +1141,11 @@ dialog > * + * {
   }
 }
 @media (max-width: 56rem) {
-  .bar {
-    flex-wrap: wrap;
-    gap: 0 12px;
-    padding: 0 16px;
-  }
-  .bar nav[aria-label="Main"] {
-    order: 1;
-    width: 100%;
-    overflow-x: auto;
+  :root {
+    --side: 16px;
   }
   main {
-    padding: 20px 16px 48px;
-  }
-  .working {
-    padding-inline: 16px;
+    padding-top: 20px;
   }
   .sided,
   .languages {
@@ -1153,7 +1154,7 @@ dialog > * + * {
   .side {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-    border-bottom: 1px solid var(--rule);
+    border-bottom: 1px solid var(--line);
   }
   .side > li {
     margin-bottom: -1px;
@@ -1181,6 +1182,10 @@ dialog > * + * {
   .rows-of-fields .field {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
+  }
+  .controls {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
   }
   .controls,
   .controls .field,
@@ -1219,8 +1224,8 @@ dialog > * + * {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     column-gap: 16px;
-    margin: -20px -16px 0;
-    padding: 20px 16px;
+    margin-top: -20px;
+    padding: 20px var(--right) 20px var(--left);
   }
   .pictured .over {
     display: contents;
@@ -1228,8 +1233,8 @@ dialog > * + * {
   .background,
   .pictured .over::after {
     grid-area: 1 / 1 / 2 / -1;
-    inset: -20px -16px -16px;
-    width: calc(100% + 32px);
+    inset: -20px calc(-1 * var(--right)) -16px calc(-1 * var(--left));
+    width: calc(100% + var(--left) + var(--right));
     height: calc(100% + 36px);
   }
   .pictured .over::after {
@@ -1267,5 +1272,59 @@ dialog > * + * {
     flex-wrap: wrap;
     justify-content: space-between;
     gap: 0 12px;
+  }
+}
+@media (max-width: 40rem) {
+  .bar {
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+  .bar nav[aria-label="Main"] {
+    order: 1;
+    width: 100%;
+    overflow-x: auto;
+  }
+}
+
+/* For a finger: 44 px to tap, and text in fields that iOS does not zoom in on. */
+@media (pointer: coarse) {
+  button,
+  .button,
+  select,
+  textarea,
+  input:not([type="checkbox"], [type="radio"]) {
+    min-width: 44px;
+    min-height: 44px;
+    font-size: max(1rem, 16px);
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 22px;
+    height: 22px;
+    vertical-align: -5px;
+  }
+  /* Above and below a link in a line of text, where it moves nothing. */
+  :where(main a) {
+    padding-block: 12px;
+  }
+  :where(main label:has(input[type="checkbox"], input[type="radio"])) {
+    min-height: 44px;
+    padding-block: 11px;
+  }
+  .tabs a,
+  .choice span,
+  .options label,
+  summary {
+    padding-block: 11px;
+  }
+  .rows li,
+  .rows label {
+    min-height: 44px;
+  }
+  .order button {
+    justify-content: center;
+  }
+  .titles tbody th {
+    padding-block: 12px;
   }
 }

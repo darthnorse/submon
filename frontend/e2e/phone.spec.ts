@@ -1,0 +1,144 @@
+import type { Locator, Page } from "@playwright/test";
+import {
+  connect,
+  expect,
+  expectAccessible,
+  expectNoSidewaysScrolling,
+  heading,
+  makeExample,
+  PASSWORD,
+  photograph,
+  setPassword,
+  test,
+} from "./submon";
+
+test.setTimeout(240_000);
+
+/** Everything to tap has 44 px, with what is around it, and iOS does not zoom in on any field. */
+async function expectTouchable(page: Page) {
+  const wrong = await page.evaluate(() => {
+    const isShown = (element: Element) => element.checkVisibility({ visibilityProperty: true });
+    // A box to tick is as large as its label, and a link in a table as the row that does the same.
+    const place = (element: Element) =>
+      (element.matches("input[type=checkbox], input[type=radio]") && element.closest("label")) ||
+      element.closest("table tbody tr") ||
+      element;
+    const small = [
+      ...document.querySelectorAll("a:not(.skip), button, input, select, textarea, summary, [role=button]"),
+    ]
+      .filter(isShown)
+      .filter((element) => {
+        const { width, height } = place(element).getBoundingClientRect();
+        return height < 43.5 || width < 24;
+      });
+    const zooming = [...document.querySelectorAll("input, select, textarea")].filter(
+      (field) => isShown(field) && Number.parseFloat(getComputedStyle(field).fontSize) < 16,
+    );
+    return [...small, ...zooming].map((element) => {
+      const { width, height } = place(element).getBoundingClientRect();
+      return `${width} x ${height} ${element.outerHTML.slice(0, 160)}`;
+    });
+  });
+  expect(wrong).toEqual([]);
+}
+
+const PICTURES = process.env.SUBMON_PICTURES;
+
+/** The screen upright, on a narrower phone, and on its side. */
+async function look(page: Page, name: string) {
+  await expect(page.locator("main h1")).toBeVisible();
+  await expectTouchable(page);
+  await expectAccessible(page);
+  for (const [width, height] of [
+    [360, 740],
+    [844, 390],
+    [390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expectNoSidewaysScrolling(page);
+    if (PICTURES) await photograph(page, `${PICTURES}/phone-${name}-${width}.png`);
+  }
+}
+
+const tap = (place: Locator) => place.tap();
+
+test("setting up and signing in with a finger", async ({ page, submon }) => {
+  await page.goto("/");
+  await expect(heading(page, "Choose a password")).toBeVisible();
+  await look(page, "01-password");
+  await setPassword(page);
+  await look(page, "02-server");
+  await tap(page.getByText("Jellyfin", { exact: true }));
+  await look(page, "03-jellyfin");
+  await connect(page, submon);
+  await expect(page.getByRole("button", { name: "Add 2 folders" })).toBeVisible();
+  await look(page, "04-libraries");
+  await tap(page.getByRole("button", { name: "Add 2 folders" }));
+  await tap(page.getByRole("button", { name: "Continue" }));
+  await expect(heading(page, "Wanted languages")).toBeVisible();
+  await page.getByLabel("Find a language").fill("swe");
+  await tap(page.getByRole("checkbox", { name: "Swedish" }));
+  await tap(page.getByRole("button", { name: "Move Swedish up" }));
+  await look(page, "05-languages");
+  await tap(page.getByRole("button", { name: "Save languages" }));
+  await expect(heading(page, "Your library")).toBeVisible();
+  await look(page, "06-done");
+  await tap(page.getByRole("link", { name: "Open SubMon" }));
+  await expect(heading(page, "Library")).toBeVisible();
+
+  await tap(page.getByRole("link", { name: "Settings" }));
+  await expect(page.getByRole("link", { name: "Change address" })).toBeVisible();
+  await look(page, "10-media-server");
+  await tap(page.getByRole("link", { name: "Libraries" }));
+  await expect(page.getByRole("button", { name: "Remove" }).first()).toBeVisible();
+  await look(page, "11-libraries");
+  await tap(page.getByRole("button", { name: "Remove" }).first());
+  await expect(page.getByRole("dialog")).toBeInViewport({ ratio: 1 });
+  await look(page, "12-remove");
+  await tap(page.getByRole("button", { name: "Cancel" }));
+  await tap(page.getByRole("link", { name: "Change" }).first());
+  await expect(page.getByLabel("Left out")).toBeVisible();
+  await look(page, "13-change");
+  await tap(page.getByRole("link", { name: "Reading" }));
+  await page.getByLabel("Look for changes").selectOption("Every 6 hours");
+  await look(page, "14-reading");
+  await tap(page.getByRole("button", { name: "Save" }));
+  await expect(page.getByText("Saved")).toBeVisible();
+  await tap(page.getByRole("link", { name: "Appearance" }));
+  await tap(page.getByText("Dark", { exact: true }));
+  await look(page, "15-appearance");
+  await tap(page.getByRole("link", { name: "Account" }));
+  await tap(page.getByRole("button", { name: "Sign out" }));
+  await expect(heading(page, "Sign in")).toBeVisible();
+  await look(page, "16-sign-in");
+  await page.getByLabel("Password").fill(PASSWORD);
+  await tap(page.getByRole("button", { name: "Sign in" }));
+  await expect(heading(page, "Library")).toBeVisible();
+});
+
+test.describe("with the example library", () => {
+  test.use({ options: { hasExample: true } });
+
+  test("finding a movie and opening it with a finger", async ({ page, submon }) => {
+    await makeExample(page, submon);
+    await page.goto("/");
+    await expect(page.getByRole("table", { name: "Movies" })).toBeVisible();
+    await look(page, "20-library");
+    await tap(page.getByRole("searchbox", { name: "Find" }));
+    await page.getByRole("searchbox", { name: "Find" }).fill("die h");
+    const row = page.getByRole("row", { name: /Die Hard/ });
+    await expect(page.getByRole("row")).toHaveCount(2);
+    await tap(row.getByRole("img", { name: "Danish: missing" }));
+    const danish = page.getByRole("listitem").filter({ hasText: "Danish" });
+    await expect(danish).toContainText("Missing");
+    await expect(danish).toContainText("None was found.");
+    await expect(page.getByRole("img", { name: /^Swedish: 40 lines/ })).toBeVisible();
+    await look(page, "21-movie");
+    await page.goBack();
+    await expect(page.getByRole("searchbox", { name: "Find" })).toHaveValue("die h");
+    await page.getByRole("searchbox", { name: "Find" }).fill("versions");
+    await tap(page.getByRole("link", { name: "Versions" }));
+    await expect(page.locator(".video")).toHaveCount(2);
+    await look(page, "22-versions");
+  });
+});

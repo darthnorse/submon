@@ -72,6 +72,15 @@ interface Fixtures {
   submon: SubMon;
 }
 
+/** Before a picture in WebKit, Playwright adds a style of its own, which the security policy refuses. */
+const REFUSED_STYLE = "Refused to apply a stylesheet because";
+let photographs = 0;
+
+export async function photograph(page: Page, path: string) {
+  if (page.context().browser()?.browserType().name() === "webkit") photographs += 1;
+  await page.screenshot({ path, fullPage: true });
+}
+
 /** Every test has a SubMon of its own, before its first setup. */
 export const test = base.extend<Fixtures>({
   options: [{}, { option: true }],
@@ -97,6 +106,7 @@ export const test = base.extend<Fixtures>({
 
   context: async ({ context, submon }, use) => {
     const problems: string[] = [];
+    photographs = 0;
     context.on("console", (message) => {
       // The browser reports every refusal of the API too, which the page shows in words.
       const isRefusal = message.location().url.startsWith(`${submon.submon}/api/`);
@@ -115,6 +125,8 @@ export const test = base.extend<Fixtures>({
       },
     );
     await use(context);
+    const own = problems.filter((problem) => problem.startsWith(REFUSED_STYLE)).slice(0, photographs);
+    for (const problem of own) problems.splice(problems.indexOf(problem), 1);
     expect(problems).toEqual([]);
   },
 });
