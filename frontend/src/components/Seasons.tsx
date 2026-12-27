@@ -12,11 +12,11 @@ import { useLocation, useSearchParams } from "react-router";
 import { type Episode, type Profile, profilesQuery, type Season, type Title, type VideoFile } from "../api";
 import { NameList } from "./Inspector";
 import { useLanes } from "./Lanes";
-import { type LanguageState, LanguageTags, type Names, tagged } from "./LanguageTag";
+import { LanguageTags, type Names, tagged } from "./LanguageTag";
 import { Legend } from "./Legend";
 import { Mark, STATUSES } from "./Mark";
 import { useIsNarrow } from "./narrow";
-import { fileProblems, isAway, seasonGaps, whyNoLanguagesOf, whyNot } from "./reasons";
+import { fileProblems, isAway, seasonGaps, whyNoLanguagesOf, withReason } from "./reasons";
 import { count, parted, plural } from "./text";
 import { VideoDetails } from "./VideoDetails";
 
@@ -563,19 +563,6 @@ const EpisodeRow = memo(function EpisodeRow(props: RowProps) {
     </tr>
   );
 });
-
-/** With why it is not there, from the first file that says so. */
-function withReason(state: Episode["languages"][number], files: VideoFile[]): LanguageState {
-  const { language, required, status } = state;
-  for (const file of files) {
-    const its = file.languages.find(
-      (each) => each.language === language && each.required === required && each.status === status,
-    );
-    const why = its && whyNot(its, file);
-    if (why) return { ...state, why, isUnread: its.reason === "not_read" && file.state === "pending" };
-  }
-  return state;
-}
 
 interface EpisodeFileProps {
   title: number;

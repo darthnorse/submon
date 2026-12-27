@@ -1,0 +1,285 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Route, Routes, useLocation } from "react-router";
+import { expect, test } from "vitest";
+import type { AtlasItem } from "../api";
+import { type Answers, later, page, refusal, serve, show } from "../test-api";
+import { device } from "../test-setup";
+import Coverage from "./Coverage";
+
+const languages = [
+  ["en", "English"],
+  ["es", "Spanish"],
+  ["sv", "Swedish"],
+].map(([code, name]) => ({ code, name, name_code: code, variants: [], files: 1 }));
+const idle = { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null };
+const root = (kind: string, more = {}) => ({
+  id: kind === "movie" ? 1 : 2,
+  name: kind === "movie" ? "Films" : "Shows",
+  kind,
+  health: "ok",
+  last_complete_scan: "2026-12-26T04:00:00Z",
+  ...more,
+});
+const rule = (language: string) => ({ language, choices: [language], required: true, unless_audio: false });
+const family = { id: 1, name: "Family", movies: 3, series: 2, rules: ["es", "sv"].map(rule) };
+const counts = { embedded: 1, external: 1, missing: 1, unknown: 0, not_needed: 0, percent: 66 };
+const episode = (id: number, number: number, status: string, name = `Part ${number}`) => ({
+  ...{ id, number, name, file_id: id + 100, status },
+});
+const harbour = {
+  ...counts,
+  type: "show",
+  id: 7,
+  name: "Harbour Lights",
+  year: 2015,
+  seasons: [
+    { season: 0, episodes: [episode(1, 1, "unknown")] },
+    { season: 1, episodes: [episode(2, 1, "embedded"), episode(3, 2, "missing"), episode(4, 3, "both")] },
+    { season: 2, episodes: [episode(5, 1, "external", "")] },
+  ],
+  unnumbered: [{ id: null, number: null, name: null, file_id: 999, status: "not_needed" }],
+} as unknown as AtlasItem;
+const nineties = {
+  ...{ ...counts, missing: 40, type: "decade", decade: 1990 },
+  movies: [
+    { id: 21, name: "Paper Boats", year: 1994, status: "missing" },
+    { id: 22, name: "Salt", year: null, status: "embedded" },
+  ],
+} as unknown as AtlasItem;
+const atlas = (language: string | null, ...items: AtlasItem[]) => ({
+  ...{ items, total: items.length, page: 1, pages: 1, language },
+});
+const none = { unavailable: 0, unidentified: 0, unassigned: 0 };
+const file = (id: number, reason: string) => ({
+  ...{ id, state: "ok", missing_since: null, root_health: "ok", subtitles: [] },
+  languages: [
+    { language: "es", required: true, status: "missing", reason },
+    { language: "sv", required: true, status: "external", reason: "present" },
+  ],
+});
+const title = {
+  ...{ id: 7, kind: "series", files: [file(103, "forced_only")], languages: [], unnumbered: [] },
+  seasons: [
+    {
+      season: 1,
+      episodes: [
+        {
+          ...{ id: 3, file_ids: [103] },
+          languages: [
+            { language: "es", required: true, status: "missing" },
+            { language: "sv", required: true, status: "external" },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+let address = "";
+function Address() {
+  const { pathname, search } = useLocation();
+  address = pathname + search;
+  return null;
+}
+function open(more: Answers = {}, at = "") {
+  const asked: Record<string, string>[] = [];
+  serve({
+    "GET /atlas": ({ query }) => {
+      asked.push(query);
+      return [200, query.kind === "movie" ? atlas("es", nineties) : atlas("es", harbour)];
+    },
+    "GET /overview": () => [200, { languages: [], left_out: none, attention: [] }],
+    "GET /languages": () => page(...languages),
+    "GET /profiles": () => page(family),
+    "GET /roots": () => page(root("movie"), root("series")),
+    "GET /progress": () => [200, idle],
+    "GET /titles/7": () => [200, title],
+    ...more,
+  });
+  show(
+    <>
+      <Address />
+      <Routes>
+        <Route path="/coverage" element={<Coverage />} />
+        <Route path="*" element={null} />
+      </Routes>
+    </>,
+    `/coverage${at}`,
+  );
+  return asked;
+}
+const square = (name: string | RegExp) => screen.findByRole("button", { name });
+const plain = (text: string | null | undefined) => text?.replace(/[\u2068\u2069]/g, "");
+
+test("each episode is a square with its place, name and status, the specials after the seasons", async () => {
+  open();
+  await square(/Part 2/);
+  const named = [...document.querySelectorAll(".square")].map((each) => [
+    plain(each.getAttribute("aria-label")),
+    each.className.replace("square ", ""),
+  ]);
+  expect(named).toEqual([
+    ["Season 1, episode 1: Part 1, embedded", "shape-embedded"],
+    ["Season 1, episode 2: Part 2, missing", "shape-missing"],
+    ["Season 1, episode 3: Part 3, embedded and external", "shape-both"],
+    ["Season 2, episode 1, external", "shape-external"],
+    ["Specials, episode 1: Part 1, unknown", "shape-unknown"],
+    ["Not a known episode, not needed", "shape-not_needed"],
+  ]);
+  expect(screen.getByRole("link", { name: "Harbour Lights" }).getAttribute("href")).toBe("/library/7");
+  expect(screen.getByText("66%")).toBeTruthy();
+  expect(screen.getByText("1 missing")).toBeTruthy();
+});
+
+test("arrows move through all seasons, with one stop for the tab key", async () => {
+  open();
+  const first = await square(/Season 1, episode 1/);
+  const stops = () => document.querySelectorAll(".square[tabindex='0']");
+  expect([...stops()]).toEqual([first]);
+  first.focus();
+  const press = (key: string) => fireEvent.keyDown(document.activeElement as Element, { key });
+  for (let step = 0; step < 3; step += 1) press("ArrowRight");
+  expect(document.activeElement?.ariaLabel ?? document.activeElement?.getAttribute("aria-label")).toBe(
+    "Season 2, episode 1, external",
+  );
+  expect([...stops()]).toEqual([document.activeElement]);
+  press("End");
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Not a known episode, not needed");
+  press("ArrowRight");
+  press("Home");
+  expect(document.activeElement).toBe(first);
+});
+
+test("a square tells its reason and the other languages, and leads to its episode", async () => {
+  const late = later();
+  open({ "GET /titles/7": () => late.answer });
+  const second = await square(/Season 1, episode 2/);
+  second.focus();
+  fireEvent.click(second);
+  const popover = within(await screen.findByRole("dialog"));
+  // Before the rest has come.
+  expect(popover.getByText("Missing")).toBeTruthy();
+  const link = popover.getByRole("link", { name: "Open the episode" });
+  expect(link.getAttribute("href")).toBe("/library/7?open=1&episodes=3#3");
+  expect(document.activeElement).toBe(link);
+  await act(async () => late.give([200, title]));
+  expect(
+    await popover.findByText("There is only a forced one, which does not cover the whole video."),
+  ).toBeTruthy();
+  expect(popover.getAllByRole("term").map((each) => each.textContent)).toEqual(["Spanish", "Swedish"]);
+  expect(popover.getByText("External")).toBeTruthy();
+  fireEvent.keyDown(link, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(second);
+});
+
+test("only one square is open, and a click elsewhere closes it", async () => {
+  open();
+  const [one, two] = [await square(/Season 1, episode 1/), await square(/Season 1, episode 2/)];
+  fireEvent.click(one);
+  fireEvent.pointerDown(two);
+  fireEvent.click(two);
+  expect(screen.getAllByRole("dialog").map((each) => plain(each.getAttribute("aria-label")))).toEqual([
+    "Season 1, episode 2: Part 2",
+  ]);
+  fireEvent.click(two);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(two);
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("when the rest of a square cannot be loaded, that is said and what is known stays", async () => {
+  open({ "GET /titles/7": () => refusal(400, "invalid", "It cannot be read.") });
+  fireEvent.click(await square(/Season 1, episode 2/));
+  const popover = within(await screen.findByRole("dialog"));
+  expect((await popover.findByRole("alert")).textContent).toContain("It cannot be read.");
+  expect(popover.getByText("Missing")).toBeTruthy();
+});
+
+test("the movies stand by decade, with how many of them are shown", async () => {
+  const asked = open({}, "?kind=movie&gaps=1");
+  expect(await screen.findByRole("heading", { name: "1990s" })).toBeTruthy();
+  expect(asked).toEqual([{ kind: "movie", page: "1", gaps: "true" }]);
+  expect(screen.getByText("2 of 42 movies")).toBeTruthy();
+  const labels = [...document.querySelectorAll(".square")].map((each) =>
+    plain(each.getAttribute("aria-label")),
+  );
+  expect(labels).toEqual(["Paper Boats (1994), missing", "Salt, embedded"]);
+});
+
+test("the filters are in the address, and what makes no sense in it is not asked for", async () => {
+  const asked = open({}, "?kind=robots&lang=%3Cb%3E&profile=-1&page=x&gaps=2");
+  await square(/Part 2/);
+  expect(asked).toEqual([{ kind: "series", page: "1" }]);
+  fireEvent.change(screen.getByLabelText("Language"), { target: { value: "sv" } });
+  await waitFor(() => expect(asked.at(-1)).toEqual({ kind: "series", page: "1", lang: "sv" }));
+  fireEvent.change(screen.getByLabelText("Show"), { target: { value: "1" } });
+  await waitFor(() => expect(address).toMatch(/lang=sv.*&gaps=1$/));
+  expect(screen.getByRole("link", { name: "Movies" }).getAttribute("href")).toContain("kind=movie&lang=sv");
+});
+
+test("the language is the one of the answer when none was asked for", async () => {
+  open();
+  const select = (await screen.findByLabelText("Language")) as HTMLSelectElement;
+  await waitFor(() => expect(select.value).toBe("es"));
+  expect([...select.options].map(({ text }) => text)).toEqual(["Spanish", "Swedish"]);
+});
+
+test.each<[string, Answers, string, string]>([
+  [
+    "no folder",
+    { "GET /roots": () => page(), "GET /atlas": () => [200, atlas("es")] },
+    "",
+    "No library was added yet.",
+  ],
+  ["no wanted language", { "GET /atlas": () => [200, atlas(null)] }, "", "No languages are wanted yet."],
+  ["no show", { "GET /atlas": () => [200, atlas("es")] }, "", "No series here."],
+  ["no gap", { "GET /atlas": () => [200, atlas("es")] }, "?gaps=1", "Nothing is missing."],
+  [
+    "no gap so far",
+    { "GET /atlas": () => [200, atlas("es")], "GET /progress": () => [200, { ...idle, probes: 9 }] },
+    "?gaps=1",
+    "Nothing is known to be missing yet.",
+  ],
+  [
+    "no gap where the folder is there",
+    {
+      "GET /atlas": () => [200, atlas("es")],
+      "GET /roots": () => page(root("series", { health: "unavailable" })),
+    },
+    "?gaps=1",
+    "Nothing is known to be missing yet.",
+  ],
+])("with %s it says so", async (_, answers, at, said) => {
+  open(answers, at);
+  expect(await screen.findByText(said)).toBeTruthy();
+});
+
+test("what has no square is said", async () => {
+  open({
+    "GET /overview": () => [200, { languages: [], left_out: { ...none, unidentified: 4 }, attention: [] }],
+    "GET /roots": () => page(root("series", { health: "unavailable" })),
+  });
+  expect(await screen.findByText(/^Not counted: 4 videos that the media server has not named/)).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Its settings" }).getAttribute("href")).toBe(
+    "/settings/libraries/2",
+  );
+});
+
+test("for a finger a season opens as a list, whose rows open", async () => {
+  device.isTouched = true;
+  open();
+  const season = await square(/season 1, 1 of 3 missing/);
+  expect(document.querySelectorAll(".square")).toHaveLength(0);
+  fireEvent.click(season);
+  const sheet = within(await screen.findByRole("dialog"));
+  expect(plain(sheet.getByRole("heading").textContent)).toBe("Harbour Lights, season 1");
+  const row = sheet.getByRole("button", { name: /^2 Part 2 Missing/ });
+  expect(row.textContent).toContain("Missing");
+  fireEvent.click(row);
+  expect(await sheet.findByText(/There is only a forced one/)).toBeTruthy();
+  expect(sheet.getByRole("link", { name: "Open the episode" })).toBeTruthy();
+  fireEvent.click(sheet.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});

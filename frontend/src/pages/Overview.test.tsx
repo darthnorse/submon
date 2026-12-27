@@ -185,7 +185,7 @@ test("while files wait after the first scan, the numbers can still change", asyn
 
 test("without wanted languages or folders it says what to do", async () => {
   open(() => overview({ languages: [] }));
-  expect(href(await screen.findByRole("link", { name: "Choose languages" }))).toBe("/setup/languages");
+  expect(href(await screen.findByRole("link", { name: "Choose languages" }))).toBe("/profiles");
 });
 
 test("each thing that needs a look leads to its list", async () => {

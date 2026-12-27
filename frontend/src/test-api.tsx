@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router";
+import { createMemoryRouter, RouterProvider } from "react-router";
 import { vi } from "vitest";
 import { queryClient } from "./api";
 
@@ -41,12 +41,14 @@ export function serve(answers: Answers): Sent[] {
   return changes;
 }
 
-export const show = (content: ReactNode, address = "/") =>
-  render(
+export const show = (content: ReactNode, address = "/") => {
+  const router = createMemoryRouter([{ path: "*", element: content }], { initialEntries: [address] });
+  return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[address]}>{content}</MemoryRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+};
 
 /** An answer that waits until the test gives it. */
 export function later() {

@@ -6,28 +6,27 @@ import {
   activityQuery,
   coverageHistoryQuery,
   forget,
-  isChanging,
   type MediaKind,
   type Overview as Numbers,
   overviewQuery,
+  pacedBy,
   profilesQuery,
   progressQuery,
-  type Root,
   reviewQuery,
   rootsQuery,
   type Scope,
-  type Progress as Work,
 } from "../api";
-import { Empty } from "../components/Empty";
 import { subjectOf } from "../components/EventList";
 import { happened } from "../components/events";
 import { Failure } from "../components/Failure";
 import { useFilters } from "../components/filters";
 import { Heading } from "../components/Heading";
 import { History, hasLines } from "../components/HistoryChart";
+import { Incomplete } from "../components/Incomplete";
 import { LanguageBar, SEGMENTS } from "../components/LanguageBar";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Legend } from "../components/Legend";
+import { NoLanguages, NothingAdded } from "../components/NoLanguages";
 import { useIsNarrow } from "../components/narrow";
 import { Progress, ScanNow } from "../components/Progress";
 import { SERVER_PROBLEMS } from "../components/reasons";
@@ -50,8 +49,6 @@ const FILTERS = { kind: "", profile: "", days: "30" };
 
 const LONGEST = 365;
 
-const LEAST_WAIT = 10_000;
-
 export default function Overview() {
   const [filters, change] = useFilters(FILTERS);
   const folders = useQuery(rootsQuery);
@@ -64,18 +61,12 @@ export default function Overview() {
   const profile = profiles.find(({ id }) => `${id}` === filters.profile)?.id;
   const days = DAYS.find(([key]) => key === filters.days)?.[0] ?? "30";
   const scope: Scope = { ...(kind && { kind }), ...(profile && { profile }) };
-  const isBusy = progress !== undefined && isChanging(progress);
   const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
 
   const { data, error, refetch, isPlaceholderData } = useQuery({
     ...overviewQuery(scope),
     placeholderData: keepPreviousData,
-    refetchInterval: ({ state: { data, dataUpdatedAt, errorUpdatedAt } }) => {
-      if (!data || !(isBusy || changedAt > data.askedAt)) return false;
-      // It adds up the whole library, which can take a small machine seconds.
-      const wait = Math.max(LEAST_WAIT, 10 * (dataUpdatedAt - data.askedAt));
-      return Math.max(1_000, Math.max(dataUpdatedAt, errorUpdatedAt) + wait - Date.now());
-    },
+    refetchInterval: pacedBy(progress),
   });
   const history = useQuery({
     ...coverageHistoryQuery({ ...scope, days: Number(days) }),
@@ -149,8 +140,10 @@ export default function Overview() {
                     />
                   ))}
                 </ul>
+              ) : roots.length > 0 ? (
+                <NoLanguages />
               ) : (
-                <NoLanguages hasRoots={roots.length > 0} />
+                <NothingAdded />
               )}
             </>
           )}
@@ -194,58 +187,6 @@ export default function Overview() {
           </section>
         </aside>
       </div>
-    </>
-  );
-}
-
-const NoLanguages = ({ hasRoots }: { hasRoots: boolean }) =>
-  hasRoots ? (
-    <Empty title="No languages are wanted yet.">
-      <p>
-        <Link to="/setup/languages">Choose languages</Link>
-      </p>
-    </Empty>
-  ) : (
-    <Empty title="No library was added yet.">
-      <p>
-        <Link to="/settings/libraries/add">Add folders</Link>
-      </p>
-    </Empty>
-  );
-
-interface IncompleteProps {
-  roots: Root[];
-  progress: Work | undefined;
-  leftOut: Numbers["left_out"];
-}
-
-/** What the numbers do not contain yet. */
-function Incomplete({ roots, progress, leftOut }: IncompleteProps) {
-  const { unavailable, unidentified, unassigned } = leftOut;
-  const isFirst = roots.some((root) => !root.last_complete_scan && root.health === "ok");
-  const parts = [
-    unavailable > 0 && `${plural(unavailable, "video")} in a folder that is not available`,
-    unidentified > 0 && `${plural(unidentified, "video")} that the media server has not named`,
-    unassigned > 0 && `${plural(unassigned, "video")} without a profile`,
-  ].filter(Boolean);
-  const isMoving = progress !== undefined && (isChanging(progress) || progress.probes + progress.checks > 0);
-  return (
-    <>
-      {isFirst ? (
-        <p className="notice">
-          <b>These numbers are not complete yet.</b> SubMon is still looking through your library for the
-          first time.
-        </p>
-      ) : (
-        isMoving && (
-          <p className="notice">
-            {progress.paused
-              ? "Some files are not read yet, so these numbers can still change."
-              : "SubMon is still reading, so these numbers can still change."}
-          </p>
-        )
-      )}
-      {parts.length > 0 && <p className="notice">Not counted: {parts.join(", ")}.</p>}
     </>
   );
 }

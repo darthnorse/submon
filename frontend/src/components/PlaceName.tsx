@@ -2,7 +2,7 @@ import { Link } from "react-router";
 import type { Place } from "../api";
 
 /** What follows the address of a show, so that it opens at this episode. */
-const toEpisode = (season: number | null, id: number | null) =>
+export const toEpisode = (season: number | null, id: number | string | null) =>
   `?open=${season ?? "other"}${id === null ? "" : `&episodes=${id}#${id}`}`;
 
 interface Props {

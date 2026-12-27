@@ -37,10 +37,16 @@ export type Attention = Overview["attention"][number];
 export type CoverageHistory = Schemas["HistoryItem"];
 export type HistoryEvent = Schemas["EventItem"];
 export type EventKind = Schemas["EventKind"];
+export type Atlas = Schemas["AtlasPage"];
+export type AtlasItem = Atlas["items"][number];
+export type Policy = Omit<Schemas["NewProfile"], "name">;
+export type ProfileFolder = Schemas["ProfileFolder"];
+export type Preview = Schemas["PreviewItem"];
 type QueryOf<Path extends keyof paths> = paths[Path] extends { get: { parameters: { query?: infer Query } } }
   ? NonNullable<Query>
   : never;
 export type Scope = QueryOf<"/api/v1/overview">;
+export type AtlasFilters = QueryOf<"/api/v1/atlas"> & { kind: MediaKind };
 export type EventFilters = QueryOf<"/api/v1/activity">;
 export type TitleFilters = NonNullable<paths["/api/v1/titles"]["get"]["parameters"]["query"]> & {
   kind: MediaKind;
@@ -229,6 +235,29 @@ export const coverageHistoryQuery = (query: Scope & { days: number }) =>
     queryFn: ({ signal }) => ok(api.GET("/api/v1/coverage/history", { params: { query }, signal })),
   });
 
+export const atlasQuery = (query: AtlasFilters) =>
+  queryOptions({
+    queryKey: ["atlas", query],
+    // As for the titles.
+    queryFn: async ({ signal }) => {
+      const askedAt = Date.now();
+      const squares = await ok(api.GET("/api/v1/atlas", { params: { query }, signal }));
+      return { ...squares, asked: query, askedAt };
+    },
+  });
+
+/** `policy` is JSON, so that the same rules are the same question. `version` tells one stored state from another. */
+export const previewQuery = (id: number, version: number, policy: string, title: number | undefined) =>
+  queryOptions({
+    queryKey: ["preview", id, version, policy, title],
+    queryFn: async ({ signal }) => {
+      const body = { ...(JSON.parse(policy) as Policy), ...(title !== undefined && { title_id: title }) };
+      const params = { path: { id } };
+      const found = await ok(api.POST("/api/v1/profiles/{id}/preview", { params, body, signal }));
+      return { ...found, asked: { version } };
+    },
+  });
+
 export const activityQuery = (query: EventFilters) =>
   queryOptions({
     queryKey: ["activity", query],
@@ -275,6 +304,20 @@ function watched(now: Progress, before: Watched | undefined): Watched {
     ...now,
     changedAt: hasChanged ? Date.now() : before.changedAt,
     endedAt: hasEnded ? Date.now() : before.endedAt,
+  };
+}
+
+const LEAST_WAIT = 10_000;
+
+interface Answered {
+  state: { data: { askedAt: number } | undefined; dataUpdatedAt: number; errorUpdatedAt: number };
+}
+/** When to ask again for what adds up the whole library, which can take a small machine seconds. */
+export function pacedBy(progress: Watched | undefined) {
+  return ({ state: { data, dataUpdatedAt, errorUpdatedAt } }: Answered) => {
+    if (!data || !progress || !(isChanging(progress) || progress.changedAt > data.askedAt)) return false;
+    const wait = Math.max(LEAST_WAIT, 10 * (dataUpdatedAt - data.askedAt));
+    return Math.max(1_000, Math.max(dataUpdatedAt, errorUpdatedAt) + wait - Date.now());
   };
 }
 

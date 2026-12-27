@@ -1,6 +1,6 @@
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Component, type ComponentType, lazy, type ReactNode, Suspense, useEffect, useRef } from "react";
-import { BrowserRouter, Link, NavLink, Route, Routes, useLocation } from "react-router";
+import { createBrowserRouter, Link, NavLink, Route, RouterProvider, Routes, useLocation } from "react-router";
 import {
   forget,
   isReading,
@@ -28,6 +28,8 @@ interface Page {
 const PAGES: Page[] = [
   { path: "/overview", name: "Overview", Content: lazy(() => import("./pages/Overview")) },
   { path: "/library", name: "Library", Content: lazy(() => import("./pages/Library")) },
+  { path: "/coverage", name: "Coverage", Content: lazy(() => import("./pages/Coverage")) },
+  { path: "/profiles", name: "Profiles", Content: lazy(() => import("./pages/Profiles")) },
   { path: "/activity", name: "Activity", Content: lazy(() => import("./pages/Activity")) },
   { path: "/settings", name: "Settings", Content: lazy(() => import("./pages/Settings")), atEnd: true },
 ];
@@ -39,12 +41,13 @@ const Setup = lazy(() => import("./pages/Setup"));
 const Review = lazy(() => import("./pages/Review"));
 const SignIn = lazy(() => import("./pages/SignIn"));
 
+// Only this kind of router lets a page ask before it is left.
+const router = createBrowserRouter([{ path: "*", element: <Shell /> }]);
+
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <Shell />
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>
   );
 }

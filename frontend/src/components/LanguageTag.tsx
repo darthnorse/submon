@@ -50,7 +50,7 @@ function namesFrom(data: Language[] | undefined): Names {
   };
 }
 
-const SPOKEN: Record<Status, string> = {
+export const SPOKEN: Record<Status, string> = {
   embedded: "embedded",
   external: "external",
   both: "embedded and external",

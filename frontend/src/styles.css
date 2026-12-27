@@ -158,6 +158,7 @@ h2:focus {
 
 .bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0 28px;
   min-height: 54px;
@@ -176,6 +177,7 @@ h2:focus {
 }
 .bar nav {
   display: flex;
+  flex-wrap: wrap;
   align-self: stretch;
   gap: 4px;
 }
@@ -1595,6 +1597,325 @@ button[aria-expanded="true"]::before {
   font-size: 1.1875rem;
 }
 
+.atlas {
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.band {
+  display: grid;
+  grid-template-columns: 13rem minmax(0, 1fr) 6rem;
+  gap: 8px 28px;
+  padding: 14px 0 16px;
+  border-top: 1px solid var(--line);
+}
+.band h2 {
+  font-size: 1.0625rem;
+  overflow-wrap: anywhere;
+}
+.band h2 a {
+  text-decoration: none;
+}
+.band h2 a:hover {
+  text-decoration: underline;
+}
+.band-part {
+  text-align: right;
+}
+.band-part > * {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+.band-part strong {
+  font-weight: 600;
+}
+.runs {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 11px 22px;
+}
+.run > span:first-child:not(:only-child) {
+  display: block;
+  font-size: 0.875rem;
+  line-height: 20px;
+  margin-bottom: 4px;
+}
+.squares {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.square,
+.square:hover {
+  display: block;
+  width: 20px;
+  min-width: 0;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+}
+.square::before {
+  content: none;
+}
+.square:hover,
+.square.is-open {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+/* On the map no word stands beside a square, so that it is told by its shape alone too: whole, as a file with
+   a folded corner, or half of each. */
+.coverage :is(.square, .squares i, .mark i) {
+  border-radius: 1px;
+}
+.coverage :is(.square, .squares i, .mark i).shape-embedded {
+  background: var(--embedded);
+}
+.coverage :is(.square, .squares i, .mark i).shape-external {
+  background: linear-gradient(225deg, transparent 26%, var(--external) 0);
+}
+.coverage :is(.square, .squares i, .mark i).shape-both {
+  background: linear-gradient(135deg, var(--embedded) 43%, transparent 0 57%, var(--external) 0);
+}
+/* Dashes as wide as these would close at this size. */
+.coverage :is(.square, .squares i, .mark i).shape-unknown {
+  --across: linear-gradient(90deg, var(--unknown) 32%, transparent 0 68%, var(--unknown) 0);
+  --along: linear-gradient(var(--unknown) 32%, transparent 0 68%, var(--unknown) 0);
+  border: 0;
+  background:
+    var(--across) top / 100% 2px no-repeat,
+    var(--across) bottom / 100% 2px no-repeat,
+    var(--along) left / 2px 100% no-repeat,
+    var(--along) right / 2px 100% no-repeat;
+}
+.coverage :is(.square, .squares i, .mark i).shape-not_needed {
+  background: linear-gradient(var(--unknown), var(--unknown)) center / 60% 2px no-repeat;
+}
+.popover {
+  position: absolute;
+  z-index: 4;
+  width: min(20rem, 100%);
+  padding: 14px 16px;
+  background: var(--ground);
+  border: 1px solid var(--quiet);
+  border-radius: 2px;
+  overflow-wrap: anywhere;
+}
+.popover .square-details,
+.square-details > * + * {
+  margin-top: 10px;
+}
+.square-details .facts {
+  gap: 5px 18px;
+}
+button.run {
+  display: block;
+  max-width: 100%;
+  padding: 4px 0 8px;
+  background: none;
+  border: 0;
+  text-align: left;
+}
+.squares i {
+  width: 12px;
+  height: 12px;
+}
+.sheet {
+  width: 100%;
+  max-width: 40rem;
+  max-height: 85dvh;
+  margin: auto auto 0;
+  padding: 0;
+  border-width: 1px 0 0;
+}
+.sheet-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px var(--right) 8px var(--left);
+  background: var(--ground);
+  border-bottom: 1px solid var(--rule);
+}
+.sheet-head h2 {
+  font-size: 1.1875rem;
+  overflow-wrap: anywhere;
+}
+.sheet > * + * {
+  margin-top: 0;
+}
+.sheet-rows {
+  padding: 0 var(--right) calc(8px + var(--below)) var(--left);
+}
+.sheet-rows > li + li {
+  border-top: 1px solid var(--line);
+}
+.sheet-rows > li > button {
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 8px 0;
+  text-align: left;
+}
+.sheet-rows > li > button > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sheet-rows .square-details {
+  padding: 0 0 14px 17px;
+}
+
+.profiles {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) 340px;
+}
+.head + .profiles {
+  margin-top: 0;
+}
+.profiles > section,
+.profiles > aside {
+  padding: 20px 0 20px 28px;
+  border-left: 1px solid var(--rule);
+}
+.profiles > section {
+  padding-right: 28px;
+}
+.editor > h2 {
+  overflow-wrap: anywhere;
+}
+.editor > .failure,
+.editor > .tabs,
+.editor > .form {
+  margin-top: 14px;
+}
+.profiles > aside > * + * {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--rule);
+}
+.profiles aside h2 {
+  font-size: 1.1875rem;
+}
+.profiles aside h2 + * {
+  margin-top: 10px;
+}
+.saving > * + * {
+  margin-top: 12px;
+}
+.rule {
+  display: grid;
+  grid-template-columns: minmax(7rem, 1fr) auto auto;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.rule h3 {
+  overflow-wrap: anywhere;
+}
+.rule-choices {
+  display: flex;
+  gap: 8px;
+}
+.variants {
+  grid-column: 1 / -1;
+}
+.variants > button {
+  min-height: 32px;
+  padding: 0;
+  background: none;
+  border: 0;
+  text-align: left;
+}
+.variants > .rows {
+  margin: 0 0 4px 17px;
+}
+.variants li:last-child {
+  border-bottom: 0;
+}
+.add-language {
+  max-width: 420px;
+  margin-top: 18px;
+}
+.offered {
+  margin-top: 6px;
+}
+.offered button {
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding-inline: 0;
+  background: none;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.add-language > p {
+  margin-top: 8px;
+}
+.preferences > * + * {
+  margin-top: 22px;
+}
+.use h3 {
+  margin: 24px 0 8px;
+}
+.use > .apart {
+  margin-top: 24px;
+}
+.tick {
+  display: block;
+}
+.place {
+  gap: 4px 16px;
+}
+.place > .path {
+  flex: 1 1 9rem;
+}
+.add-folder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 10px 16px;
+  align-items: start;
+}
+.add-folder > button {
+  margin-top: calc(1.4rem + 4px);
+}
+.tried {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+.tried + * {
+  margin-top: 10px;
+}
+.profiles .facts {
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
+}
+.profiles .facts dt {
+  overflow-wrap: anywhere;
+}
+.profiles .mark {
+  white-space: normal;
+}
+.profiles .field > input {
+  flex: 1;
+  min-width: 0;
+}
+.numbers-of + p {
+  margin-top: 10px;
+}
+.numbers-of {
+  font-variant-numeric: tabular-nums;
+}
+
 dialog {
   width: min(480px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px - env(safe-area-inset-top) - var(--below));
@@ -1623,6 +1944,24 @@ dialog > * + * {
   }
   .wide {
     display: none;
+  }
+  .profiles {
+    grid-template-columns: minmax(0, 1fr) 310px;
+  }
+  .profiles > nav {
+    grid-column: 1 / -1;
+  }
+  .profiles .side {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    border-bottom: 1px solid var(--rule);
+  }
+  .profiles .side > li {
+    margin-bottom: -1px;
+  }
+  .profiles > section {
+    padding-left: 0;
+    border-left: 0;
   }
 }
 @media (max-width: 56rem) {
@@ -1656,6 +1995,59 @@ dialog > * + * {
     padding: 18px 0 0;
     border-top: 1px solid var(--rule);
     border-left: 0;
+  }
+  .profiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .profiles .side {
+    grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  }
+  .profiles > section {
+    padding: 18px 0;
+  }
+  .profiles > aside {
+    display: contents;
+  }
+  .profiles > aside > section {
+    margin-top: 0;
+    padding: 18px 0;
+  }
+  /* What is not saved yet is in sight wherever the page is, and above the line about the work. */
+  .saving {
+    order: 1;
+    padding-block: 10px;
+    background: var(--ground);
+  }
+  .profiles > aside > .saving {
+    border-top: 1px solid var(--rule);
+  }
+  .saving.is-unsaved {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    padding-bottom: calc(10px + var(--below));
+  }
+  body:has(.working) .saving.is-unsaved {
+    bottom: calc(1.4rem + 11px + var(--below));
+    padding-bottom: 10px;
+  }
+  .rule {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .rule-choices {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .rule-choices > select {
+    flex: 1;
+    min-width: 0;
+  }
+  .add-folder {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .add-folder > button {
+    justify-self: start;
+    margin-top: 0;
   }
   .folder {
     grid-template-columns: minmax(0, 1fr);
@@ -1800,6 +2192,13 @@ dialog > * + * {
   .covered strong {
     font-size: 1.1875rem;
   }
+  .band {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .band-squares {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
   .in-row {
     grid-template-columns: min(6.5rem, 38%) minmax(0, 1fr) 3rem;
     gap: 4px 10px;
@@ -1855,11 +2254,9 @@ dialog > * + * {
 }
 @media (max-width: 40rem) {
   .bar {
-    flex-wrap: wrap;
     gap: 0 12px;
   }
   .bar nav[aria-label="Main"] {
-    flex-wrap: wrap;
     order: 1;
     justify-content: space-between;
     width: 100%;
@@ -1912,7 +2309,8 @@ dialog > * + * {
   .titles tbody th {
     padding-block: 12px;
   }
-  .season button {
+  .season button,
+  .variants > button {
     min-height: 44px;
   }
   .season th {

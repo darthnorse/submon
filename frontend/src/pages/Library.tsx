@@ -4,11 +4,11 @@ import { Link, Route, Routes, useSearchParams } from "react-router";
 import {
   forget,
   isAtRest,
-  isChanging,
   type ListedTitle,
   type MediaKind,
   type Profile,
   type Progress,
+  pacedBy,
   profilesQuery,
   progressQuery,
   type Root,
@@ -19,6 +19,7 @@ import {
   type TitleList,
   titlesQuery,
 } from "../api";
+import { Away } from "../components/Away";
 import { Empty } from "../components/Empty";
 import { Failure } from "../components/Failure";
 import { Folded } from "../components/Folded";
@@ -28,11 +29,13 @@ import { Inspector } from "../components/Inspector";
 import { type Names, useLanguageNames } from "../components/LanguageTag";
 import { Legend } from "../components/Legend";
 import { STATUSES } from "../components/Mark";
+import { NothingAdded } from "../components/NoLanguages";
 import { useIsNarrow } from "../components/narrow";
 import { Pager } from "../components/Pager";
-import { ROOT_PROBLEMS, whyNoLanguages } from "../components/reasons";
+import { whyNoLanguages } from "../components/reasons";
 import { Search } from "../components/Search";
 import { Select } from "../components/Select";
+import { KINDS, kindOf, languagesOf, numberIn, profilesFor } from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { TitleTable } from "../components/TitleTable";
 import { plural } from "../components/text";
@@ -61,11 +64,6 @@ const SORT = [
   ["year", "Newest year"],
   ["added", "Last added"],
 ] as const;
-const KINDS = [
-  ["movie", "Movies"],
-  ["series", "Series"],
-] as const;
-
 const FILTERS = {
   kind: "",
   show: "all",
@@ -82,33 +80,21 @@ type Filters = typeof FILTERS;
 function askedBy({ show, lang, profile, q, sort, page }: Filters, kind: MediaKind): TitleFilters {
   const one = <Key extends string>(options: readonly (readonly [Key, string])[], value: string) =>
     options.find(([key]) => key === value)?.[0] ?? (options[0]?.[0] as Key);
-  const number = (value: string) => (/^[1-9]\d{0,8}$/.test(value) ? Number(value) : undefined);
   const query = q.trim().slice(0, 200);
-  const profileId = number(profile);
+  const profileId = numberIn(profile);
   return {
     kind,
     show: one(SHOW, show),
     sort: one(SORT, sort),
-    page: number(page) ?? 1,
+    page: numberIn(page) ?? 1,
     ...(/^[a-z]{2,3}$/.test(lang) && { lang }),
     ...(profileId && { profile: profileId }),
     ...(query && { q: query }),
   };
 }
 
-/** Whoever only has series begins with them. */
-function kindOf(asked: string, roots: Root[] | undefined): MediaKind {
-  if (asked === "movie" || asked === "series") return asked;
-  const has = (kind: MediaKind) => roots?.some((root) => root.kind === kind);
-  return has("series") && !has("movie") ? "series" : "movie";
-}
-
-const usedFor = (kind: MediaKind, profile: Profile) => profile[kind === "movie" ? "movies" : "series"] > 0;
-
 /** As many languages as have room for a column with words beside the inspector. */
 const MOST_COLUMNS = 4;
-
-const LEAST_WAIT = 10_000;
 
 function Library() {
   const [filters, change] = useFilters(FILTERS, ["selected"]);
@@ -122,19 +108,13 @@ function Library() {
   const names = useLanguageNames();
   const kind = kindOf(filters.kind, roots.data);
   const asked = askedBy(filters, kind);
-  const isBusy = progress !== undefined && isChanging(progress);
   const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
   const [openedAt] = useState(() => Date.now());
   const { data, error, errorUpdatedAt, refetch, isFetching, isPlaceholderData } = useQuery({
     ...titlesQuery(asked),
     enabled: !roots.isPending,
     placeholderData: keepPreviousData,
-    refetchInterval: ({ state: { data, dataUpdatedAt, errorUpdatedAt } }) => {
-      if (!data || !(isBusy || changedAt > data.askedAt)) return false;
-      // Every answer adds up the whole library, which can take a small machine seconds.
-      const wait = Math.max(LEAST_WAIT, 10 * (dataUpdatedAt - data.askedAt));
-      return Math.max(1_000, Math.max(dataUpdatedAt, errorUpdatedAt) + wait - Date.now());
-    },
+    refetchInterval: pacedBy(progress),
   });
   useEffect(() => {
     if (changedAt) forget(profilesQuery, rootsQuery);
@@ -158,7 +138,6 @@ function Library() {
   const offered = languagesOf(profilesFor(asked, profiles), { isRequired: true });
   const table = useRef<HTMLDivElement>(null);
   const focusedRow = useRef<number | null>(null);
-  const away = roots.data?.filter((root) => root.kind === kind && root.health !== "ok") ?? [];
 
   return (
     <>
@@ -205,18 +184,13 @@ function Library() {
         </div>
       </div>
       <Waiting progress={progress} server={servers?.[0]} />
-      {away.map((root) => (
-        <p className="notice" key={root.id}>
-          <bdi>{root.name}</bdi> {root.health !== "ok" && ROOT_PROBLEMS[root.health]}, so SubMon cannot say
-          which subtitles its videos have. <Link to={`/settings/libraries/${root.id}`}>Its settings</Link>
-        </p>
-      ))}
+      <Away roots={roots.data} kind={kind} />
       <div ref={table}>
         <KindTabs kind={kind} titles={(each) => data?.kinds[each].titles} />
       </div>
       {profiles.length > 0 && languagesOf(profilesFor(asked, profiles)).length === 0 && (
         <p className="notice">
-          No languages are wanted yet. <Link to="/setup/languages">Choose languages</Link>
+          No languages are wanted yet. <Link to="/profiles">Choose languages</Link>
         </p>
       )}
       {error && !data && <Failure problem={error} onRetry={refetch} />}
@@ -252,20 +226,6 @@ function Library() {
       )}
     </>
   );
-}
-
-/** The profiles that the titles can follow. */
-function profilesFor({ kind, profile }: TitleFilters, profiles: Profile[]) {
-  const chosen = profiles.filter(({ id }) => id === profile);
-  if (chosen.length > 0) return chosen;
-  const inUse = profiles.filter((each) => usedFor(kind, each));
-  return inUse.length > 0 ? inUse : profiles.slice(0, 1);
-}
-
-/** The filters of the API know only required ones. */
-function languagesOf(profiles: Profile[], { isRequired = false } = {}) {
-  const rules = profiles.flatMap((profile) => profile.rules);
-  return [...new Set(rules.filter((rule) => rule.required || !isRequired).map(({ language }) => language))];
 }
 
 /** The chosen title, or the first. It stays when a reload takes it off the page, with the place it had. */
@@ -419,22 +379,8 @@ function WhyNothing({ asked, isCurrent, roots, progress }: Omit<NothingProps, "f
         </p>
       </Empty>
     );
-  if (roots?.length === 0)
-    return (
-      <Empty title="No library was added yet.">
-        <p>
-          <Link to="/settings/libraries/add">Add folders</Link>
-        </p>
-      </Empty>
-    );
-  if (roots && its.length === 0)
-    return (
-      <Empty title={`No library of ${of} was added yet.`}>
-        <p>
-          <Link to="/settings/libraries/add">Add folders</Link>
-        </p>
-      </Empty>
-    );
+  if (roots?.length === 0) return <NothingAdded />;
+  if (roots && its.length === 0) return <NothingAdded of={of} />;
   if (isKnown && its.some(({ videos }) => videos > 0))
     return <Empty title={`The media server names no ${of} in your folders.`} />;
   if (isKnown) return <Empty title={`There are no ${of} in your folders.`} />;

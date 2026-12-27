@@ -1,0 +1,37 @@
+import type { MediaKind, Profile, Root } from "../api";
+
+/** What the library and the coverage map show, by the filters in their addresses. */
+
+export const KINDS = [
+  ["movie", "Movies"],
+  ["series", "Series"],
+] as const;
+
+/** Undefined when it makes no sense, as an address can be typed. */
+export const numberIn = (value: string) => (/^[1-9]\d{0,8}$/.test(value) ? Number(value) : undefined);
+
+/** Whoever only has series begins with them. */
+export function kindOf(asked: string, roots: Root[] | undefined): MediaKind {
+  if (asked === "movie" || asked === "series") return asked;
+  const has = (kind: MediaKind) => roots?.some((root) => root.kind === kind);
+  return has("series") && !has("movie") ? "series" : "movie";
+}
+
+const usedFor = (kind: MediaKind, profile: Profile) => profile[kind === "movie" ? "movies" : "series"] > 0;
+
+/** The profiles that the titles can follow. */
+export function profilesFor(
+  { kind, profile }: { kind: MediaKind; profile?: number | null },
+  profiles: Profile[],
+) {
+  const chosen = profiles.filter(({ id }) => id === profile);
+  if (chosen.length > 0) return chosen;
+  const inUse = profiles.filter((each) => usedFor(kind, each));
+  return inUse.length > 0 ? inUse : profiles.slice(0, 1);
+}
+
+/** The filters of the API know only required ones. */
+export function languagesOf(profiles: Profile[], { isRequired = false } = {}) {
+  const rules = profiles.flatMap((profile) => profile.rules);
+  return [...new Set(rules.filter((rule) => rule.required || !isRequired).map(({ language }) => language))];
+}

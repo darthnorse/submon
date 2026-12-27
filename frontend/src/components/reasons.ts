@@ -11,10 +11,12 @@ import type {
   VideoFile,
 } from "../api";
 import type { components } from "../api-types";
+import type { LanguageState } from "./LanguageTag";
 import { count, parted } from "./text";
 
 /** What codes of the API mean, in sentences for the owner. A new code without a sentence does not compile. */
 
+type TitlePreview = components["schemas"]["TitlePreview"];
 type RetryAnswer = components["schemas"]["RetryItem"];
 
 const GAPS: Record<Exclude<FileLanguage["reason"], "audio" | "present">, string> = {
@@ -46,6 +48,25 @@ export function whyNot({ status, reason }: FileLanguage, { state, subtitles }: V
 export const WANTS_NONE = "No languages wanted";
 type NoLanguages =
   "Folder not available" | "Not checked yet" | "The file is gone" | "The files are gone" | typeof WANTS_NONE;
+
+/** Why a language of a title would not be there, when it is about one video. */
+export const whyGap = ({ status, reason }: Pick<TitlePreview, "status" | "reason">): string | null =>
+  (status === "missing" || status === "unknown") && reason && reason !== "present" && reason !== "audio"
+    ? GAPS[reason]
+    : null;
+
+/** With why it is not there, from the first file that says so. */
+export function withReason(state: LanguageState, files: readonly VideoFile[]): LanguageState {
+  const { language, required, status } = state;
+  for (const file of files) {
+    const its = file.languages.find(
+      (each) => each.language === language && each.required === required && each.status === status,
+    );
+    const why = its && whyNot(its, file);
+    if (why) return { ...state, why, isUnread: its.reason === "not_read" && file.state === "pending" };
+  }
+  return state;
+}
 
 export const isGone = ({ missing_since }: VideoFile) => missing_since !== null;
 /** SubMon keeps no coverage for such a file. */
@@ -351,6 +372,13 @@ export const HEARING_IMPAIRED: Record<Profile["hearing_impaired"], string> = {
   accept: "count too",
   require: "are the only ones that count",
   reject: "do not count",
+};
+
+/** The same where each stands alone. */
+export const HEARING_IMPAIRED_CHOICES: typeof HEARING_IMPAIRED = {
+  accept: "Count too",
+  require: "Only these count",
+  reject: "Do not count",
 };
 
 /** For the filter of the history. */

@@ -311,6 +311,8 @@ export async function makeHousehold(page: Page, submon: SubMon) {
   await send(page, "PATCH", "/settings", { probe_workers: 3, language_workers: 2 });
   await connect(page, submon);
   await want(page, ["en", "es", "sv"]);
+  const [family] = (await (await page.request.get("/api/v1/profiles")).json()).items;
+  await send(page, "PUT", `/profiles/${family.id}`, { ...family, name: "Family" });
   await page.getByRole("button", { name: "Add 2 folders" }).click();
   await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
   const { items: roots } = await (await page.request.get("/api/v1/roots")).json();

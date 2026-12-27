@@ -2,13 +2,16 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import {
   connect,
+  drawAll,
   expect,
   expectAccessible,
   expectNoSidewaysScrolling,
   heading,
   makeExample,
+  makeHousehold,
   makeLibrary,
   PASSWORD,
+  PICTURES,
   send,
   setPassword,
   takeAway,
@@ -16,9 +19,6 @@ import {
   untilIdle,
   want,
 } from "./submon";
-
-/** Where to put a picture of every screen. Without it, they are only checked. */
-const pictures = process.env.SUBMON_PICTURES;
 
 /** One screen in every size and theme: no serious finding, and nothing beyond the edge. */
 async function look(page: Page, name: string, widths = [1440, 390]) {
@@ -28,13 +28,13 @@ async function look(page: Page, name: string, widths = [1440, 390]) {
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       await expectAccessible(page);
-      if (pictures) {
-        await page.screenshot({ path: `${pictures}/${name}-${width}-${colorScheme}.png`, fullPage: true });
+      if (PICTURES) {
+        await page.screenshot({ path: `${PICTURES}/${name}-${width}-${colorScheme}.png`, fullPage: true });
       }
     }
     await expectNoSidewaysScrolling(page);
     await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
-    if (pictures) await page.screenshot({ path: `${pictures}/${name}-${width}-large.png`, fullPage: true });
+    if (PICTURES) await page.screenshot({ path: `${PICTURES}/${name}-${width}-large.png`, fullPage: true });
     await expectNoSidewaysScrolling(page);
     await page.evaluate(() => document.documentElement.style.removeProperty("font-size"));
   }
@@ -156,9 +156,9 @@ test("the screens of the settings", async ({ page, submon }) => {
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await look(page, "32-change-folder-refused");
-  mkdirSync(`${submon.media}/away`);
+  mkdirSync(`${submon.files}/away`);
   for (let n = 0; n < 20; n += 1)
-    renameSync(`${submon.media}/films/Film ${n} (2001)`, `${submon.media}/away/${n}`);
+    renameSync(`${submon.files}/films/Film ${n} (2001)`, `${submon.files}/away/${n}`);
   let goOn = () => {};
   const held = new Promise<void>((resolve) => {
     goOn = resolve;
@@ -175,7 +175,7 @@ test("the screens of the settings", async ({ page, submon }) => {
   await page.getByRole("button", { name: "Close" }).click();
   await films.getByRole("button", { name: "Scan now" }).click();
   await expect(films).toContainText("20 of 62", { timeout: 20_000 });
-  renameSync(`${submon.media}/tv`, `${submon.media}/tv-away`);
+  renameSync(`${submon.files}/tv`, `${submon.files}/tv-away`);
   await page.getByRole("region", { name: "סדרות" }).getByRole("button", { name: "Scan now" }).click();
   await expect(page.getByText("Is its disk or share mounted?")).toBeVisible({ timeout: 20_000 });
   await look(page, "33-libraries-with-problems");
@@ -321,8 +321,8 @@ test.describe("with the example library", () => {
     await open(page, "/library?q=amelie", "Amélie");
     await look(page, "80-movie-with-picture", ALL);
     await submon.switchJellyfinOff();
-    mkdirSync(`${submon.media}/films/New (2026)`);
-    writeFileSync(`${submon.media}/films/New (2026)/New (2026).mkv`, "new");
+    mkdirSync(`${submon.files}/films/New (2026)`);
+    writeFileSync(`${submon.files}/films/New (2026)/New (2026).mkv`, "new");
     const [root] = (await (await page.request.get("/api/v1/roots")).json()).items;
     await send(page, "POST", "/scans", { root_id: root.id });
     await page.goto("/library");
@@ -379,7 +379,7 @@ test.describe("with the example library", () => {
     await page.getByRole("slider").focus();
     for (let step = 0; step < 7; step += 1) await page.keyboard.press("ArrowLeft");
     await expect(page.locator(".told")).toBeVisible();
-    if (pictures) await page.screenshot({ path: `${pictures}/97-overview-on-a-day.png`, fullPage: true });
+    if (PICTURES) await page.screenshot({ path: `${PICTURES}/97-overview-on-a-day.png`, fullPage: true });
     await page.getByText("As a table").click();
     await look(page, "98-overview-table", ALL);
     await want(page, ["en", "es", "sv", "da", "ar", "pt", "zh", "he"]);
@@ -410,6 +410,60 @@ test.describe("with the example library", () => {
     await look(page, "104-movie-with-history", ALL);
   });
 
+  test("the screens of the coverage map and the profiles", async ({ page, submon }) => {
+    test.setTimeout(500_000);
+    await makeExample(page, submon, []);
+    await page.goto("/coverage");
+    await expect(page.getByText("No languages are wanted yet.")).toBeVisible();
+    await look(page, "106-coverage-no-languages", ALL);
+    await page.getByRole("link", { name: "Choose languages" }).click();
+    await expect(page.getByText("No languages yet.")).toBeVisible();
+    await look(page, "107-profile-without-languages", ALL);
+    await want(page, ["en", "es", "sv", "da", "ar", "pt", "zh", "he"]);
+    await untilIdle(page);
+    await page.goto("/coverage?kind=series");
+    await drawAll(page);
+    await look(page, "108-coverage-series", ALL);
+    await page.locator(".square.shape-missing").first().click();
+    await expect(page.getByRole("dialog").locator("dt")).toHaveCount(8);
+    await look(page, "109-coverage-episode", ALL);
+    await page.goto("/coverage?kind=movie&lang=es");
+    await drawAll(page);
+    await look(page, "110-coverage-movies", ALL);
+    await page.goto("/profiles");
+    await expect(page.locator(".numbers-of")).toHaveAttribute("aria-busy", "false");
+    await look(page, "111-profile-eight-languages", ALL);
+    await page.getByLabel("Arabic: when").selectOption("Not when spoken");
+    await page.getByRole("button", { name: /^Spanish: All 3/ }).click();
+    await page.getByRole("checkbox", { name: "Latin American Spanish" }).uncheck();
+    await page.getByLabel("Add a language").fill("nor");
+    await page.getByRole("searchbox", { name: "Find" }).fill("die");
+    await page.getByRole("button", { name: /^Die Hard/ }).click();
+    await expect(page.locator("aside .facts").nth(1)).toBeVisible();
+    await expect(page.locator(".numbers-of")).toHaveAttribute("aria-busy", "false");
+    await look(page, "112-profile-changed", ALL);
+    const [profile] = (await (await page.request.get("/api/v1/profiles")).json()).items;
+    await send(page, "PUT", "/profiles/1", { ...profile, rules: profile.rules.slice(1) });
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByText("This profile was changed somewhere else meanwhile.")).toBeVisible();
+    await look(page, "113-profile-changed-elsewhere", ALL);
+    await page.getByRole("link", { name: "Library" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await look(page, "114-profile-leaving", ALL);
+    await page.getByRole("button", { name: "Leave without saving" }).click();
+    await page.goto("/profiles/1?tab=preferences");
+    await expect(page.getByText("What counts")).toBeVisible();
+    await look(page, "115-profile-preferences", ALL);
+    await page.getByRole("link", { name: "Name and use" }).click();
+    await page.getByLabel("Folder in it").fill("Classics");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByText("No videos there")).toBeVisible();
+    await look(page, "116-profile-use", ALL);
+    await page.goto("/profiles/new");
+    await expect(page.getByLabel("Name")).toBeVisible();
+    await look(page, "117-profile-new", ALL);
+  });
+
   test("the screens of a folder that is away", async ({ page, submon }) => {
     test.setTimeout(400_000);
     await makeExample(page, submon);
@@ -422,5 +476,49 @@ test.describe("with the example library", () => {
     await look(page, "82-nothing-matches-folder-away", ALL);
     await open(page, "/library?q=die+hard", "Die Hard");
     await look(page, "83-movie-folder-away", ALL);
+  });
+});
+
+test.describe("as at home", () => {
+  test.skip(!PICTURES, "Only for its pictures.");
+  test.use({ options: { hasHousehold: true } });
+
+  test("the screens of a home", async ({ page, submon }) => {
+    test.setTimeout(1_200_000);
+    const ALL = [1440, 1024, 390];
+    await makeHousehold(page, submon);
+    const see = async (name: string, address: string, ready: string) => {
+      await page.goto(address);
+      await expect(page.locator(ready).first()).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      if (ready === ".band") await drawAll(page);
+      await look(page, `home-${name}`, ALL);
+    };
+    const idOf = async (name: string, kind: string) =>
+      (await (await page.request.get(`/api/v1/titles?kind=${kind}&q=${name}`)).json()).items[0].id;
+    await see("01-overview", "/overview", ".stack");
+    await see("02-library-movies", "/library?kind=movie", "tbody tr");
+    await see("03-library-series", "/library?kind=series", "tbody tr");
+    const [movie] = (await (await page.request.get("/api/v1/titles?kind=movie&show=missing")).json()).items;
+    await see("04-movie", `/library/${movie.id}`, ".video");
+    await see("05-show", `/library/${await idOf("The Ninth Ferry", "series")}`, ".seasons");
+    await see("06-coverage-series", "/coverage?kind=series&lang=es", ".band");
+    await page.locator(".square.shape-missing").nth(3).click();
+    await expect(page.getByRole("dialog").locator("dt")).toHaveCount(3);
+    await look(page, "home-07-coverage-episode", ALL);
+    await see("08-coverage-movies", "/coverage?kind=movie&lang=es", ".band");
+    await see("09-profile", "/profiles", ".rule");
+    await page.getByLabel("English: when").selectOption("Not when spoken");
+    await expect(page.locator(".numbers-of")).toContainText("becomes");
+    await look(page, "home-10-profile-changed", ALL);
+    await page.getByRole("button", { name: "Discard" }).click();
+    await see("11-profile-preferences", "/profiles/1?tab=preferences", ".options");
+    await see("12-profile-of-the-children", "/profiles/2?tab=use", ".place");
+    await see("13-scans", "/activity", ".scans > li");
+    await see("14-history", "/activity?tab=history", "li.event");
+    await see("15-review", "/review", ".review > li");
+    await see("16-media-server", "/settings/server", ".facts");
+    await see("17-libraries", "/settings/libraries", ".root");
+    await see("18-reading", "/settings/reading", "select");
   });
 });

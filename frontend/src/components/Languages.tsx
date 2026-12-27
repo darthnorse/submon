@@ -60,16 +60,18 @@ export function moved(codes: string[], code: string, by: -1 | 1): string[] {
   return [...rest.slice(0, to), code, ...rest.slice(to)];
 }
 
-/** Those that stay keep their rule. A new one accepts every variant. */
+/** It accepts every variant. */
+export const newRule = (code: string, languages: Language[]): Rule => ({
+  language: code,
+  choices: languages.find((each) => each.code === code)?.variants.map((each) => each.code) ?? [code],
+  required: true,
+  unless_audio: false,
+});
+
+/** Those that stay keep their rule. */
 export function rulesFor(wanted: string[], profile: Profile, languages: Language[]): Rule[] {
   return wanted.map(
-    (code) =>
-      profile.rules.find(({ language }) => language === code) ?? {
-        language: code,
-        choices: languages.find((each) => each.code === code)?.variants.map((each) => each.code) ?? [code],
-        required: true,
-        unless_audio: false,
-      },
+    (code) => profile.rules.find(({ language }) => language === code) ?? newRule(code, languages),
   );
 }
 
@@ -232,7 +234,7 @@ interface MoveProps {
   onMove: () => void;
 }
 
-function Move({ name, by, atEnd, onMove }: MoveProps) {
+export function Move({ name, by, atEnd, onMove }: MoveProps) {
   const text = by < 0 ? "Up" : "Down";
   return (
     // Not `disabled`, which would take the focus from a language that has just arrived at the end.

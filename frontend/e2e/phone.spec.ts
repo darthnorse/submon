@@ -1,13 +1,16 @@
 import type { Locator, Page } from "@playwright/test";
 import {
   connect,
+  drawAll,
   expect,
   expectAccessible,
   expectNoSidewaysScrolling,
   heading,
   makeExample,
+  makeHousehold,
   makeLongSeason,
   PASSWORD,
+  PICTURES,
   photograph,
   setPassword,
   test,
@@ -40,7 +43,7 @@ async function expectTouchable(page: Page) {
       );
       const targets = [...document.querySelectorAll("a:not(.skip), button, input, select, textarea, summary")]
         .filter(isShown)
-        .filter((element) => !element.closest(".working"))
+        .filter((element) => !element.closest(".working, .is-unsaved"))
         .map((element) => ({ element, on: place(element), box: place(element).getBoundingClientRect() }));
       const crowded = targets.flatMap(({ on, box }, at) =>
         targets.slice(at + 1).flatMap((other) => {
@@ -61,8 +64,6 @@ async function expectTouchable(page: Page) {
   // What depends on the width of the screen follows a moment later.
   await expect.poll(wrong).toEqual([]);
 }
-
-const PICTURES = process.env.SUBMON_PICTURES;
 
 /** The screen upright, on a narrower phone, and on its side. */
 async function look(page: Page, name: string) {
@@ -242,6 +243,67 @@ test.describe("with the example library", () => {
     await look(page, "31-history-filters");
   });
 
+  test("the map and the profiles with a finger", async ({ page, submon }) => {
+    await makeExample(page, submon, ["en", "es", "sv", "da", "ar", "pt", "zh", "he"]);
+    await page.goto("/overview");
+    await tap(page.getByRole("link", { name: "Coverage" }));
+    const season = page.getByRole("button", { name: /Łódź.*, season 3, \d+ of 5 missing/ });
+    await expect(season).toBeVisible();
+    await look(page, "33-coverage");
+    await tap(page.getByRole("button", { name: "Filters" }));
+    await expect(page.getByLabel("Show")).toBeVisible();
+    await look(page, "34-coverage-filters");
+    await tap(season);
+    const sheet = page.getByRole("dialog", { name: /Łódź.*, season 3/ });
+    await expect(sheet.getByRole("listitem")).toHaveCount(5);
+    await tap(sheet.getByRole("button", { name: /^2 Two in one/ }));
+    await expect(sheet.locator("dt")).toHaveCount(8);
+    await look(page, "35-coverage-season");
+    await tap(sheet.getByRole("button", { name: "Close" }));
+    await expect(sheet).toHaveCount(0);
+    await expect(season).toBeFocused();
+    await tap(season);
+    await page.touchscreen.tap(180, 40);
+    await expect(sheet).toHaveCount(0);
+    await tap(season);
+    await tap(sheet.getByRole("button", { name: /^2 Two in one/ }));
+    await tap(sheet.getByRole("link", { name: "Open the episode" }));
+    await expect(page.getByRole("button", { name: "Episode 2", exact: true })).toBeVisible();
+    await page.goBack();
+    await tap(page.getByRole("link", { name: "Movies" }));
+    await expect(page.getByRole("button", { name: /^.?2000s/ })).toBeVisible();
+    await look(page, "36-coverage-movies");
+
+    await tap(page.getByRole("link", { name: "Profiles" }));
+    await expect(page.locator(".rule")).toHaveCount(8);
+    await look(page, "37-profile");
+    await tap(page.getByRole("button", { name: "Move Spanish up" }));
+    await page.getByLabel("Arabic: when").selectOption("Not when spoken");
+    await tap(page.getByRole("button", { name: /^Spanish: All 3/ }));
+    await tap(page.getByRole("checkbox", { name: "European Spanish" }));
+    await expect(page.getByRole("button", { name: "Save changes" })).toBeInViewport();
+    await expect(page.getByRole("heading", { name: "Missing if you save" })).toBeVisible();
+    await expect(page.locator(".numbers-of")).toHaveAttribute("aria-busy", "false");
+    await look(page, "38-profile-changed");
+    await tap(page.getByRole("link", { name: "Overview" }));
+    await expect(page.getByRole("dialog", { name: "Leave without saving?" })).toBeInViewport({ ratio: 1 });
+    await look(page, "39-profile-leaving");
+    await tap(page.getByRole("button", { name: "Cancel" }));
+    await tap(page.getByRole("button", { name: "Save changes" }));
+    await expect(page.getByText("Saved.")).toBeVisible();
+    await tap(page.getByRole("link", { name: "Preferences" }));
+    await look(page, "40-profile-preferences");
+    await tap(page.getByRole("link", { name: "Name and use" }));
+    await page.getByLabel("Folder in it").fill("Classics");
+    await tap(page.getByRole("button", { name: "Add folder" }));
+    await expect(page.getByText("Not saved yet")).toBeVisible();
+    await look(page, "41-profile-use");
+    await tap(page.getByRole("button", { name: "Discard" }));
+    await tap(page.getByRole("link", { name: "New profile" }));
+    await page.getByLabel("Name").fill("Kids");
+    await look(page, "42-profile-new");
+  });
+
   test("a link goes to its episode in a season of 800, and a reload stays there", async ({
     page,
     submon,
@@ -261,5 +323,36 @@ test.describe("with the example library", () => {
     await expect(table).toHaveAttribute("aria-busy", "false");
     // The browser scrolls by whole pixels, and rows end between them.
     await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+  });
+});
+
+test.describe("as at home", () => {
+  test.skip(!PICTURES, "Only for its pictures.");
+  test.use({ options: { hasHousehold: true } });
+
+  test("the screens of a home", async ({ page, submon }) => {
+    test.setTimeout(900_000);
+    await makeHousehold(page, submon);
+    const see = async (name: string, address: string, ready: string) => {
+      await page.goto(address);
+      await expect(page.locator(ready).first()).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      if (ready === ".band") await drawAll(page);
+      await look(page, `home-${name}`);
+    };
+    await see("01-overview", "/overview", ".stack");
+    await see("02-library-movies", "/library?kind=movie", "tbody tr");
+    await see("03-library-series", "/library?kind=series", "tbody tr");
+    await see("04-coverage-series", "/coverage?kind=series&lang=es", ".band");
+    await tap(page.locator("button.run").first());
+    await tap(page.getByRole("dialog").locator("li button").nth(2));
+    await expect(page.getByRole("dialog").locator("dt")).toHaveCount(3);
+    await look(page, "home-05-coverage-season");
+    await see("06-coverage-movies", "/coverage?kind=movie&lang=es", ".band");
+    await see("07-profile", "/profiles", ".rule");
+    await see("08-profile-of-the-children", "/profiles/2?tab=use", ".place");
+    await see("09-history", "/activity?tab=history", "li.event");
+    await see("10-review", "/review", ".review > li");
+    await see("11-libraries", "/settings/libraries", ".root");
   });
 });
