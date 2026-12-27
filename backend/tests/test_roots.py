@@ -1,6 +1,6 @@
 import errno
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path, PurePosixPath
@@ -341,10 +341,10 @@ def test_health_that_changed_while_the_disk_was_looked_at(
     remember(sessions, root_id, films(1))
     with sessions.begin() as db:
         db.get_one(Root, root_id).health = before
-    real = roots._health
+    real = roots.health_of
 
-    def look(db: Session, root: Root) -> tuple[Health, str | None]:
-        real(db, root)
+    def look(raw_path: bytes, files: Callable[[], Sequence[bytes]]) -> tuple[Health, str | None]:
+        real(raw_path, files)
         with sessions.begin() as other:
             row = other.get_one(Root, root_id)
             row.health, row.health_detail = meanwhile, "of the other"
@@ -352,7 +352,7 @@ def test_health_that_changed_while_the_disk_was_looked_at(
             other.execute(update(MediaFile).values(coverage_stale=False))
         return found, "of this one"
 
-    monkeypatch.setattr(roots, "_health", look)
+    monkeypatch.setattr(roots, "health_of", look)
     assert health(sessions, root_id) == (found, "of this one")
     with sessions() as db:
         assert db.scalar(select(Root.health)) is found

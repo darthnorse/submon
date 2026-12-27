@@ -9,7 +9,7 @@ from pathlib import Path
 
 from submon.files import primitives
 from submon.files.journal import Journal, Operation, State
-from submon.files.primitives import fingerprint
+from submon.files.primitives import Held, fingerprint, move_no_replace
 from submon.files.service import FileService
 
 OLD, NEW = b"old\r\n", b"new\n" * 1000
@@ -59,9 +59,9 @@ def burn_inside_moves(fuse: Fuse) -> None:
         fuse()
         return write(handle, content[:1500])
 
-    def burn_then_rename(*args: object) -> None:
+    def burn_then_rename(*args: object, **kwargs: object) -> None:
         fuse()
-        rename(*args)  # type: ignore[arg-type]
+        rename(*args, **kwargs)  # type: ignore[arg-type]
 
     os.rename = burn_then_rename  # type: ignore[assignment]
     os.link = link_then_burn  # type: ignore[assignment]
@@ -113,6 +113,11 @@ def assert_settled(folder: Path, kind: str, *, undoing: bool = False) -> None:
     require(backups == ([OLD] if kind == "replace" and finished else []), f"{kind} has the wrong backup")
 
 
+def move(source: Path, target: Path) -> str:
+    with Held(Path("/"), (source, target)) as held:
+        return move_no_replace(held.entry(source), held.entry(target))
+
+
 def change(service: FileService, library: Path, kind: str) -> Operation:
     film, new = library / "film.srt", library / "new.srt"
     if kind == "create":
@@ -123,12 +128,14 @@ def change(service: FileService, library: Path, kind: str) -> Operation:
 
 
 def run_until_killed(folder: Path, action: str, steps: int) -> None:
-    """The action is a kind of change, "recover", or the id of an operation to roll back."""
+    """The action is a kind of change, "try", "recover", or the id of an operation to roll back."""
     fuse = Fuse(steps)
     burn_inside_moves(fuse)
     service = service_for(folder, fuse)
     if action in KINDS:
         change(service, folder / "library", action)
+    elif action == "try":
+        service.can_write(folder / "library")
     elif action == "recover":
         service.recover()
     else:

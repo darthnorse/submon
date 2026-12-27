@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     TypeDecorator,
     UniqueConstraint,
+    false,
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, validates
@@ -233,6 +234,8 @@ class Root(_HasPath, Base):
     server_folder: Mapped[str]
     """This folder as the media server names it."""
     exclusions: Mapped[list[str]] = mapped_column(JSON, default=list)
+    may_write: Mapped[bool] = mapped_column(default=False, server_default=false())
+    """The owner allowed SubMon to save subtitles in it. A new path takes that back."""
     health: Mapped[Health] = mapped_column(_one_of(Health), default=Health.OK)
     health_detail: Mapped[str | None]
     last_complete_scan: Mapped[datetime | None]

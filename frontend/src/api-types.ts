@@ -1760,6 +1760,8 @@ export interface components {
             link?: components["schemas"]["Link"] | null;
             /** Exclusions */
             exclusions?: string[] | null;
+            /** May Write */
+            may_write?: boolean | null;
             /**
              * Confirm
              * @default false
@@ -1788,6 +1790,8 @@ export interface components {
             path: string;
             /** Exclusions */
             exclusions: string[];
+            /** May Write */
+            may_write: boolean;
             health: components["schemas"]["Health"];
             /** Health Message */
             health_message: string | null;

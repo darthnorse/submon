@@ -42,6 +42,7 @@ const films = {
   kind: "movie",
   path: "/media/films",
   exclusions: ["Extras"],
+  may_write: false,
   health: "ok",
   health_message: null,
   last_complete_scan: null,
@@ -129,6 +130,44 @@ test("the question goes away when a newer scan found the files again", async () 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.getByRole("alert").textContent).toContain("scanned again");
   expect(screen.queryByRole("button", { name: "Accept the missing files" })).toBeNull();
+});
+
+const mayWrite = () =>
+  screen.findByRole<HTMLInputElement>("checkbox", { name: "SubMon may save subtitles here" });
+
+test("writing is allowed for a folder, and taken back", async () => {
+  let now = films;
+  const { answer, give } = later();
+  const sent = open("libraries", {
+    "GET /roots": () => page(now),
+    "PATCH /roots/1": ({ body }) => {
+      now = { ...films, may_write: body.may_write as boolean };
+      return body.may_write ? answer : [200, now];
+    },
+  });
+  const box = await mayWrite();
+  expect(box.checked).toBe(false);
+  fireEvent.click(box);
+  expect(await screen.findByText("One moment…")).toBeTruthy();
+  expect(box.checked).toBe(true);
+  fireEvent.click(box);
+  await act(async () => give([200, now]));
+  await waitFor(() => expect(screen.queryByText("One moment…")).toBeNull());
+  expect(box.checked).toBe(true);
+  fireEvent.click(box);
+  await waitFor(() => expect(box.checked).toBe(false));
+  await waitFor(() =>
+    expect(sent.map(({ body }) => body)).toEqual([{ may_write: true }, { may_write: false }]),
+  );
+});
+
+test("a folder that cannot be written says why, and stays closed", async () => {
+  const reason = "This folder is mounted read-only. Mount it with write access and try again.";
+  open("libraries", { "PATCH /roots/1": () => refusal(409, "folder_read_only", reason) });
+  const box = await mayWrite();
+  fireEvent.click(box);
+  expect((await screen.findByRole("alert")).textContent).toBe(reason);
+  expect(box.checked).toBe(false);
 });
 
 test("a removed folder is forgotten, and the page says so", async () => {

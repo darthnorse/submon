@@ -4,61 +4,46 @@ unRAID combines several disks into one user share, and such a share may not supp
 This check finds out whether SubMon can rename, replace and undo subtitle files there without ever overwriting
 one, even if it is killed halfway.
 
-It uses **only an empty folder that you create**. It stops without changing anything if the folder is not empty,
-it has no network access, and it removes what it made.
+It uses **only an empty folder that it creates** in the share, and the same folder on one array disk. It stops
+without changing anything if that folder exists already, it has no network access, and it removes what it made.
 
 ## Run it
 
-Open the unRAID terminal. Replace `media` with the name of the share that holds your films.
-
-1. Create an empty folder:
-
-   ```sh
-   mkdir /mnt/user/media/submon-check && chown 99:100 /mnt/user/media/submon-check
-   ```
-
-2. Download the check:
-
-   ```sh
-   curl -fsSL -o /tmp/fs_check.pyz https://raw.githubusercontent.com/darthnorse/submon/main/spike/fs_check.pyz
-   ```
-
-3. Run it. The first time, Docker also downloads Python, about 45 MB.
-
-   ```sh
-   docker run --rm --network none --user 99:100 -v /mnt/user/media/submon-check:/check -v /tmp/fs_check.pyz:/fs_check.pyz:ro python:3.14-slim python /fs_check.pyz /check
-   ```
-
-4. Copy the result, which looks like this:
-
-   ```json
-   {
-     "filesystem": "fuse.shfs",
-     "move_method": "claim",
-     "checks": {"create": "pass", "rename": "pass", "replace": "pass", "rollback": "pass", "kill_and_recover": "pass", "race": "pass"}
-   }
-   ```
-
-5. Remove the empty folder:
-
-   ```sh
-   rmdir /mnt/user/media/submon-check
-   ```
-
-## Also check moves between disks
-
-A share can keep an existing subtitle on an array disk while new files go to the cache drive. To try that, repeat steps
-1 to 3 with the same folder on one array disk as well. Replace `disk1` with a disk that already holds part of the share.
+Open the unRAID terminal and paste all of this. `media` in the second line is the name of the share that holds your
+films; change it there if yours has another name. The first time, Docker also downloads Python, about 45 MB.
 
 ```sh
-mkdir -p /mnt/user/media/submon-check /mnt/disk1/media/submon-check
-chown 99:100 /mnt/user/media/submon-check /mnt/disk1/media/submon-check
-docker run --rm --network none --user 99:100 -v /mnt/user/media/submon-check:/check -v /mnt/disk1/media/submon-check:/disk -v /tmp/fs_check.pyz:/fs_check.pyz:ro python:3.14-slim python /fs_check.pyz /check --disk-folder /disk
-rmdir /mnt/user/media/submon-check; rmdir /mnt/disk1/media/submon-check 2>/dev/null
+(
+share=media
+set -e
+check=/mnt/user/$share/submon-check
+disk=$(ls -d /mnt/disk[0-9]*/"$share" 2>/dev/null | head -n 1)
+curl -fsSL -o /tmp/fs_check.pyz https://raw.githubusercontent.com/darthnorse/submon/main/spike/fs_check.pyz
+mkdir "$check"
+trap 'rmdir "$check"; [ -z "$disk" ] || rmdir "$disk/submon-check" 2>/dev/null || true' EXIT
+[ -z "$disk" ] || mkdir -p "$disk/submon-check"
+chown 99:100 "$check" ${disk:+"$disk/submon-check"}
+docker run --rm --network none --user 99:100 -v "$check":/check ${disk:+-v "$disk/submon-check":/disk} \
+  -v /tmp/fs_check.pyz:/fs_check.pyz:ro python:3.14-slim python /fs_check.pyz /check ${disk:+--disk-folder /disk}
+)
 ```
 
-The result has one more line, `between_disks`. "Not tested: new files go to the same disk" means that you should try
-another disk.
+The result looks like this:
+
+```json
+{
+  "filesystem": "fuse.shfs",
+  "move_method": "claim",
+  "checks": {
+    "create": "pass", "rename": "pass", "replace": "pass", "rollback": "pass", "kill_and_recover": "pass",
+    "write_test": "pass", "swapped_folder": "pass", "race": "pass", "between_disks": "pass"
+  }
+}
+```
+
+`swapped_folder` swaps the folder for a link to another one in the middle of a change: nothing may change there.
+`between_disks` has a file on an array disk while new files go to the cache drive. "Not tested: new files go to the
+same disk" is no failure: the share then has no cache drive, or uses that disk for new files.
 
 ## Read the result
 

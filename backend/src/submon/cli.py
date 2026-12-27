@@ -28,11 +28,12 @@ def _serve() -> int:
     import uvicorn
 
     from submon.api.app import create_app
+    from submon.downloads.permission import LibraryFiles
 
     config = load_config()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     uvicorn.run(
-        create_app(config),
+        create_app(config, files=LibraryFiles(config.journals)),
         # All addresses, IPv4 and IPv6.
         host="",
         port=config.port,

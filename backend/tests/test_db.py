@@ -817,3 +817,30 @@ def test_wheel_migrates_an_empty_folder(tmp_path: Path) -> None:
     )
     assert Path(result.stdout.strip()).is_relative_to(tmp_path / "site")
     assert (tmp_path / "config" / "submon.db").is_file()
+
+
+def test_folders_from_before_may_not_be_written(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    first = tmp_path / "first"
+    shutil.copytree(migrations.MIGRATIONS, first, ignore=shutil.ignore_patterns("__pycache__", "0002_*"))
+    with monkeypatch.context() as before:
+        before.setattr(migrations, "MIGRATIONS", first)
+        migrate(config)
+    with closing(sqlite3.connect(config.database)) as database, database:
+        database.execute(
+            "INSERT INTO media_server (id, kind, address, token, name, server_id)"
+            " VALUES (1, 'plex', 'http://nas', x'00', 'Home', '1')"
+        )
+        database.execute(
+            "INSERT INTO root (id, raw_path, path, server_id, name, media_type, library_id, library_gone,"
+            " server_folder, exclusions, health)"
+            " VALUES (7, x'2f6d', '/m', 1, 'Films', 'movie', '1', 0, '/data', '[]', 'ok')"
+        )
+    migrate(config)
+    factory = open_database(config.database, Vault(read_key(config)))
+    with factory() as db:
+        old, new = db.get_one(models.Root, 7), add_root(db)
+        assert (old.may_write, new.may_write) == (False, False)
+        assert new.id == 8
+    factory.kw["bind"].dispose()

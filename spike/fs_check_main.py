@@ -24,11 +24,14 @@ from crash_child import (
     each_run,
     files,
     fresh,
+    move,
     run_until_killed,
     service_for,
     visible,
 )
-from submon.files.primitives import TargetExists, fingerprint, move_no_replace
+from submon.files.journal import Journal, State
+from submon.files.primitives import FileOpError, TargetExists, fingerprint
+from submon.files.service import FileService
 
 RACERS, ROUNDS = 8, 25
 
@@ -69,6 +72,63 @@ def kill_and_recover(folder: Path) -> None:
                 assert_settled(place, kind, undoing=undoing)
                 if not killed and not undoing and visible(place) != RESULT[kind]:
                     raise AssertionError(f"{kind} did not reach its result")
+
+
+def write_test(folder: Path) -> None:
+    """What SubMon does before it is allowed to write in a folder."""
+    for steps in range(1, 80):
+        place = fresh(folder / str(steps))
+        killed = killed_child(place, "try", steps)
+        service_for(place).recover()
+        if files(place) != START:
+            raise AssertionError("the test of a folder left a file")
+        if not killed:
+            return
+    raise AssertionError("the test of a folder never finished")
+
+
+def swapped_folder(folder: Path) -> None:
+    """Swaps the folder for a link to another one, at every step of a change and of its undo."""
+    for kind in KINDS:
+        for undoing in (False, True):
+            step = 1
+            while swapped_at(folder / f"{kind}-{undoing}-{step}", kind, step, undoing):
+                step += 1
+
+
+def swapped_at(place: Path, kind: str, step: int, undoing: bool) -> bool:
+    library = fresh(place) / "library"
+    elsewhere = fresh(place / "elsewhere")
+    steps = 0
+
+    def swap(_: State) -> None:
+        nonlocal steps
+        steps += 1
+        if steps == step:
+            library.rename(place / "moved")
+            library.symlink_to(elsewhere / "library")
+
+    service = FileService(place, Journal(place / "journal"), on_step=swap)
+    undo = change(service_for(place), library, kind).id if undoing else None
+    try:
+        service.rollback(undo) if undo else change(service, library, kind)
+        finished = True
+    except FileOpError:
+        finished = False
+    if files(elsewhere) != START:
+        raise AssertionError(f"{kind} was led to another folder")
+    if steps < step:
+        return False
+    # The last step is saved after the last look at the folder.
+    if finished and not undo and steps > step:
+        raise AssertionError(f"{kind} did not notice that its folder was moved")
+    library.unlink()
+    (place / "moved").rename(library)
+    service_for(place).recover()
+    expected = RESULT[kind] if finished and not undo else START
+    if visible(place) != expected or Journal(place / "journal").unfinished():
+        raise AssertionError(f"{kind} left {sorted(visible(place))}")
+    return True
 
 
 def killed_child(folder: Path, action: str, steps: int) -> bool:
@@ -150,10 +210,10 @@ def between_disks(folder: Path, disk_folder: Path) -> str:
         raise AssertionError("the disk folder is not part of the share")
     rename, on_same_disk = os.rename, []
 
-    def watch(source: Path, target: Path) -> None:
-        if target.is_symlink():
-            on_same_disk.append((on_disk / target.name).is_symlink())
-        rename(source, target)
+    def watch(source: str, target: str, **folders: int) -> None:
+        if (library / target).is_symlink():
+            on_same_disk.append((on_disk / target).is_symlink())
+        rename(source, target, **folders)
 
     os.rename = watch  # type: ignore[assignment]
     try:
@@ -174,7 +234,7 @@ def examine(folder: Path, disk_folder: Path | None) -> dict[str, object]:
     probe = folder / "probe"
     probe.write_bytes(OLD)
     try:
-        method = move_no_replace(probe, folder / "probe.moved")
+        method = move(probe, folder / "probe.moved")
     except Exception as error:
         method = f"none: {error}"
     checks: dict[str, Callable[[Path], str | None]] = {
@@ -183,6 +243,8 @@ def examine(folder: Path, disk_folder: Path | None) -> dict[str, object]:
         "replace": lambda path: one_change(path, "replace"),
         "rollback": rollback,
         "kill_and_recover": kill_and_recover,
+        "write_test": write_test,
+        "swapped_folder": swapped_folder,
         "race": race,
     }
     if disk_folder:

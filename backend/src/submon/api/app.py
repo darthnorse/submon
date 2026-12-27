@@ -30,7 +30,7 @@ from submon.api.routes import (
     titles,
 )
 from submon.api.schemas import ErrorBody
-from submon.api.service import API, Service
+from submon.api.service import API, Files, Service
 from submon.config import Config, ConfigError
 from submon.library.folders import Looks
 from submon.servers.plex_account import PlexHosts
@@ -55,9 +55,14 @@ _HEADERS = {
 }
 
 
-def create_app(config: Config, *, worker: bool = True, plex: PlexHosts = _PLEX) -> FastAPI:
-    """`worker=False` is for tests: the worker is there, but does nothing by itself. So is another `plex`."""
-    service = Service(config, worker=worker)
+def create_app(
+    config: Config, *, files: Files | None = None, worker: bool = True, plex: PlexHosts = _PLEX
+) -> FastAPI:
+    """Without `files`, no folder can be opened for writing.
+
+    `worker=False` is for tests: the worker is there, but does nothing by itself. So is another `plex`.
+    """
+    service = Service(config, worker=worker, files=files)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

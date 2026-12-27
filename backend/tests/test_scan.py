@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ import tempfile
 import traceback
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import nullcontext
+from importlib.util import resolve_name
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +19,7 @@ from sqlalchemy import event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
+import submon
 from gen.files import later, snapshot
 from gen.library import die_hard, make_library
 from library_db import add_root, opened
@@ -1537,3 +1540,47 @@ def test_no_file_changing_code_is_loaded() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True
     )
     assert done.stdout.strip() == "[]"
+
+
+def imports(module: Path, name: str) -> set[str]:
+    """All that the module names in an import, wherever that stands in it."""
+    package = name if module.name == "__init__.py" else name.rpartition(".")[0]
+    found = set()
+    for node in ast.walk(ast.parse(module.read_text("utf-8"))):
+        if isinstance(node, ast.Import):
+            found |= {each.name for each in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            source = resolve_name("." * node.level + (node.module or ""), package)
+            found |= {source} | {f"{source}.{each.name}" for each in node.names}
+    return found
+
+
+def test_only_downloads_imports_the_file_service() -> None:
+    package = Path(submon.__file__).parent
+    names = {
+        path: ".".join(("submon", *path.relative_to(package).with_suffix("").parts)).removesuffix(".__init__")
+        for path in package.rglob("*.py")
+    }
+    users = {
+        name
+        for path, name in names.items()
+        if any(f"{each}.".startswith("submon.files.") for each in imports(path, name))
+    }
+    outside = {name for name in users if not f"{name}.".startswith("submon.files.")}
+    assert outside
+    assert {name for name in outside if not f"{name}.".startswith("submon.downloads.")} == set()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import submon.files",
+        "from submon import files",
+        "from ..files import service",
+        "import submon.files as f",
+    ],
+)
+def test_every_way_to_import_is_seen(tmp_path: Path, line: str) -> None:
+    module = tmp_path / "x.py"
+    module.write_text(f"def later():\n    {line}\n")
+    assert any(f"{each}.".startswith("submon.files.") for each in imports(module, "submon.api.x"))

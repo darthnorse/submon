@@ -36,6 +36,7 @@ from submon.api.app import create_app
 from submon.api.errors import ApiError
 from submon.api.service import Service
 from submon.config import Config
+from submon.downloads.permission import LibraryFiles
 from submon.worker.schedule import change_settings
 
 OFF = {path: Reply(502) for path in ("/System/Info/Public", "/System/Info", "/Library/VirtualFolders")}
@@ -149,7 +150,7 @@ def main() -> None:
             resource(connection(own)),
         ]
         config = Config(folder=folder / "config", port=0, web=Path(options.web), media=seen)
-        app = create_app(config, plex=plex_tv.hosts)
+        app = create_app(config, files=LibraryFiles(config.journals), plex=plex_tv.hosts)
         with socket.create_server(("127.0.0.1", 0)) as listener:
             port = listener.getsockname()[1]
             settings = uvicorn.Config(app, ws="none", log_level="warning", access_log=False)

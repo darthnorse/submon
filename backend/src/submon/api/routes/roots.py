@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -37,11 +37,11 @@ from submon.api.schemas import (
     RootItem,
     ScanToAccept,
 )
-from submon.api.service import Background, Database, Snapshot
+from submon.api.service import Background, Database, Files, Snapshot
 from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Health, MediaFile, MediaServer, Root, Scan, ScanState
 from submon.library.folders import Looks
-from submon.library.roots import FolderProblem, known_files, without_dots
+from submon.library.roots import FolderProblem, WriteProblem, health_of, known_files, without_dots
 from submon.servers.base import Library
 from submon.worker.schedule import request_scan, stop_scan
 
@@ -60,6 +60,13 @@ _PROBLEMS: dict[FolderProblem, str] = {
     "nothing_to_compare": "No videos are known that could be looked for in this folder.",
     "server_folder_added": "This folder of the media server was added already, at another path.",
     "other_kind": "This library holds another kind of video. Remove the folder and add it again.",
+}
+
+_WRITE_PROBLEMS: dict[WriteProblem, str] = {
+    "folder_read_only": "This folder is mounted read-only. Mount it with write access and try again.",
+    "folder_not_permitted": "SubMon may not write in this folder. Check its owner and permissions.",
+    "disk_full": "The disk of this folder is full.",
+    "folder_not_writable": "SubMon could not save a file in this folder. Its log has the details.",
 }
 
 router = APIRouter()
@@ -143,12 +150,40 @@ def _look_at_move(id: Id, body: RootChange, sessions: FreeSessions, looks: Looki
     return _Move(None if found == here else found, link, server, roots)
 
 
+def _try_writing(
+    id: Id, body: RootChange, sessions: FreeSessions, looks: Looking, request: Request
+) -> bytes | None:
+    """The path of the folder in which a file could be saved. None when that was not asked for."""
+    if not body.may_write:
+        return None
+    files: Files = request.app.state.service.files
+    with sessions() as db:
+        root = _get(db, id)
+        folder, health, detail = root.raw_path, root.health, root.health_detail
+        known = known_files(db, root)
+
+    def work() -> tuple[Health, str | None, WriteProblem | None]:
+        found, reason = health_of(folder, lambda: known)
+        if found is not Health.OK:
+            return found, reason, None
+        return found, None, files.why_not_writable(id, Path(os.fsdecode(folder)))
+
+    if health is Health.OK:
+        health, detail, problem = look(looks, work)
+        if problem:
+            raise ApiError(409, problem, _WRITE_PROBLEMS[problem])
+    if health is not Health.OK:
+        raise ApiError(409, "folder_away", detail or "The folder is not as SubMon knows it.", retryable=True)
+    return folder
+
+
 @router.patch("/roots/{id}")
 def change_root(
     id: Id,
     body: RootChange,
     # Before `db`, so that nothing of the database is held while folders are looked at.
     move: Annotated[_Move | None, Depends(_look_at_move)],
+    tried: Annotated[bytes | None, Depends(_try_writing)],
     db: Database,
     worker: Background,
 ) -> RootItem:
@@ -158,6 +193,10 @@ def change_root(
         if move.link:
             unchanged_server(db, move.server)
         _refuse_changed(db, move.roots)
+    if tried is not None and (root.raw_path != tried or root.health is not Health.OK):
+        raise changed_meanwhile()
+    if body.may_write is not None:
+        root.may_write = body.may_write
     if body.name is not None:
         root.name = body.name
     if move and move.link:
@@ -169,6 +208,7 @@ def change_root(
             stop_scan(db, scan)
         if move and move.path:
             root.raw_path = os.fsencode(move.path)
+            root.may_write = False
         root.exclusions = patterns
         db.flush()
         request_scan(db, id, Actor.OWNER)
@@ -319,6 +359,7 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
             kind=root.media_type,
             path=root.path,
             exclusions=root.exclusions,
+            may_write=root.may_write,
             health=root.health,
             health_message=root.health_detail,
             last_complete_scan=root.last_complete_scan,

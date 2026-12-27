@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from submon.api.app import create_app
 from submon.api.service import Service
 from submon.config import Config
+from submon.downloads.permission import LibraryFiles
 from submon.servers.plex_account import PlexHosts
 
 ORIGIN = "http://submon.lan"
@@ -35,7 +36,7 @@ def browser(app: FastAPI, *, origin: str = ORIGIN, address: str = "192.0.2.1") -
 @contextmanager
 def running(config: Config, plex: PlexHosts = NO_PLEX) -> Iterator[TestClient]:
     """Before a password is set."""
-    with browser(create_app(config, worker=False, plex=plex)) as client:
+    with browser(create_app(config, files=LibraryFiles(config.journals), worker=False, plex=plex)) as client:
         wait_until_ready(client)
         yield client
 

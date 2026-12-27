@@ -1,6 +1,7 @@
 import errno
 import fcntl
 import os
+import shutil
 import subprocess
 import types
 import uuid
@@ -10,19 +11,22 @@ from typing import Any, cast
 
 import pytest
 
-from crash_child import KINDS, METHODS, allow_only, change
+from crash_child import KINDS, METHODS, RESULT, START, allow_only, change, move
 from submon.files import primitives
 from submon.files.journal import Journal, State
 from submon.files.primitives import (
+    DiskFull,
     FileOpError,
     FingerprintMismatch,
+    Held,
+    NoPermission,
     OutsideRoot,
+    ReadOnlyFolder,
     RollbackConflict,
     TargetExists,
     UnsafeName,
     UnsupportedFilesystem,
     fingerprint,
-    move_no_replace,
     take_aside,
 )
 from submon.files.service import FileService
@@ -71,7 +75,7 @@ def write(path: Path, content: bytes) -> Path:
 
 
 def test_move_reports_its_method(root: Path, method: str) -> None:
-    assert move_no_replace(write(root / "a.srt", OLD), root / "b.srt") == method
+    assert move(write(root / "a.srt", OLD), root / "b.srt") == method
     assert files(root) == {"b.srt": OLD}
 
 
@@ -329,17 +333,16 @@ def test_disk_error_after_the_last_move(
     root: Path, journal: Journal, method: str, monkeypatch: pytest.MonkeyPatch, kind: str, lasting: bool
 ) -> None:
     write(root / "film.srt", OLD)
-    sync, failing, once = primitives.sync_folder, [], [1]
+    sync, failing, once = os.fsync, [], [1]
 
-    def fail(folder: Path) -> None:
-        if failing and folder == root:
+    def fail(handle: int) -> None:
+        if failing and os.path.samestat(os.fstat(handle), root.stat()):
             if not lasting:
                 failing.clear()
             raise OSError(errno.EIO, "broken")
-        sync(folder)
+        sync(handle)
 
-    monkeypatch.setattr(primitives, "sync_folder", fail)
-    monkeypatch.setattr("submon.files.service.sync_folder", fail)
+    monkeypatch.setattr(os, "fsync", fail)
 
     def break_disk(state: State) -> None:
         if state is State.PUBLISHED and once:
@@ -460,7 +463,8 @@ def test_replacement_in_another_group_gives_that_group_no_extra_access(
 ) -> None:
     owner = types.SimpleNamespace(st_uid=os.getuid(), st_gid=os.getgid() + 1, st_mode=original)
     monkeypatch.setattr(os, "fchown", refuse(errno.EPERM))
-    primitives.write_new(root / "film.srt", NEW, cast(os.stat_result, owner))
+    with Held(root, [root / "film.srt"]) as held:
+        primitives.write_new(held.entry(root / "film.srt"), NEW, cast(os.stat_result, owner))
     assert (root / "film.srt").stat().st_mode & 0o777 == expected
 
 
@@ -473,9 +477,9 @@ def after_claim(monkeypatch: pytest.MonkeyPatch, target: Path, action: Callable[
     """Acts once, when the target name is taken but does not have its file yet."""
     claim, left = os.symlink, [action]
 
-    def claim_then_act(text: Path, name: Path, *rest: object) -> None:
-        claim(text, name, *rest)
-        while left and name == target:
+    def claim_then_act(text: str, name: str, *, dir_fd: int) -> None:
+        claim(text, name, dir_fd=dir_fd)
+        while left and name == target.name:
             left.pop()()
 
     monkeypatch.setattr(os, "symlink", claim_then_act)
@@ -495,7 +499,7 @@ def test_claiming_keeps_the_file_itself(root: Path) -> None:
     with source.open("ab") as editor:
         source.chmod(0o444)
         before = source.stat()
-        assert move_no_replace(source, root / "new.srt") == "claim"
+        assert move(source, root / "new.srt") == "claim"
         editor.write(OTHER)
     after = (root / "new.srt").stat()
     assert (after.st_ino, after.st_mode) == (before.st_ino, before.st_mode)
@@ -677,7 +681,7 @@ def test_crash_before_the_original_is_taken_leaves_it_there(
 def test_empty_private_subtitle_can_be_moved(root: Path, method: str) -> None:
     source = write(root / "a.srt", b"")
     source.chmod(0o600)
-    assert move_no_replace(source, root / "b.srt") == method
+    assert move(source, root / "b.srt") == method
     assert files(root) == {"b.srt": b""}
 
 
@@ -725,8 +729,8 @@ def refuse_with(error: type[BaseException]) -> Callable[[], None]:
 
 def test_taking_aside_never_overwrites(root: Path, method: str) -> None:
     source, private = write(root / "film.srt", OLD), write(root / ".submon-1.bak", OTHER)
-    with pytest.raises(TargetExists):
-        take_aside(source, private)
+    with pytest.raises(TargetExists), Held(root, [source]) as held:
+        take_aside(held.entry(source), held.entry(private))
     assert files(root) == {"film.srt": OLD, ".submon-1.bak": OTHER}
 
 
@@ -761,14 +765,14 @@ def test_swap_that_left_the_claim_is_reported(
 ) -> None:
     """A share that merges disks could move the file on one disk and keep showing the claim on another."""
     target, elsewhere = root / "new.srt", root.parent / "other-disk"
-    real = Path.rename
+    real = os.rename
     if recovering:
         interrupt_when_claimed(root, journal, monkeypatch, "create", target)
 
-    def rename_on_another_disk(source: Path, new: Path) -> Path:
-        return real(source, elsewhere if new == target else new)
+    def rename_on_another_disk(source: str, new: str, *, src_dir_fd: int, dst_dir_fd: int) -> None:
+        real(source, elsewhere if new == target.name else new, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
-    monkeypatch.setattr(Path, "rename", rename_on_another_disk)
+    monkeypatch.setattr(os, "rename", rename_on_another_disk)
     if recovering:
         FileService(root, journal).recover()
     else:
@@ -776,3 +780,162 @@ def test_swap_that_left_the_claim_is_reported(
             change(FileService(root, journal), root, "create")
     [op] = journal.unfinished()
     assert fingerprint(elsewhere) == op.result
+
+
+LOOKS_AND_CHANGES = ("open", "stat", "lstat", "readlink", "scandir", "symlink", "link", "rename", "unlink")
+
+
+def before_call(patch: pytest.MonkeyPatch, number: int, act: Callable[[], None]) -> list[str]:
+    """Acts once, just before that call which looks at the disk or changes it. Gives all calls."""
+    calls: list[str] = []
+    acting: list[bool] = []
+
+    def count(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+        def counted(*args: Any, **kwargs: Any) -> Any:
+            if not acting:
+                calls.append(name)
+                if len(calls) == number:
+                    acting.append(True)
+                    act()
+                    acting.clear()
+            return real(*args, **kwargs)
+
+        return counted
+
+    for name in LOOKS_AND_CHANGES:
+        patch.setattr(os, name, count(name, getattr(os, name)))
+    patch.setattr(primitives, "_rename_no_replace", count("move", primitives._rename_no_replace))
+    return calls
+
+
+def everything(folder: Path) -> dict[str, bytes | str]:
+    return {
+        str(path.relative_to(folder)): str(path.readlink()) if path.is_symlink() else path.read_bytes()
+        for path in folder.rglob("*")
+        if path.is_symlink() or path.is_file()
+    }
+
+
+@pytest.mark.parametrize("undoing", [False, True])
+@pytest.mark.parametrize("swapped", ["film", "film/season"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_folder_swapped_for_a_link_redirects_nothing(
+    tmp_path: Path, method: str, kind: str, swapped: str, undoing: bool
+) -> None:
+    for number in range(1, 400):
+        place = tmp_path / str(number)
+        root, outside, away = place / "library", place / "outside", place / "library" / "moved"
+        folder = root / "film" / "season"
+        folder.mkdir(parents=True)
+        write(folder / "film.srt", OLD)
+        service, before = FileService(root, Journal(place / "journal")), {}
+
+        def swap(place: Path = root / swapped, outside: Path = outside, away: Path = away) -> None:
+            # The same files wait there, so that a check of what they hold cannot tell.
+            shutil.copytree(place, outside, symlinks=True)
+            before.update(everything(outside))  # noqa: B023
+            place.rename(away)
+            place.symlink_to(outside)
+
+        op = change(service, folder, kind) if undoing else None
+        with pytest.MonkeyPatch.context() as patch:
+            calls = before_call(patch, number, swap)
+            try:
+                service.rollback(op.id) if op else change(service, folder, kind)
+                finished = True
+            except FileOpError, OSError:
+                finished = False
+        if len(calls) < number:
+            assert finished
+            assert number > 20
+            return
+        assert everything(outside) == before, (number, calls)
+        if finished and not undoing:
+            assert not {"move", "link", "rename", "symlink", "unlink"} & set(calls[number - 1 :])
+        assert FileService(root, Journal(place / "journal")).recover() is not None
+        assert everything(outside) == before, (number, calls)
+
+        (root / swapped).unlink()
+        away.rename(root / swapped)
+        FileService(root, Journal(place / "journal")).recover()
+        assert Journal(place / "journal").unfinished() == []
+        left = {name: content for name, content in files(folder).items() if not name.endswith(".bak")}
+        if undoing and not finished:
+            assert left in (START, RESULT[kind]), (number, calls)
+        else:
+            assert left == (START if undoing or not finished else RESULT[kind]), (number, calls)
+    raise AssertionError("never finished")
+
+
+def test_trying_a_folder_leaves_nothing(root: Path, journal: Journal) -> None:
+    write(root / "film.srt", OLD)
+    seen: list[set[str]] = []
+
+    def look(_: State) -> None:
+        seen.append({path.name for path in root.iterdir()} - {"film.srt"})
+
+    FileService(root, journal, on_step=look).can_write(root)
+    [made] = [names for names in seen if names]
+    assert all(name.startswith(".submon-") for name in made)
+    assert len(made) == 1
+    assert files(root) == {"film.srt": OLD}
+    assert journal.unfinished() == []
+
+
+@pytest.mark.parametrize(
+    ("call", "code", "refusal"),
+    [
+        ("open", errno.EROFS, ReadOnlyFolder),
+        ("open", errno.EACCES, NoPermission),
+        ("open", errno.EPERM, NoPermission),
+        ("open", errno.ENOSPC, DiskFull),
+        ("write", errno.ENOSPC, DiskFull),
+        ("write", errno.EDQUOT, DiskFull),
+        ("write", errno.EIO, FileOpError),
+    ],
+)
+def test_folder_that_cannot_be_written_says_why(
+    root: Path,
+    journal: Journal,
+    monkeypatch: pytest.MonkeyPatch,
+    call: str,
+    code: int,
+    refusal: type[Exception],
+) -> None:
+    real = os.open
+
+    def open_only_what_is_there(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if flags & os.O_CREAT and str(path).startswith(".submon-"):
+            raise OSError(code, os.strerror(code))
+        return real(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, call, open_only_what_is_there if call == "open" else refuse(code))
+    with pytest.raises(FileOpError) as raised:
+        FileService(root, journal).can_write(root)
+    assert raised.type is refusal
+    assert list(root.iterdir()) == []
+    assert journal.unfinished() == []
+
+
+def test_only_folders_of_the_library_are_tried(root: Path, journal: Journal) -> None:
+    outside = root.parent / "outside"
+    outside.mkdir()
+    (root / "link").symlink_to(outside)
+    for folder in (outside, root / "link", root / ".." / "outside"):
+        with pytest.raises(OutsideRoot):
+            FileService(root, journal).can_write(folder)
+    with pytest.raises(FileOpError):
+        FileService(root, journal).can_write(root / "missing")
+    assert list(outside.iterdir()) == []
+
+
+def test_file_that_could_not_be_removed_again_is_a_refusal(
+    root: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Some shares let everybody add files, and nobody remove them."""
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", refuse(errno.EACCES))
+        with pytest.raises(NoPermission):
+            FileService(root, journal).can_write(root)
+    assert [op.state for op in FileService(root, journal).recover()] == [State.ROLLED_BACK]
+    assert list(root.iterdir()) == []

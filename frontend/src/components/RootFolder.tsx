@@ -68,6 +68,10 @@ export function RootFolder({ root, onRemoved }: Props) {
     await ok(api.DELETE("/api/v1/roots/{id}", { params: { path: { id } } }));
     onRemoved();
   });
+  const allowing = useAction(async (may_write: boolean) => {
+    await ok(api.PATCH("/api/v1/roots/{id}", { params: { path: { id } }, body: { may_write } }));
+    await askAgain(rootsQuery);
+  });
   const accepting = useAccepting();
   const state = stateOf(root);
 
@@ -119,6 +123,16 @@ export function RootFolder({ root, onRemoved }: Props) {
           </>
         )}
       </dl>
+      <label className="tick">
+        <input
+          type="checkbox"
+          checked={root.may_write !== allowing.busy}
+          onChange={({ target }) => allowing.start(target.checked)}
+        />
+        SubMon may save subtitles here
+      </label>
+      {allowing.busy && <p role="status">One moment…</p>}
+      {allowing.problem && <Failure problem={allowing.problem} />}
       {scanning.problem && <Failure problem={scanning.problem} />}
       {accepting.problem && !accepting.shown && <Failure problem={accepting.problem} />}
       <div className="buttons">

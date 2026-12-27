@@ -25,7 +25,7 @@ from crash_child import (
 )
 from submon.files import primitives
 from submon.files.journal import FINISHED, Journal, State
-from submon.files.primitives import FileOpError, TargetExists, fingerprint
+from submon.files.primitives import Entry, FileOpError, TargetExists, fingerprint
 from submon.files.service import FileService
 
 CHILD = Path(__file__).with_name("crash_child.py")
@@ -230,8 +230,8 @@ def test_one_broken_folder_does_not_stop_recovery(tmp_path: Path, monkeypatch: p
         (tmp_path / "library" / name / "film.srt").write_bytes(OLD)
         interrupted(tmp_path, tmp_path / "library" / name)
 
-    def read_only(source: Path, target: Path) -> str:
-        if source.parent.name == "a":
+    def read_only(source: Entry, target: Entry) -> str:
+        if source.path.parent.name == "a":
             raise OSError(30, "read-only")
         return move(source, target)
 
@@ -289,3 +289,18 @@ def test_lost_or_changed_backup_keeps_the_new_file(tmp_path: Path, changed: bool
         backup.write_bytes(OTHER)
     assert recover(folder) == [State.FAILED]
     assert files(folder) == {"film.srt": NEW} | ({backup.name: OTHER} if changed else {})
+
+
+def test_trying_a_folder_leaves_nothing_when_killed(tmp_path: Path) -> None:
+    left = []
+    for steps in range(1, 80):
+        folder = fresh(tmp_path / str(steps))
+        if not run_child(folder, "try", "renameat2", steps):
+            break
+        left.append({name for name in files(folder) if name not in START})
+        assert all(name.startswith(".submon-") for name in left[-1])
+        assert recover(folder) in ([State.ROLLED_BACK], [])
+        assert files(folder) == START
+        assert Journal(folder / "journal").unfinished() == []
+    assert files(folder) == START
+    assert any(left)

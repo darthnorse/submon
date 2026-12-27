@@ -1,9 +1,11 @@
 import logging
+import os
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from pathlib import Path
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Protocol
 
 from fastapi import Depends, Request
 from sqlalchemy import select
@@ -13,7 +15,8 @@ from submon.api.errors import ApiError
 from submon.config import Config
 from submon.db.engine import one_moment, open_database
 from submon.db.migrate import MigrationFailed, migrate
-from submon.db.models import MediaServer
+from submon.db.models import MediaServer, Root
+from submon.library.roots import WriteProblem
 from submon.profiles.assign import make_first_profile
 from submon.secrets_store import KeyUnusable, Vault, read_key
 from submon.servers.base import lost_token
@@ -35,14 +38,23 @@ use that pool too.
 """
 
 
+class Files(Protocol):
+    """What the API may have done to the files of a library. It comes from outside, see `create_app`."""
+
+    def why_not_writable(self, root_id: int, folder: Path) -> WriteProblem | None: ...
+
+    def recover(self, roots: Sequence[tuple[int, Path]]) -> None: ...
+
+
 class Service:
     """The database and the worker behind the API. They start while the API answers already."""
 
     sessions: sessionmaker[Session]
     worker: Worker
 
-    def __init__(self, config: Config, *, worker: bool) -> None:
+    def __init__(self, config: Config, *, worker: bool, files: Files | None = None) -> None:
         self._config = config
+        self._files = files
         self._with_worker = worker
         self._working = False
         self._stopping = threading.Event()
@@ -66,6 +78,12 @@ class Service:
         if not self._thread.is_alive() and hasattr(self, "sessions"):
             self.sessions.kw["bind"].dispose()
 
+    @property
+    def files(self) -> Files:
+        if self._files is None:
+            raise RuntimeError("this SubMon was started without a way to change files")
+        return self._files
+
     def check_ready(self) -> None:
         # Read once: the thread that starts SubMon can clear it at any time.
         if problem := self._problem:
@@ -79,6 +97,9 @@ class Service:
             with self.sessions.begin() as db:
                 make_first_profile(db)
                 _note_lost_tokens(db)
+                roots = [(root.id, Path(os.fsdecode(root.raw_path))) for root in db.scalars(select(Root))]
+            if self._files:
+                self._files.recover(roots)
             self.worker = Worker(self.sessions, self._config)
             if self._with_worker and not self._stopping.is_set():
                 self.worker.start()

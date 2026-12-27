@@ -10,6 +10,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StringConstraints,
+    model_validator,
 )
 
 from submon.db.models import (
@@ -280,7 +281,15 @@ class RootChange(BaseModel):
     path: Text | None = None
     link: Link | None = None
     exclusions: Annotated[list[Text], Field(max_length=200)] | None = None
+    may_write: StrictBool | None = None
+    """Allowing it tries it first. A new path takes the permission back, so it is given apart from that."""
     confirm: bool = False
+
+    @model_validator(mode="after")
+    def _one_at_a_time(self) -> Self:
+        if self.may_write and self.path is not None:
+            raise ValueError("not together with a path")
+        return self
 
 
 class ScanItem(BaseModel):
@@ -317,6 +326,8 @@ class RootItem(BaseModel):
     kind: MediaKind
     path: str
     exclusions: list[str]
+    may_write: bool
+    """SubMon may save subtitles in it."""
     health: Health
     health_message: str | None
     last_complete_scan: datetime | None

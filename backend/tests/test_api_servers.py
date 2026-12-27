@@ -1,5 +1,6 @@
 """Connecting a media server, its folders, scans, progress and settings, against a fake server."""
 
+import errno
 import json
 import os
 import sqlite3
@@ -15,7 +16,7 @@ from typing import Any, get_args
 import pytest
 from sqlalchemy import delete, event, func, insert, select, text, update
 
-from api import service_of, sessions_of
+from api import config_in, running, service_of, sessions_of
 from fake_media_server import (
     TOKEN,
     Asked,
@@ -34,6 +35,7 @@ from submon.db.models import (
     Actor,
     Base,
     Coverage,
+    Health,
     Identity,
     MediaFile,
     MediaServer,
@@ -43,6 +45,9 @@ from submon.db.models import (
     Setting,
     SubtitleFile,
 )
+from submon.downloads.permission import LibraryFiles
+from submon.files.journal import Journal, State
+from submon.files.service import FileService
 from submon.kinds import ServerKind
 from submon.library import connection
 from submon.library.folders import MOST_LOOKS
@@ -679,6 +684,7 @@ def test_adding_a_root_queues_a_scan(home: Home) -> None:
         "kind": "movie",
         "path": str(home.media / "films"),
         "exclusions": ["*.tmp"],
+        "may_write": False,
         "health": "ok",
         "health_message": None,
         "last_complete_scan": None,
@@ -761,6 +767,135 @@ def test_a_new_path_without_the_known_files_needs_a_confirmation(home: Home) -> 
     home.refused("PATCH", f"/roots/{root}", body, 409, "few_files_found")
     home.refused("PATCH", f"/roots/{root}", {"path": "/nowhere", "confirm": True}, 409, "missing")
     assert home.ask("PATCH", f"/roots/{root}", body | {"confirm": True})["path"] == body["path"]
+
+
+def contents(folder: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def may_write(home: Home) -> list[bool]:
+    return [root["may_write"] for root in home.ask("GET", "/roots")["items"]]
+
+
+def refuse_new_files(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    """As a folder that is mounted read-only, or belongs to somebody else. The tests may run as root."""
+    real = os.open
+
+    def refuse(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if flags & os.O_CREAT and str(path).startswith(".submon-"):
+            raise OSError(code, os.strerror(code))
+        return real(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refuse)
+
+
+def test_writing_is_allowed_for_one_folder_and_taken_back(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.add(library_id="2", server_folder="/data/shows", path=str(home.media / "tv"))
+    home.scan()
+    before = contents(home.media)
+    assert may_write(home) == [False, False]
+    assert home.ask("PATCH", f"/roots/{root}", {"may_write": True})["may_write"] is True
+    assert may_write(home) == [True, False]
+    home.ask("PATCH", f"/roots/{root}", {"name": "Cinema"})
+    assert may_write(home) == [True, False]
+    assert contents(home.media) == before
+    # Also while its disk is away.
+    (home.media / "films").rename(home.media / "away")
+    home.ask("PATCH", f"/roots/{root}", {"may_write": False})
+    assert may_write(home) == [False, False]
+
+
+@pytest.mark.parametrize(
+    ("code", "problem"),
+    [
+        (errno.EROFS, "folder_read_only"),
+        (errno.EACCES, "folder_not_permitted"),
+        (errno.ENOSPC, "disk_full"),
+        (errno.EIO, "folder_not_writable"),
+    ],
+)
+def test_a_folder_that_cannot_be_written_is_not_opened_for_it(
+    home: Home, monkeypatch: pytest.MonkeyPatch, code: int, problem: str
+) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    before = home.ask("GET", "/roots")
+    refuse_new_files(monkeypatch, code)
+    home.refused("PATCH", f"/roots/{root}", {"may_write": True, "name": "New"}, 409, problem)
+    assert home.ask("GET", "/roots") == before
+
+
+@pytest.mark.parametrize("state", ["stored", "empty", "gone", "other files"])
+def test_a_folder_that_is_away_is_not_opened_for_writing(home: Home, state: str) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    films = home.media / "films"
+    if state == "stored":
+        with sessions_of(home.client).begin() as db:
+            db.execute(update(Root).values(health=Health.UNRECOGNIZED, health_detail="Only 1 of 9."))
+    else:
+        films.rename(home.media / "away")
+    if state in ("empty", "other files"):
+        films.mkdir()
+    if state == "other files":
+        (films / "other.mkv").touch()
+    home.refused("PATCH", f"/roots/{root}", {"may_write": True}, 409, "folder_away")
+    assert may_write(home) == [False]
+    assert not films.exists() or [path.name for path in films.glob(".*")] == []
+
+
+def test_a_new_path_takes_the_permission_back(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    home.ask("PATCH", f"/roots/{root}", {"may_write": True})
+    path = str(home.media / "cinema")
+    (home.media / "films").rename(path)
+    home.refused("PATCH", f"/roots/{root}", {"path": path, "may_write": True}, 422, "invalid_request")
+    home.ask("PATCH", f"/roots/{root}", {"path": path})
+    assert may_write(home) == [False]
+
+
+def test_a_folder_that_moves_while_writing_is_tried(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    real = LibraryFiles.why_not_writable
+
+    def move_meanwhile(files: LibraryFiles, root_id: int, folder: Path) -> Any:
+        with sessions_of(home.client).begin() as db:
+            db.get_one(Root, root_id).raw_path = b"/elsewhere"
+        return real(files, root_id, folder)
+
+    monkeypatch.setattr(LibraryFiles, "why_not_writable", move_meanwhile)
+    home.refused("PATCH", f"/roots/{root}", {"may_write": True}, 409, "changed")
+    assert may_write(home) == [False]
+
+
+def test_a_start_removes_what_a_killed_trial_left(tmp_path: Path) -> None:
+    with at_home(tmp_path) as home:
+        home.connect()
+        root = home.add()
+    films, config = home.media / "films", config_in(tmp_path)
+
+    def stop(state: State) -> None:
+        if [*films.glob(".submon-*")]:
+            raise KeyboardInterrupt
+
+    journal = Journal(config.journals / str(root))
+    with pytest.raises(KeyboardInterrupt):
+        FileService(films, journal, on_step=stop).can_write(films)
+    assert len([*films.glob(".submon-*")]) == 1
+    with running(config):
+        deadline = time.monotonic() + 20
+        while journal.unfinished():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+    assert [*films.glob(".submon-*")] == []
 
 
 def test_a_root_cannot_change_to_a_library_of_another_kind(home: Home) -> None:

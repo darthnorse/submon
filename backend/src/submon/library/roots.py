@@ -1,6 +1,6 @@
 import errno
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -29,6 +29,9 @@ type FolderProblem = Literal[
     "other_kind",
 ]
 """Why a folder cannot be a root, or not without the owner's word. The API finds the last five."""
+
+type WriteProblem = Literal["folder_read_only", "folder_not_permitted", "disk_full", "folder_not_writable"]
+"""Why SubMon cannot save files in a folder."""
 
 _EXAMPLES = 3
 
@@ -79,7 +82,7 @@ def without_dots(path: Path) -> Path:
 
 def check_health(db: Session, root: Root) -> Health:
     """Looks whether the root is still the folder it was, and stores the answer on it. The caller commits."""
-    health, detail = _health(db, root)
+    health, detail = health_of(root.raw_path, lambda: known_files(db, root))
     set_health(db, root, health, detail)
     return health
 
@@ -145,17 +148,18 @@ _UNAVAILABLE = {
 }
 
 
-def _health(db: Session, root: Root) -> tuple[Health, str | None]:
+def health_of(raw_path: bytes, files: Callable[[], Sequence[bytes]]) -> tuple[Health, str | None]:
+    """`files` gives those that are known, and is only asked when the folder has something in it."""
     try:
-        empty = is_empty(Path(os.fsdecode(root.raw_path)))
+        empty = is_empty(Path(os.fsdecode(raw_path)))
     except OSError as error:
         return Health.UNAVAILABLE, _UNAVAILABLE.get(error.errno or 0, "The folder cannot be read.")
     if empty:
         return Health.EMPTY, "The folder is empty."
-    known = known_files(db, root)
+    known = files()
     if not known:
         return Health.OK, None
-    present, absent = look_for(root.raw_path, known)
+    present, absent = look_for(raw_path, known)
     if not present and not absent:
         return Health.UNAVAILABLE, "None of the known files can be looked at."
     looked_at = len(present) + len(absent)

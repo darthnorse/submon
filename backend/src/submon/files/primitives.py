@@ -4,11 +4,11 @@ import errno
 import hashlib
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
-_AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 _UNSUPPORTED = {errno.EINVAL, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP}
 
@@ -45,31 +45,123 @@ class UnsupportedFilesystem(FileOpError):
     pass
 
 
+class ReadOnlyFolder(FileOpError):
+    pass
+
+
+class NoPermission(FileOpError):
+    pass
+
+
+class DiskFull(FileOpError):
+    pass
+
+
+@dataclass(frozen=True)
+class Entry:
+    """A name in a folder that is held open. Its path is only for messages and for the text of a claim."""
+
+    path: Path
+    folder: int
+
+    @property
+    def name(self) -> str:
+        return self.path.name
+
+
+class Held:
+    """The folders of some files, held open, so that what happens to their paths redirects nothing."""
+
+    def __init__(self, root: Path, files: Iterable[str | Path]) -> None:
+        self._folders: dict[Path, int] = {}
+        try:
+            for folder in dict.fromkeys(Path(file).parent for file in files):
+                if not folder.is_relative_to(root):
+                    raise OutsideRoot("the path is outside the library folder")
+                self._folders[folder] = _open_folder(folder)
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        while self._folders:
+            os.close(self._folders.popitem()[1])
+
+    def entry(self, file: str | Path) -> Entry:
+        path = Path(file)
+        return Entry(path, self._folders[path.parent])
+
+    def are_in_place(self) -> bool:
+        """Whether the paths still lead to these folders, which may have been moved out of the library."""
+        return all(_leads_to(path, folder) for path, folder in self._folders.items())
+
+
+def _open_folder(path: Path) -> int:
+    """Follows no link on the way, so the folder is where its path says."""
+    here = os.open("/", os.O_PATH | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:]:
+            if part == "..":
+                raise OutsideRoot("the path is not a plain one")
+            # O_PATH, because a folder on the way may allow passing through but not reading.
+            below = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=here)
+            os.close(here)
+            here = below
+        return os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=here)
+    except FileNotFoundError:
+        raise FileOpError("the folder does not exist") from None
+    except OSError as error:
+        if error.errno in (errno.ENOTDIR, errno.ELOOP):
+            raise OutsideRoot("the folder was replaced by a link or a file") from None
+        raise
+    finally:
+        os.close(here)
+
+
+def _leads_to(path: Path, folder: int) -> bool:
+    try:
+        found = _open_folder(path)
+    except FileOpError:
+        return False
+    try:
+        # Both are asked now: a share that merges disks may number a folder anew after a file was added.
+        return os.path.samestat(os.fstat(found), os.fstat(folder))
+    finally:
+        os.close(found)
+
+
 @dataclass(frozen=True)
 class Fingerprint:
     size: int
     sha256: str
 
 
-def fingerprint(path: Path) -> Fingerprint:
+def fingerprint(file: Path | Entry) -> Fingerprint:
+    path, folder = (file.name, file.folder) if isinstance(file, Entry) else (file, None)
     # O_NONBLOCK keeps a named pipe from blocking the open.
     try:
-        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     except OSError as error:
         if error.errno == errno.ELOOP:
-            raise UnsafeName(f"{path.name} is a link") from None
+            raise UnsafeName(f"{file.name} is a link") from None
         raise
     try:
         if not stat.S_ISREG(os.fstat(handle).st_mode):
-            raise UnsafeName(f"{path.name} is not a regular file")
-        with os.fdopen(handle, "rb", closefd=False) as file:
-            digest = hashlib.file_digest(file, "sha256").hexdigest()
-            return Fingerprint(file.tell(), digest)
+            raise UnsafeName(f"{file.name} is not a regular file")
+        with os.fdopen(handle, "rb", closefd=False) as content:
+            digest = hashlib.file_digest(content, "sha256").hexdigest()
+            return Fingerprint(content.tell(), digest)
     finally:
         os.close(handle)
 
 
-def move_no_replace(source: Path, target: Path) -> str:
+def move_no_replace(source: Entry, target: Entry) -> str:
     """Returns the method used. Never falls back to a plain rename alone, which would overwrite the target.
 
     The source must be a name only SubMon uses: a file saved there meanwhile could be deleted.
@@ -82,19 +174,25 @@ def move_no_replace(source: Path, target: Path) -> str:
             if error.errno not in _UNSUPPORTED:
                 raise
         try:
-            os.link(source, target, follow_symlinks=False)
+            os.link(
+                source.name,
+                target.name,
+                src_dir_fd=source.folder,
+                dst_dir_fd=target.folder,
+                follow_symlinks=False,
+            )
         except OSError as error:
             if error.errno not in _UNSUPPORTED:
                 raise
         else:
-            source.unlink()
+            os.unlink(source.name, dir_fd=source.folder)
             return "link"
         _claim(source, target)
         _swap(source, target)
         return "claim"
 
 
-def take_aside(source: Path, private: Path) -> None:
+def take_aside(source: Entry, private: Entry) -> None:
     """Moves whatever has the source name at that moment to a name only SubMon uses.
 
     Claiming the private name first shows that the file can also be moved back.
@@ -109,7 +207,7 @@ def take_aside(source: Path, private: Path) -> None:
             _swap(source, private)
 
 
-def finish_claim(source: Path, target: Path) -> bool:
+def finish_claim(source: Entry, target: Entry) -> bool:
     """Completes a move that stopped after claiming the target name."""
     if not is_claim(source, target):
         return False
@@ -118,9 +216,9 @@ def finish_claim(source: Path, target: Path) -> bool:
     return True
 
 
-def is_claim(source: Path, target: Path) -> bool:
+def is_claim(source: Entry, target: Entry) -> bool:
     try:
-        return target.readlink() == _claim_text(source, target)
+        return os.readlink(target.name, dir_fd=target.folder) == _claim_text(source, target)
     except FileNotFoundError:
         return False
     except OSError as error:
@@ -129,48 +227,48 @@ def is_claim(source: Path, target: Path) -> bool:
         raise
 
 
-def _claim_text(source: Path, target: Path) -> Path:
+def _claim_text(source: Entry, target: Entry) -> str:
     """Names the move, and leads below a file, so that a program opening the claim fails and loses nothing."""
-    return source.relative_to(target.parent, walk_up=True) / "claimed"
+    return str(source.path.relative_to(target.path.parent, walk_up=True) / "claimed")
 
 
-def _claim(source: Path, target: Path) -> None:
+def _claim(source: Entry, target: Entry) -> None:
     try:
-        target.symlink_to(_claim_text(source, target))
+        os.symlink(_claim_text(source, target), target.name, dir_fd=target.folder)
     except OSError as error:
         if error.errno not in _UNSUPPORTED:
             raise
         raise UnsupportedFilesystem("this filesystem cannot move files without overwriting") from None
 
 
-def _swap(source: Path, target: Path) -> None:
+def _swap(source: Entry, target: Entry) -> None:
     if not is_claim(source, target):
         raise FileExistsError
     # A file that another program moves to this name at this very moment is lost.
-    source.rename(target)
+    os.rename(source.name, target.name, src_dir_fd=source.folder, dst_dir_fd=target.folder)
     # A share that merges disks could keep showing the claim from another disk.
     if is_claim(source, target):
         raise FileOpError("the moved file did not replace the link that claimed its name")
 
 
-def exists(path: Path) -> bool:
+def exists(entry: Entry) -> bool:
     """Unlike lexists, it does not report a file as missing when the disk could not be read."""
     try:
-        os.lstat(path)
+        os.stat(entry.name, dir_fd=entry.folder, follow_symlinks=False)
     except FileNotFoundError:
         return False
     return True
 
 
 @contextlib.contextmanager
-def _moving(source: Path, target: Path) -> Iterator[None]:
+def _moving(source: Entry, target: Entry) -> Iterator[None]:
     try:
         yield
     except FileExistsError:
         raise TargetExists(f"{target.name} already exists") from None
-    sync_folder(target.parent)
-    if source.parent != target.parent:
-        sync_folder(source.parent)
+    os.fsync(target.folder)
+    if source.folder != target.folder:
+        os.fsync(source.folder)
 
 
 def sync_folder(folder: Path) -> None:
@@ -181,8 +279,9 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def write_new(path: Path, content: bytes, like: os.stat_result | None = None) -> None:
-    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600 if like else 0o666)
+def write_new(entry: Entry, content: bytes, like: os.stat_result | None = None) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    handle = os.open(entry.name, flags, 0o600 if like else 0o666, dir_fd=entry.folder)
     try:
         view = memoryview(content)
         while view:
@@ -192,7 +291,7 @@ def write_new(path: Path, content: bytes, like: os.stat_result | None = None) ->
         os.fsync(handle)
     finally:
         os.close(handle)
-    sync_folder(path.parent)
+    os.fsync(entry.folder)
 
 
 def _copy_ownership(handle: int, like: os.stat_result) -> None:
@@ -207,10 +306,11 @@ def _copy_ownership(handle: int, like: os.stat_result) -> None:
     os.fchmod(handle, mode)
 
 
-def _rename_no_replace(source: Path, target: Path) -> None:
+def _rename_no_replace(source: Entry, target: Entry) -> None:
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     if rename is None:
         raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
-    if rename(_AT_FDCWD, os.fsencode(source), _AT_FDCWD, os.fsencode(target), _RENAME_NOREPLACE):
+    old, new = os.fsencode(source.name), os.fsencode(target.name)
+    if rename(source.folder, old, target.folder, new, _RENAME_NOREPLACE):
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))

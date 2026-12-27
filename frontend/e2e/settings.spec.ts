@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { expect, heading, makeLibrary, PASSWORD, type SubMon, setPassword, test } from "./submon";
 
@@ -86,6 +86,25 @@ test("a folder that moved keeps what is known, and gets its new path", async ({ 
   await expect(films).toContainText(`${submon.media}/moved`);
   await expect(films).toContainText("Videos60", { timeout: 20_000 });
   await expect(films).toContainText("Die Hard*");
+});
+
+test("writing is allowed for one folder, unless its disk is away", async ({ page, submon }) => {
+  await makeLibrary(page, submon);
+  const allowed = (name: string) =>
+    root(page, name).getByRole("checkbox", { name: "SubMon may save subtitles here" });
+  await allowed("Films").click();
+  await expect
+    .poll(async () => (await roots(page)).map(({ may_write }: { may_write: boolean }) => may_write))
+    .toEqual([true, false]);
+  await page.reload();
+  await expect(allowed("Films")).toBeChecked();
+  await expect(allowed("סדרות")).not.toBeChecked();
+  expect(readdirSync(`${submon.files}/films`).filter((name) => name.startsWith("."))).toEqual([]);
+
+  renameSync(`${submon.files}/tv`, `${submon.files}/away`);
+  await allowed("סדרות").click();
+  await expect(root(page, "סדרות").getByRole("alert")).toContainText("Is its disk or share mounted?");
+  await expect(allowed("סדרות")).not.toBeChecked();
 });
 
 test("folders and then the server are removed, and no file is", async ({ page, submon }) => {

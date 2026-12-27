@@ -150,6 +150,9 @@ test("setting up and signing in with a finger", async ({ page, submon }) => {
   await look(page, "10-media-server");
   await tap(page.getByRole("link", { name: "Libraries" }));
   await expect(page.getByRole("button", { name: "Remove" }).first()).toBeVisible();
+  const mayWrite = page.getByRole("checkbox", { name: "SubMon may save subtitles here" }).first();
+  await tap(mayWrite);
+  await expect(mayWrite).toBeChecked();
   await look(page, "11-libraries");
   await tap(page.getByRole("button", { name: "Remove" }).first());
   await expect(page.getByRole("dialog")).toBeInViewport({ ratio: 1 });

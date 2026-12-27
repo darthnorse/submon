@@ -1,5 +1,6 @@
 {
   "zfs": {
+    "date": "2026-12-27",
     "filesystem": "zfs",
     "move_method": "renameat2",
     "checks": {
@@ -8,12 +9,15 @@
       "replace": "pass",
       "rollback": "pass",
       "kill_and_recover": "pass",
+      "write_test": "pass",
+      "swapped_folder": "pass",
       "race": "pass"
     },
     "kernel": "7.0.14-28-pve",
     "python": "3.14.11"
   },
   "tmpfs": {
+    "date": "2026-12-27",
     "filesystem": "tmpfs",
     "move_method": "renameat2",
     "checks": {
@@ -22,6 +26,8 @@
       "replace": "pass",
       "rollback": "pass",
       "kill_and_recover": "pass",
+      "write_test": "pass",
+      "swapped_folder": "pass",
       "race": "pass"
     },
     "kernel": "7.0.14-28-pve",

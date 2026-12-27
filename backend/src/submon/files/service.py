@@ -1,8 +1,9 @@
 import contextlib
+import errno
 import hashlib
 import os
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,10 +11,15 @@ from pathlib import Path
 from submon.extensions import SUBTITLES
 from submon.files.journal import Journal, Kind, Operation, State
 from submon.files.primitives import (
+    DiskFull,
+    Entry,
     FileOpError,
     Fingerprint,
     FingerprintMismatch,
+    Held,
+    NoPermission,
     OutsideRoot,
+    ReadOnlyFolder,
     RollbackConflict,
     TargetExists,
     UnsafeName,
@@ -23,10 +29,19 @@ from submon.files.primitives import (
     finish_claim,
     is_claim,
     move_no_replace,
-    sync_folder,
     take_aside,
     write_new,
 )
+
+_TRIAL_SIZE = 16 * 1024
+_REFUSALS: dict[int, type[FileOpError]] = {
+    errno.EEXIST: TargetExists,
+    errno.EROFS: ReadOnlyFolder,
+    errno.EACCES: NoPermission,
+    errno.EPERM: NoPermission,
+    errno.ENOSPC: DiskFull,
+    errno.EDQUOT: DiskFull,
+}
 
 
 class FileService:
@@ -37,33 +52,46 @@ class FileService:
         self._journal = journal
         self._on_step = on_step
 
+    def can_write(self, folder: Path) -> None:
+        """Tries it with a file of its own, which recovery removes if this is interrupted."""
+        with _refusals():
+            folder = folder.resolve(strict=True)
+        # As random bytes, because a full disk could still store what compresses to nothing.
+        content = os.urandom(_TRIAL_SIZE)
+        op = _plan(Kind.CREATE, folder / "trial", content=content)
+        with self._journal.lock():
+            with _refusals():
+                held = self._hold(op.target)
+            with held:
+                self._change(held).try_out(op, content)
+
     def create(self, target: Path, content: bytes) -> Operation:
         target = self._inside(target)
-        _require_absent(target)
-        return self._run(self._plan(Kind.CREATE, target, content=content), content)
+        with self._hold(target) as held:
+            _require_absent(held.entry(target))
+            return self._change(held).run(_plan(Kind.CREATE, target, content=content), content)
 
     def rename(self, source: Path, target: Path, expected: Fingerprint) -> Operation:
         source, target = self._inside(source), self._inside(target)
-        _require_absent(target)
-        _require(source, expected)
-        return self._run(self._plan(Kind.RENAME, target, source=source, before=expected))
+        with self._hold(source, target) as held:
+            _require_absent(held.entry(target))
+            _require(held.entry(source), expected)
+            return self._change(held).run(_plan(Kind.RENAME, target, source=source, before=expected))
 
     def replace(self, target: Path, content: bytes, expected: Fingerprint) -> Operation:
         target = self._inside(target)
-        _require(target, expected)
-        return self._run(self._plan(Kind.REPLACE, target, content=content, before=expected), content)
+        with self._hold(target) as held:
+            _require(held.entry(target), expected)
+            op = _plan(Kind.REPLACE, target, content=content, before=expected)
+            return self._change(held).run(op, content)
 
     def rollback(self, op_id: str) -> Operation:
         with self._journal.lock(exclusive=True):
             op = self._journal.get(op_id)
             if op.state is not State.COMMITTED:
                 raise FileOpError(f"a {op.state} operation cannot be rolled back")
-            self._require_in_place(op)
-            _require_reversible(op)
-            op = self._settle(self._save(op, State.ROLLING_BACK), undone=State.ROLLED_BACK)
-        if op.state is not State.ROLLED_BACK:
-            raise RollbackConflict("the file changed while it was being rolled back")
-        return op
+            with self._hold(op.target, op.home) as held:
+                return self._change(held).rollback(op)
 
     def recover(self) -> list[Operation]:
         """An operation it cannot settle yet keeps its unfinished state and is tried again next time."""
@@ -72,20 +100,20 @@ class FileService:
             return [self._recover(op) for op in unfinished if Path(op.target).is_relative_to(self._root)]
 
     def _recover(self, op: Operation) -> Operation:
+        planned = op.state is State.PLANNED
         try:
-            if op.state is not State.PLANNED:
-                self._require_in_place(op)
-                if not any(Path(op.target).parent.iterdir()):
+            with self._hold(*(() if planned else (op.target, op.home))) as held:
+                if not planned and _is_empty(held.entry(op.target).folder):
                     raise Unsettled("the folder is empty, so its disk may not be mounted")
-            return self._settle(op, undone=State.ROLLED_BACK)
+                return self._change(held).settle(op, undone=State.ROLLED_BACK)
         except FileOpError, OSError:
             return self._journal.get(op.id)
 
-    def _require_in_place(self, op: Operation) -> None:
-        for path in (op.target, op.home):
-            folder = Path(path).parent
-            if folder.resolve() != folder or not folder.is_relative_to(self._root):
-                raise OutsideRoot("the folder now leads outside the library folder")
+    def _hold(self, *files: str | Path) -> Held:
+        return Held(self._root, files)
+
+    def _change(self, held: Held) -> _Change:
+        return _Change(held, self._journal, self._on_step)
 
     def _inside(self, path: Path) -> Path:
         try:
@@ -98,43 +126,55 @@ class FileService:
             raise UnsafeName(f"{path.name} is not a subtitle file name")
         return folder / path.name
 
-    def _plan(
-        self,
-        kind: Kind,
-        target: Path,
-        *,
-        source: Path | None = None,
-        content: bytes | None = None,
-        before: Fingerprint | None = None,
-    ) -> Operation:
-        op_id = uuid.uuid4().hex
-        after = None if content is None else Fingerprint(len(content), hashlib.sha256(content).hexdigest())
-        return Operation(
-            id=op_id,
-            kind=kind,
-            state=State.PLANNED,
-            target=str(target),
-            source=str(source) if source else None,
-            backup=str(target.with_name(f".submon-{op_id}.bak")) if kind is not Kind.CREATE else None,
-            staged=str(target.with_name(f".submon-{op_id}.tmp")) if content is not None else None,
-            before=before,
-            after=after,
-            at="",
-        )
 
-    def _run(self, op: Operation, content: bytes = b"") -> Operation:
+class _Change:
+    """One operation, in folders that are held open until it ends."""
+
+    def __init__(self, held: Held, journal: Journal, on_step: Callable[[State], None]) -> None:
+        self._held = held
+        self._journal = journal
+        self._on_step = on_step
+
+    def try_out(self, op: Operation, content: bytes) -> None:
+        op = self._save(op, State.STAGED)
+        refusal: FileOpError | None = None
+        try:
+            with _refusals():
+                write_new(self._held.entry(op.shelf), content)
+        except TargetExists:
+            self._save(op, State.FAILED)
+            raise
+        except FileOpError as error:
+            refusal = error
+        self._on_step(op.state)
+        with _refusals():
+            self._remove(op, op.staged)
+        self._save(op, State.ROLLED_BACK)
+        if refusal:
+            raise refusal
+
+    def rollback(self, op: Operation) -> Operation:
+        self._require_reversible(op)
+        op = self.settle(self._save(op, State.ROLLING_BACK), undone=State.ROLLED_BACK)
+        if op.state is not State.ROLLED_BACK:
+            raise RollbackConflict("the file changed while it was being rolled back")
+        return op
+
+    def run(self, op: Operation, content: bytes = b"") -> Operation:
         with self._journal.lock():
             op = self._save(op, State.PLANNED)
             try:
+                self._require_in_place()
                 if staged := op.staged:
-                    like = os.lstat(op.target) if op.kind is Kind.REPLACE else None
+                    like = self._status(op.target) if op.kind is Kind.REPLACE else None
                     op = self._save(op, State.STAGED)
-                    write_new(Path(staged), content, like)
+                    write_new(self._held.entry(staged), content, like)
                     self._on_step(op.state)
                 if backup := op.backup:
                     op = self._save(op, State.ORIGINAL_MOVED)
                     self._take_aside(op, op.home, backup)
-                    _require(Path(backup), op.before)
+                    _require(self._held.entry(backup), op.before)
+                self._require_in_place()
                 op = self._save(op, State.PUBLISHED)
                 self._move(op, op.shelf, op.target)
             except FileExistsError:
@@ -144,27 +184,28 @@ class FileService:
                 if isinstance(error, TargetExists) and op.state is State.PUBLISHED:
                     op = self._save_unpublished(op)
                 with contextlib.suppress(FileOpError, OSError):
-                    op = self._settle(op, undone=State.FAILED)
+                    op = self.settle(op, undone=State.FAILED)
                 if op.state is State.COMMITTED:
                     return op
                 raise
-            return self._save(op, State.COMMITTED)
+            return self._commit(op)
 
-    def _settle(self, op: Operation, *, undone: State) -> Operation:
+    def settle(self, op: Operation, *, undone: State) -> Operation:
         """Finishes or undoes an interrupted operation, but only when the files show how far it got."""
         if op.state is State.PLANNED:
             return self._save(op, undone)
         for public, private in ((op.home, op.backup), (op.target, op.shelf)):
-            if private and is_claim(Path(public), Path(private)):
+            if private and is_claim(self._held.entry(public), self._held.entry(private)):
                 self._remove(op, private)
         if op.state is State.ROLLING_BACK:
             return self._finish_rollback(op)
         if op.state is State.PUBLISHED:
-            sync_folder(Path(op.target).parent)
+            os.fsync(self._held.entry(op.target).folder)
             self._finish_move(op, op.shelf, op.target)
-            if not _exists(op.shelf):
-                if _exists(op.target):
-                    return self._save(op, State.COMMITTED if _is(op.target, op.result) else State.FAILED)
+            if not self._exists(op.shelf):
+                if self._exists(op.target):
+                    in_order = self._is(op.target, op.result)
+                    return self._commit(op) if in_order else self._save(op, State.FAILED)
                 if op.kind is not Kind.REPLACE:
                     raise Unsettled("neither the old nor the new file was found")
             op = self._save_unpublished(op)
@@ -172,16 +213,26 @@ class FileService:
         self._remove(op, op.staged)
         return self._save(op, undone if restored else State.FAILED)
 
+    def _commit(self, op: Operation) -> Operation:
+        if self._held.are_in_place():
+            return self._save(op, State.COMMITTED)
+        self.settle(self._save(op, State.ROLLING_BACK), undone=State.ROLLED_BACK)
+        raise OutsideRoot("the folder was moved or replaced while a file was saved in it")
+
+    def _require_in_place(self) -> None:
+        if not self._held.are_in_place():
+            raise OutsideRoot("the folder was moved or replaced")
+
     def _save_unpublished(self, op: Operation) -> Operation:
         """Saved before undoing, so that a second crash does not read a missing private file as published."""
         return self._save(op, State.ORIGINAL_MOVED if op.backup else State.STAGED)
 
     def _finish_move(self, op: Operation, private: str, target: str) -> bool:
         """Completes a move that was interrupted while the file had both names, or a claimed one."""
-        if finish_claim(Path(private), Path(target)):
+        if finish_claim(self._held.entry(private), self._held.entry(target)):
             self._on_step(op.state)
             return True
-        if _twins(private, target):
+        if self._twins(private, target):
             self._remove(op, private)
             return True
         return False
@@ -189,30 +240,30 @@ class FileService:
     def _finish_rollback(self, op: Operation) -> Operation:
         if op.backup:
             self._finish_move(op, op.backup, op.home)
-        if _exists(op.shelf) and not _is(op.shelf, op.result):
+        if self._exists(op.shelf) and not self._is(op.shelf, op.result):
             return self._give_back(op)
-        if op.backup and not _exists(op.backup) and _is(op.home, op.before):
+        if op.backup and not self._exists(op.backup) and self._is(op.home, op.before):
             self._remove(op, op.staged)
             return self._save(op, State.ROLLED_BACK)
-        if not _exists(op.shelf):
-            if _is(op.target, op.result):
+        if not self._exists(op.shelf):
+            if self._is(op.target, op.result):
                 self._take_aside(op, op.target, op.shelf)
-            elif _exists(op.target) or _exists(op.home):
+            elif self._exists(op.target) or self._exists(op.home):
                 return self._save(op, State.FAILED)
-            elif op.kind is Kind.RENAME or (op.backup and not _exists(op.backup)):
+            elif op.kind is Kind.RENAME or (op.backup and not self._exists(op.backup)):
                 raise Unsettled("neither the old nor the new file was found")
-            if _exists(op.shelf) and not _is(op.shelf, op.result):
+            if self._exists(op.shelf) and not self._is(op.shelf, op.result):
                 return self._give_back(op)
-        if op.backup and not (_is(op.backup, op.before) and self._restore(op)):
+        if op.backup and not (self._is(op.backup, op.before) and self._restore(op)):
             return self._give_back(op)
         self._remove(op, op.staged)
         return self._save(op, State.ROLLED_BACK)
 
     def _give_back(self, op: Operation) -> Operation:
         """The rollback cannot finish, so the file it took from the target goes back."""
-        if not self._finish_move(op, op.shelf, op.target) and not _exists(op.target):
+        if not self._finish_move(op, op.shelf, op.target) and not self._exists(op.target):
             self._move(op, op.shelf, op.target)
-        elif op.kind is Kind.REPLACE and _is(op.staged, op.after) and _is(op.backup, op.before):
+        elif op.kind is Kind.REPLACE and self._is(op.staged, op.after) and self._is(op.backup, op.before):
             self._remove(op, op.staged)
         return self._save(op, State.FAILED)
 
@@ -221,10 +272,10 @@ class FileService:
         if not op.backup:
             return True
         self._finish_move(op, op.backup, op.home)
-        if not _exists(op.backup):
-            if not _exists(op.home):
+        if not self._exists(op.backup):
+            if not self._exists(op.home):
                 raise Unsettled("neither the original nor its backup was found")
-            return _is(op.home, op.before)
+            return self._is(op.home, op.before)
         try:
             self._move(op, op.backup, op.home)
         except TargetExists:
@@ -238,64 +289,104 @@ class FileService:
         return op
 
     def _move(self, op: Operation, private: str, target: str) -> None:
-        move_no_replace(Path(private), Path(target))
+        move_no_replace(self._held.entry(private), self._held.entry(target))
         self._on_step(op.state)
 
     def _take_aside(self, op: Operation, source: str, private: str) -> None:
-        take_aside(Path(source), Path(private))
+        take_aside(self._held.entry(source), self._held.entry(private))
         self._on_step(op.state)
 
     def _remove(self, op: Operation, private: str | None) -> None:
-        if private and _exists(private):
-            Path(private).unlink()
-            sync_folder(Path(private).parent)
+        if private and self._exists(private):
+            entry = self._held.entry(private)
+            os.unlink(entry.name, dir_fd=entry.folder)
+            os.fsync(entry.folder)
             self._on_step(op.state)
 
+    def _require_reversible(self, op: Operation) -> None:
+        if (
+            not self._is(op.target, op.result)
+            or (op.source and self._exists(op.source))
+            or (op.kind is Kind.REPLACE and not self._is(op.backup, op.before))
+        ):
+            raise RollbackConflict("the file changed after SubMon wrote it")
 
-def _require_absent(path: Path) -> None:
-    if os.path.lexists(path):
-        raise TargetExists(f"{path.name} already exists")
+    def _exists(self, path: str | None) -> bool:
+        return path is not None and exists(self._held.entry(path))
+
+    def _twins(self, first: str | None, second: str | None) -> bool:
+        """True when a move by link was interrupted, or when either name can go without losing anything.
+
+        Contents are compared too, because some network and merged filesystems do not keep file numbers
+        stable.
+        """
+        if not (first and second and self._exists(first) and self._exists(second)):
+            return False
+        if os.path.samestat(self._status(first), self._status(second)):
+            return True
+        try:
+            return fingerprint(self._held.entry(first)) == fingerprint(self._held.entry(second))
+        except UnsafeName:
+            return False
+
+    def _is(self, path: str | None, expected: Fingerprint | None) -> bool:
+        try:
+            return path is not None and fingerprint(self._held.entry(path)) == expected
+        except FileNotFoundError, UnsafeName:
+            return False
+
+    def _status(self, path: str) -> os.stat_result:
+        entry = self._held.entry(path)
+        return os.stat(entry.name, dir_fd=entry.folder, follow_symlinks=False)
 
 
-def _require(path: Path, expected: Fingerprint | None) -> None:
+def _plan(
+    kind: Kind,
+    target: Path,
+    *,
+    source: Path | None = None,
+    content: bytes | None = None,
+    before: Fingerprint | None = None,
+) -> Operation:
+    op_id = uuid.uuid4().hex
+    after = None if content is None else Fingerprint(len(content), hashlib.sha256(content).hexdigest())
+    return Operation(
+        id=op_id,
+        kind=kind,
+        state=State.PLANNED,
+        target=str(target),
+        source=str(source) if source else None,
+        backup=str(target.with_name(f".submon-{op_id}.bak")) if kind is not Kind.CREATE else None,
+        staged=str(target.with_name(f".submon-{op_id}.tmp")) if content is not None else None,
+        before=before,
+        after=after,
+        at="",
+    )
+
+
+def _require_absent(entry: Entry) -> None:
+    if exists(entry):
+        raise TargetExists(f"{entry.name} already exists")
+
+
+def _require(entry: Entry, expected: Fingerprint | None) -> None:
     try:
-        if fingerprint(path) == expected:
+        if fingerprint(entry) == expected:
             return
     except FileNotFoundError:
         pass
-    raise FingerprintMismatch(f"{path.name} changed since it was checked")
+    raise FingerprintMismatch(f"{entry.name} changed since it was checked")
 
 
-def _require_reversible(op: Operation) -> None:
-    if (
-        not _is(op.target, op.result)
-        or (op.source and _exists(op.source))
-        or (op.kind is Kind.REPLACE and not _is(op.backup, op.before))
-    ):
-        raise RollbackConflict("the file changed after SubMon wrote it")
+def _is_empty(folder: int) -> bool:
+    with os.scandir(folder) as entries:
+        return not any(entries)
 
 
-def _exists(path: str | None) -> bool:
-    return path is not None and exists(Path(path))
-
-
-def _twins(first: str | None, second: str | None) -> bool:
-    """True when a move by link was interrupted, or when either name can go without losing anything.
-
-    Contents are compared too, because some network and merged filesystems do not keep file numbers stable.
-    """
-    if not (first and second and _exists(first) and _exists(second)):
-        return False
-    if os.path.samestat(os.lstat(first), os.lstat(second)):
-        return True
+@contextlib.contextmanager
+def _refusals() -> Iterator[None]:
     try:
-        return fingerprint(Path(first)) == fingerprint(Path(second))
-    except UnsafeName:
-        return False
-
-
-def _is(path: str | None, expected: Fingerprint | None) -> bool:
-    try:
-        return path is not None and fingerprint(Path(path)) == expected
-    except FileNotFoundError, UnsafeName:
-        return False
+        yield
+    except OSError as error:
+        refusal = _REFUSALS.get(error.errno or 0, FileOpError)
+        raise refusal(error.strerror or "the folder cannot be written") from error

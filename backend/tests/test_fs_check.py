@@ -10,7 +10,9 @@ import pytest
 from crash_child import METHODS
 
 SPIKE = Path(__file__).parents[2] / "spike"
-CHECKS = {"create", "rename", "replace", "rollback", "kill_and_recover", "race"}
+CHECKS = {
+    "create", "rename", "replace", "rollback", "kill_and_recover", "write_test", "swapped_folder", "race",
+}  # fmt: skip
 
 
 def run(program: Path, folder: Path) -> subprocess.CompletedProcess[str]:
@@ -57,8 +59,11 @@ REFUSE = "\ndef _refuse(*_, **__):\n    raise OSError(1, 'refused')\n\n_rename_n
 CLAIM = REFUSE + "os.link = _refuse\n"
 NO_CLAIM = """
 def move_no_replace(source, target):
-    source.replace(target)
+    os.replace(source.name, target.name, src_dir_fd=source.folder, dst_dir_fd=target.folder)
     return "overwrite"
+"""
+BY_PATH = """
+Held.entry = lambda self, file: Entry(Path(file), os.open(Path(file).parent, os.O_RDONLY))
 """
 HANG = """
 import sys, time
@@ -83,10 +88,18 @@ def broken(program: Path, folder: Path, **additions: str) -> Path:
             "race",
             {"primitives": NO_CLAIM, "service": "\n_require_absent = lambda _: None\n"},
         ),
-        ("kill_and_recover", {"primitives": REFUSE, "service": "\n_twins = lambda *_: False\n"}),
+        ("kill_and_recover", {"primitives": REFUSE, "service": "\n_Change._twins = lambda *_: False\n"}),
         ("kill_and_recover", {"primitives": CLAIM, "service": "\nfinish_claim = lambda *_: False\n"}),
+        ("swapped_folder", {"primitives": "\nHeld.are_in_place = lambda _: True\n"}),
+        ("swapped_folder", {"primitives": BY_PATH}),
     ],
-    ids=["names-not-claimed", "interrupted-link-not-recognised", "interrupted-claim-not-finished"],
+    ids=[
+        "names-not-claimed",
+        "interrupted-link-not-recognised",
+        "interrupted-claim-not-finished",
+        "folder-that-moved-not-noticed",
+        "folder-not-held",
+    ],
 )
 def test_broken_filesystem_or_recovery_is_reported(
     program: Path, tmp_path: Path, check: str, additions: dict[str, str]
