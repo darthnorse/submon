@@ -1,4 +1,3 @@
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -16,11 +15,10 @@ from submon.names.tags import (
     base_of,
     form_from,
     read_words,
+    without_last,
 )
 
 _AFTER_STEM = ".-_ "
-_SEPARATORS = r"\s._\[\](){}+,&|-"
-"""Between the words of a name, for a set in a pattern."""
 
 
 @dataclass(frozen=True)
@@ -82,10 +80,7 @@ def _without_marker(stem: str) -> str:
     words = read_words(stem, file_name=True)
     if not words or words[-1].kind not in (Kind.SDH, Kind.FORCED, Kind.HI):
         return stem
-    # Cut from the name itself, as the words are normalized. A closing bracket before them stays.
-    pieces = len(words[-1].text)
-    end = re.search(rf"[\s._\[({{+,&|-]+(?:[^{_SEPARATORS}]+(?:[{_SEPARATORS}]+|$)){{{pieces}}}$", stem)
-    return stem[: end.start()] if end else stem
+    return without_last(stem, words[-1])
 
 
 def _videos_of(stem: str, videos: Sequence[str]) -> tuple[tuple[str, ...], str] | None:

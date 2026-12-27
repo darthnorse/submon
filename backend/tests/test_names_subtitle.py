@@ -633,6 +633,8 @@ def test_suggested_names_read_back(form: str) -> None:
         ("Film.forced.subs.srt", "sv", "forced", "Film.forced.subs.sv.forced.srt"),
         ("The Deaf.forced.srt", "sv", "forced", "The Deaf.sv.forced.srt"),
         ("Forced.srt", "sv", "forced", "Forced.sv.forced.srt"),
+        (".forced.srt", "sv", "forced", ".forced.sv.forced.srt"),
+        ("Film (2001)forced.srt", "sv", "forced", "Film (2001).sv.forced.srt"),
         ("Movie.2021.TS.srt", "sv", "full", "Movie.2021.TS.sv.srt"),
         ("Movie.2021.TS.forced.srt", "sv", "forced", "Movie.2021.TS.sv.forced.srt"),
         # Neither says anything of the form, so it stays a part of the name.

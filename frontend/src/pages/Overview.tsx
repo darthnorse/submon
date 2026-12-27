@@ -27,6 +27,7 @@ import { useLanguageNames } from "../components/LanguageTag";
 import { Legend } from "../components/Legend";
 import { NoLanguages, NothingAdded } from "../components/NoLanguages";
 import { useIsNarrow } from "../components/narrow";
+import { ProfileFilter } from "../components/ProfileFilter";
 import { Progress, ScanNow } from "../components/Progress";
 import { SERVER_PROBLEMS } from "../components/reasons";
 import { Select } from "../components/Select";
@@ -103,14 +104,7 @@ export default function Overview() {
         {roots?.length !== 0 && (
           <div className="controls">
             <Select label="Show" value={kind} options={SHOW} onChange={(kind) => change({ kind })} />
-            {profiles.length > 1 && (
-              <Select
-                label="Profile"
-                value={profile ? `${profile}` : ""}
-                options={[["", "All"], ...profiles.map(({ id, name }) => [`${id}`, name] as const)]}
-                onChange={(profile) => change({ profile })}
-              />
-            )}
+            <ProfileFilter profiles={profiles} chosen={profile} onChange={(profile) => change({ profile })} />
           </div>
         )}
         {!isNarrow && scanNow}

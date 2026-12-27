@@ -306,8 +306,7 @@ test("a server that refuses SubMon leads to signing in again", async () => {
 test("a test tells whether the server answers", async () => {
   let works = true;
   const sent = open("server", {
-    "POST /servers/test": () =>
-      works ? [200, { address: server.address, name: "Living room", same_as: 1 }] : gone,
+    "POST /servers/test": () => (works ? [200, { address: server.address, name: "Living room" }] : gone),
   });
   const gone = refusal(424, "unreachable", "The media server could not be reached.");
   await press("Test");
@@ -511,7 +510,7 @@ test("a test that started no reading does not speak of one", async () => {
   let now = server;
   open("server", {
     "GET /servers": () => page(now),
-    "POST /servers/test": () => [200, { address: server.address, name: "Living room", same_as: 1 }],
+    "POST /servers/test": () => [200, { address: server.address, name: "Living room" }],
   });
   await press("Test");
   await screen.findByText(/answered/);

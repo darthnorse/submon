@@ -11,7 +11,7 @@ import {
   type VideoFile,
 } from "../api";
 import TitlePage from "../pages/Title";
-import { type Answers, address, page, serve, show } from "../test-api";
+import { type Answers, address, idle, page, serve, show } from "../test-api";
 import { device } from "../test-setup";
 
 type Status = FileLanguage["status"];
@@ -147,10 +147,7 @@ function open(title: Title, at = "", more: Answers = {}) {
     "GET /titles/1/lanes": () => page(),
     "GET /languages": () => page(...languages),
     "GET /profiles": () => page(profile(1, WANTED)),
-    "GET /progress": () => [
-      200,
-      { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null },
-    ],
+    "GET /progress": () => [200, idle],
     ...more,
   });
   show(

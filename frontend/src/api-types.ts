@@ -1857,8 +1857,6 @@ export interface components {
             address: string;
             /** Name */
             name: string;
-            /** Same As */
-            same_as: number | null;
         };
         /** SessionState */
         SessionState: {

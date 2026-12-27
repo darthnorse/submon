@@ -135,8 +135,6 @@ class ServerTest(BaseModel):
     address: str
     """The one that works, which may have more than what was typed."""
     name: str
-    same_as: int | None
-    """The connected server that this is."""
 
 
 class RootToLink(BaseModel):

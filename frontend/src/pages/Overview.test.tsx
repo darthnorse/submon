@@ -619,3 +619,18 @@ test("when the profiles cannot be loaded nothing is shown as if it were of the a
   await waitFor(() => expect(asked).toEqual(["2"]));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
+
+test("without an answer no other folder is asked for, and none is blamed", async () => {
+  let asked = 0;
+  open(overview, {
+    "GET /roots": () => page(root, { ...root, id: 2, name: "Shows" }, { ...root, id: 3, name: "More" }),
+    "POST /scans": () => {
+      asked += 1;
+      throw new TypeError("Failed to fetch");
+    },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /Scan now/ }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("SubMon cannot be reached. Is it running?");
+  expect(asked).toBe(1);
+});

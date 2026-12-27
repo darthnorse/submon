@@ -95,8 +95,7 @@ def test_server(body: ServerBody, sessions: Sessions) -> ServerTest:
     with sessions() as db:
         servers = db.scalars(select(MediaServer)).all()
     found = _find(body, servers)
-    same = (server.id for server in servers if found.is_same(server))
-    return ServerTest(address=found.address, name=found.info.name, same_as=next(same, None))
+    return ServerTest(address=found.address, name=found.info.name)
 
 
 @router.post("/servers", status_code=201)
@@ -403,9 +402,8 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
         with asking():
             try:
                 address = locate_stored(row, within=ASK_LIMIT)
-                info = connect(row.kind, address, row.token, within=end - monotonic()).check()
-                if info.id != row.server_id:
-                    raise base.another_server()
+                server = connect(row.kind, address, row.token, within=end - monotonic())
+                info = base.must_be(server, row.server_id)
             except UntrustedCertificate as error:
                 raise error.with_advice(encrypted_only=False) from None
             except ServerError as error:

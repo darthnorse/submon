@@ -32,6 +32,7 @@ import { STATUSES } from "../components/Mark";
 import { NothingAdded } from "../components/NoLanguages";
 import { useIsNarrow } from "../components/narrow";
 import { Pager } from "../components/Pager";
+import { ProfileFilter } from "../components/ProfileFilter";
 import { whyNoLanguages } from "../components/reasons";
 import { Search } from "../components/Search";
 import { Select } from "../components/Select";
@@ -176,14 +177,11 @@ function Library() {
               ]}
               onChange={(lang) => change({ lang })}
             />
-            {(profiles.length > 1 || chosen) && (
-              <Select
-                label="Profile"
-                value={`${chosen ?? ""}`}
-                options={[["", "All"], ...profiles.map(({ id, name }) => [`${id}`, name] as const)]}
-                onChange={(profile) => change({ profile, lang: "" })}
-              />
-            )}
+            <ProfileFilter
+              profiles={profiles}
+              chosen={chosen}
+              onChange={(profile) => change({ profile, lang: "" })}
+            />
             <Select
               label="Order"
               value={asked.sort ?? "name"}

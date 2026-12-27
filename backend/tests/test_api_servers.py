@@ -81,7 +81,7 @@ def received(fake: FakeMediaServer) -> str:
 def test_connect_a_server_and_scan_its_folders(tmp_path: Path, kind: str) -> None:
     with at_home(tmp_path, kind) as home:
         tested = home.ask("POST", "/servers/test", home.server())
-        assert tested == {"address": home.fake.address, "name": "Living room", "same_as": None}
+        assert tested == {"address": home.fake.address, "name": "Living room"}
         assert home.ask("GET", "/servers")["items"] == []
         server = home.ask("POST", "/servers", home.server(), status=201)
         assert server == home.ask("GET", "/servers")["items"][0]
@@ -388,7 +388,7 @@ def test_an_empty_token_keeps_the_stored_one(home: Home) -> None:
     host = home.fake.address.removeprefix("http://")
     for address in (home.fake.address, f"{home.fake.address}/", f"HTTP://{host}", host):
         body = home.server(address=address, token="")
-        assert home.ask("POST", "/servers/test", body)["same_as"] == 1
+        assert home.ask("POST", "/servers/test", body)["address"] == home.fake.address
         saved = home.ask("PUT", "/servers/1", body)
         assert (saved["address"], saved["roots_to_link"]) == (home.fake.address, [])
         assert asks(home) == ["server"]
@@ -400,7 +400,6 @@ def test_a_server_that_moved_is_the_same(home: Home) -> None:
     home.add()
     with elsewhere(home) as other:
         body = home.server(address=other.address)
-        assert home.ask("POST", "/servers/test", body)["same_as"] == 1
         saved = home.ask("PUT", "/servers/1", body)
         assert (saved["address"], saved["roots_to_link"]) == (other.address, [])
 
@@ -426,7 +425,7 @@ def test_few_requests_wait_for_the_server_and_others_go_on(home: Home) -> None:
             home.ask("GET", "/progress")
         assert len(waiting) == 4
         release.set()
-        assert [test.result()["same_as"] for test in tests] == [1] * 12
+        assert {test.result()["name"] for test in tests} == {"Living room"}
 
 
 def test_a_failed_change_keeps_the_connection(home: Home) -> None:
@@ -451,7 +450,6 @@ def test_another_server_needs_a_confirmation_and_loses_nothing(home: Home) -> No
     # Its library with the same id holds one of the films, and would make the others unknown.
     with serving(FakeMediaServer("plex", [films(FILMS[:1]), films(id="7")], id="server-2")) as other:
         body = {"kind": "plex", "address": other.address, "token": TOKEN}
-        assert home.ask("POST", "/servers/test", body)["same_as"] is None
         home.refused("PUT", "/servers/1", body, 409, "another_server")
         assert stored(home).kind == "jellyfin"
         saved = home.ask("PUT", "/servers/1", body | {"confirm": True})

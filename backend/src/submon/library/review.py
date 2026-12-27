@@ -12,8 +12,6 @@ from submon.db.models import (
     Identity,
     LanguageResult,
     MediaFile,
-    Profile,
-    ProfileRule,
     SubtitleFile,
     SubtitleVideo,
     shown,
@@ -24,7 +22,7 @@ from submon.library.sidecars import inside
 from submon.library.titles import UNREADABLE
 from submon.names.fold import same_name
 from submon.names.subtitle import example_name, suggest_name
-from submon.profiles.coverage import COUNTS, LANGUAGE_IS_KNOWN
+from submon.profiles.coverage import COUNTS, LANGUAGE_IS_KNOWN, rule_languages
 
 type Tab = Literal["language", "disagree", "unmatched", "names", "unknown_videos", "unreadable_videos"]
 
@@ -102,14 +100,9 @@ def example_names(
     """For subtitles whose language is not known, each with what was found in its text: the name with the
     likeliest language in it, else with the first one that the profile of its video wants. Renames nothing."""
     subtitles = list(subtitles)
-    rules = (
-        select(ProfileRule.profile_id, ProfileRule.choices)
-        .join(Profile, Profile.id == ProfileRule.profile_id)
-        .order_by(Profile.is_default.desc(), Profile.id, ProfileRule.position)
-    )
     first: dict[int | None, str] = {}
-    for profile, choices in db.execute(rules):
-        first.setdefault(profile, choices[0])
+    for rule in rule_languages(db):
+        first.setdefault(rule.profile_id, rule.choices[0])
     usual = next(iter(first.values()), None)
     videos = {
         row.subtitle_file_id: row

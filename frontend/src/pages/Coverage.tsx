@@ -26,6 +26,7 @@ import { Legend } from "../components/Legend";
 import { STATUSES } from "../components/Mark";
 import { NoLanguages, NothingAdded } from "../components/NoLanguages";
 import { Pager } from "../components/Pager";
+import { ProfileFilter } from "../components/ProfileFilter";
 import { Select } from "../components/Select";
 import { KINDS, languagesOf, numberIn, profilesFor, useChosenProfile } from "../components/scope";
 import { bandOf } from "../components/squares";
@@ -136,14 +137,11 @@ export default function Coverage() {
               options={SHOW[kind]}
               onChange={(gaps) => change({ gaps })}
             />
-            {(profiles.length > 1 || chosen) && (
-              <Select
-                label="Profile"
-                value={`${chosen ?? ""}`}
-                options={[["", "All"], ...profiles.map(({ id, name }) => [`${id}`, name] as const)]}
-                onChange={(profile) => change({ profile, lang: "" })}
-              />
-            )}
+            <ProfileFilter
+              profiles={profiles}
+              chosen={chosen}
+              onChange={(profile) => change({ profile, lang: "" })}
+            />
           </Folded>
         </div>
       </div>

@@ -160,7 +160,11 @@ _OTHER_NAMES = {
 
 _TAG = re.compile(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8})*")
 _SCRIPTS = frozenset({"hans", "hant", "latn", "cyrl", "arab"})
-_SEPARATORS = re.compile(r"([\s.\[\](){}+,&|]+)")
+_BETWEEN = r"\s.\[\](){}+,&|"
+_SEPARATORS = re.compile(rf"([{_BETWEEN}]+)")
+_PART = re.compile(rf"[^{_BETWEEN}_-]+")
+# A closing bracket belongs to what is in front of it.
+_BEFORE_A_PART = re.compile(rf"(?:(?![\])}}])[{_BETWEEN}_-])+$")
 # Subliminal marks what kind of subtitle it saved: hearing impaired or foreign parts only.
 _CATEGORIES = {"[hi]": ".sdh.", "[fo]": ".forced."}
 _CATEGORY = re.compile(r"\[(?:hi|fo)\]", re.IGNORECASE)
@@ -395,6 +399,14 @@ def read_words(text: str, *, file_name: bool = False) -> list[Word]:
         words.append(replace(word, text=tuple(parts[start:end]), spaced=spaced[start]))
         start = end
     return words
+
+
+def without_last(text: str, word: Word) -> str:
+    """`text` as it is written, without the last of the words that `read_words` found in it. Whole when
+    there is no other."""
+    # The words themselves are normalized, but have as many parts.
+    start = [part.start() for part in _PART.finditer(text)][-len(word.text)]
+    return _BEFORE_A_PART.sub("", text[:start]) or text
 
 
 def _read_at(parts: Sequence[str], folded: list[str], joiners: list[str], start: int) -> tuple[Word, int]:

@@ -273,11 +273,11 @@ def count_statuses(db: Session, videos: Select[Any], *by: str) -> defaultdict[tu
     return found
 
 
-def rule_languages(db: Session) -> Sequence[Row[int, str, bool]]:
-    """`profile_id`, `language` and `required` of all rules in the order of their profile. The default
-    profile comes first."""
+def rule_languages(db: Session) -> Sequence[Row[int, str, list[str], bool]]:
+    """`profile_id`, `language`, `choices` and `required` of all rules in the order of their profile.
+    The default profile comes first."""
     return db.execute(
-        select(ProfileRule.profile_id, ProfileRule.language, ProfileRule.required)
+        select(ProfileRule.profile_id, ProfileRule.language, ProfileRule.choices, ProfileRule.required)
         .join(Profile, Profile.id == ProfileRule.profile_id)
         .order_by(Profile.is_default.desc(), Profile.id, ProfileRule.position)
     ).all()

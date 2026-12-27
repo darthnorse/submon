@@ -158,8 +158,9 @@ function Scanning({ root, files, isPaused, onStopped }: ScanningProps) {
   );
 }
 
-/** Whether it is not about one folder, so that asking for the next one makes no sense. */
-const isOfAll = ({ code }: ApiProblem) => code === "offline" || code === "signed_out";
+/** Whether it is about one folder, so that the next one can still be asked for. */
+const isOfFolder = (error: unknown): error is ApiProblem =>
+  error instanceof ApiProblem && error.code !== "offline" && error.code !== "signed_out";
 
 /** Scans every folder, one after another. */
 export function ScanNow() {
@@ -167,19 +168,20 @@ export function ScanNow() {
   const scanning = useAction(async () => {
     const names = new Map<string, string[]>();
     let last: ApiProblem | undefined;
-    for (const { id, name } of roots) {
-      try {
-        if (last && isOfAll(last)) throw last;
-        await ok(api.POST("/api/v1/scans", { body: { root_id: id } }));
-      } catch (error) {
-        if (!(error instanceof ApiProblem)) throw error;
-        last = error;
-        names.set(error.message, [...(names.get(error.message) ?? []), isolated(name)]);
+    try {
+      for (const { id, name } of roots) {
+        try {
+          await ok(api.POST("/api/v1/scans", { body: { root_id: id } }));
+        } catch (error) {
+          if (!isOfFolder(error) || roots.length === 1) throw error;
+          last = error;
+          names.set(error.message, [...(names.get(error.message) ?? []), isolated(name)]);
+        }
       }
+    } finally {
+      lookAgain();
     }
-    lookAgain();
     if (!last) return;
-    if (roots.length === 1) throw last;
     const told = [...names].map(([message, its]) => `${its.join(", ")}: ${message}`);
     throw new ApiProblem(last.code, told.join(" "));
   });

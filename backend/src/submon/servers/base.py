@@ -122,10 +122,12 @@ def another_server() -> ServerError:
     return ServerError("another_server", "A different media server answers at this address.")
 
 
-def must_be(server: MediaServer, id: str) -> None:
+def must_be(server: MediaServer, id: str) -> ServerInfo:
     """Raises ServerError unless the server with this id still answers there."""
-    if server.check().id != id:
+    info = server.check()
+    if info.id != id:
         raise another_server()
+    return info
 
 
 def lost_token() -> ServerError:
