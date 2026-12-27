@@ -389,8 +389,8 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
         # Whoever can use this page could otherwise have the token sent to a server of their own. That one
         # can claim to be the same, as servers tell their id to anyone, so only the address counts.
         same = (row for row in stored if row.kind == body.kind and row.address in addresses)
+        message = "Enter the token. A stored one is only used for the address it was entered for."
         if (row := next(same, None)) is None:
-            message = "Enter the token. A stored one is only used for the address it was entered for."
             raise ApiError(422, "token_needed", message)
         if not row.token:
             raise ApiError(422, "token_needed", "SubMon can no longer read the stored token. Enter it again.")
@@ -401,6 +401,10 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
                 info = connect(row.kind, address, row.token, within=end - monotonic()).check()
             except UntrustedCertificate as error:
                 raise error.with_advice(encrypted_only=False) from None
+            except ServerError as error:
+                if error.code == "another_server":
+                    raise ApiError(422, "token_needed", message) from None
+                raise
         return Found(row.kind, address, row.token, info)
     with asking():
         address, info = first_answer(

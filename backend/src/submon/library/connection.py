@@ -8,15 +8,17 @@ from sqlalchemy.orm import Session, sessionmaker
 from submon.db.engine import lock_writes
 from submon.db.models import MediaServer as MediaServerRow
 from submon.servers.base import MediaServer, another_server, connect, lost_token
-from submon.servers.locate import locate
+from submon.servers.locate import locate, only_encrypts
 
 
 def locate_stored(row: MediaServerRow, *, within: float | None = None) -> str:
     """The address for the stored token: the one it was entered for, or https on the same host when the same
-    server now sends visitors there. Raises ServerError."""
+    server now sends visitors there. Raises ServerError, `another_server` when another one is there."""
     if row.token is None:
         raise lost_token()
-    address, info = locate(row.kind, row.address, within=within, same_host=True)
+    address, info = locate(
+        row.kind, row.address, within=within, may_follow=lambda here, to: only_encrypts(row.address, to)
+    )
     if address != row.address and info.id != row.server_id:
         raise another_server()
     return address

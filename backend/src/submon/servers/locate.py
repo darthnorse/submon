@@ -1,6 +1,7 @@
 """Where a media server is, when it sends visitors to another address."""
 
 import math
+from collections.abc import Callable
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -12,12 +13,16 @@ _MOST_HOPS = 3
 
 
 def locate(
-    kind: ServerKind, address: str, *, within: float | None = None, same_host: bool = False
+    kind: ServerKind,
+    address: str,
+    *,
+    within: float | None = None,
+    may_follow: Callable[[str, str], bool] = lambda here, to: True,
 ) -> tuple[str, ServerInfo]:
     """The address that answers in the end, and what the server there says of itself. Raises ServerError.
 
-    Nothing secret is sent, so a password or token can go to that address, and to none before it. With
-    `same_host` the server may only change from http to https, and no other host is asked anything."""
+    Nothing secret is sent, so a password or token can go to that address, and to none before it. An address
+    that `may_follow` does not allow is not asked anything, and the error is then `Moved`."""
     end = math.inf if within is None else monotonic() + within
     passed = [clean_address(address)]
     while True:
@@ -32,10 +37,10 @@ def locate(
                 raise
             if here.startswith("https:") and error.to.startswith("http:"):
                 problem = "sends visitors to an address without encryption, where SubMon does not follow."
+            elif not may_follow(here, error.to):
+                raise
             elif error.to in passed:
                 problem = "sends visitors in a circle."
-            elif same_host and not _only_encrypts(passed[0], error.to):
-                raise
             elif len(passed) > _MOST_HOPS:
                 problem = "is one of too many addresses that each send visitors on to another."
             else:
@@ -44,6 +49,7 @@ def locate(
             raise ServerError(error.code, f"{here} {problem}") from None
 
 
-def _only_encrypts(old: str, new: str) -> bool:
+def only_encrypts(old: str, new: str) -> bool:
+    """Whether `new` is https on the host that `old` has with http. The port and the path may differ."""
     before, after = urlsplit(old), urlsplit(new)
     return (before.scheme, after.scheme) == ("http", "https") and before.hostname == after.hostname

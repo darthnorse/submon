@@ -558,8 +558,22 @@ def test_a_server_that_requires_encryption_may_send_there(
     with serving(FakeMediaServer("plex")) as plain, serving(FakeMediaServer("plex"), context) as fake:
         address = fake.address.replace("http://127.0.0.1", "https://localhost")
         plain.replies = {"/identity": Reply(302, headers={"Location": f"{address}/identity"})}
-        assert reach(choice(encrypted_only=True), [plain.address], within=20)[0] == address
+        named = plain.address.replace("127.0.0.1", "localhost")
+        assert reach(choice(encrypted_only=True), [named], within=20)[0] == address
+        assert reach(choice(address, encrypted_only=True), [plain.address], within=20)[0] == address
         assert TOKEN not in str(plain.asked)
+        fake.asked.clear()
+        # Its certificate is good, and it repeats the id, but nobody says that it is the server's.
+        for target in (address, fake.address, named, "http://localhost:1"):
+            plain.replies = {"/identity": Reply(302, headers={"Location": f"{target}/identity"})}
+            with pytest.raises(ServerError) as raised:
+                reach(choice(LOCAL, encrypted_only=True), [plain.address], within=20)
+            assert raised.value.code == "encryption_required"
+        plain.replies = {"/identity": Reply(302, headers={"Location": f"{address}/login"})}
+        with pytest.raises(ServerError) as raised:
+            reach(choice(encrypted_only=True), [named], within=20)
+        assert raised.value.code == "encryption_required"
+        assert fake.asked == []
 
 
 def test_a_certificate_behind_a_redirect_rules_out_its_plain_form(tmp_path: Path) -> None:
@@ -857,7 +871,7 @@ def tried(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[tuple[str, floa
         """`answers` has the seconds until each says who it is. None never does."""
         given = []
 
-        def locate(kind: Any, address: str, *, within: float) -> tuple[str, ServerInfo]:
+        def locate(kind: Any, address: str, *, within: float, **_: Any) -> tuple[str, ServerInfo]:
             seconds = answers[address]
             time.sleep(within if seconds is None else seconds)
             if seconds is None:

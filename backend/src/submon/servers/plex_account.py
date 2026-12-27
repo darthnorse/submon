@@ -26,6 +26,7 @@ from submon.servers.base import (
     whole,
 )
 from submon.servers.http import (
+    Moved,
     NotFound,
     clean_address,
     exchange,
@@ -33,7 +34,7 @@ from submon.servers.http import (
     plain_forms,
     read_json,
 )
-from submon.servers.locate import locate
+from submon.servers.locate import locate, only_encrypts
 
 _WINDOW = "https://app.plex.tv/auth"
 _PINS = "/api/v2/pins"
@@ -185,7 +186,9 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     answer. Each may send SubMon on to another address. The token then goes to one after another, until one
     works or refuses it. The encrypted ones of `typed` must come first.
 
-    A certificate that cannot be verified rules out the plain forms of its address."""
+    A certificate that cannot be verified rules out the plain forms of its address. Where a server requires
+    encryption, a plain address is believed only when it leads to https on its own host or to one that Plex
+    lists: anybody in between could name another, and a server's id is no secret."""
     if not choice.owned:
         raise ServerError(
             "not_administrator",
@@ -196,15 +199,21 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     addresses = (tuple(typed) or choice.addresses)[:_MOST_ADDRESSES]
     answers: SimpleQueue[tuple[int, str | ServerError]] = SimpleQueue()
 
+    def may_follow(here: str, to: str) -> bool:
+        believed = not choice.encrypted_only or not _is_plain(here)
+        return believed or only_encrypts(here, to) or to in choice.addresses
+
     def ask(rank: int) -> None:
         try:
-            address, info = locate(ServerKind.PLEX, addresses[rank], within=end - monotonic())
+            address, info = locate(
+                ServerKind.PLEX, addresses[rank], within=end - monotonic(), may_follow=may_follow
+            )
             _must_be(choice, address, info)
             if choice.encrypted_only and _is_plain(address):
-                raise ServerError(
-                    "encryption_required",
-                    "This server only allows encrypted connections. Enter an address with https://.",
-                )
+                raise _needs_encryption()
+        except Moved as error:
+            refused = choice.encrypted_only and _is_plain(error.address)
+            answers.put((rank, _needs_encryption() if refused else error))
         except ServerError as error:
             answers.put((rank, error))
         except Exception as error:
@@ -276,6 +285,13 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
         raise most_telling(problems, encrypted_only=choice.encrypted_only)
     raise ServerError(
         "unreachable", "This server could not be reached. Enter the address at which SubMon can reach it."
+    )
+
+
+def _needs_encryption() -> ServerError:
+    return ServerError(
+        "encryption_required",
+        "This server only allows encrypted connections. Enter an address with https://.",
     )
 
 

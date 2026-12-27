@@ -73,9 +73,8 @@ def test_from_http_to_https(home: Home, tls: ssl.SSLContext, status: int) -> Non
         assert TOKEN in str(other.asked)
 
 
+@pytest.mark.parametrize("home", ["jellyfin", "emby"], indirect=True)
 def test_the_password_goes_to_the_final_address_only(home: Home, tls: ssl.SSLContext) -> None:
-    if home.fake.kind == "plex":
-        return
     with serving(like(home, users={"ann": FakeUser(PASSWORD)}), tls) as other:
         final = named(other, "https")
         send(home.fake, f"{final}{{}}")
@@ -133,6 +132,23 @@ def test_anything_but_the_same_question_is_not_followed(home: Home, location: st
         assert message == f"{home.fake.address} sends visitors to another address. Enter that one."
         assert other.asked == []
         assert got_no_secret(home.fake)
+
+
+@pytest.mark.parametrize("end", ["?", "#", "?#"])
+def test_an_empty_query_does_not_belong_to_the_address(home: Home, end: str) -> None:
+    with serving(like(home)) as other:
+        send(home.fake, f"{other.address}{{}}{end}")
+        assert home.ask("POST", "/servers/test", home.server())["address"] == other.address
+
+
+@pytest.mark.parametrize("character", ["\t", "\x1b[31m", "\x7f", "\x9b"])
+def test_a_location_with_unprintable_characters(home: Home, character: str) -> None:
+    with serving(like(home)) as other:
+        for target in (f"/a{character}{{}}", f"{other.address}/{character}{{}}"):
+            send(home.fake, target)
+            message = home.refused("POST", "/servers/test", home.server(), 424, "wrong_server")
+            assert message == f"{home.fake.address} sends visitors to another address. Enter that one."
+        assert other.asked == []
 
 
 def test_never_from_https_to_http(home: Home, tls: ssl.SSLContext) -> None:
@@ -262,14 +278,27 @@ def test_a_stored_token_goes_nowhere_else(
         now = row(home)
         code = {"id": "another_server", "certificate": "unreachable"}.get(where, "wrong_server")
         assert (now.connection, now.problem_code) == (before, code)
-        home.ask("GET", "/servers/1/libraries", status=424 if where != "id" else 409)
+        home.refused("GET", "/servers/1/libraries", None, 409 if where == "id" else 424, code)
         body = home.server(address=named(home.fake), token="")
         for method, path in (("POST", "/servers/test"), ("PUT", "/servers/1")):
-            home.ask(method, path, body, status=424 if where != "id" else 409)
+            if where == "id":
+                confirmed = body | ({"confirm": True} if method == "PUT" else {})
+                home.refused(method, path, confirmed, 422, "token_needed")
+            else:
+                home.refused(method, path, body, 424, code)
         assert row(home).connection == before
         assert got_no_secret(home.fake, other)
         if where in ("host", "port"):
             assert other.asked == []
+
+
+def test_a_reading_that_cannot_start(connected: Home) -> None:
+    home = connected
+    home.fake.replies = {QUESTION[home.fake.kind]: Reply(body=b"x" * 100, sent=10)}
+    read_server(home)
+    now = row(home)
+    assert (now.problem_code, now.last_read) == ("bad_answer", None)
+    assert home.fake.asked[-1].path == QUESTION[home.fake.kind]
 
 
 def test_a_connection_that_changed_meanwhile_is_kept(connected: Home, tls: ssl.SSLContext) -> None:

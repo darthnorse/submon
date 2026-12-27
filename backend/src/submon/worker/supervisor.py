@@ -44,6 +44,7 @@ from submon.library.walk import NotAsSeen
 from submon.media import MediaError, probe
 from submon.process import Cancelled
 from submon.profiles.coverage import forget_unused_facts, record_day, refresh
+from submon.servers.base import MediaServer as MediaServerClient
 from submon.servers.base import ServerError, must_be
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import end_scan, next_scan, queue_due, read_settings
@@ -372,6 +373,7 @@ class Worker:
         problem: ServerError | None = None
         self._asked_in_vain = None
         answered = False
+        server: MediaServerClient | None = None
         try:
             server = open_stored(self._sessions, row)
             if ask_first:
@@ -388,8 +390,8 @@ class Worker:
         self._store_outcome(row, problem)
         if problem:
             _log.warning("The media server could not be read: %s", problem)
-            if problem.code != "bad_answer":
-                return
+        if server is None or (problem and problem.code != "bad_answer"):
+            return
         begin = monotonic()
         self._in_pictures = True
 

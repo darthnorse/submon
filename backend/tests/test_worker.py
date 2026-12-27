@@ -903,7 +903,7 @@ def test_files_that_become_due_while_pictures_are_fetched(
             stopped.set()
         return 0
 
-    monkeypatch.setattr(supervisor, "open_stored", lambda *args: None)
+    monkeypatch.setattr(supervisor, "open_stored", lambda *args: object())
     monkeypatch.setattr(supervisor, "read_catalog", lambda *args, **how: readings.append(clock.now))
     monkeypatch.setattr(supervisor, "refresh_artwork", pictures)
     worker._follow_server()
@@ -974,7 +974,7 @@ def test_log_names_no_path_when_pictures_cannot_be_stored(
         raise PermissionError(13, "Permission denied", "/config/artwork/1.jpg")
 
     add_root(sessions, films)
-    monkeypatch.setattr(supervisor, "open_stored", lambda *args: None)
+    monkeypatch.setattr(supervisor, "open_stored", lambda *args: object())
     monkeypatch.setattr(supervisor, "read_catalog", lambda *args, **how: None)
     monkeypatch.setattr(supervisor, "refresh_artwork", fail)
     worker = make_worker(sessions, tmp_path)
@@ -997,7 +997,7 @@ def test_slow_reading_of_the_server_is_not_followed_by_another(
         reading.set()
         assert go_on.wait(60)
 
-    monkeypatch.setattr(supervisor, "open_stored", lambda *args: None)
+    monkeypatch.setattr(supervisor, "open_stored", lambda *args: object())
     monkeypatch.setattr(supervisor, "read_catalog", read)
     monkeypatch.setattr(supervisor, "refresh_artwork", lambda *args, **how: 0)
     worker._follow_server()

@@ -35,17 +35,19 @@ class Moved(ServerError):
 
     def __init__(self, code: ErrorCode, address: str, path: str, location: str | None) -> None:
         super().__init__(code, f"{address} sends visitors to another address. Enter that one.")
+        self.address = address
         self.to = _same_question(address, path, location) if location else None
         """That address, when the same question can be asked there, and not such as a page to sign in."""
 
 
 def _same_question(address: str, path: str, location: str) -> str | None:
+    if not location.isprintable():
+        return None
     try:
-        target = urljoin(address + path, location)
-        parts = urlsplit(target)
+        parts = urlsplit(urljoin(address + path, location))
         if parts.query or parts.fragment or not parts.path.endswith(path):
             return None
-        return clean_address(target.removesuffix(path))
+        return clean_address(f"{parts.scheme}://{parts.netloc}{parts.path.removesuffix(path)}")
     except ValueError, ServerError:
         return None
 
