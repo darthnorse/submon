@@ -6,7 +6,7 @@ import pytest
 from lingua import Language
 
 from submon.names import tags
-from submon.names.subtitle import SubtitleName, parse_subtitle, suggest_name
+from submon.names.subtitle import SubtitleName, name_code, parse_subtitle, suggest_name
 from submon.names.tags import (
     VARIANTS,
     display_name,
@@ -598,6 +598,13 @@ def test_suggest_name() -> None:
     assert suggest_name("Die Hard (1988).mkv", "en", "full", ".ass") == "Die Hard (1988).en.ass"
     assert suggest_name("Mr. Smith", "en", "sdh", ".srt") == "Mr. Smith.en.sdh.srt"
     assert suggest_name("Film.mkv", "my", "full", ".srt") == "Film.bur.srt"
+
+
+@pytest.mark.parametrize(
+    ("language", "code"), [("en", "en"), ("be", "bel"), ("br", "bre"), ("am", "amh"), ("es-419", "es-419")]
+)
+def test_the_code_in_a_name_is_no_country(language: str, code: str) -> None:
+    assert name_code(language) == code
 
 
 @pytest.mark.parametrize("form", FORMS)

@@ -527,6 +527,8 @@ class VariantItem(BaseModel):
 class LanguageItem(BaseModel):
     code: str
     name: str
+    name_code: str
+    """The code for the name of a file."""
     variants: list[VariantItem]
     """What a new rule for this language accepts, in this order. The first is the one without a region."""
     files: int

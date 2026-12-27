@@ -41,6 +41,7 @@ from submon.db.models import (
 )
 from submon.kinds import CoverageStatus, MediaKind
 from submon.names.fold import same_name
+from submon.names.subtitle import name_code
 from submon.names.tags import display_name, known_languages, language_name
 from submon.profiles.coverage import (
     Tally,
@@ -68,6 +69,7 @@ def list_languages(db: Snapshot) -> Page[LanguageItem]:
             LanguageItem(
                 code=code,
                 name=language_name(code),
+                name_code=name_code(code),
                 variants=[VariantItem(code=tag, name=display_name(tag)) for tag in all_choices(code)],
                 files=files.get(code, 0),
             )

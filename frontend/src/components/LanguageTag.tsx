@@ -22,6 +22,8 @@ export interface Names {
   of: (code: string | null) => string;
   /** For what a file holds: one without a region is told apart from the variants of its language. */
   exact: (code: string | null) => string;
+  /** The code of a language for the name of a file. */
+  inFileName: (code: string) => string | undefined;
 }
 
 /** Undefined until they are loaded. When they cannot be, the codes stand for them. */
@@ -40,7 +42,12 @@ function namesFrom(data: Language[] | undefined): Names {
       if (code === null) return "Unknown language";
       return maps.map((map) => map.get(code)).find((name) => name !== undefined) ?? code;
     };
-  return { of: first(languages, variants), exact: first(variants, languages) };
+  const nameCodes = new Map(data?.map(({ code, name_code }) => [code, name_code]));
+  return {
+    of: first(languages, variants),
+    exact: first(variants, languages),
+    inFileName: (code) => nameCodes.get(code),
+  };
 }
 
 const SPOKEN: Record<Status, string> = {

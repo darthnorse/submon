@@ -218,6 +218,7 @@ export const FORMS: Record<SubtitleFile["form"], string | null> = {
 
 interface ReviewContext {
   nameOf: (code: string | null) => string;
+  inFileName: (code: string) => string | undefined;
   server: string | undefined;
   /** Of a language that the owner wants. */
   code: string | undefined;
@@ -255,14 +256,15 @@ const REVIEW_LANGUAGE: Record<NonNullable<ReviewItem["reason"]>, [wrong: string,
 export function reviewed(
   tab: ReviewTab,
   item: ReviewItem,
-  { nameOf, server, code }: ReviewContext,
+  { nameOf, inFileName, server, code }: ReviewContext,
 ): { wrong: string; advice: string } {
   const { path, places, reason, detected, name_language, language, suggestion, state } = item;
   const found = detected?.language ?? detected?.runner_up ?? null;
   switch (tab) {
     case "language": {
       const [wrong, advice] = reason ? REVIEW_LANGUAGE[reason] : ["Its language is not known.", NAME_IT];
-      const example = found ?? code;
+      const known = found ?? code;
+      const example = known && inFileName(known);
       if (advice !== NAME_IT || !example) return { wrong, advice };
       return { wrong, advice: `${NAME_IT}, such as ${exampleName(parted(path)[1], example, item.form)}` };
     }

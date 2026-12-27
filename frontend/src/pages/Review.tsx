@@ -185,7 +185,12 @@ interface ItemProps {
 function Item({ item, tab, names, server, code, onAnswer }: ItemProps) {
   const { root_path, path, places, suggestion, message } = item;
   const [folder, name] = parted(path);
-  const { wrong, advice } = reviewed(tab, item, { nameOf: names.of, server, code });
+  const { wrong, advice } = reviewed(tab, item, {
+    nameOf: names.of,
+    inFileName: names.inFileName,
+    server,
+    code,
+  });
   return (
     <li>
       <h2>

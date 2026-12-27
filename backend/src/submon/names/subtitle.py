@@ -48,10 +48,14 @@ def suggest_name(video: str, language: str, form: Form, extension: str) -> str:
     stem, _, suffix = video.rpartition(".")
     if not stem or suffix.lower() not in VIDEOS:
         stem = video
-    if language in COUNTRY_CODES:
-        language = Language.fromalpha2(language).alpha3b
     marker = "" if form == Form.FULL else f".{form}"
-    return f"{stem}.{language}{marker}{extension}"
+    return f"{stem}.{name_code(language)}{marker}{extension}"
+
+
+def name_code(language: str) -> str:
+    """What says this language in a file name. A code that is also a country is replaced by one of three
+    letters."""
+    return Language.fromalpha2(language).alpha3b if language in COUNTRY_CODES else language
 
 
 def _videos_of(stem: str, videos: Sequence[str]) -> tuple[tuple[str, ...], str] | None:

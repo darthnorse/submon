@@ -5,10 +5,11 @@ import type { Progress, ReviewItem, ReviewTab } from "../api";
 import { type Answers, type Asked, later, page, serve, show } from "../test-api";
 import Review from "./Review";
 
-const NAMES: Record<string, string> = { en: "English", sv: "Swedish", es: "Spanish" };
+const NAMES: Record<string, string> = { en: "English", sv: "Swedish", es: "Spanish", be: "Belarusian" };
 const languages = Object.entries(NAMES).map(([code, name]) => ({
   code,
   name,
+  name_code: code === "be" ? "bel" : code,
   variants:
     code === "es"
       ? [
@@ -137,6 +138,14 @@ test.each<[ReviewTab, ReviewItem, string[]]>([
     "language",
     subtitle({ reason: "too_short", form: "sdh", path: "Alien (1979)/Alien (1979).cc.srt" }),
     ["such as Alien (1979).sv.sdh.srt"],
+  ],
+  [
+    "language",
+    subtitle({
+      reason: "close_languages",
+      detected: { language: null, reason: "close_languages", confidence: null, runner_up: "be" },
+    }),
+    ["such as Alien (1979).bel.srt"],
   ],
   // Without a marker that is known, nothing of the name is taken away.
   [

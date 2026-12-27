@@ -1107,6 +1107,8 @@ export interface components {
             code: string;
             /** Name */
             name: string;
+            /** Name Code */
+            name_code: string;
             /** Variants */
             variants: components["schemas"]["VariantItem"][];
             /** Files */

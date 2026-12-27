@@ -735,9 +735,11 @@ def test_languages(owner: Owner, world: World) -> None:
     assert found["sv"] == {
         "code": "sv",
         "name": "Swedish",
+        "name_code": "sv",
         "variants": [{"code": "sv", "name": "Swedish"}],
         "files": counts["sv"],
     }
+    assert found["be"]["name_code"] == "bel"
     assert found["es"]["name"] == "Spanish"
     assert found["es"]["variants"] == [
         {"code": "es", "name": "Spanish, region unknown"},
