@@ -5,13 +5,15 @@ import { MemoryRouter } from "react-router";
 import { vi } from "vitest";
 import { queryClient } from "./api";
 
+/** `query` is only for the one who answers. */
+export type Asked = Sent & { query: Record<string, string> };
 export interface Sent {
   method: string;
   path: string;
   body: Record<string, unknown>;
 }
-type Answer = [status: number, body: unknown];
-export type Answers = Record<string, (sent: Sent) => Answer | Promise<Answer>>;
+export type Answer = [status: number, body: unknown];
+export type Answers = Record<string, (asked: Asked) => Answer | Promise<Answer>>;
 
 export const page = (...items: unknown[]): Answer => [200, { items, total: items.length, page: 1, pages: 1 }];
 export const refusal = (status: number, code: string, message: string): Answer => [
@@ -24,13 +26,16 @@ export function serve(answers: Answers): Sent[] {
   const changes: Sent[] = [];
   queryClient.clear();
   vi.stubGlobal("fetch", async (request: Request) => {
-    const path = new URL(request.url).pathname.replace("/api/v1", "");
+    const url = new URL(request.url);
+    const path = url.pathname.replace("/api/v1", "");
     const { method } = request;
     const text = await request.text();
     const sent = { method, path, body: text ? JSON.parse(text) : {} };
     if (method !== "GET") changes.push(sent);
     const answer = answers[`${method} ${path}`];
-    const [status, body] = answer ? await answer(sent) : refusal(404, "not_found", `No ${method} ${path}`);
+    const [status, body] = answer
+      ? await answer({ ...sent, query: Object.fromEntries(url.searchParams) })
+      : refusal(404, "not_found", `No ${method} ${path}`);
     return Response.json(body, { status });
   });
   return changes;

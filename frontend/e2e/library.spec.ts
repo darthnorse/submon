@@ -1,0 +1,348 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import type { Locator, Page } from "@playwright/test";
+import {
+  expect,
+  expectAccessible,
+  expectNoSidewaysScrolling,
+  heading,
+  makeExample,
+  send,
+  test,
+  untilIdle,
+  want,
+} from "./submon";
+
+test.use({ options: { hasExample: true } });
+test.setTimeout(120_000);
+
+const find = (page: Page) => page.getByRole("searchbox", { name: "Find" });
+const chosen = (page: Page) => page.locator("tr[aria-selected=true]");
+const inspector = (page: Page) => page.getByRole("complementary", { name: "Selected title" });
+/** The heading has the name of the title apart from its surroundings, for right-to-left ones. */
+const titled = (page: Page, name: string) => page.getByRole("heading", { level: 1 }).getByText(name);
+const lane = (page: Page, name: string) =>
+  page
+    .getByRole("list", { name: "Subtitles along the running time" })
+    .getByRole("listitem")
+    .filter({
+      has: page.getByText(name, { exact: true }),
+    });
+
+async function openTitle(page: Page, query: string, name = query) {
+  await page.goto(`/library?q=${encodeURIComponent(query)}`);
+  await page.getByRole("link", { name, exact: true }).first().click();
+  await expect(titled(page, name)).toBeVisible();
+}
+
+test("a movie is found, and shows what it has and what is missing", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await page.goto("/");
+  await expect(heading(page, "Library")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
+  await find(page).fill("die h");
+  await expect(page.getByRole("row")).toHaveCount(2);
+  await expect(inspector(page)).toContainText("DanishMissing");
+  await find(page).fill("amelie");
+  await expect(inspector(page)).toContainText("Amélie");
+  await find(page).fill("die h");
+  await page.getByRole("link", { name: "Die Hard" }).first().click();
+  await expect(titled(page, "Die Hard")).toBeVisible();
+  await expect(page).toHaveTitle("Die Hard (1988), SubMon");
+
+  await expect(lane(page, "English")).toContainText("Inside the video");
+  await expect(lane(page, "Latin American Spanish")).toContainText("Inside the video, as pictures");
+  await expect(lane(page, "Swedish").getByRole("img")).toHaveAccessibleName(/^Swedish: 40 lines from 0:05/);
+  await expect(lane(page, "Danish")).toContainText("Missing");
+  const rows = page.getByRole("table").getByRole("row");
+  await expect(rows).toHaveCount(4);
+  await expect(rows.nth(1)).toContainText("English");
+  await expect(rows.nth(2)).toContainText("Latin American SpanishSpanish (Latin America)");
+  await expect(rows.nth(2)).toContainText("PGS, pictures");
+  await expect(rows.nth(3)).toContainText("Die Hard (1988).sv.srt");
+  await expect(rows.nth(3)).toContainText("Text and file name agree");
+  await expect(rows.nth(3).getByRole("cell").last()).toHaveText("Swedish");
+  const imdb = page.getByRole("link", { name: "IMDb" });
+  await expect(imdb).toHaveAttribute("rel", "noopener noreferrer");
+});
+
+test("filters, page and row survive a reload and the way back", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await page.goto("/library");
+  await page.getByLabel("Language").selectOption("Danish");
+  await page.getByRole("combobox", { name: "Subtitles" }).selectOption("Missing");
+  await expect(page.getByText("1 of 2", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByText("2 of 2", { exact: true })).toBeVisible();
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-busy", "false");
+  await chosen(page).focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  const name = (await page.getByRole("row").nth(3).getByRole("link").textContent()) ?? "";
+  await expect(chosen(page)).toContainText(name);
+  await expect(chosen(page)).toBeFocused();
+  await expect(inspector(page)).toContainText(name);
+
+  const same = async () => {
+    await expect(chosen(page)).toContainText(name);
+    await expect(page.getByLabel("Language")).toHaveValue("da");
+    await expect(page.getByRole("combobox", { name: "Subtitles" })).toHaveValue("missing");
+    await expect(page.getByText("2 of 2", { exact: true })).toBeVisible();
+  };
+  await page.reload();
+  await same();
+  await chosen(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(titled(page, name)).toBeVisible();
+  await page.goBack();
+  await same();
+  await page.goBack();
+  await expect(page.getByText("1 of 2", { exact: true })).toBeVisible();
+
+  await find(page).fill("nothing has this name");
+  await expect(page.getByText("Nothing here matches.")).toBeVisible();
+  await page.getByRole("link", { name: "Show everything" }).click();
+  await expect(find(page)).toHaveValue("");
+  await expect(page.getByRole("navigation", { name: "Pages" }).getByText("46 titles")).toBeVisible();
+  await page.getByRole("link", { name: "Series 1" }).click();
+  await expect(page.getByText("1 title with 16 episodes")).toBeVisible();
+});
+
+test("by keyboard: from the filters to a title and back", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await page.goto("/library?q=die+hard");
+  await expect(chosen(page)).toBeVisible();
+  await find(page).focus();
+  // Three selects, two tabs, and then the one row that is chosen.
+  for (let step = 0; step < 6; step += 1) await page.keyboard.press("Tab");
+  await expect(chosen(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+});
+
+test("on a phone a row opens its page, and nothing scrolls sideways", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/library?q=die+hard");
+  const row = page.getByRole("row", { name: /Die Hard/ });
+  await expect(row.getByRole("img", { name: "Danish: missing" })).toBeVisible();
+  await expect(inspector(page)).toBeHidden();
+  await expectNoSidewaysScrolling(page);
+  await row.click({ position: { x: 340, y: 10 } });
+  await expect(titled(page, "Die Hard")).toBeVisible();
+  await expect(lane(page, "Swedish").getByRole("img")).toBeVisible();
+  await expectNoSidewaysScrolling(page);
+
+  await page.goto("/library");
+  const low = page.getByRole("link", { name: "Paper Boats Returns" });
+  await low.scrollIntoViewIfNeeded();
+  const scrolled = () => page.evaluate(() => window.scrollY);
+  const before = await scrolled();
+  expect(before).toBeGreaterThan(300);
+  await low.click();
+  await expect(titled(page, "Paper Boats Returns")).toBeVisible();
+  expect(await scrolled()).toBe(0);
+  await page.goBack();
+  await expect(low).toBeInViewport();
+  expect(Math.abs((await scrolled()) - before)).toBeLessThan(5);
+});
+
+test("the table can be read with one language, with eight, and with two profiles", async ({
+  page,
+  submon,
+}) => {
+  await makeExample(page, submon, ["sv"]);
+  await page.goto("/library");
+  const headers = page.getByRole("columnheader");
+  await expect(headers).toHaveText(["Title", "Swedish"]);
+  await want(page, ["sv", "en", "es", "da", "fi", "nb", "he", "ar"]);
+  await untilIdle(page);
+  await page.reload();
+  await expect(headers).toHaveText(["Title", "Subtitles"]);
+  await expect(page.getByRole("list", { name: "Legend" })).toContainText("Missing");
+  await want(page, ["sv", "en"]);
+  const [profile] = (await (await page.request.get("/api/v1/profiles")).json()).items;
+  const rules = [{ language: "da", choices: ["da"], required: true, unless_audio: false }];
+  const other = await send(page, "POST", "/profiles", { ...profile, name: "Danish only", rules });
+  await openTitle(page, "Die Hard");
+  await page.getByLabel("Profile").selectOption("Danish only");
+  await expect(page.getByText("Danish only, chosen for this title, with Danish")).toBeVisible();
+  await expect(lane(page, "Danish")).toBeVisible();
+  await expect(lane(page, "English")).toBeHidden();
+  await page.goto("/library");
+  await expect(headers).toHaveText(["Title", "Subtitles", "Profile"]);
+  await page.getByLabel("Profile").selectOption("Danish only");
+  await expect(headers).toHaveText(["Title", "Danish", "Profile"]);
+  await expect(page.getByText("1 title", { exact: true }).last()).toBeVisible();
+  expect(page.url()).toContain(`profile=${other.id}`);
+  await openTitle(page, "Die Hard");
+  await page.getByLabel("Profile").selectOption("As set for its folder");
+  await expect(page.getByText("used where none is set, with Swedish, English")).toBeVisible();
+});
+
+/** The least contrast of any text here with any point of what is behind it. */
+async function leastContrast(page: Page, area: Locator) {
+  const colors = await area.evaluate((element) =>
+    [element, ...element.querySelectorAll("*")]
+      .filter((each) => [...each.childNodes].some((node) => node.nodeType === 3 && node.textContent?.trim()))
+      .filter((each) => !each.closest("select, .hidden"))
+      .map((each) => getComputedStyle(each).color),
+  );
+  const clip = await area.boundingBox();
+  if (!clip || colors.length === 0) throw new Error("Nothing is written there.");
+  await area.evaluate((element: HTMLElement) => element.style.setProperty("visibility", "hidden"));
+  const picture = (await page.screenshot({ clip, fullPage: true })).toString("base64");
+  await area.evaluate((element: HTMLElement) => element.style.removeProperty("visibility"));
+  // The security policy of SubMon allows no picture from elsewhere, so another page looks at it.
+  const other = await page.context().newPage();
+  const least = await other.evaluate(
+    async ([data, texts]) => {
+      const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+      if (!canvas) throw new Error("no canvas");
+      const luminances = (width: number, height: number) => {
+        const { data: pixels } = canvas.getImageData(0, 0, width, height);
+        const linear = (at: number) => {
+          const value = (pixels[at] ?? 0) / 255;
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        };
+        const each = Array.from({ length: width * height }, (_, n) => n * 4);
+        return each.map((at) => 0.2126 * linear(at) + 0.7152 * linear(at + 1) + 0.0722 * linear(at + 2));
+      };
+      canvas.drawImage(bitmap, 0, 0);
+      const behind = luminances(bitmap.width, bitmap.height).sort((a, b) => a - b);
+      const grounds = [behind[0] ?? 0, behind.at(-1) ?? 0];
+      const written = texts.map((color) => {
+        canvas.fillStyle = color;
+        canvas.fillRect(0, 0, 1, 1);
+        return luminances(1, 1)[0] ?? 0;
+      });
+      const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      return Math.min(...written.flatMap((text) => grounds.map((ground) => contrast(text, ground))));
+    },
+    [picture, colors] as const,
+  );
+  await other.close();
+  return least;
+}
+
+test("a header can be read on any picture, and nothing moves when one comes", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  for (const [query, kind] of [
+    ["White", "movie"],
+    ["Black", "movie"],
+    ["Łódź", "series"],
+  ] as const) {
+    let show = () => {};
+    const held = new Promise<void>((resolve) => {
+      show = resolve;
+    });
+    const pictures = /\/api\/v1\/titles\/\d+\/(poster|background)/;
+    await page.route(pictures, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(`/library?kind=${kind}&q=${encodeURIComponent(query)}`);
+    await page.getByRole("link", { name: query, exact: true }).first().click();
+    const about = page.locator(".about");
+    await expect(titled(page, query)).toBeVisible();
+    await expect(about.getByLabel("Profile").or(about.getByText("used where none is set"))).toBeVisible();
+    const places = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll("header.title-head, .poster, .about > *, .video, .title-head + *")].map(
+          (each) => JSON.stringify(each.getBoundingClientRect()),
+        ),
+      );
+    const before = await places();
+    show();
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll<HTMLImageElement>(".title-head img")].every(
+        (image) => image.naturalWidth > 0,
+      ),
+    );
+    expect(await places()).toEqual(before);
+    await page.unroute(pictures);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        expect(await leastContrast(page, about), `${query} ${width} ${colorScheme}`).toBeGreaterThanOrEqual(
+          4.5,
+        );
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  await openTitle(page, "Die Hard");
+  await expect(page.locator(".title-head img")).toHaveCount(0);
+});
+
+test("a title is only text, whatever is in it, and names keep their direction", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await openTitle(page, "<img", '<img src=x onerror="document.title=1">');
+  await expect(page.locator("main img")).toHaveCount(0);
+  await page.goto("/library?q=ואלס");
+  const row = page.getByRole("row", { name: /ואלס/ });
+  const name = await row.getByRole("link").boundingBox();
+  const year = await row.getByText("2008").boundingBox();
+  expect(name && year && name.x + name.width <= year.x).toBe(true);
+});
+
+test("without the media server the library opens, and says what waits for it", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await submon.switchJellyfinOff();
+  mkdirSync(`${submon.media}/films/New (2026)`);
+  writeFileSync(`${submon.media}/films/New (2026)/New (2026).mkv`, "new");
+  const [root] = (await (await page.request.get("/api/v1/roots")).json()).items;
+  await send(page, "POST", "/scans", { root_id: root.id });
+  await page.goto("/library");
+  await expect(page.getByText("1 new video waits for")).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByRole("grid")).toContainText("Amélie");
+  await page.getByRole("link", { name: "Media server" }).click();
+  await expect(heading(page, "Media server")).toBeVisible();
+});
+
+test("a video that could not be read is read again", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await openTitle(page, "Partial");
+  await expect(page.getByText("Only a part of this video could be read.")).toBeVisible();
+  await openTitle(page, "Broken");
+  await expect(page.getByText("This video could not be read.")).toBeVisible();
+  await page.getByRole("button", { name: "Read again" }).click();
+  await expect(page.getByText("SubMon tried again. The result is the same.")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(page.getByRole("button", { name: "Read again" })).toBeFocused();
+  writeFileSync(`${submon.media}/films/Broken (1999)/Broken (1999).mkv`, "Another text.");
+  await page.getByRole("button", { name: "Read again" }).click();
+  await expect(page.getByText(/was changed. SubMon scans the folder first/)).toBeVisible();
+});
+
+test("a movie with two versions, and one with subtitles of every kind", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await openTitle(page, "Versions");
+  const cut = page.getByRole("region", { name: "Versions (1982) Theatrical.mkv" });
+  await expect(cut.getByRole("img", { name: /^Swedish: 40 lines/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Versions (1982) Final cut.mkv" })).toContainText(
+    "There is a subtitle whose language is not known.",
+  );
+  await openTitle(page, "Black");
+  await expect(lane(page, "Unknown language").getByRole("img")).toBeVisible();
+  await expect(page.getByText("The text has more than one language")).toBeVisible();
+  await expect(page.getByText("The track has no label")).toBeVisible();
+  await expect(page.getByText("English, AAC, commentary")).toBeVisible();
+});
+
+test("a show has its header and its files", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await page.goto("/library?kind=series");
+  await page.getByRole("link", { name: "Łódź" }).first().click();
+  await expect(page.getByText("2015, 3 seasons and specials, 16 episodes")).toBeVisible();
+  const files = page.getByRole("table", { name: "Files" });
+  await expect(files.getByRole("row")).toHaveCount(16);
+  const tag = files.getByRole("img", { name: "Danish: missing" }).first();
+  await expect(tag.getByText("Danish: missing")).toBeHidden();
+  await tag.focus();
+  await expect(tag.getByText("Danish: missing")).toBeVisible();
+  await expectAccessible(page);
+});

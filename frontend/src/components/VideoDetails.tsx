@@ -1,0 +1,221 @@
+import type { ReactNode } from "react";
+import type { Lane, SubtitleFile, Track, VideoFile } from "../api";
+import { FileState } from "./FileState";
+import { type LaneAnswer, Lanes } from "./Lanes";
+import type { Names } from "./LanguageTag";
+import { Mark } from "./Mark";
+import { useIsNarrow } from "./narrow";
+import { Path } from "./Path";
+import { FORMS, languageFrom } from "./reasons";
+import { count, parted, runningTime, size } from "./text";
+
+interface Props {
+  file: VideoFile;
+  names: Names;
+  lanes: LaneAnswer;
+  /** There are several, so that each needs its name. */
+  isNamed: boolean;
+  onAsked: () => Promise<unknown>;
+}
+
+/** All that SubMon knows of one video file and the subtitles in and beside it. */
+export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
+  const [folder, name] = parted(file.path);
+  const audio = file.tracks.filter(({ kind }) => kind === "audio");
+  return (
+    <section className="video" aria-label={name}>
+      {isNamed && (
+        <h2>
+          <bdi>{name}</bdi>
+        </h2>
+      )}
+      <FileState file={file} onAsked={onAsked} />
+      {!file.missing_since && <Lanes file={file} names={names} lanes={lanes} />}
+      <div className="split">
+        <section>
+          <h3>Subtitles in and beside the video</h3>
+          <Subtitles file={file} names={names} lanes={lanes.data?.items ?? []} />
+        </section>
+        <aside>
+          <h3>File</h3>
+          <dl className="facts">
+            {!isNamed && (
+              <>
+                <dt>Name</dt>
+                <dd>
+                  <bdi>{name}</bdi>
+                </dd>
+              </>
+            )}
+            <dt>Folder</dt>
+            <dd>
+              <Path>{folder ? `${file.root_path}/${folder}` : file.root_path}</Path>
+            </dd>
+            <dt>Size</dt>
+            <dd>{size(file.size)}</dd>
+            {file.duration !== null && (
+              <>
+                <dt>Length</dt>
+                <dd>{runningTime(file.duration)}</dd>
+              </>
+            )}
+            {audio.length > 0 && (
+              <>
+                <dt>Audio</dt>
+                <dd>
+                  {audio.map((track) => (
+                    <span className="block" key={track.index}>
+                      <bdi>{names.of(track.language)}</bdi>, {codecName(track.codec)}
+                      {track.commentary && ", commentary"}
+                    </span>
+                  ))}
+                </dd>
+              </>
+            )}
+          </dl>
+        </aside>
+      </div>
+    </section>
+  );
+}
+
+const CODECS: Record<string, string> = {
+  hdmv_pgs_subtitle: "PGS",
+  subrip: "SRT",
+  mov_text: "MP4",
+  dvd_subtitle: "VobSub",
+  dvb_subtitle: "DVB",
+  webvtt: "WebVTT",
+  eac3: "E-AC-3",
+  ac3: "AC-3",
+  truehd: "TrueHD",
+  opus: "Opus",
+  vorbis: "Vorbis",
+};
+const codecName = (codec: string) => CODECS[codec] ?? codec.toUpperCase().replaceAll("_", " ");
+const formatOf = (codec: string, isText: boolean | null) =>
+  isText === null ? codecName(codec) : `${codecName(codec)}, ${isText ? "text" : "pictures"}`;
+
+interface Subtitle {
+  key: string;
+  language: string;
+  /** Its title or its file. */
+  title: ReactNode;
+  form: Track["form"];
+  isInside: boolean;
+  format: string;
+  lines: number | undefined;
+  knownFrom: string;
+  /** The languages of the profile that it satisfies. */
+  countsFor: string[];
+  mayBeOfAnother: boolean;
+}
+
+function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
+  const { index, language, tag, title, form, codec, is_text } = track;
+  const label = tag ? `The track is labelled “${tag}”` : "The track has no label";
+  return {
+    key: `track ${index}`,
+    language: names.exact(language),
+    title: title && <bdi>{title}</bdi>,
+    form,
+    isInside: true,
+    format: formatOf(codec, is_text),
+    lines: undefined,
+    knownFrom: language === null ? label : tag ? "Track label" : "Track title",
+    countsFor: file.languages
+      .filter(({ tracks }) => tracks.includes(index))
+      .map((each) => names.of(each.language)),
+    mayBeOfAnother: false,
+  };
+}
+
+function ofFile(subtitle: SubtitleFile, file: VideoFile, names: Names, lanes: Lane[]): Subtitle {
+  const { id, path, language, form, format, is_text, match } = subtitle;
+  const lane = lanes.find(({ subtitle_id }) => subtitle_id === id);
+  return {
+    key: `file ${id}`,
+    language: names.exact(language),
+    title: <Path>{parted(path)[1]}</Path>,
+    form,
+    isInside: false,
+    format: formatOf(format, is_text),
+    lines: lane?.problem === null ? lane.lines : undefined,
+    knownFrom: languageFrom(subtitle, names.exact),
+    countsFor: file.languages
+      .filter(({ subtitles }) => subtitles.includes(id))
+      .map((each) => names.of(each.language)),
+    mayBeOfAnother: match !== "exact",
+  };
+}
+
+function Subtitles({ file, names, lanes }: { file: VideoFile; names: Names; lanes: Lane[] }) {
+  const isNarrow = useIsNarrow();
+  const found = [
+    ...file.tracks.filter(({ kind }) => kind === "subtitle").map((track) => ofTrack(track, file, names)),
+    ...file.subtitles.map((subtitle) => ofFile(subtitle, file, names, lanes)),
+  ];
+  if (found.length === 0)
+    return (
+      <p className="quiet">
+        {file.state === "ok" ? "There are none." : "None are beside it. What is inside is not known yet."}
+      </p>
+    );
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Language</th>
+          {!isNarrow && (
+            <>
+              <th scope="col">Where</th>
+              <th scope="col">Format</th>
+              <th scope="col">Lines</th>
+              <th scope="col">Language known from</th>
+            </>
+          )}
+          <th scope="col">Counts for</th>
+        </tr>
+      </thead>
+      <tbody>
+        {found.map((each) => {
+          const where = (
+            <Mark
+              status={each.isInside ? "embedded" : "external"}
+              text={each.isInside ? "Inside" : "Beside"}
+            />
+          );
+          const form = each.form && FORMS[each.form];
+          return (
+            <tr key={each.key}>
+              <th scope="row">
+                <bdi>{each.language}</bdi>
+                {form && <span className="quiet">, {form.toLowerCase()}</span>}
+                {each.title && <span className="quiet block">{each.title}</span>}
+                {isNarrow && (
+                  <span className="quiet block">
+                    {where} <span className="block">{each.format}</span>
+                    <span className="block">{each.knownFrom}</span>
+                  </span>
+                )}
+              </th>
+              {!isNarrow && (
+                <>
+                  <td>{where}</td>
+                  <td>{each.format}</td>
+                  <td className="num-facts">{each.lines !== undefined && count(each.lines)}</td>
+                  <td className="quiet">{each.knownFrom}</td>
+                </>
+              )}
+              <td className="quiet">
+                {each.mayBeOfAnother
+                  ? "Nothing: it may belong to another video"
+                  : each.countsFor.join(", ") || "Nothing"}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}

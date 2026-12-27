@@ -5,6 +5,7 @@ lines on its standard input name, and ends when that is closed.
 """
 
 import json
+import shutil
 import socket
 import sys
 import threading
@@ -15,8 +16,18 @@ from pathlib import Path
 
 import uvicorn
 
-from fake_media_server import TOKEN, FakeEpisode, FakeLibrary, FakeMediaServer, FakeTitle, FakeUser, serving
+from fake_media_server import (
+    TOKEN,
+    FakeEpisode,
+    FakeLibrary,
+    FakeMediaServer,
+    FakeTitle,
+    FakeUser,
+    Reply,
+    serving,
+)
 from fake_plex_tv import FakePlexTv, connection, resource
+from gen.example import Example, example, make_example
 from gen.library import die_hard, make_library
 from submon.api.app import create_app
 from submon.api.errors import ApiError
@@ -24,6 +35,7 @@ from submon.api.service import Service
 from submon.config import Config
 from submon.worker.schedule import change_settings
 
+OFF = {path: Reply(502) for path in ("/System/Info/Public", "/System/Info", "/Library/VirtualFolders")}
 USER, USER_PASSWORD = "pat-example", "r1ght password"
 
 
@@ -37,6 +49,9 @@ class Options:
     plex_expires_in: int = 900
     plex_listed: bool = True
     """Without it, Plex lists the server only with an address where nobody answers."""
+    example: str | None = None
+    """The folder with the files of `gen.example`, which are made when it is not there. Then `films` and
+    `mounted` mean nothing."""
 
 
 @dataclass(frozen=True)
@@ -81,6 +96,16 @@ def libraries(options: Options, media: Path) -> list[FakeLibrary]:
     ]
 
 
+def copy_example(folder: Path, media: Path) -> Example:
+    if not folder.exists():
+        unfinished = folder.with_name(f"{folder.name}-unfinished")
+        make_example(unfinished)
+        unfinished.rename(folder)
+    for name in ("films", "tv"):
+        shutil.copytree(folder / name, media / name)
+    return example()
+
+
 def is_ready(service: Service) -> bool:
     try:
         service.check_ready()
@@ -95,12 +120,15 @@ def main() -> None:
     options = Options(**json.loads(sys.argv[1]))
     folder = Path(options.folder)
     media = folder / "media"
-    found = libraries(options, media)
+    made = (
+        copy_example(Path(options.example), media) if options.example else Example(libraries(options, media))
+    )
+    found = made.libraries
     users = {USER: FakeUser(USER_PASSWORD)}
     with (
-        serving(FakeMediaServer("plex", found)) as plex,
-        serving(FakeMediaServer("jellyfin", found, users=users)) as jellyfin,
-        serving(FakeMediaServer("emby", found, users=users)) as emby,
+        serving(FakeMediaServer("plex", found, images=made.images)) as plex,
+        serving(FakeMediaServer("jellyfin", found, images=made.images, users=users)) as jellyfin,
+        serving(FakeMediaServer("emby", found, images=made.images, users=users)) as emby,
         serving(FakePlexTv(expires_in=options.plex_expires_in)) as plex_tv,
     ):
         own = plex.address if options.plex_listed else "http://127.0.0.1:1"
@@ -129,6 +157,7 @@ def main() -> None:
                 does: dict[str, Callable[[], None]] = {
                     "allow at Plex": plex_tv.allow,
                     "end the sign-ins at Jellyfin": jellyfin.issued.clear,
+                    "switch Jellyfin off": lambda: jellyfin.replies.update(OFF),
                     "make the first library anew": lambda: setattr(found[0], "id", "7"),
                 }
                 for line in sys.stdin:

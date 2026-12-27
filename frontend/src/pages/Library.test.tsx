@@ -1,0 +1,279 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Route, Routes, useLocation } from "react-router";
+import { beforeEach, expect, test } from "vitest";
+import type { ListedTitle, Profile, Progress } from "../api";
+import { type Answers, type Asked, later, page, refusal, serve, show } from "../test-api";
+import { device } from "../test-setup";
+import Library from "./Library";
+
+const LANGUAGES = {
+  en: "English",
+  es: "Spanish",
+  sv: "Swedish",
+  da: "Danish",
+  fi: "Finnish",
+  he: "Hebrew",
+} as Record<string, string>;
+const languages = Object.entries(LANGUAGES).map(([code, name]) => ({ code, name, variants: [], files: 0 }));
+const profile = (id: number, codes: string[], values: Partial<Profile> = {}) =>
+  ({
+    id,
+    name: `Profile ${id}`,
+    version: 2,
+    is_default: id === 1,
+    rules: codes.map((language) => ({ language, choices: [language], required: true, unless_audio: false })),
+    movies: 1,
+    series: 0,
+    ...values,
+  }) as Profile;
+const none = { embedded: 0, external: 0, missing: 0, unknown: 0, not_needed: 0, percent: null };
+const title = (id: number, name: string, values: Partial<ListedTitle> = {}): ListedTitle => ({
+  id,
+  kind: "movie",
+  name,
+  year: 1988,
+  poster: null,
+  videos: 1,
+  file_count: 1,
+  duration: 7920,
+  folders: [`/media/films/${name}`],
+  audio: ["en"],
+  profiles: [{ id: 1, name: "Profile 1" }],
+  languages: ["en", "sv"].map((language) => ({
+    ...none,
+    language,
+    required: true,
+    missing: 1,
+    status: "missing",
+  })),
+  matching: 1,
+  ...values,
+});
+const listed = (items: ListedTitle[], more = {}) =>
+  [
+    200,
+    {
+      items,
+      total: items.length,
+      page: 1,
+      pages: 1,
+      videos: items.length,
+      kinds: { movie: { titles: items.length, videos: 0 }, series: { titles: 4, videos: 9 } },
+      ...more,
+    },
+  ] as [number, unknown];
+const idle: Progress = {
+  scans: 0,
+  waiting: 0,
+  probes: 0,
+  checks: 0,
+  evaluations: 0,
+  paused: false,
+  running: null,
+};
+const root = { id: 1, kind: "movie", last_complete_scan: "2026-12-01T00:00:00Z", scan: null };
+const server = { id: 1, name: "Living room", problem: null };
+
+let address = "";
+function Address() {
+  const { pathname, search } = useLocation();
+  address = pathname + search;
+  return null;
+}
+
+function open(
+  titles: (asked: Asked) => ReturnType<typeof listed> | Promise<never>,
+  more: Answers = {},
+  at = "",
+) {
+  serve({
+    "GET /titles": titles as Answers[string],
+    "GET /languages": () => page(...languages),
+    "GET /profiles": () => page(profile(1, ["en", "sv"])),
+    "GET /roots": () => page(root),
+    "GET /servers": () => page(server),
+    "GET /progress": () => [200, idle],
+    ...more,
+  });
+  show(
+    <>
+      <Address />
+      <Routes>
+        <Route path="/library/*" element={<Library />} />
+      </Routes>
+    </>,
+    `/library${at}`,
+  );
+}
+const THREE = [title(1, "Alien"), title(2, "Brazil"), title(3, "Casablanca")];
+const chosen = () => screen.getAllByRole("row").filter((row) => row.getAttribute("aria-selected") === "true");
+const headers = () => screen.getAllByRole("columnheader").map((header) => header.textContent);
+
+beforeEach(() => {
+  address = "";
+});
+
+test("the languages of the profile are the columns, in its order", async () => {
+  open(() => listed(THREE));
+  await screen.findByRole("grid");
+  expect(headers()).toEqual(["Title", "English", "Swedish"]);
+});
+
+test.each([
+  ["many languages", [profile(1, ["en", "es", "sv", "da", "fi"])]],
+  ["profiles that differ", [profile(1, ["en", "sv"]), profile(2, ["es"])]],
+])("with %s they share one column, and a legend explains it", async (_, profiles) => {
+  open(() => listed(THREE), { "GET /profiles": () => page(...profiles) });
+  await screen.findByRole("grid");
+  expect(headers().slice(0, 2)).toEqual(["Title", "Subtitles"]);
+  expect(within(screen.getByRole("list", { name: "Legend" })).getByText("Missing")).toBeTruthy();
+  expect(screen.getAllByRole("img", { name: "Swedish: missing" })).toHaveLength(3);
+});
+
+test("a profile that no movie follows changes nothing", async () => {
+  open(() => listed(THREE), {
+    "GET /profiles": () => page(profile(1, ["en", "sv"]), profile(2, ["es"], { movies: 0, series: 3 })),
+  });
+  await screen.findByRole("grid");
+  expect(headers()).toEqual(["Title", "English", "Swedish", "Profile"]);
+});
+
+test("the arrow keys choose a row, and Enter opens it", async () => {
+  open(() => listed(THREE));
+  await screen.findByRole("grid");
+  expect(chosen().map((row) => row.textContent)).toEqual([expect.stringContaining("Alien")]);
+  const [first] = chosen();
+  first?.focus();
+  fireEvent.keyDown(first as HTMLElement, { key: "ArrowDown" });
+  await waitFor(() => expect(chosen()[0]?.textContent).toContain("Brazil"));
+  expect(document.activeElement).toBe(chosen()[0]);
+  expect(address).toBe("/library?selected=2");
+  expect(within(screen.getByRole("complementary")).getByRole("heading", { level: 2 }).textContent).toBe(
+    "Brazil",
+  );
+  fireEvent.keyDown(document.activeElement as HTMLElement, { key: "End" });
+  await waitFor(() => expect(chosen()[0]?.textContent).toContain("Casablanca"));
+  fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+  await waitFor(() => expect(address).toBe("/library/3"));
+});
+
+test("on a phone a row opens its page, and nothing is selected", async () => {
+  device.dark = true;
+  open(() => listed(THREE));
+  await screen.findByRole("table");
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(screen.getAllByRole("img", { name: "Swedish: missing" })).toHaveLength(3);
+  fireEvent.click(screen.getAllByRole("img", { name: "Swedish: missing" })[1] as HTMLElement);
+  await waitFor(() => expect(address).toBe("/library/2"));
+});
+
+test("the search waits for the owner, and a late answer replaces no newer one", async () => {
+  const asked: (string | undefined)[] = [];
+  const first = later();
+  open(({ query }) => {
+    asked.push(query.q);
+    if (query.q === "al") return first.answer as Promise<never>;
+    return listed(query.q === "alien" ? [title(1, "Alien")] : THREE);
+  });
+  await screen.findByRole("grid");
+  const field = screen.getByRole("searchbox");
+  const type = (value: string) => fireEvent.change(field, { target: { value } });
+  type("a");
+  type("al");
+  await waitFor(() => expect(asked).toEqual([undefined, "al"]));
+  expect(screen.getByRole("grid").getAttribute("aria-busy")).toBe("true");
+  expect(screen.getByText("Brazil")).toBeTruthy();
+  type("alien");
+  await waitFor(() => expect(screen.queryByText("Brazil")).toBeNull());
+  await act(async () => first.give(listed([title(9, "Alarm")])));
+  expect(screen.queryByText("Alarm")).toBeNull();
+  expect(address).toBe("/library?q=alien");
+  expect((field as HTMLInputElement).value).toBe("alien");
+});
+
+test("what is typed goes when everything is shown again", async () => {
+  open(({ query }) => listed(query.q ? [] : THREE), {}, "?q=zzz&show=missing");
+  expect(await screen.findByText("Nothing here matches.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Show everything" }));
+  await screen.findByRole("grid");
+  expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("");
+  expect(address).toBe("/library?kind=movie");
+});
+
+test("an address that makes no sense shows the library", async () => {
+  let query = {};
+  open(
+    (asked) => {
+      query = asked.query;
+      return listed(THREE);
+    },
+    {},
+    "?kind=x&show=y&lang=!!&profile=z&sort=1&page=-2",
+  );
+  await screen.findByRole("grid");
+  expect(query).toEqual({ kind: "movie", show: "all", sort: "name", page: "1" });
+});
+
+test("no library yet leads to the settings", async () => {
+  open(() => listed([]), { "GET /roots": () => page() });
+  expect(await screen.findByText("No library was added yet.")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Add folders" }).getAttribute("href")).toBe(
+    "/settings/libraries/add",
+  );
+});
+
+test.each<[string, Partial<Progress>, object]>([
+  ["a scan runs", { scans: 1 }, root],
+  ["a folder was never read whole", {}, { ...root, last_complete_scan: null }],
+  ["the server is still asked", { waiting: 3 }, root],
+])("nothing is not said to be there while %s", async (_, progress, folder) => {
+  open(() => listed([]), {
+    "GET /progress": () => [200, { ...idle, ...progress }],
+    "GET /roots": () => page(folder),
+  });
+  expect(await screen.findByText("SubMon has not found any movies yet.")).toBeTruthy();
+});
+
+test("an empty library is said to be empty once all is known", async () => {
+  open(() => listed([]));
+  expect(await screen.findByText("There are no movies in your folders.")).toBeTruthy();
+});
+
+test("whoever only has series begins there", async () => {
+  let kind = "";
+  open(
+    ({ query }) => {
+      kind = query.kind ?? "";
+      return listed([title(1, "Łódź", { kind: "series" })]);
+    },
+    { "GET /roots": () => page({ ...root, kind: "series" }) },
+  );
+  await screen.findByRole("grid");
+  expect(kind).toBe("series");
+});
+
+test("new videos that wait for a server that is away are counted", async () => {
+  open(() => listed(THREE), {
+    "GET /servers": () => page({ ...server, problem: "unreachable" }),
+    "GET /progress": () => [200, { ...idle, waiting: 3 }],
+  });
+  const line = await screen.findByText(/3 new videos wait for/);
+  expect(line.textContent).toBe("3 new videos wait for Living room, which cannot be read now. Media server");
+  expect(within(line).getByRole("link").getAttribute("href")).toBe("/settings/server");
+});
+
+test("a list that cannot be loaded says why, and can be tried again", async () => {
+  let works = false;
+  open(() => (works ? listed(THREE) : (refusal(500, "failed", "It did not work.") as never)));
+  expect((await screen.findByRole("alert")).textContent).toContain("It did not work.");
+  works = true;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("grid")).toBeTruthy();
+});
+
+test("a title whose languages are not known yet says so", async () => {
+  open(() => listed([title(1, "Alien", { languages: [], profiles: [] })]));
+  await screen.findByRole("grid");
+  expect(within(screen.getByRole("grid")).getAllByText("Not checked yet")).toHaveLength(2);
+  expect(within(screen.getByRole("grid")).queryByText("Missing")).toBeNull();
+});

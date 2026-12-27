@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import {
   connect,
@@ -6,19 +6,23 @@ import {
   expectAccessible,
   expectNoSidewaysScrolling,
   heading,
+  makeExample,
   makeLibrary,
   PASSWORD,
+  send,
   setPassword,
   test,
+  untilIdle,
+  want,
 } from "./submon";
 
 /** Where to put a picture of every screen. Without it, they are only checked. */
 const pictures = process.env.SUBMON_PICTURES;
 
 /** One screen in every size and theme: no serious finding, and nothing beyond the edge. */
-async function look(page: Page, name: string) {
+async function look(page: Page, name: string, widths = [1440, 390]) {
   await expect(page.locator("main h1")).toBeVisible();
-  for (const width of [1440, 390]) {
+  for (const width of widths) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
@@ -229,4 +233,88 @@ test("the other screens of the settings", async ({ page }) => {
   await look(page, "46-appearance");
   await page.goto("/settings/account");
   await look(page, "47-account");
+});
+
+test.describe("with the example library", () => {
+  test.use({ options: { hasExample: true } });
+  const ALL = [1440, 1024, 390];
+
+  async function open(page: Page, address: string, query: string) {
+    await page.goto(address);
+    await page.getByRole("link", { name: query, exact: true }).first().click();
+    await expect(page.locator(".video").first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+  }
+
+  test("the screens of the library", async ({ page, submon }) => {
+    test.setTimeout(400_000);
+    await makeExample(page, submon, ["en", "es", "sv"]);
+    await page.goto("/library");
+    await expect(page.getByRole("grid")).toBeVisible();
+    await look(page, "60-library", ALL);
+    await page.goto("/library?kind=series");
+    await expect(page.getByRole("grid")).toBeVisible();
+    await look(page, "61-library-series", ALL);
+    await page.goto("/library?q=zzz");
+    await expect(page.getByText("Nothing here matches.")).toBeVisible();
+    await look(page, "62-nothing-matches", ALL);
+    await want(page, ["sv"]);
+    await untilIdle(page);
+    await page.goto("/library");
+    await expect(page.getByRole("grid")).toBeVisible();
+    await look(page, "63-library-one-language", ALL);
+    await want(page, ["sv", "en", "es", "da", "fi", "nb", "he", "ar"]);
+    await untilIdle(page);
+    await page.goto("/library");
+    await expect(page.getByRole("grid")).toBeVisible();
+    await look(page, "64-library-eight-languages", ALL);
+    await page.goto("/library?kind=series");
+    await expect(page.getByRole("grid")).toBeVisible();
+    await look(page, "65-library-series-eight-languages", ALL);
+    await page.route("**/api/v1/titles?*", async (route) => {
+      const answer = await route.fetch();
+      await route.fulfill({ json: { ...(await answer.json()), items: [], total: 0 } });
+    });
+    await page.route("**/api/v1/progress", async (route) => {
+      const answer = await route.fetch();
+      await route.fulfill({ json: { ...(await answer.json()), scans: 1 } });
+    });
+    await page.goto("/library");
+    await expect(page.getByText("SubMon has not found any movies yet.")).toBeVisible();
+    await look(page, "66-library-not-read-yet", ALL);
+  });
+
+  test("the screens of the titles", async ({ page, submon }) => {
+    test.setTimeout(400_000);
+    await makeExample(page, submon);
+    const [profile] = (await (await page.request.get("/api/v1/profiles")).json()).items;
+    const [rule] = profile.rules;
+    await send(page, "POST", "/profiles", { ...profile, name: "English only", rules: [rule] });
+    await open(page, "/library?q=die+hard", "Die Hard");
+    await look(page, "70-movie", ALL);
+    await open(page, "/library?q=white", "White");
+    await look(page, "71-movie-white-picture", ALL);
+    await open(page, "/library?q=black", "Black");
+    await look(page, "72-movie-black-picture", ALL);
+    await open(page, "/library?q=versions", "Versions");
+    await look(page, "73-movie-two-versions", ALL);
+    await open(page, "/library?q=broken", "Broken");
+    await look(page, "74-movie-not-readable", ALL);
+    await open(page, "/library?q=partial", "Partial");
+    await look(page, "75-movie-partly-read", ALL);
+    await open(page, "/library?q=ואלס", "ואלס עם באשיר");
+    await look(page, "76-movie-right-to-left", ALL);
+    await open(page, "/library?kind=series", "Łódź");
+    await look(page, "77-show", ALL);
+    await page.goto("/library/999");
+    await look(page, "78-title-not-there", ALL);
+    await submon.switchJellyfinOff();
+    mkdirSync(`${submon.media}/films/New (2026)`);
+    writeFileSync(`${submon.media}/films/New (2026)/New (2026).mkv`, "new");
+    const [root] = (await (await page.request.get("/api/v1/roots")).json()).items;
+    await send(page, "POST", "/scans", { root_id: root.id });
+    await page.goto("/library");
+    await expect(page.getByText("1 new video waits for")).toBeVisible({ timeout: 40_000 });
+    await look(page, "79-library-server-away", ALL);
+  });
 });

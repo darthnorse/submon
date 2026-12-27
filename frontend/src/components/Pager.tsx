@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { count, plural } from "./text";
 
 interface Props {
@@ -7,22 +8,32 @@ interface Props {
   /** What is counted, such as "title". */
   of: string;
   many?: string;
+  /** More about the numbers, such as how many videos these have. */
+  children?: ReactNode;
   onTurn: (page: number) => void;
 }
 
-export function Pager({ page, pages, total, of, many, onTurn }: Props) {
+export function Pager({ page, pages, total, of, many, children, onTurn }: Props) {
   return (
     <nav className="pager" aria-label="Pages">
-      <span>{plural(total, of, many)}</span>
+      <span>
+        {plural(total, of, many)}
+        {children}
+      </span>
       {pages > 1 && (
         <span className="turn">
-          <button type="button" disabled={page <= 1} onClick={() => onTurn(page - 1)}>
+          {/* Not `disabled`, which would take the focus from who has just arrived at the end. */}
+          <button type="button" aria-disabled={page <= 1} onClick={() => page > 1 && onTurn(page - 1)}>
             Previous
           </button>
           <span>
             {count(page)} of {count(pages)}
           </span>
-          <button type="button" disabled={page >= pages} onClick={() => onTurn(page + 1)}>
+          <button
+            type="button"
+            aria-disabled={page >= pages}
+            onClick={() => page < pages && onTurn(page + 1)}
+          >
             Next
           </button>
         </span>

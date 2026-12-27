@@ -1,0 +1,205 @@
+"""An example of everything the web pages show: files that FFmpeg made, with made-up titles."""
+
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from fake_media_server import FakeEpisode, FakeLibrary, FakeTitle
+from gen.library import MediaSpec, die_hard, make_library
+from gen.media import AudioSpec, SubSpec
+from gen.subtitles import BILINGUAL_LAYOUTS, make_cues, make_pgs, to_srt, with_texts
+
+INJECTION = '<img src=x onerror="document.title=1">'
+FILMS = 36
+"""More than one page of them."""
+
+
+@dataclass
+class Example:
+    libraries: list[FakeLibrary]
+    images: dict[str, bytes] = field(default_factory=dict)
+    """As Plex and as the other two address them."""
+
+
+def make_example(folder: Path) -> None:
+    """Below `folder`, `films` and `tv`. Takes FFmpeg a few seconds, so make it once and copy it."""
+    films, shows = folder / "films", folder / "tv"
+    die_hard(films)
+    english, spanish = _srt("en"), _srt("es")
+    plain = [SubSpec(english, "srt", "eng")]
+    clips = {
+        "one.mkv": MediaSpec(200, [AudioSpec("eng")], plain),
+        "two.mkv": MediaSpec(
+            200, [AudioSpec("eng")], [*plain, SubSpec(spanish, "srt", "spa", title="Latino")]
+        ),
+        "silent.mkv": MediaSpec(200, [AudioSpec("swe")]),
+        "many.mkv": MediaSpec(
+            200,
+            [AudioSpec("eng", default=True), AudioSpec("eng", title="Commentary"), AudioSpec("fre")],
+            [
+                *(SubSpec(english, "srt", "eng", title="SDH", hearing_impaired=True), *plain),
+                SubSpec(make_pgs(), "sup", "spa", title="Spanish (Spain)"),
+                *(SubSpec(_srt("sv"), "srt", "swe", forced=True), SubSpec(english, "srt", None)),
+            ],
+        ),
+    }
+    made = make_library(folder / "clips", clips)
+    one, two, silent, many = (made / name for name in clips)
+    for n in range(FILMS):
+        name = _film(n)
+        _put([one, two, silent][n % 3], films / f"{name}.mkv")
+        for language in ("sv", "en", "es")[: n % 4]:
+            _write(films / f"{name}.{language}.srt", _srt(language))
+    for name in ("Amélie (2001)/Amélie (2001)", "Markup (2010)/Markup (2010)", "White (1994)/White (1994)"):
+        _put(two, films / f"{name}.mkv")
+    _put(many, films / "Black (1970)/Black (1970).mkv")
+    _write(films / "Black (1970)/Black (1970).srt", _mixed())
+    _put(silent, films / "Bashir (2008)/Bashir (2008).mkv")
+    _write(films / "Bashir (2008)/Bashir (2008).sv.srt", _srt("sv"))
+    versions = films / "Versions (1982)"
+    _put(many, versions / "Versions (1982) Final cut.mkv")
+    _put(one, versions / "Versions (1982) Theatrical.mkv")
+    _write(versions / "Versions (1982) Theatrical.sv.srt", _srt("sv"))
+    _write(films / "Broken (1999)/Broken (1999).mkv", "This is not a video.")
+    whole = two.read_bytes()
+    partial = films / "Partial (1998)/Partial (1998).mkv"
+    partial.parent.mkdir()
+    # Within the first picture: FFprobe does not read as far as a later end.
+    partial.write_bytes(whole[: whole.index(b"\x1f\x43\xb6\x75") + 100])
+    review = films / "Review (2020)/Review (2020)"
+    _put(one, Path(f"{review}.mkv"))
+    # The name says Swedish.
+    _write(Path(f"{review}.sv.srt"), english)
+    _write(Path(f"{review}.srt"), spanish)
+    _write(review.parent / "Something else.sv.srt", _srt("sv"))
+    _put(one, films / "Holiday/Not on the server.mkv")
+
+    for _, _, _, name, beside in _episodes():
+        _put(silent if beside == "none" else one, shows / f"{name}.mkv")
+        if beside in ("sv", "en"):
+            _write(shows / f"{name}.sv.srt", _srt(beside))
+        if beside == "mixed":
+            _write(shows / f"{name}.srt", _mixed())
+    _put(one, shows / "Łódź/Behind the scenes.mkv")
+
+
+def example() -> Example:
+    """What the media server says of these files, with one file that it lists and that is not there."""
+    films = [
+        FakeTitle(
+            "f0", "Die Hard", 1988, {"imdb": "tt0095016", "tmdb": "562"}, files=_file("Die Hard (1988)")
+        ),
+        FakeTitle("f1", "Amélie", 2001, files=_file("Amélie (2001)")),
+        FakeTitle("f2", INJECTION, 2010, summary=INJECTION, files=_file("Markup (2010)")),
+        _pictured("f3", "White", 1994, "white", _file("White (1994)")),
+        _pictured("f4", "Black", 1970, "black", _file("Black (1970)")),
+        FakeTitle("f5", "ואלס עם באשיר", 2008, files=_file("Bashir (2008)")),
+        FakeTitle(
+            *("f6", "Versions", 1982),
+            files=(
+                "/data/films/Versions (1982)/Versions (1982) Final cut.mkv",
+                "/data/films/Versions (1982)/Versions (1982) Theatrical.mkv",
+            ),
+        ),
+        FakeTitle("f7", "Broken", 1999, files=_file("Broken (1999)")),
+        FakeTitle("f8", "Partial", 1998, files=_file("Partial (1998)")),
+        FakeTitle("f9", "Review", 2020, files=_file("Review (2020)")),
+        *(
+            FakeTitle(
+                f"g{n}",
+                f"{_NAMES[n % 12]} {_ENDS[n // 12]}",
+                1980 + n,
+                files=(f"/data/films/{_film(n)}.mkv",),
+            )
+            for n in range(FILMS)
+        ),
+    ]
+    episodes = [
+        FakeEpisode(f"e{n}", season, number, names, (f"/data/shows/{file}.mkv",))
+        for n, (season, number, names, file, _) in enumerate(_episodes())
+    ]
+    episodes.append(FakeEpisode("e99", None, None, ("",), ("/data/shows/Łódź/Behind the scenes.mkv",)))
+    show = _pictured("s1", "Łódź", 2015, "white", ())
+    show.episodes = episodes
+    images = {}
+    for title in (*films, show):
+        if title.poster and title.background:
+            for name, size in (("Primary", "300x450"), ("Backdrop", "1280x720")):
+                picture = _picture(title.poster, size)
+                kind = "thumb" if name == "Primary" else "art"
+                images[f"{title.id}/{name}/{title.poster}"] = picture
+                images[f"/library/metadata/{title.id}/{kind}/{title.poster}"] = picture
+    return Example(
+        [
+            FakeLibrary("1", "Films", "movie", ("/data/films",), films),
+            FakeLibrary("2", "סדרות", "series", ("/data/shows",), [show]),
+        ],
+        images,
+    )
+
+
+_NAMES = (
+    *("Winter Light", "The Last Ferry", "Paper Boats", "A Room in Lund", "Salt", "The Long Way Down"),
+    *("Harbour", "Two Brothers", "The Orchard", "Nine Days", "Glass", "Northbound"),
+)
+_ENDS = ("", "Returns", "Revisited")
+
+
+def _film(n: int) -> str:
+    name = f"{_NAMES[n % 12]} {_ENDS[n // 12]}".strip()
+    return f"{name} ({1980 + n})/{name} ({1980 + n})"
+
+
+def _file(name: str) -> tuple[str]:
+    return (f"/data/films/{name}/{name}.mkv",)
+
+
+def _pictured(id: str, name: str, year: int, color: str, files: tuple[str, ...]) -> FakeTitle:
+    summary = " ".join(
+        [f"A story of {color} that is long enough to need more than one line on the page."] * 4
+    )
+    ids = {"tmdb": f"{year}"}
+    return FakeTitle(id, name, year, ids, summary, poster=color, background=color, files=files)
+
+
+def _episodes() -> list[tuple[int, int, tuple[str, ...], str, str]]:
+    """Season, number, names, the file without its ending, and what is beside it."""
+    found: list[tuple[int, int, tuple[str, ...], str, str]] = [
+        (season, number, (f"Part {number}",), f"Łódź/Season {season}/Łódź S{season:02}E{number:02}", "sv")
+        for season, numbers in ((0, 2), (1, 4), (2, 4))
+        for number in range(1, numbers + 1)
+    ]
+    third = "Łódź/Season 3/Łódź S03"
+    return [
+        *found,
+        (3, 1, ("The beginning",), f"{third}E01", "none"),
+        (3, 2, ("Two in one", "The other half"), f"{third}E02-E03", "sv"),
+        (3, 4, ("",), f"{third}E04", "mixed"),
+        (3, 5, ("The end",), f"{third}E05", ""),
+    ]
+
+
+def _srt(language: str) -> str:
+    return to_srt(make_cues(language, count=40, seed=1))
+
+
+def _mixed() -> str:
+    first, second = ([cue.text for cue in make_cues(each, count=40, seed=2)] for each in ("en", "sv"))
+    return to_srt(with_texts(BILINGUAL_LAYOUTS["alternating"](first, second)))
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _put(clip: Path, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(clip, path)
+
+
+def _picture(color: str, size: str) -> bytes:
+    command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=color={color}:size={size}"]
+    command += ["-frames:v", "1", "-f", "mjpeg", "-"]
+    return subprocess.run(command, check=True, capture_output=True, timeout=60).stdout

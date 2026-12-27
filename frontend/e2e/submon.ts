@@ -23,6 +23,8 @@ interface Options {
   mounted?: boolean;
   plex_expires_in?: number;
   plex_listed?: boolean;
+  /** With the library of backend/tests/gen/example.py. It is made once for a run, and copied for each test. */
+  hasExample?: boolean;
 }
 
 export interface SubMon extends Addresses {
@@ -31,13 +33,14 @@ export interface SubMon extends Addresses {
   endSignIns: () => Promise<unknown>;
   /** The library of the films gets another id at every server. */
   makeLibraryAnew: () => Promise<unknown>;
+  switchJellyfinOff: () => Promise<unknown>;
 }
 
 class Server {
   private readonly process: ChildProcess;
   private readonly lines: AsyncIterator<string>;
 
-  constructor(options: Options & { folder: string; web: string }) {
+  constructor(options: Omit<Options, "hasExample"> & { example?: string; folder: string; web: string }) {
     this.process = spawn("uv", ["run", "python", "tests/web_server.py", JSON.stringify(options)], {
       cwd: "../backend",
       stdio: ["pipe", "pipe", "inherit"],
@@ -73,16 +76,19 @@ interface Fixtures {
 export const test = base.extend<Fixtures>({
   options: [{}, { option: true }],
 
-  submon: async ({ options }, use, info) => {
+  submon: async ({ options: { hasExample, ...options } }, use, info) => {
     const folder = info.outputPath("submon");
     mkdirSync(folder, { recursive: true });
-    const server = new Server({ ...options, folder, web: `${import.meta.dirname}/../dist` });
+    const web = `${import.meta.dirname}/../dist`;
+    const example = `${info.project.outputDir}/example`;
+    const server = new Server({ ...options, folder, web, ...(hasExample && { example }) });
     const addresses: Addresses = await server.answer();
     await use({
       ...addresses,
       allowAtPlex: () => server.ask("allow at Plex"),
       endSignIns: () => server.ask("end the sign-ins at Jellyfin"),
       makeLibraryAnew: () => server.ask("make the first library anew"),
+      switchJellyfinOff: () => server.ask("switch Jellyfin off"),
     });
     await server.stop();
   },
@@ -146,6 +152,59 @@ export async function makeLibrary(page: Page, submon: SubMon) {
     const folder = page.locator(".root", { has: page.getByText(videos, { exact: true }) });
     await expect(folder).toContainText("Last whole scan", { timeout: 20_000 });
   }
+}
+
+type Rule = Record<string, unknown>;
+
+/** Sent from the page, as SubMon refuses changes that come from elsewhere. */
+export async function send(page: Page, method: string, path: string, body: object) {
+  const answer = await page.evaluate(
+    async ([how, to, json]) => {
+      const headers = { "Content-Type": "application/json" };
+      const response = await fetch(`/api/v1${to}`, { method: how, headers, body: json });
+      return { status: response.status, body: await response.json() };
+    },
+    [method, path, JSON.stringify(body)] as const,
+  );
+  expect(answer.status, JSON.stringify(answer.body)).toBeLessThan(300);
+  return answer.body;
+}
+
+/** The rules of the default profile. Spanish counts in every variant. */
+export async function want(page: Page, codes: readonly string[], more: Rule = {}) {
+  const [profile] = (await (await page.request.get("/api/v1/profiles")).json()).items;
+  const choices = (code: string) => (code === "es" ? ["es", "es-ES", "es-419"] : [code]);
+  const rules = codes.map((language) => ({
+    language,
+    choices: choices(language),
+    required: true,
+    unless_audio: false,
+    ...more,
+  }));
+  await send(page, "PUT", `/profiles/${profile.id}`, { ...profile, rules });
+}
+
+export async function untilIdle(page: Page) {
+  const left = async () => {
+    const progress = await (await page.request.get("/api/v1/progress")).json();
+    return progress.scans + progress.waiting + progress.probes + progress.checks + progress.evaluations;
+  };
+  await expect.poll(left, { timeout: 40_000 }).toBe(0);
+}
+
+/** The example library on Jellyfin, read and checked, with its pictures. */
+export async function makeExample(page: Page, submon: SubMon, languages = ["en", "es", "sv", "da"]) {
+  await setPassword(page);
+  await connect(page, submon);
+  await want(page, languages);
+  await page.getByRole("button", { name: "Add 2 folders" }).click();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
+  await untilIdle(page);
+  const white = async () => {
+    const found = await page.request.get("/api/v1/titles?q=white&kind=movie");
+    return (await found.json()).items[0]?.poster;
+  };
+  await expect.poll(white, { timeout: 20_000 }).toBeTruthy();
 }
 
 /** What a person with other needs would stumble over, in the colors that are shown now. */

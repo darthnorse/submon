@@ -17,6 +17,16 @@ export type Progress = Schemas["ProgressItem"];
 export type Profile = Schemas["ProfileItem"];
 export type Rule = Schemas["RuleItem"];
 export type Language = Schemas["LanguageItem"];
+export type ListedTitle = Schemas["ListedTitle"];
+export type TitleList = Schemas["TitlePage"];
+export type Title = Schemas["TitleDetail"];
+export type VideoFile = Schemas["FileItem"];
+export type Track = Schemas["TrackItem"];
+export type SubtitleFile = Schemas["SubtitleItem"];
+export type FileLanguage = Schemas["FileLanguage"];
+export type Lane = Schemas["LaneItem"];
+export type MediaKind = Schemas["MediaKind"];
+export type TitleFilters = NonNullable<paths["/api/v1/titles"]["get"]["parameters"]["query"]>;
 export type PlexSignInState = Schemas["PlexSignInState"];
 
 /** What went wrong, in words for the owner. */
@@ -139,6 +149,30 @@ export const languagesQuery = queryOptions({
   queryKey: ["languages"],
   queryFn: async () => (await ok(api.GET("/api/v1/languages"))).items,
 });
+
+export const titlesQuery = (query: TitleFilters) =>
+  queryOptions({
+    queryKey: ["titles", query],
+    queryFn: ({ signal }) => ok(api.GET("/api/v1/titles", { params: { query }, signal })),
+  });
+
+export const titleQuery = (id: number) =>
+  queryOptions({
+    queryKey: ["title", id],
+    queryFn: () => ok(api.GET("/api/v1/titles/{id}", { params: { path: { id } } })),
+  });
+
+/** Slow: every subtitle is read. `files` only tells one state of the title from another. */
+export const lanesQuery = (id: number, files: string) =>
+  queryOptions({
+    queryKey: ["lanes", id, files],
+    queryFn: async ({ signal }) => {
+      const page = await ok(api.GET("/api/v1/titles/{id}/lanes", { params: { path: { id } }, signal }));
+      // The client makes lists of any length of the pairs.
+      return { ...page, items: page.items as Lane[] };
+    },
+    retry: false,
+  });
 
 export const isWorking = (progress: Progress | undefined): boolean =>
   progress !== undefined &&
