@@ -47,6 +47,42 @@ itself, never on a network share.
 **Update:** paste the first block again, then `docker rm --force submon`, then the second block. Your settings stay,
 as they are in `appdata`.
 
+### With a Compose file
+
+If you start your containers from Compose files, for example with DockMon, build the image with the first block above.
+Then make the folder for the settings, as SubMon may not change its owner itself:
+
+```sh
+mkdir -p /mnt/user/appdata/submon
+chown 99:100 /mnt/user/appdata/submon
+```
+
+This is the whole Compose file. Change the time zone and the shares:
+
+```yaml
+services:
+  submon:
+    image: submon
+    pull_policy: never
+    container_name: submon
+    restart: unless-stopped
+    user: "99:100"
+    ports:
+      - "8383:8383"
+    environment:
+      TZ: Europe/Stockholm
+    volumes:
+      - /mnt/user/appdata/submon:/config
+      - /mnt/user/Movies:/media/Movies:ro
+      - /mnt/user/TVShows:/media/TVShows:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+```
+
+**Update:** build the image again, then recreate the container.
+
 ## Docker Compose
 
 You need Git and Docker with Compose. Change the line with `MEDIA` if your videos are somewhere else:
