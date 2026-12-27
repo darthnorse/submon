@@ -10,8 +10,8 @@ not tested at all.
 
 ### Not proven yet
 
-1. **Sync on real films.** All sync tests used generated dialogue, and the audio was computer speech without music or
-   effects. Real audio is harder.
+1. **Sync on real films is measured but not solved.** With the current limits SubMon refuses practically every
+   subtitle it checks against the sound of a real film. See "Sync on real films" below.
 2. **SubDL downloads.** The daily limit was used up, so no SubDL file was opened.
 3. **SubVault downloads and Swedish.** The request budget ran out first.
 4. **Regional Spanish from OpenSubtitles.com.** The codes exist, but no result under them was seen.
@@ -26,7 +26,7 @@ not tested at all.
 | --- | --- | --- | --- |
 | 1 | Read tracks and extract text subtitles? | Yes | Met |
 | 2 | Recognize subtitle language safely? | Yes, and it says "unknown" when unsure | Met |
-| 3 | Sync, and refuse when it should? | Yes, on generated data | Met |
+| 3 | Sync, and refuse when it should? | Yes on generated data; against real film sound it refuses nearly everything | Met on generated data only |
 | 4 | Use the owner's providers? | Search works on all four; downloads work on two and are unproven on two | Recorded per provider |
 | 5 | Write without ever overwriting? | Yes on ZFS, tmpfs and an unRAID share | Met, after a third way to move files was added |
 
@@ -84,6 +84,47 @@ file, barely overlapping, and a matching file whose reference is too short to pr
 - ffsubsync decides the timing only. SubMon rewrites the times in the original text, because ffsubsync fails on some
   ASS files and shortens lines longer than 10 seconds.
 
+#### Sync on real films
+
+Measured 2026-12-27. Source: [sync_real.json](../../spike/results/sync_real.json), made by `spike/bench_sync_real.py`,
+which lists the films, addresses and licences. Six free films with music and effects: Charade, Night of the Living Dead,
+McLintock!, Sita Sings the Blues, Valkaama (Polish) and Tears of Steel (12 minutes); the other five run 82 to 127
+minutes. That each subtitle fits its copy was checked apart from the engine, by where the sound rises after line starts.
+
+Right means: accepted, the median line of every part within 0.5 s and 95% of the lines within 1 s. This was fixed before
+measuring.
+
+| | Against the sound (limit 0.62) | Against a text track (limit 0.61, three films) |
+| --- | --- | --- |
+| Right film, 21 known states each | 1 of 126 accepted, 125 refused | 50 of 63 right, 4 accepted wrong, 9 refused |
+| Wrong subtitle | 0 of 309 accepted | 9 of 136 accepted |
+| Confidence of a fitting, complete subtitle | 0.23 to 0.38 | 0.77 to 0.93 |
+
+- **The timing found is mostly good; the limit is not.** Shifts up to 60 s and 25/23.976 drift come back within 0.5 s for
+  five of the six films (four at +60 s). The sound limit was tuned on computer speech and sits far above what real films reach.
+- **Lowering the limit alone is unsafe.** The search for cuts finds pieces that fit by chance: complete subtitles of
+  other films reach 0.37. It also wrecks a good subtitle: Sita Sings the Blues, already in sync, was moved by up to 233 s.
+- **Cuts in the middle** are found against the sound, but usually over 5% of the lines are thrown far off.
+- **A cut before the last 25 lines** is usually missed, against sound and text. Those lines stay wrong.
+- **Wrong text matches:** four excerpts of 30 lines from other films (up to 0.71), and five files whose second half is
+  from another film (up to 0.67).
+- **A text track passes on its own error.** Charade's English track is 0.4 s early, and so is what is matched to it.
+
+**Proposal, not built.** Against sound: never use the search for cuts, require 100 lines and a confidence of 0.25, and
+refuse unless each fifth of the film, taken alone, wants the same shift within 0.5 s. Against text: require 100 lines and
+0.70. On these films this accepts none of the wrong subtitles above and corrects shifts and drift for four of the six
+(three at +60 s).
+Against sound it still misses the late cut (8 of 12 accepted), refuses films with long songs, short films and files with
+many lines missing, and accepts two other releases' subtitles that are off by up to 0.55 and 1 s in one fifth. The numbers
+were chosen on the same films, so they need a test on others. Until then, results against sound should only be suggestions.
+
+**Time.** A film of 2 h 7 min takes 17 s from memory: 12 s listening, of which FFmpeg needs 6 s, and 5 s matching. The
+tools use up to 400 MB. FFmpeg reads the whole video file, not only the sound, so a slow share decides the time: 7.7 GB
+at 100 MB/s took 77 s for FFmpeg alone. By that measure about 60 GB would reach the 10 minute timeout.
+
+Not shown by this: modern surround mixes, other languages than English and Polish, television episodes, real cuts between
+releases beyond one example, and a real network share.
+
 ### 4. Providers
 
 Details: [what each provider can do](provider-capabilities.md).
@@ -137,7 +178,8 @@ standalone check that also runs on unRAID, with results in [filesystems.json](..
 2. Show a Spanish region only when the provider or an existing tag states it.
 3. Treat a used-up allowance as "try later", never as "nothing found", and show what is left.
 4. Write the SubDL adapter ourselves. Its links contain the user's key and must never be stored, logged or shown.
-5. Keep confidence limits as settings. Check the defaults on real files in stage 2 before anything runs automatically.
+5. Keep confidence limits as settings. The defaults do not suit real film sound and let some wrong text matches through;
+   change them as proposed under "Sync on real films", and test on other films, before anything runs automatically.
 6. Hold folders open during a file change, and pass the unRAID check, before writes to a real library are allowed.
 7. Ignore names that start with `.submon-` when scanning.
 
