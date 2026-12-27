@@ -28,6 +28,8 @@ Searches at OpenSubtitles.com were repeated on 2026-12-27 through SubMon's own s
 | `es` results | Some release names say "Europeo", so `es` does not reveal the region | Verified live |
 | Flags | Hearing impaired, forced, machine translated, AI translated | Verified live |
 | Machine translation | One result for the episode was marked as translated by AI. None had the other mark; by the provider's documentation, a search leaves those out unless asked | AI mark verified live; the rest documented |
+| Download | Two downloads through SubMon's own code on 2026-12-27: plain subtitles in the language that was stated, read without a problem. With all checks they took 7 and 12 seconds | Verified live |
+| Download link | Subliminal counts on three hours. Whether it works more than once is unknown | Documented |
 | Search quality | A title search for "the matrix" also returned the sequels, *The Silence of the Lambs* and *The Lord of the Rings*. With the year, the first 50 of 888 were all for the right film. "Breaking Bad" S01E01 also returned 2 results for *The Bad Guys: Breaking In* | Verified live |
 | Sign-in answer | Has fields for the address to use and for whether the account is VIP. SubMon does not use them yet | Verified live |
 | Terms for third-party apps | Whether a public project may ship one app key | Unknown |

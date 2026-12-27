@@ -1,3 +1,4 @@
+import re
 import secrets
 import threading
 from collections.abc import Callable
@@ -16,13 +17,14 @@ from submon.kinds import HearingImpaired
 from submon.kinds import MediaKind as TitleKind
 from submon.library.titles import places_of
 from submon.names.fold import fold
-from submon.names.tags import VARIANTS, base_of, display_name, language_name, normalize
+from submon.names.tags import VARIANTS, base_of, normalize, plain_name
 from submon.profiles.model import all_choices
 from submon.providers.base import Candidate, MediaKind, Quota, VideoQuery, Work, base_language
 
 KEPT_FOR = timedelta(minutes=30)
 _MOST_KEPT = 50
 _LONGEST_NAME = 300
+_ID = re.compile(r"(?:tt)?([0-9]{1,18})")
 
 type Fit = Literal["file", "release", "source", "other"]
 type Apart = Literal["region_not_stated", "other_region", "forced_only"]
@@ -36,8 +38,6 @@ class Video:
 
     id: int
     version: int
-    size: int
-    mtime_ns: int
 
 
 @dataclass(frozen=True)
@@ -54,11 +54,8 @@ class Found:
 
     @property
     def language_name(self) -> str:
-        if self.language in VARIANTS and self.apart is None:
-            return language_name(self.language)
-        if self.language in VARIANTS:
-            return f"{language_name(self.language)}, region not stated"
-        return display_name(self.language)
+        name = plain_name(self.language)
+        return f"{name}, region not stated" if self.apart and self.language in VARIANTS else name
 
 
 @dataclass(frozen=True)
@@ -96,7 +93,7 @@ class Results:
         with self._sessions() as db:
             query = query_for(db, media_file_id)
             file = db.get_one(MediaFile, media_file_id)
-            video = Video(file.id, file.version, file.size, file.mtime_ns)
+            video = Video(file.id, file.version)
             wish = _wish(db, file, language)
         candidates, quota = self._accounts.search(query, frozenset(wish.choices))
         found = rank(video, query, candidates, wish)
@@ -198,22 +195,23 @@ def _is_same(query: VideoQuery, work: Work) -> Literal["id", "title"] | None:
         work.season not in (None, query.season) or work.episode not in (None, query.episode)
     ):
         return None
-    ids = [
-        _number(asked) == _number(said)
-        for asked, said in ((query.imdb_id, work.imdb_id), (query.tmdb_id, work.tmdb_id))
-        if asked and said
-    ]
+    asked, said = ((_number(each.imdb_id), _number(each.tmdb_id)) for each in (query, work))
+    ids = [one == other for one, other in zip(asked, said, strict=True) if one and other]
     if ids:
         return "id" if any(ids) else None
-    if work.title and fold(work.title) != fold(query.title):
+    if not work.title or fold(work.title) != fold(query.title):
+        return None
+    if query.kind is MediaKind.EPISODE and (work.season, work.episode) != (query.season, query.episode):
         return None
     if query.kind is MediaKind.MOVIE and query.year and work.year not in (None, query.year):
         return None
     return "title"
 
 
-def _number(id: str) -> int:
-    return int(id.removeprefix("tt"))
+def _number(id: str | None) -> int | None:
+    """None for one that is malformed, which says nothing."""
+    digits = _ID.fullmatch(id or "")
+    return int(digits[1]) if digits else None
 
 
 def _fit(query: VideoQuery, candidate: Candidate) -> Fit:

@@ -66,7 +66,6 @@ class Service:
     worker: Worker
     accounts: Accounts
     results: Results
-    downloads: Downloads
 
     def __init__(
         self, config: Config, *, worker: bool, files: Files | None = None, connect: Connect | None = None
@@ -74,6 +73,7 @@ class Service:
         self._config = config
         self._connect = connect
         self._files = files
+        self._downloads: Downloads | None = None
         self._with_worker = worker
         self._working = False
         self._stopping = threading.Event()
@@ -103,6 +103,12 @@ class Service:
             raise RuntimeError("this SubMon was started without a way to change files")
         return self._files
 
+    @property
+    def downloads(self) -> Downloads:
+        if self._downloads is None:
+            raise RuntimeError("this SubMon was started without a way to change files")
+        return self._downloads
+
     def check_ready(self) -> None:
         # Read once: the thread that starts SubMon can clear it at any time.
         if problem := self._problem:
@@ -121,7 +127,7 @@ class Service:
             self.results = Results(self.sessions, self.accounts)
             if self._files:
                 self._files.start(roots)
-                self.downloads = Downloads(
+                self._downloads = Downloads(
                     *(self.sessions, self.accounts, self.results, self._files),
                     on_change=lambda: self.worker.wake(),
                 )
@@ -129,7 +135,7 @@ class Service:
                     self.sessions,
                     self._config,
                     on_healthy=self._files.recover_soon,
-                    downloads=self.downloads,
+                    downloads=self._downloads,
                 )
             else:
                 self.worker = Worker(self.sessions, self._config)

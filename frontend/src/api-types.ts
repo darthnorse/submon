@@ -775,7 +775,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Answer Download */
+        /**
+         * Answer Download
+         * @description `discard` is also possible while nothing is asked, as long as nothing is being fetched or saved.
+         */
         post: operations["answer_download_api_v1_downloads__id__answer_post"];
         delete?: never;
         options?: never;
@@ -1896,7 +1899,7 @@ export interface components {
             vip: boolean;
         };
         /** @enum {string} */
-        Question: "other_language" | "timing_unconfirmed";
+        Question: "other_language" | "mixed_languages" | "timing_unconfirmed";
         /** @enum {string} */
         RefusalCode: "no_app_key" | "no_account" | "auth" | "password_lost" | "language_not_offered" | "unknown_file" | "not_identified" | "search_again";
         /** RetryItem */

@@ -104,12 +104,12 @@ def read_subtitle(content: bytes) -> TimedText:
         raise Ended("too_large")
     try:
         timed = TimedText.parse(text)
-        cues = sum(end > start for start, end in timed.spans())
+        spans = timed.spans()
     except CueError, ValueError, OverflowError:
         raise Ended("not_subtitle") from None
-    if cues > _MOST_CUES:
+    if len(spans) > _MOST_CUES:
         raise Ended("too_large")
-    if cues < _FEWEST_CUES:
+    if sum(end > start for start, end in spans) < _FEWEST_CUES:
         raise Ended("too_few_lines")
     return timed
 

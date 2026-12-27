@@ -7,11 +7,13 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import OperationalError
 
 from api import config_in, service_of, sessions_of, signed_in
 from fakes import FakeOpenSubtitles, refuse_new_files
@@ -37,6 +39,7 @@ from submon.db.models import (
     Scan,
     SubtitleFile,
 )
+from submon.downloads import accounts as account_module
 from submon.downloads import run
 from submon.kinds import MediaKind as TitleKind
 from submon.language import detect_language
@@ -234,6 +237,7 @@ def test_the_way_through(shelf: Shelf) -> None:
         (b"{1}{100}Frames\n" * 50, "not_subtitle"),
         (to_srt(TRUTH[:4]).encode(), "too_few_lines"),
         (to_srt([Cue(5, 5, "x")] * 50).encode(), "too_few_lines"),
+        (to_srt([*TRUTH, *[Cue(5, 5, "x")] * 20_000]).encode(), "too_large"),
     ],
     ids=lambda value: value if isinstance(value, str) else "",
 )
@@ -309,6 +313,16 @@ def test_another_language_is_asked_about(shelf: Shelf) -> None:
     done = shelf.answer(done["id"], "save")
     assert (done["state"], done["question"]) == ("saved", None)
     assert shelf.beside == {f"{NAME}.sv.srt": shelf.site.content}
+
+
+@pytest.mark.usefixtures("quick")
+def test_a_mixture_of_languages_is_asked_about(shelf: Shelf) -> None:
+    """The library would send this file to review."""
+    shelf.site.content = to_srt([*TRUTH[:30], *SWEDISH[30:]]).encode()
+    done = shelf.fetch()
+    assert done["detected"]["reason"] == "mixed"
+    assert (done["state"], done["question"]) == ("asking", "mixed_languages")
+    assert shelf.beside == {}
 
 
 @pytest.mark.usefixtures("quick")
@@ -413,6 +427,10 @@ def take_name(shelf: Shelf) -> None:
     (shelf.folder / f"{NAME}.sv.srt").write_bytes(b"mine")
 
 
+def take_name_with_another_ending(shelf: Shelf) -> None:
+    (shelf.folder / f"{NAME}.sv.ass").write_bytes(b"mine")
+
+
 def mark_away(shelf: Shelf) -> None:
     shelf.change_root(health=Health.UNRECOGNIZED)
 
@@ -432,6 +450,7 @@ CHANGES = [
     (lead_elsewhere, "not_allowed"),
     (lead_title_elsewhere, "not_allowed"),
     (take_name, "name_taken"),
+    (take_name_with_another_ending, "name_taken"),
 ]
 
 
@@ -447,7 +466,7 @@ def test_what_changed_since_the_search_costs_no_download(
     assert shelf.site.fetched == []
 
 
-@pytest.mark.parametrize(("change", "error"), CHANGES)
+@pytest.mark.parametrize(("change", "error"), CHANGES[:-1])
 def test_what_changed_before_saving_is_refused(
     shelf: Shelf, quick: Callable[[SyncResult], None], change: Callable[[Shelf], None], error: str
 ) -> None:
@@ -456,7 +475,7 @@ def test_what_changed_before_saving_is_refused(
     change(shelf)
     before = {path: path.read_bytes() for path in shelf.films.parent.rglob("*.srt")}
     done = shelf.answer(id, "save")
-    assert (done["state"], done["error"]) == ("refused", error)
+    assert (done["state"], done["error"]) == ("saving" if error == "folder_away" else "refused", error)
     assert {path: path.read_bytes() for path in shelf.films.parent.rglob("*.srt")} == before
     assert shelf.events() == []
 
@@ -632,3 +651,220 @@ def test_the_thread_starts_and_stops_with_the_worker(shelf: Shelf) -> None:
     finally:
         worker.stop()
     assert "downloads" not in {thread.name for thread in threading.enumerate()}
+
+
+def put_back(shelf: Shelf) -> None:
+    shelf.films.with_name("away").rename(shelf.films)
+
+
+def go_on(shelf: Shelf) -> Any:
+    """As after the wait before it looks again."""
+    service_of(shelf.client).downloads._not_before.clear()
+    return shelf.work()
+
+
+def test_a_folder_that_is_away_costs_nothing_that_was_fetched(
+    shelf: Shelf, quick: Callable[[SyncResult], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def detect_and_lose_the_folder(_: object, content: bytes) -> Any:
+        take_folder_away(shelf)
+        return detect_language(content)
+
+    monkeypatch.setattr(Checkers, "detect", detect_and_lose_the_folder)
+    done = shelf.fetch()
+    assert (done["state"], done["error"]) == ("checking", "folder_away")
+    put_back(shelf)
+    monkeypatch.setattr(Checkers, "detect", lambda _, content: detect_language(content))
+    quick(UNSURE)
+    done = go_on(shelf)
+    assert (done["state"], done["error"]) == ("asking", None)
+    take_folder_away(shelf)
+    done = shelf.answer(done["id"], "save")
+    assert (done["state"], done["error"]) == ("saving", "folder_away")
+    put_back(shelf)
+    done = go_on(shelf)
+    assert (done["state"], done["error"]) == ("saved", None)
+    assert shelf.site.fetched == ["11"]
+
+
+def test_a_folder_that_stays_away_is_not_waited_for_longer_than_a_day(
+    shelf: Shelf, quick: Callable[[SyncResult], None]
+) -> None:
+    quick(UNSURE)
+    id = shelf.fetch()["id"]
+    take_folder_away(shelf)
+    assert shelf.answer(id, "save")["state"] == "saving"
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(Download).values(asked_at=datetime.now(UTC) - timedelta(hours=25)))
+    done = go_on(shelf)
+    assert (done["state"], done["error"]) == ("refused", "folder_away")
+
+
+def test_what_waits_for_a_folder_can_be_discarded(shelf: Shelf, quick: Callable[[SyncResult], None]) -> None:
+    quick(UNSURE)
+    id = shelf.fetch()["id"]
+    take_folder_away(shelf)
+    shelf.answer(id, "save")
+    done = shelf.answer(id, "discard")
+    assert (done["state"], done["error"]) == ("refused", "discarded")
+    put_back(shelf)
+    assert go_on(shelf)["error"] == "discarded"
+    assert shelf.beside == {}
+
+
+@pytest.mark.usefixtures("quick")
+def test_what_is_discarded_while_it_is_checked_stays_so(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    id = shelf.request()["id"]
+
+    def detect_and_discard(_: object, content: bytes) -> Any:
+        shelf.ask("POST", f"/downloads/{id}/answer", {"answer": "discard"})
+        return detect_language(content)
+
+    monkeypatch.setattr(Checkers, "detect", detect_and_discard)
+    done = shelf.work()
+    assert (done["state"], done["error"]) == ("refused", "discarded")
+    assert shelf.beside == {}
+
+
+def forget_folder(shelf: Shelf) -> None:
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(delete(Root))
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    ("change", "error"), [(forbid, "not_allowed"), (scan_another, "video_changed"), (forget_folder, None)]
+)
+def test_what_changes_just_before_the_first_entry_of_the_journal(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, change: Callable[[Shelf], None], error: str | None
+) -> None:
+    """After all was looked at, but before the file service begins."""
+    downloads = service_of(shelf.client).downloads
+    real = downloads._files.save
+
+    def change_then_save(*args: Any) -> Any:
+        change(shelf)
+        return real(*args)
+
+    monkeypatch.setattr(downloads._files, "save", change_then_save)
+    shelf.request()
+    downloads.work_off()
+    assert shelf.beside == {}
+    with sessions_of(shelf.client)() as db:
+        ends = [(row.state, row.error_code, row.operation_id) for row in db.scalars(select(Download))]
+    assert ends == ([("refused", error, None)] if error else [])
+
+
+@pytest.mark.usefixtures("quick")
+def test_a_limit_of_the_provider_holds_for_all_downloads(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shelf.site.candidates += [candidate("12"), candidate("13")]
+    shelf.request("11")
+    shelf.request("12")
+    calls = shelf.site.calls
+    shelf.site.failure = ProviderFailure(FailureKind.RATE_LIMIT, "failed", retry_after=600)
+    shelf.work()
+    shelf.site.failure = None
+    shelf.request("13")
+    shelf.work()
+    assert shelf.site.calls - calls == 2, "the first download, and the search for the third"
+    newest, second, first = shelf.get("/downloads", file=shelf.file)["items"]
+    assert [each["state"] for each in (first, second, newest)] == ["failed", "waiting", "waiting"]
+    for each in (first, second, newest):
+        wait = datetime.fromisoformat(each["retry_at"]) - datetime.now(UTC)
+        assert wait == pytest.approx(timedelta(minutes=10), abs=timedelta(seconds=30))
+    assert shelf.answer(newest["id"], "discard")["error"] == "discarded"
+    now = account_module.monotonic()
+    monkeypatch.setattr(account_module, "monotonic", lambda: now + 601)
+    shelf.work()
+    second = shelf.get("/downloads", file=shelf.file)["items"][1]
+    assert (second["state"], second["retry_at"]) == ("saved", None)
+    assert shelf.site.fetched == ["12"]
+
+
+@pytest.mark.usefixtures("quick")
+def test_a_busy_database_ends_only_this_download(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    accounts = service_of(shelf.client).accounts
+    shelf.request()
+
+    def fail(*_: object) -> None:
+        raise OperationalError("x", {}, Exception("database is locked"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts, "_connection", fail)
+        with suppress(OperationalError):
+            shelf.work()
+    done = shelf.work()
+    assert (done["state"], done["error"]) == ("failed", "unexpected")
+    assert shelf.fetch()["state"] == "saved"
+
+
+@pytest.mark.usefixtures("quick")
+def test_what_was_not_asked_for_yet_can_be_tried_again(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    downloads = service_of(shelf.client).downloads
+    shelf.request()
+
+    def fail(*_: object) -> None:
+        raise OperationalError("x", {}, Exception("database is locked"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(downloads, "_read", fail)
+        with pytest.raises(OperationalError):
+            downloads.work_off()
+    assert shelf.work()["state"] == "saved"
+
+
+@pytest.mark.usefixtures("quick")
+def test_the_log_has_no_text_of_an_error(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail(content: bytes) -> Any:
+        raise RuntimeError(f"cannot read {shelf.video}")
+
+    monkeypatch.setattr(run, "read_subtitle", fail)
+    id = shelf.fetch()["id"]
+    assert str(shelf.video) not in logged(caplog)
+    [said] = [text for text in caplog.messages if "RuntimeError" in text]
+    assert f"Download {id} failed" in said
+    assert "_check" in said
+
+
+@pytest.mark.usefixtures("quick")
+def test_an_undo_that_was_held_up_is_noted_later(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    id = shelf.fetch()["id"]
+    downloads = service_of(shelf.client).downloads
+    files = downloads._files
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "undo", lambda *_: "unfinished_changes")
+        patch.setattr(files, "outcome", lambda *_: "open")
+        shelf.refused("POST", f"/downloads/{id}/undo", None, 409, "unfinished_changes")
+        shelf.work()
+    with sessions_of(shelf.client)() as db:
+        row = db.get_one(Download, id)
+        assert (row.state, row.undoing) == ("saved", True)
+        operation = row.operation_id or ""
+    # As when the files are recovered once the disk is there again.
+    assert files.undo(1, shelf.films, shelf.films.resolve(), operation) is None
+    assert shelf.work()["state"] == "undone"
+    assert [kind for kind, _ in shelf.events()] == ["subtitle_saved", "subtitle_undone"]
+
+
+@pytest.mark.usefixtures("quick")
+def test_an_undo_is_left_to_the_request_that_makes_it(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    id = shelf.fetch()["id"]
+    downloads = service_of(shelf.client).downloads
+    real = downloads._files.undo
+    seen = []
+
+    def look_then_undo(*args: Any) -> Any:
+        downloads.work_off()
+        with sessions_of(shelf.client)() as db:
+            seen.append(db.get_one(Download, id).undoing)
+        return real(*args)
+
+    monkeypatch.setattr(downloads._files, "undo", look_then_undo)
+    assert undo(shelf, id)["state"] == "undone"
+    assert seen == [True]

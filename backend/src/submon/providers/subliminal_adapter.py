@@ -4,9 +4,11 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Set
 from contextlib import contextmanager, suppress
+from copy import copy
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from functools import partial
+from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import PureWindowsPath
 from typing import Any, Self, cast
 from urllib.parse import quote, urljoin, urlsplit
@@ -46,6 +48,17 @@ USER_AGENT = "SubMon v0.1"
 MAX_RESPONSE_BYTES = 20_000_000
 MAX_RESULT_PAGES = 2
 MAX_REDIRECTS = 5
+MATCHING_LIMIT = 5.0
+"""Seconds for reading the names of all results of a search. Real ones take a few milliseconds each."""
+
+_LONGEST_NAME = 150
+"""For guessit, which takes far longer with each character of an odd name."""
+_NAMES = ("release", "file_name", "release_group", "title")
+_LINKS_KEPT = 100
+_LINK_LASTS = 3 * 3600.0
+"""Seconds, as Subliminal has it. This also ends one that gives nothing but a web page."""
+_EXPIRED = (401, 403, 404, 410)
+_NAT64 = ip_network("64:ff9b::/96")
 
 _ALLOWANCE_USED = (406, 407)
 _KINDS = {
@@ -135,8 +148,10 @@ class _Session(requests.Session):
 
     def request(self, method: str | bytes, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
         """Follows redirects itself: requests would skip the address, size and time checks on the way."""
-        address = str(url)
+        address, self.status = str(url), None
         for _ in range(MAX_REDIRECTS + 1):
+            if self.for_files:
+                self._require_public(address)
             response = self._send(str(method), address, *args, **kwargs)
             if not response.is_redirect:
                 return self._checked(response)
@@ -177,6 +192,24 @@ class _Session(requests.Session):
             yield
         finally:
             done.set()
+
+    def _require_public(self, address: str) -> None:
+        """The provider chooses the address, which must not lead into the owner's network."""
+        unsafe = self.failure(FailureKind.PERMANENT, "gave an unsafe download address")
+        try:
+            # As requests itself reads it, so that both see the same host.
+            place = urllib3.util.parse_url(requests.Request("GET", address).prepare().url or "")
+        except requests.RequestException, urllib3.exceptions.HTTPError:
+            raise unsafe from None
+        host = (place.host or "").strip("[]")
+        if place.scheme != "https" or place.auth or place.port not in (None, 443) or not host:
+            raise unsafe
+        try:
+            found = addresses_of(host)
+        except OSError, UnicodeError:
+            raise self.failure(FailureKind.TRANSIENT, "could not be reached") from None
+        if not found or not all(map(_is_public, found)):
+            raise unsafe
 
     def _next_address(self, method: str, response: requests.Response) -> str:
         """Only a file may come from another host: API requests carry the app key and the login."""
@@ -231,6 +264,9 @@ class _SubVaultProvider(GestdownProvider):
         return next((show for show in shows if not title or sanitize(show["name"]) == sanitize(title)), None)
 
 
+_IDS = ("imdb_id", "tmdb_id", "parent_imdb_id", "parent_tmdb_id")
+
+
 class _OpenSubtitlesSubtitle(OpenSubtitlesComSubtitle):
     """Keeps what the provider said: Subliminal drops "forced" from a file that is also hearing impaired."""
 
@@ -243,6 +279,10 @@ class _OpenSubtitlesSubtitle(OpenSubtitlesComSubtitle):
 
     @classmethod
     def from_response(cls, response: dict[str, Any], **kwargs: Any) -> Self:
+        # Subliminal fails on an id that is no number, and with it the whole search.
+        about = response["attributes"].get("feature_details") or {}
+        ids = {name: _id_number(about[name]) for name in _IDS if name in about}
+        response = response | {"attributes": response["attributes"] | {"feature_details": about | ids}}
         subtitle = cast(Self, super().from_response(response, **kwargs))
         said = response["attributes"]
         subtitle.stated_flags = bool(said["hearing_impaired"]), bool(said["foreign_parts_only"])
@@ -280,7 +320,8 @@ class _OpenSubtitlesProvider(OpenSubtitlesComProvider):
             "parent_imdb_id": asked.get("show_imdb_id"),
             "parent_tmdb_id": asked.get("show_tmdb_id"),
         }
-        by_id = next(({name: sanitize_id(id)} for name, id in ids.items() if id), None)
+        numbered = {name: _id_number(id) for name, id in ids.items()}
+        by_id = next(({name: number} for name, number in numbered.items() if number), None)
         by_title = {"query": asked["query"].replace("'", "")}
         if year := asked.get("year"):
             by_title["year"] = year
@@ -331,13 +372,24 @@ class _SubliminalAdapter:
             return []
         target = _video(video)
         with self._call(timeout):
-            return [self._candidate(subtitle, target) for subtitle in self._find(target, wanted)]
+            found = self._find(target, wanted)
+            # Each name can take most of a second, and the search has to end in time.
+            end = min(time.monotonic() + MATCHING_LIMIT, self._api.deadline - 1)
+            return [self._candidate(subtitle, target, end) for subtitle in found]
 
     def fetch(self, candidate: Candidate, *, timeout: float) -> bytes:
         with self._call(timeout):
-            link = self._link(candidate.handle)
-            if not link.startswith("https://"):
-                raise self._api.failure(FailureKind.PERMANENT, "gave an unsafe download address")
+            return self._fetch(candidate.handle)
+
+    def _fetch(self, subtitle: Any) -> bytes:
+        return self._read(self._link(subtitle))
+
+    def _read(self, link: str) -> bytes:
+        try:
+            response = self._files.get(link)
+        except ProviderFailure as failure:
+            if failure.kind is not FailureKind.TRANSIENT or self._files.status in _EXPIRED:
+                raise
             response = self._files.get(link)
         if response.status_code == 404 or not response.content:
             raise self._api.failure(FailureKind.PERMANENT, "sent no subtitle")
@@ -348,7 +400,8 @@ class _SubliminalAdapter:
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         return None
 
-    def _candidate(self, subtitle: Any, video: Video) -> Candidate:
+    def _candidate(self, subtitle: Any, video: Video, end: float) -> Candidate:
+        """After `end` its name is no longer read, so nothing is known of what it matches."""
         hearing_impaired, forced = self._flags(subtitle)
         return Candidate(
             provider=self.id,
@@ -357,7 +410,7 @@ class _SubliminalAdapter:
             release=self._release(subtitle),
             hearing_impaired=hearing_impaired,
             forced=forced,
-            matches=frozenset(subtitle.get_matches(video)),
+            matches=_matches(subtitle, video) if time.monotonic() < end else frozenset(),
             handle=subtitle,
             **self._details(subtitle),
         )
@@ -439,6 +492,11 @@ class _OpenSubtitles(_SubliminalAdapter):
     _login_expires = 0.0
     _last_download: Quota | None = None
 
+    def __init__(self, name: str, provider: Any) -> None:
+        super().__init__(name, provider)
+        self._links: dict[int, tuple[float, str]] = {}
+        """Of files that were paid for from the allowance and not fetched yet, and until when they last."""
+
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         """The account page counts other apps too, so prefer what the last download said is left."""
         if last := self._known_allowance():
@@ -450,6 +508,19 @@ class _OpenSubtitles(_SubliminalAdapter):
     def _find(self, video: Video, languages: set[Any]) -> list[Any]:
         """The VIP address refuses searches without a login."""
         return self._logged_in(lambda: super(_OpenSubtitles, self)._find(video, languages))
+
+    def _fetch(self, subtitle: Any) -> bytes:
+        until, link = self._links.pop(subtitle.file_id, (0.0, ""))
+        if time.monotonic() >= until:
+            until, link = time.monotonic() + _LINK_LASTS, self._link(subtitle)
+        try:
+            return self._read(link)
+        except ProviderFailure:
+            if self._files.status not in _EXPIRED:
+                self._links[subtitle.file_id] = until, link
+                while len(self._links) > _LINKS_KEPT:
+                    del self._links[next(iter(self._links))]
+            raise
 
     def _link(self, subtitle: Any) -> str:
         if (last := self._known_allowance()) and last.remaining == 0 and last.resets_at:
@@ -563,16 +634,46 @@ def _work(said: dict[str, Any]) -> Work:
     kinds = {"movie": MediaKind.MOVIE, "episode": MediaKind.EPISODE}
     kind = kinds.get(str(said.get("feature_type")).lower())
     show = "parent_" if kind is MediaKind.EPISODE else ""
-    imdb, tmdb = said.get(f"{show}imdb_id"), said.get(f"{show}tmdb_id")
+    imdb, tmdb = _id_number(said.get(f"{show}imdb_id")), _id_number(said.get(f"{show}tmdb_id"))
     return Work(
         kind=kind,
         title=said.get(f"{show}title") or None,
         year=said.get("year") or None,
         season=said.get("season_number"),
         episode=said.get("episode_number"),
-        imdb_id=f"tt{sanitize_id(imdb):07}" if imdb else None,
+        imdb_id=f"tt{imdb:07}" if imdb else None,
         tmdb_id=str(tmdb) if tmdb else None,
     )
+
+
+def _id_number(id: Any) -> int | None:
+    """None also for one that is malformed."""
+    try:
+        return sanitize_id(id)
+    except ValueError:
+        return None
+
+
+def _matches(subtitle: Any, video: Video) -> frozenset[str]:
+    short = copy(subtitle)
+    for name in _NAMES:
+        if isinstance(text := getattr(short, name, None), str):
+            setattr(short, name, text[:_LONGEST_NAME])
+    return frozenset(short.get_matches(video))
+
+
+def addresses_of(host: str) -> set[str]:
+    return {str(found[4][0]) for found in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+
+
+def _is_public(text: str) -> bool:
+    address = ip_address(text)
+    if isinstance(address, IPv6Address):
+        if inside := address.ipv4_mapped or address.sixtofour:
+            address = inside
+        elif address in _NAT64:
+            address = ip_address(int(address) & 0xFFFFFFFF)
+    return address.is_global and not address.is_multicast
 
 
 def _known(ids: Any) -> Any:

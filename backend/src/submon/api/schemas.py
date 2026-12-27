@@ -997,14 +997,17 @@ class DownloadItem(BaseModel):
     machine_translated: bool | None
     state: DownloadState
     question: Question | None
-    """While it is `asking`. With `other_language`, `timing` can be unconfirmed too."""
+    """While it is `asking`. `mixed_languages`: the text is in more than one. With a question about the
+    language, `timing` can be unconfirmed too."""
     detected: Detected | None
     timing: TimingItem | None
     path: str | None
     """Below the library folder, once it was saved."""
     error: Problem | None
-    """Why it was refused or failed."""
+    """Why it was refused or failed. `folder_away` while it is `checking` or `saving`: SubMon waits for the
+    folder, for a day at most. It can be discarded meanwhile."""
     retry_at: datetime | None
+    """The provider wants no download before. One that is `waiting` goes on by itself then."""
     asked_at: datetime
     ended_at: datetime | None
     can_undo: bool

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import pytest
 from sqlalchemy import event, select, update
@@ -77,9 +77,8 @@ class Place:
     @contextmanager
     def submon(self, burn: Callable[[], None] = lambda: None) -> Iterator[Downloads]:
         work = Work(MediaKind.MOVIE, "Film", 1999)
-        seen = (self.films / VIDEO).stat()
         found = Found(
-            video=Video(1, 1, seen.st_size, seen.st_mtime_ns),
+            video=Video(1, 1),
             candidate=Candidate(
                 *("site", "11", "sv", "Release"),
                 **{"hearing_impaired": None, "forced": False, "matches": frozenset(), "work": work},  # type: ignore[arg-type]
@@ -94,8 +93,8 @@ class Place:
             def take(self, *_: str) -> Found:
                 return found
 
-            def use(self, work: Callable[[Any, float], bytes], *, within: float) -> bytes:
-                return work(self, within)
+            def wait_for_download(self) -> float:
+                return 0.0
 
             def fetch(self, *_: object, **__: object) -> bytes:
                 burn()

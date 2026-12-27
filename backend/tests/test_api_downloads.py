@@ -15,10 +15,12 @@ from typing import Any
 import pytest
 import requests
 import responses
+from sqlalchemy.exc import OperationalError
 
 from api import config_in, sessions_of, signed_in
 from fakes import FakeOpenSubtitles
 from home import Owner, logged
+from submon.api.service import Service
 from submon.db.models import ProviderAccount
 from submon.downloads import accounts as account_module
 from submon.downloads.accounts import Accounts, stored_account
@@ -248,6 +250,80 @@ def test_waiting_for_a_turn_has_a_limit(place: Place, monkeypatch: pytest.Monkey
     accounts: Accounts = place.client.app.state.service.accounts  # type: ignore[attr-defined]
     with accounts._asking:
         place.refused("PUT", ADDRESS, ACCOUNT, 424, "transient")
+
+
+def test_an_account_removed_while_it_signs_in_stays_removed(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def remove() -> None:
+        place.ask("DELETE", ADDRESS, status=204)
+
+    monkeypatch.setattr(place.site, "quota", remove)
+    place.refused("PUT", ADDRESS, ACCOUNT, 409, "no_account")
+    assert place.get(ADDRESS) == NOTHING
+
+
+def test_the_connection_of_an_account_removed_meanwhile_is_not_kept(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    accounts: Accounts = place.client.app.state.service.accounts  # type: ignore[attr-defined]
+    accounts._open = None
+    real = place.site.connect
+
+    def remove_and_connect(**values: Any) -> Any:
+        place.ask("DELETE", ADDRESS, status=204)
+        return real(**values)
+
+    monkeypatch.setattr(accounts, "_connect", remove_and_connect)
+    place.search()
+    assert accounts._open is None
+
+
+def test_removing_does_not_wait_for_a_request(place: Place) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    accounts: Accounts = place.client.app.state.service.accounts  # type: ignore[attr-defined]
+    with accounts._asking:
+        place.ask("DELETE", ADDRESS, status=204)
+    assert place.get(ADDRESS) == NOTHING
+
+
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [({"user_name": "bob"}, 201), ({"vip": True}, 201), ({}, 424)],
+)
+def test_a_limit_is_that_of_one_account(place: Place, change: dict[str, object], status: int) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    fail(place, FailureKind.RATE_LIMIT, 7200)
+    place.search(status=424)
+    place.site.failure = None
+    place.ask("DELETE", ADDRESS, status=204)
+    place.ask("PUT", ADDRESS, ACCOUNT | change)
+    place.search(status=status)
+
+
+def test_a_busy_database_does_not_hide_what_the_provider_said(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place.ask("PUT", ADDRESS, ACCOUNT)
+    fail(place, FailureKind.AUTH)
+
+    def busy(_: object) -> None:
+        raise OperationalError("x", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(account_module, "lock_writes", busy)
+    assert place.search(status=424)["error"]["code"] == "auth"
+
+
+def test_without_a_way_to_change_files_there_are_no_downloads(tmp_path: Path) -> None:
+    service = Service(config_in(tmp_path), worker=False)
+    service.start()
+    service.wait(30)
+    try:
+        with pytest.raises(RuntimeError, match="without a way to change files"):
+            _ = service.downloads
+    finally:
+        service.stop()
 
 
 @pytest.fixture

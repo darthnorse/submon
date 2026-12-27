@@ -26,7 +26,7 @@ from submon.api.service import Service, Snapshot
 from submon.db.models import Download, DownloadState, MediaFile, shown
 from submon.downloads.queue import Downloads, Impossible, NotPossible
 from submon.downloads.search import Found, Results
-from submon.names.tags import VARIANTS, display_name, language_name
+from submon.names.tags import plain_name
 
 _MOST_SHOWN = 25
 _UNDO_LIMIT = 30.0
@@ -100,6 +100,7 @@ def list_downloads(file: Id, db: Snapshot) -> Page[DownloadItem]:
 
 @router.post("/downloads/{id}/answer")
 def answer_download(id: Id, body: AnswerBody, downloads: Queue) -> DownloadItem:
+    """`discard` is also possible while nothing is asked, as long as nothing is being fetched or saved."""
     with _possible():
         return _download(downloads.answer(id, body.answer))
 
@@ -114,13 +115,12 @@ def undo_download(id: Id, downloads: Queue, looks: Looking) -> DownloadItem:
 def _download(row: Download) -> DownloadItem:
     asking, saved = row.state is DownloadState.ASKING, row.state is DownloadState.SAVED
     has_file = saved or row.state is DownloadState.UNDONE
-    no_region = row.language in VARIANTS
     return DownloadItem.model_validate(
         {
             "id": row.id,
             "file_id": row.media_file_id,
             "language": row.language,
-            "language_name": language_name(row.language) if no_region else display_name(row.language),
+            "language_name": plain_name(row.language),
             "form": row.form,
             "release": row.candidate["release"],
             "machine_translated": row.candidate["machine_translated"],
