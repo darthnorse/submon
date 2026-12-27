@@ -63,7 +63,7 @@ function open(items: () => Items, at = "", more: Answers = {}) {
         unknown_videos: of("unknown_videos"),
         unreadable_videos: of("unreadable_videos"),
       };
-      return [200, { items: its, total: its.length, page: 1, pages: 1, counts }];
+      return [200, { items: its, total: its.length, skip: 0, counts }];
     },
     "GET /languages": () => page(...languages),
     "GET /roots": () => page({ id: 1, name: "Films", kind: "movie", health: "ok" }),
@@ -160,7 +160,7 @@ test.each<[ReviewTab, ReviewItem, string[]]>([
 ])("%s: what is wrong, and what can be done", async (tab, its, words) => {
   open(() => ({ [tab]: [its] }), `?tab=${tab}`);
   const text = (await item()).textContent;
-  await waitFor(() => expect(screen.getByRole("navigation", { name: "Pages" })).toBeTruthy());
+  expect(screen.getByText(/^1 (video|subtitle)$/)).toBeTruthy();
   for (const each of words) expect(text).toContain(each);
   const buttons = screen.queryAllByRole("button").map(({ textContent }) => textContent);
   expect(buttons.filter((name) => name?.includes("Read again"))).toHaveLength(

@@ -1,5 +1,5 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Link, Navigate } from "react-router";
 import {
   api,
@@ -21,11 +21,11 @@ import { Failure } from "../components/Failure";
 import { useFilters } from "../components/filters";
 import { Heading } from "../components/Heading";
 import { type Names, useLanguageNames } from "../components/LanguageTag";
-import { Pager } from "../components/Pager";
+import { Gap, LongList } from "../components/LongList";
 import { Path } from "../components/Path";
 import { PlaceName } from "../components/PlaceName";
+import { useLongList } from "../components/parts";
 import { ROOT_PROBLEMS, retried, reviewed } from "../components/reasons";
-import { numberIn } from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { parted, plural } from "../components/text";
 
@@ -40,17 +40,13 @@ const TABS: Record<ReviewTab, string> = {
 const KEYS = Object.keys(TABS) as ReviewTab[];
 
 export default function Review() {
-  const [filters, change] = useFilters({ tab: "", page: "1" });
+  const [filters] = useFilters({ tab: "" });
   const asked = KEYS.find((key) => key === filters.tab);
   const tab = asked ?? "language";
-  const page = numberIn(filters.page) ?? 1;
   const { data: progress } = useQuery(progressQuery);
   const isBusy = progress !== undefined && !isAtRest(progress);
-  const { data, error, refetch, isPlaceholderData } = useQuery({
-    ...reviewQuery(tab, page),
-    placeholderData: keepPreviousData,
-    refetchInterval: isBusy ? 10_000 : false,
-  });
+  const list = useLongList(reviewQuery(tab), { size: 50, refetchInterval: isBusy ? 10_000 : false });
+  const { data, error, refetch } = list;
   const changedAt = progress?.changedAt ?? 0;
   useEffect(() => {
     if (changedAt) forget({ queryKey: ["review"] }, rootsQuery);
@@ -59,18 +55,12 @@ export default function Review() {
   const { data: roots = [] } = useQuery(rootsQuery);
   const { data: servers } = useQuery(serversQuery);
   const [answer, setAnswer] = useState<Answer | null>(null);
-  const list = useRef<HTMLDivElement>(null);
-  const hadFocus = useRef(false);
-  // An item that is dealt with goes, and takes the focus with it.
-  useEffect(() => {
-    if (data && hadFocus.current && document.activeElement === document.body) list.current?.focus();
-  }, [data]);
 
   if (data && !asked) {
     const first = KEYS.find((key) => data.counts[key] > 0) ?? tab;
     return <Navigate to={`?tab=${first}`} replace />;
   }
-  const isListed = data?.tab === tab;
+  const isListed = data?.asked === tab;
   const away = roots.filter(
     ({ id, health }) => health !== "ok" && isListed && data.items.some(({ root_id }) => root_id === id),
   );
@@ -111,50 +101,30 @@ export default function Review() {
           </>
         )}
       </p>
-      {isListed && names && (
-        // biome-ignore lint/a11y/noStaticElementInteractions: It only remembers where the focus was.
-        <div
-          ref={list}
-          className="reason"
-          tabIndex={-1}
-          onFocus={() => {
-            hadFocus.current = true;
-          }}
-          onBlur={({ relatedTarget }) => {
-            if (relatedTarget) hadFocus.current = false;
-          }}
-        >
-          {data.items.length === 0 ? (
-            <Empty title={isBusy ? "Nothing to review here so far." : "Nothing to review here."}>
-              {isBusy && <p>SubMon is still working on your files.</p>}
-            </Empty>
-          ) : (
-            <>
-              <ul className={isPlaceholderData ? "review old" : "review"} aria-busy={isPlaceholderData}>
-                {data.items.map((item) => (
-                  <Item
-                    key={item.id}
-                    item={item}
-                    tab={tab}
-                    names={names}
-                    server={servers?.[0]?.name}
-                    onAnswer={setAnswer}
-                  />
-                ))}
-              </ul>
-              <Pager
-                page={data.page}
-                pages={data.pages}
-                total={data.total}
-                of={tab.endsWith("videos") ? "video" : "subtitle"}
-                onTurn={(next) => {
-                  change({ page: `${next}` });
-                  list.current?.scrollIntoView({ block: "nearest" });
-                }}
-              />
-            </>
-          )}
+      {isListed && names && data.items.length === 0 && (
+        <div className="reason" {...list.of<HTMLDivElement>()}>
+          <Empty title={isBusy ? "Nothing to review here so far." : "Nothing to review here."}>
+            {isBusy && <p>SubMon is still working on your files.</p>}
+          </Empty>
         </div>
+      )}
+      {isListed && names && data.items.length > 0 && (
+        <LongList list={list} total={plural(data.total, tab.endsWith("videos") ? "video" : "subtitle")}>
+          <ul className="review" aria-label={TABS[tab]} {...list.of<HTMLUListElement>()}>
+            <Gap list={data} side="before" />
+            {data.items.map((item, index) => (
+              <li
+                key={item.id}
+                data-row={item.id}
+                aria-setsize={data.total}
+                aria-posinset={data.skip + index + 1}
+              >
+                <Item item={item} tab={tab} names={names} server={servers?.[0]?.name} onAnswer={setAnswer} />
+              </li>
+            ))}
+            <Gap list={data} side="after" />
+          </ul>
+        </LongList>
       )}
     </>
   );
@@ -182,7 +152,7 @@ function Item({ item, tab, names, server, onAnswer }: ItemProps) {
     server,
   });
   return (
-    <li>
+    <>
       <h2>
         <bdi>{name}</bdi>
       </h2>
@@ -217,7 +187,7 @@ function Item({ item, tab, names, server, onAnswer }: ItemProps) {
           <ReadAgain id={item.id} onAnswer={(text) => onAnswer(text ? { tab, name, text } : null)} />
         </>
       )}
-    </li>
+    </>
   );
 }
 

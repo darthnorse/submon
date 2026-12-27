@@ -1,7 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { Link, useParams } from "react-router";
-import { ApiProblem, activityQuery, askAgain, forget, progressQuery, type Title, titleQuery } from "../api";
+import {
+  ApiProblem,
+  activityQuery,
+  askAgain,
+  firstOf,
+  forget,
+  progressQuery,
+  type Title,
+  titleQuery,
+} from "../api";
 import { TitleEvents } from "../components/EventList";
 import { Failure } from "../components/Failure";
 import { Heading } from "../components/Heading";
@@ -123,7 +132,7 @@ const MOST_EVENTS = 5;
 
 function History({ id, names }: { id: number; names: Names }) {
   const { data: progress } = useQuery(progressQuery);
-  const { data, error, refetch } = useQuery(activityQuery({ title: id, page: 1 }));
+  const { data, error, refetch } = useQuery(firstOf(activityQuery({ title: id })));
   const changedAt = progress?.changedAt ?? 0;
   useEffect(() => {
     if (changedAt) forget({ queryKey: ["activity"] });

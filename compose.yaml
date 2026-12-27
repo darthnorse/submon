@@ -1,0 +1,32 @@
+# The values in ${...} come from the file .env beside this one. docs/install.md shows how to write it.
+name: submon
+
+services:
+  submon:
+    build: .
+    image: submon
+    restart: unless-stopped
+    user: ${RUN_AS:-99:100}
+    ports:
+      - ${PORT:-8383}:8383
+    environment:
+      # Without it, days are counted in UTC.
+      TZ: ${TZ:-Etc/UTC}
+      SUBMON_TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+    volumes:
+      - config:/config
+      - type: bind
+        source: ${MEDIA:?Write the folder of your videos into the file .env, as docs/install.md shows}
+        target: /media
+        read_only: true
+        bind:
+          # Otherwise Docker makes an empty folder when the name is wrong or the disk is not mounted.
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # SubMon needs up to 25 seconds to end its work, and Docker's own limit is 10.
+    stop_grace_period: 30s
+
+volumes:
+  config:

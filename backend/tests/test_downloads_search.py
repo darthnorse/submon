@@ -150,15 +150,15 @@ def test_other_episodes_are_left_out(world: World, results: Results, site: FakeO
     assert ids(results.search(video.id, "es").found) == ["right"]
 
 
-def test_an_episode_without_an_id_needs_its_numbers(
-    world: World, results: Results, site: FakeOpenSubtitles
+@pytest.mark.parametrize("id", [None, "tt0000005"])
+def test_an_episode_needs_its_numbers(
+    world: World, results: Results, site: FakeOpenSubtitles, id: str | None
 ) -> None:
     show, episodes = world.title(TitleKind.SERIES, 2, "Show", imdb_id="tt0000005")
     video = world.add(Video("a.mkv", 2, [(show, episodes[1])]))
-    right = Work(MediaKind.EPISODE, "Show", None, 1, 2)
+    right = Work(MediaKind.EPISODE, "Show", None, 1, 2, imdb_id=id)
     site.candidates = [
         result("right", work=right),
-        result("no title", work=replace(right, title=None)),
         result("no season", work=replace(right, season=None)),
         result("no number", work=replace(right, episode=None)),
     ]

@@ -1,7 +1,9 @@
 name: CI
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -21,8 +23,8 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng
       - run: uv sync --locked
-      - run: uv run ruff check . ../spike
-      - run: uv run ruff format --check . ../spike
+      - run: uv run ruff check . ../spike ../docker
+      - run: uv run ruff format --check . ../spike ../docker
       - run: uv run mypy
       - run: uv run pytest
       - run: uv export --quiet --locked --no-emit-project --output-file "$RUNNER_TEMP/requirements.txt"
@@ -54,3 +56,17 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps --only-shell chromium webkit
       - run: npm run e2e
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: uv sync --locked
+      - run: uv run pytest tests/check_image.py

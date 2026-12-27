@@ -136,10 +136,13 @@ class Accounts:
 
     def wait_for_download(self) -> float:
         """Seconds that the provider still wants no download."""
-        return max(0.0, self._pauses.get("download", 0.0) - monotonic())
+        return self._wait("download")
+
+    def _wait(self, what: _Paused) -> float:
+        return max(0.0, self._pauses.get(what, 0.0) - monotonic())
 
     def _unless_paused[Answer](self, what: _Paused, ask: Callable[[], Answer]) -> Answer:
-        if (wait := self._pauses.get(what, 0.0) - monotonic()) > 0:
+        if wait := self._wait(what):
             raise ProviderFailure(FailureKind.RATE_LIMIT, "asked to wait", retry_after=wait)
         try:
             return ask()

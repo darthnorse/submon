@@ -1,5 +1,5 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 import {
   type AtlasFilters,
   atlasQuery,
@@ -23,16 +23,17 @@ import { Heading } from "../components/Heading";
 import { Incomplete } from "../components/Incomplete";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Legend } from "../components/Legend";
+import { LongList } from "../components/LongList";
 import { STATUSES } from "../components/Mark";
 import { NoLanguages, NothingAdded } from "../components/NoLanguages";
-import { Pager } from "../components/Pager";
 import { ProfileFilter } from "../components/ProfileFilter";
+import { useLongList } from "../components/parts";
 import { Select } from "../components/Select";
-import { KINDS, languagesOf, numberIn, profilesFor, useChosenProfile } from "../components/scope";
-import { bandOf } from "../components/squares";
+import { KINDS, languagesOf, profilesFor, useChosenProfile } from "../components/scope";
 import { Tabs } from "../components/Tabs";
+import { plural } from "../components/text";
 
-const FILTERS = { kind: "", lang: "", profile: "", gaps: "", page: "1" };
+const FILTERS = { kind: "", lang: "", profile: "", gaps: "" };
 type Filters = typeof FILTERS;
 
 const SHOW: Record<MediaKind, readonly (readonly [string, string])[]> = {
@@ -46,10 +47,9 @@ const SHOW: Record<MediaKind, readonly (readonly [string, string])[]> = {
   ],
 };
 
-function askedBy({ lang, gaps, page }: Filters, kind: MediaKind, profile: number | undefined): AtlasFilters {
+function askedBy({ lang, gaps }: Filters, kind: MediaKind, profile: number | undefined): AtlasFilters {
   return {
     kind,
-    page: numberIn(page) ?? 1,
     ...(/^[a-z]{2,3}$/.test(lang) && { lang }),
     ...(profile && { profile }),
     ...(gaps === "1" && { gaps: true }),
@@ -71,12 +71,13 @@ export default function Coverage() {
   const kind = KINDS.find(([key]) => key === filters.kind)?.[0] ?? kindWithin(roots.data);
   const asked = askedBy(filters, kind, chosen);
   const canAsk = !roots.isPending && isKnown;
-  const { data, error, refetch, isPlaceholderData } = useQuery({
-    ...atlasQuery(asked),
+  const list = useLongList(atlasQuery(asked), {
+    // Hundreds of squares can be in one row.
+    size: kind === "movie" ? 6 : 16,
     enabled: canAsk,
-    placeholderData: keepPreviousData,
     refetchInterval: pacedBy(progress),
   });
+  const { data, error, refetch } = list;
   const { data: numbers } = useQuery({
     ...overviewQuery({ kind, ...(chosen && { profile: chosen }) }),
     enabled: canAsk,
@@ -91,8 +92,6 @@ export default function Coverage() {
         profilesQuery,
       );
   }, [endedAt]);
-  const bands = useMemo(() => data?.items.map(bandOf) ?? [], [data?.items]);
-  const top = useRef<HTMLDivElement>(null);
   const shown = data?.asked.kind ?? kind;
   const language = data?.language;
   const wanted = languagesOf(profilesFor(asked, profiles), { isRequired: true });
@@ -145,12 +144,10 @@ export default function Coverage() {
           </Folded>
         </div>
       </div>
-      <div ref={top}>
-        <Tabs
-          label="Kind"
-          tabs={KINDS.toReversed().map(([key, text]) => ({ to: linkTo(key), text, current: key === kind }))}
-        />
-      </div>
+      <Tabs
+        label="Kind"
+        tabs={KINDS.toReversed().map(([key, text]) => ({ to: linkTo(key), text, current: key === kind }))}
+      />
       <Away roots={roots.data} kind={kind} />
       {roots.error && !roots.data && <Failure problem={roots.error} onRetry={roots.refetch} />}
       {failed && <Failure problem={failed} onRetry={retry} />}
@@ -158,31 +155,20 @@ export default function Coverage() {
       {roots.data && roots.data.length > 0 && numbers && (
         <Incomplete roots={roots.data} progress={progress} leftOut={numbers.left_out} />
       )}
-      {data && names && roots.data && (
-        <div className={isPlaceholderData ? "old" : undefined} aria-busy={isPlaceholderData}>
-          {data.items.length === 0 || !language ? (
-            whyNothing()
-          ) : (
-            <>
-              <div className="above">
-                <p className="quiet">One square is one {shown === "movie" ? "movie" : "episode"}</p>
-                <Legend statuses={STATUSES} />
-              </div>
-              <Atlas bands={bands} language={language} names={names} />
-              <Pager
-                page={data.page}
-                pages={data.pages}
-                total={data.total}
-                of={shown === "movie" ? "movie" : "series"}
-                {...(shown === "series" && { many: "series" })}
-                onTurn={(page) => {
-                  change({ page: `${page}` });
-                  top.current?.scrollIntoView({ block: "nearest" });
-                }}
-              />
-            </>
-          )}
-        </div>
+      {data && names && roots.data && (data.items.length === 0 || !language) && whyNothing()}
+      {data && names && roots.data && data.items.length > 0 && language && (
+        <>
+          <div className="above">
+            <p className="quiet">One square is one {shown === "movie" ? "movie" : "episode"}</p>
+            <Legend statuses={STATUSES} />
+          </div>
+          <LongList
+            list={list}
+            total={shown === "movie" ? plural(data.titles, "movie") : plural(data.titles, "series", "series")}
+          >
+            <Atlas list={list} part={data} language={language} names={names} />
+          </LongList>
+        </>
       )}
     </div>
   );

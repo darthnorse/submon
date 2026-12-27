@@ -197,8 +197,8 @@ def test_all_that_match_are_those_of_the_list(owner: Owner, world: World, filter
     first = owner.get("/titles", **filters)
     listed = [
         item["id"]
-        for page in range(first["pages"])
-        for item in owner.get("/titles", **filters, page=page + 1)["items"]
+        for skip in range(0, first["total"], 25)
+        for item in owner.get("/titles", **filters, skip=skip)["items"]
     ]
     assert len(listed) == first["total"]
     strict = max(world.policies)

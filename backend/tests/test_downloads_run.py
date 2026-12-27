@@ -427,10 +427,6 @@ def take_name(shelf: Shelf) -> None:
     (shelf.folder / f"{NAME}.sv.srt").write_bytes(b"mine")
 
 
-def take_name_with_another_ending(shelf: Shelf) -> None:
-    (shelf.folder / f"{NAME}.sv.ass").write_bytes(b"mine")
-
-
 def mark_away(shelf: Shelf) -> None:
     shelf.change_root(health=Health.UNRECOGNIZED)
 
@@ -450,7 +446,6 @@ CHANGES = [
     (lead_elsewhere, "not_allowed"),
     (lead_title_elsewhere, "not_allowed"),
     (take_name, "name_taken"),
-    (take_name_with_another_ending, "name_taken"),
 ]
 
 
@@ -466,7 +461,7 @@ def test_what_changed_since_the_search_costs_no_download(
     assert shelf.site.fetched == []
 
 
-@pytest.mark.parametrize(("change", "error"), CHANGES[:-1])
+@pytest.mark.parametrize(("change", "error"), CHANGES)
 def test_what_changed_before_saving_is_refused(
     shelf: Shelf, quick: Callable[[SyncResult], None], change: Callable[[Shelf], None], error: str
 ) -> None:
@@ -868,3 +863,37 @@ def test_an_undo_is_left_to_the_request_that_makes_it(shelf: Shelf, monkeypatch:
     monkeypatch.setattr(downloads._files, "undo", look_then_undo)
     assert undo(shelf, id)["state"] == "undone"
     assert seen == [True]
+
+
+@pytest.mark.usefixtures("quick")
+def test_a_subtitle_with_another_ending_takes_no_name(shelf: Shelf) -> None:
+    (shelf.folder / f"{NAME}.sv.ass").write_bytes(b"mine")
+    assert shelf.fetch()["state"] == "saved"
+    assert shelf.beside == {f"{NAME}.sv.ass": b"mine", f"{NAME}.sv.srt": shelf.site.content}
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize("change", [take_name, take_folder_away, scan_another, forget_folder])
+def test_the_handle_of_a_download_that_ended_is_forgotten(
+    shelf: Shelf, change: Callable[[Shelf], None]
+) -> None:
+    downloads = service_of(shelf.client).downloads
+    shelf.request()
+    assert len(downloads._found) == 1
+    change(shelf)
+    downloads.work_off()
+    assert downloads._found == {}
+
+
+@pytest.mark.usefixtures("quick")
+def test_the_handle_of_a_download_that_waits_is_kept(shelf: Shelf) -> None:
+    downloads = service_of(shelf.client).downloads
+    shelf.site.candidates.append(candidate("12"))
+    shelf.request("11")
+    shelf.request("12")
+    shelf.site.failure = ProviderFailure(FailureKind.RATE_LIMIT, "failed", retry_after=600)
+    shelf.work()
+    assert len(downloads._found) == 1
+    forget_folder(shelf)
+    downloads.work_off()
+    assert downloads._found == {}

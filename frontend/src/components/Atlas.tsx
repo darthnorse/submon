@@ -11,86 +11,71 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router";
+import type { AtlasList } from "../api";
 import { type Names, SPOKEN } from "./LanguageTag";
+import { Gap } from "./LongList";
 import { useIsTouched } from "./narrow";
+import type { LongList } from "./parts";
 import { RunSheet } from "./RunSheet";
 import { SquareDetails } from "./SquareDetails";
 import { useSize } from "./size";
-import { type Band, calledBy, headingOf, heightOf, type Measures, type Run, type Square } from "./squares";
+import { type Band, bandOf, calledBy, headingOf, type Run, type Square } from "./squares";
 import { count, isolated } from "./text";
 
-const MEASURES: Record<"mouse" | "finger", Measures> = {
-  mouse: { square: 20, gap: 4, apart: 22, label: 24 },
-  finger: { square: 12, gap: 4, apart: 22, label: 38 },
+/** In pixels: a square, the room beside it, and between two seasons. */
+const MEASURES = {
+  mouse: { square: 20, between: 4, apart: 22 },
+  finger: { square: 12, between: 4, apart: 22 },
 };
-/** So many are drawn at once, about as many as any screen shows. */
-const FIRST = 3;
 
 interface Props {
-  bands: readonly Band[];
+  list: LongList<AtlasList>;
+  part: AtlasList;
   language: string;
   names: Names;
 }
 
 /** A square for each video, beside the name of its show or decade. */
-export function Atlas({ bands, language, names }: Props) {
+export function Atlas({ list, part, language, names }: Props) {
   const isTouched = useIsTouched();
-  const measures = MEASURES[isTouched ? "finger" : "mouse"];
+  const { square, between, apart } = MEASURES[isTouched ? "finger" : "mouse"];
   const style = {
-    "--square": `${measures.square}px`,
-    "--between": `${measures.gap}px`,
-    "--apart": `${measures.apart}px`,
+    "--square": `${square}px`,
+    "--between": `${between}px`,
+    "--apart": `${apart}px`,
   } as CSSProperties;
   return (
-    <ul className="atlas" style={style}>
-      {bands.map((band, place) => (
+    <ul className="atlas" style={style} aria-label="Coverage" {...list.of<HTMLUListElement>()}>
+      <Gap list={part} side="before" />
+      {part.items.map((item, index) => (
         <Row
-          key={band.key}
-          band={band}
+          key={item.id}
+          band={bandOf(item)}
+          place={part.skip + index}
+          total={part.total}
           language={language}
           names={names}
           isTouched={isTouched}
-          measures={measures}
-          isFirst={place < FIRST}
         />
       ))}
+      <Gap list={part} side="after" />
     </ul>
   );
 }
 
-/** Whether something was ever near the window. */
-function useWasNear(of: RefObject<Element | null>, isFirst: boolean) {
-  const [wasNear, setWasNear] = useState(isFirst);
-  useEffect(() => {
-    if (wasNear || !of.current) return;
-    const observer = new IntersectionObserver(
-      (seen) => {
-        if (seen.some(({ isIntersecting }) => isIntersecting)) setWasNear(true);
-      },
-      { rootMargin: "100% 0px" },
-    );
-    observer.observe(of.current);
-    return () => observer.disconnect();
-  }, [of, wasNear]);
-  return wasNear;
-}
-
 interface RowProps {
   band: Band;
+  place: number;
+  total: number;
   language: string;
   names: Names;
   isTouched: boolean;
-  measures: Measures;
-  isFirst: boolean;
 }
 
-const Row = memo(function Row({ band, language, names, isTouched, measures, isFirst }: RowProps) {
-  const { name, to, note, percent, missing, runs } = band;
-  const place = useRef<HTMLDivElement>(null);
-  const isDrawn = useWasNear(place, isFirst);
-  const { width } = useSize(place);
+const Row = memo(function Row({ band, place, total, language, names, isTouched }: RowProps) {
+  const { id, name, to, note, share } = band;
   return (
-    <li className="band">
+    <li className="band" data-row={id} aria-setsize={total} aria-posinset={place + 1}>
       <div className="band-name">
         <h2>
           {to ? (
@@ -103,25 +88,25 @@ const Row = memo(function Row({ band, language, names, isTouched, measures, isFi
         </h2>
         <span className="quiet">{note}</span>
       </div>
-      <div className="band-squares" ref={place}>
-        {!isDrawn ? (
-          <div style={{ height: heightOf(runs, width, measures) }} />
-        ) : isTouched ? (
+      <div className="band-squares">
+        {isTouched ? (
           <Seasons band={band} language={language} names={names} />
         ) : (
           <Squares band={band} language={language} names={names} />
         )}
       </div>
-      <p className="band-part">
-        {percent === null ? (
-          <span className="quiet">Not needed</span>
-        ) : (
-          <>
-            <strong>{percent}%</strong>
-            {missing > 0 && <span className="quiet">{count(missing)} missing</span>}
-          </>
-        )}
-      </p>
+      {share && (
+        <p className="band-part">
+          {share.percent === null ? (
+            <span className="quiet">Not needed</span>
+          ) : (
+            <>
+              <strong>{share.percent}%</strong>
+              {share.missing > 0 && <span className="quiet">{count(share.missing)} missing</span>}
+            </>
+          )}
+        </p>
+      )}
     </li>
   );
 });

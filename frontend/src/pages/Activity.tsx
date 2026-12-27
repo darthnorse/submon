@@ -1,5 +1,5 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useId } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
   activityQuery,
@@ -18,8 +18,9 @@ import { Folded } from "../components/Folded";
 import { useFilters, useTyped } from "../components/filters";
 import { Heading } from "../components/Heading";
 import { useLanguageNames } from "../components/LanguageTag";
-import { Pager } from "../components/Pager";
+import { Gap, LongList } from "../components/LongList";
 import { Progress, ScanNow } from "../components/Progress";
+import { useLongList } from "../components/parts";
 import { EVENT_KINDS } from "../components/reasons";
 import { Search } from "../components/Search";
 import { optionsOf, Select } from "../components/Select";
@@ -27,7 +28,7 @@ import { numberIn } from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { plural, runningTime, when } from "../components/text";
 
-const FILTERS = { tab: "scans", kind: "", type: "", from: "", to: "", title: "", q: "", page: "1" };
+const FILTERS = { tab: "scans", kind: "", type: "", from: "", to: "", title: "", q: "" };
 const TYPES: Record<NonNullable<EventFilters["type"]>, string> = {
   video: "Videos",
   subtitle: "Subtitles",
@@ -45,8 +46,6 @@ export default function Activity() {
     if (changedAt) forget({ queryKey: ["activity"] }, { queryKey: ["scans"] });
   }, [changedAt]);
   const isBusy = progress !== undefined && isChanging(progress);
-  const page = numberIn(filters.page) ?? 1;
-  const onTurn = (to: number) => change({ page: `${to}` });
   return (
     <>
       <div className="head">
@@ -66,11 +65,7 @@ export default function Activity() {
           { to: "?tab=history", text: "History", current: isHistory },
         ]}
       />
-      {isHistory ? (
-        <Events asked={askedBy(filters, page)} isBusy={isBusy} onTurn={onTurn} />
-      ) : (
-        <Scans page={page} isBusy={isBusy} onTurn={onTurn} />
-      )}
+      {isHistory ? <Events asked={askedBy(filters)} isBusy={isBusy} /> : <Scans isBusy={isBusy} />}
     </>
   );
 }
@@ -85,11 +80,10 @@ function isDay(day: string) {
 }
 
 /** An address can be typed, or come from an older SubMon. What makes no sense in it is not asked for. */
-function askedBy({ kind, type, from, to, title, q }: Filters, page: number): EventFilters {
+function askedBy({ kind, type, from, to, title, q }: Filters): EventFilters {
   const query = q.trim().slice(0, 200);
   const titleId = numberIn(title);
   return {
-    page,
     ...(Object.hasOwn(EVENT_KINDS, kind) && { kind: kind as EventKind }),
     ...(Object.hasOwn(TYPES, type) && { type: type as keyof typeof TYPES }),
     ...(isDay(from) && { from }),
@@ -165,51 +159,18 @@ function Day({
   );
 }
 
-interface ListProps {
-  isBusy: boolean;
-  onTurn: (page: number) => void;
-}
-
-/** A list that stays, dimmed, until the next one is there. Turning a page leads to its top. */
-function Listed({ isOld, onTurn, children, ...pager }: Omit<ListProps, "isBusy"> & ListedProps) {
-  const top = useRef<HTMLDivElement>(null);
-  return (
-    <div ref={top} className="listed">
-      <div className={isOld ? "old" : undefined} aria-busy={isOld}>
-        {children}
-      </div>
-      <Pager
-        {...pager}
-        onTurn={(page) => {
-          onTurn(page);
-          top.current?.scrollIntoView({ block: "nearest" });
-        }}
-      />
-    </div>
-  );
-}
-interface ListedProps {
-  page: number;
-  pages: number;
-  total: number;
-  of: string;
-  many?: string;
-  isOld: boolean;
-  children: ReactNode;
-}
-
-function Events({ asked, isBusy, onTurn }: ListProps & { asked: EventFilters }) {
+function Events({ asked, isBusy }: { asked: EventFilters; isBusy: boolean }) {
   const names = useLanguageNames();
   const [params] = useSearchParams();
-  const { data, error, refetch, isPlaceholderData } = useQuery({
-    ...activityQuery(asked),
-    placeholderData: keepPreviousData,
+  const list = useLongList(activityQuery(asked), {
+    size: 100,
     refetchInterval: isBusy ? 10_000 : false,
+    stopIn: (row) => row.querySelector("button"),
   });
+  const { data, error, refetch, isPlaceholderData } = list;
   if (error && !data) return <Failure problem={error} onRetry={refetch} />;
   if (!data || !names) return null;
-  const { page: _, ...filters } = asked;
-  const isFiltered = Object.keys(filters).length > 0;
+  const isFiltered = Object.keys(asked).length > 0;
   const name = data.items.find(({ place }) => place?.title_id === asked.title)?.place?.name;
   const ofAll = new URLSearchParams(params);
   for (const each of ["title", "page"]) ofAll.delete(each);
@@ -237,9 +198,9 @@ function Events({ asked, isBusy, onTurn }: ListProps & { asked: EventFilters }) 
           </Empty>
         )
       ) : (
-        <Listed {...data} of="entry" many="entries" isOld={isPlaceholderData} onTurn={onTurn}>
-          <EventList events={data.items} names={names} />
-        </Listed>
+        <LongList list={list} total={plural(data.total, "entry", "entries")}>
+          <EventList list={list} part={data} names={names} />
+        </LongList>
       )}
     </>
   );
@@ -254,12 +215,9 @@ const STATES: Record<Scan["state"], string> = {
   needs_confirmation: "Waits for you",
 };
 
-function Scans({ page, isBusy, onTurn }: ListProps & { page: number }) {
-  const { data, error, refetch, isPlaceholderData } = useQuery({
-    ...scansQuery(page),
-    placeholderData: keepPreviousData,
-    refetchInterval: isBusy ? 5_000 : false,
-  });
+function Scans({ isBusy }: { isBusy: boolean }) {
+  const list = useLongList(scansQuery, { size: 60, refetchInterval: isBusy ? 5_000 : false });
+  const { data, error, refetch } = list;
   return (
     <>
       <section className="now" aria-labelledby="working">
@@ -270,13 +228,22 @@ function Scans({ page, isBusy, onTurn }: ListProps & { page: number }) {
       {error && !data && <Failure problem={error} onRetry={refetch} />}
       {data?.total === 0 && <Empty title="No folder was scanned yet." />}
       {data && data.total > 0 && (
-        <Listed {...data} of="scan" isOld={isPlaceholderData} onTurn={onTurn}>
-          <ul className="scans">
-            {data.items.map((scan) => (
-              <ScanRow key={scan.id} scan={scan} />
+        <LongList list={list} total={plural(data.total, "scan")}>
+          <ul className="scans" aria-label="Scans" {...list.of<HTMLUListElement>()}>
+            <Gap list={data} side="before" />
+            {data.items.map((scan, index) => (
+              <li
+                key={scan.id}
+                data-row={scan.id}
+                aria-setsize={data.total}
+                aria-posinset={data.skip + index + 1}
+              >
+                <ScanRow scan={scan} />
+              </li>
             ))}
+            <Gap list={data} side="after" />
           </ul>
-        </Listed>
+        </LongList>
       )}
     </>
   );
@@ -293,7 +260,7 @@ function ScanRow({ scan }: { scan: Scan }) {
   ].filter(Boolean);
   const isProblem = state === "failed" || state === "needs_confirmation";
   return (
-    <li>
+    <>
       <h3>
         <bdi>{root_name}</bdi>
       </h3>
@@ -317,6 +284,6 @@ function ScanRow({ scan }: { scan: Scan }) {
           </p>
         )}
       </div>
-    </li>
+    </>
   );
 }
