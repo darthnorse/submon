@@ -25,11 +25,13 @@ from submon.db.models import (
     TrackKind,
 )
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
+from submon.language import DetectionReason
 from submon.library.review import Suggestion
 from submon.library.roots import FolderProblem
 from submon.library.titles import LaneProblem, Place
 from submon.names.tags import known_languages
 from submon.profiles.coverage import Tally
+from submon.profiles.model import CoverageReason
 from submon.servers.base import ErrorCode
 from submon.servers.user_sign_in import WithUsers
 from submon.worker.schedule import Schedule
@@ -71,15 +73,6 @@ Day = Annotated[date, Field(ge=date(1970, 1, 2), le=date(2200, 1, 1))]
 """In the time zone of this machine. The first and last ones a `date` can have cannot be converted."""
 
 
-type CoverageReason = Literal[
-    "audio", "audio_unknown", "present", "not_read", "format_unknown", "language_unknown", "region_unknown",
-    "other_variant", "picture_only", "text_only", "not_hearing_impaired", "hearing_impaired_only",
-    "forced_only", "none",
-]  # fmt: skip
-"""Why a language has its status."""
-type DetectionReason = Literal[
-    "detected", "too_short", "low_confidence", "mixed", "close_languages", "unreadable"
-]
 type UnknownReason = Literal[
     "pending", "not_text", "name_disagrees", "too_short", "low_confidence", "mixed", "close_languages",
     "unreadable",
@@ -527,8 +520,6 @@ class VariantItem(BaseModel):
 class LanguageItem(BaseModel):
     code: str
     name: str
-    name_code: str
-    """The code for the name of a file."""
     variants: list[VariantItem]
     """What a new rule for this language accepts, in this order. The first is the one without a region."""
     files: int
@@ -680,6 +671,7 @@ class TitleDetail(TitleItem):
     seasons: list[SeasonItem]
     unnumbered: list[EpisodeItem]
     """Videos of a show that are no known episode, each with one file."""
+    unnumbered_languages: list[TitleLanguage]
 
 
 type RetryReason = Literal["folder_unavailable", "gone", "changed", "held"]
@@ -840,6 +832,8 @@ class ReviewItem(BaseModel):
     reason: UnknownReason | None = None
     detected: Detected | None = None
     suggestion: Suggestion | None = None
+    example: str | None = None
+    """With an unknown language: how its name could say one."""
     state: ProbeState | None = None
     """Of a video, with the message of FFprobe."""
     message: str | None = None

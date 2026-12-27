@@ -10,8 +10,8 @@ from submon.db.models import CheckState, LanguageFrom, Root, SubtitleFile
 from submon.language import (
     CLOSE_LANGUAGES,
     DETECTOR_VERSION,
+    DetectionReason,
     LanguageResult,
-    Reason,
     detectable_languages,
 )
 from submon.library.sidecars import links_of, mark_stale
@@ -39,19 +39,19 @@ def resolve_language(name: str | None, detected: LanguageResult | None) -> Resol
     if name is None:
         if detected.language:
             return _trusted(detected.language, LanguageFrom.TEXT)
-        return _unknown(reason, review=reason is not Reason.TOO_SHORT)
-    if reason is Reason.UNREADABLE:
+        return _unknown(reason, review=reason is not DetectionReason.TOO_SHORT)
+    if reason is DetectionReason.UNREADABLE:
         return _unknown(reason)
     base = base_of(name)
     if base not in detectable_languages():
         # It takes such a text for one in a related language, or for a mixture.
         return _trusted(name, LanguageFrom.NAME)
-    if reason is Reason.DETECTED:
+    if reason is DetectionReason.DETECTED:
         return _trusted(name, LanguageFrom.BOTH) if base == detected.language else _unknown("name_disagrees")
-    if reason is Reason.CLOSE_LANGUAGES:
+    if reason is DetectionReason.CLOSE_LANGUAGES:
         found = next((group for group in CLOSE_LANGUAGES if detected.runner_up in group), frozenset[str]())
         return _trusted(name, LanguageFrom.NAME) if base in found else _unknown("name_disagrees")
-    if reason in (Reason.TOO_SHORT, Reason.LOW_CONFIDENCE):
+    if reason in (DetectionReason.TOO_SHORT, DetectionReason.LOW_CONFIDENCE):
         return _trusted(name, LanguageFrom.NAME)
     return _unknown(reason)
 
@@ -100,7 +100,7 @@ def pending_checks(db: Session, limit: int, *, skip: Collection[int] = ()) -> li
             version=row.version,
             root_id=row.root_id,
             file=Seen(path_in(row.root, row.raw_path), row.size, row.mtime_ns),
-            known=LanguageResult(row.language, Reason(row.reason), row.confidence, row.runner_up, 0)
+            known=LanguageResult(row.language, DetectionReason(row.reason), row.confidence, row.runner_up, 0)
             if row.reason
             else None,
         )

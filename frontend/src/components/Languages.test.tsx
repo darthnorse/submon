@@ -7,7 +7,6 @@ import { foundFirst, inOrder, Languages, matching, moved, rulesFor } from "./Lan
 const language = (code: string, name: string, files = 0, variants: string[] = [code]): Language => ({
   code,
   name,
-  name_code: code,
   files,
   variants: variants.map((each) => ({
     code: each,

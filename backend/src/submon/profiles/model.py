@@ -25,7 +25,7 @@ class PolicyError(ValueError):
         self.code = code
 
 
-class Reason(StrEnum):
+class CoverageReason(StrEnum):
     """Why a language has its status. When several fit, the first in this order is given."""
 
     AUDIO = "audio"
@@ -113,7 +113,7 @@ class Facts:
 @dataclass(frozen=True)
 class Outcome:
     status: Status
-    reason: Reason
+    reason: CoverageReason
     choice: str | None
     by: tuple[Sub | str, ...] = ()
     """What satisfies the rule: subtitles, or languages of the audio."""

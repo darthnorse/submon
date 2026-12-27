@@ -214,19 +214,26 @@ def refresh(db: Session, *, limit: int = 2000) -> int:
     return db.scalar(select(func.count(MediaFile.id)).where(MediaFile.coverage_stale)) or 0
 
 
+def video_columns(kind: Any, file_id: Any) -> list[Any]:
+    """The columns that are the same for all files of a video: `kind` as it is given, `title_id`, `episode_id`
+    and `file_id`.
+
+    A video is a movie or an episode, whatever number of files it has. In a series, a file without an
+    episode number is one of its own, and only then has a `file_id`."""
+    is_unnumbered = and_(kind == MediaKind.SERIES, MediaFileTitle.episode_id.is_(None))
+    own = case((is_unnumbered, file_id)).label("file_id")
+    return [kind, MediaFileTitle.title_id, MediaFileTitle.episode_id, own]
+
+
 def per_video(
     *where: ColumnExpressionArgument[bool], files: FromClause = Coverage.__table__, by_profile: bool = False
 ) -> Select[Any]:
     """The status of each video in each language: `kind`, `title_id`, `episode_id`, `file_id`, `language`,
-    `status`, and `profile_id` when parted by it.
-
-    A video is a movie or an episode, whatever number of files it has. In a series, a file without an
-    episode number is one of its own, and only then has a `file_id`. `where` chooses among the files,
-    such as `Coverage.required`.
-    """
+    `status`, and `profile_id` when parted by it. `where` chooses among the files, such as
+    `Coverage.required`."""
     of = files.c
     columns = [
-        *_video(of.kind, of.media_file_id),
+        *video_columns(of.kind, of.media_file_id),
         of.language,
         *([of.profile_id] if by_profile else []),
     ]
@@ -290,7 +297,7 @@ def _preview(db: Session, profile_id: int, policy: Policy) -> Impact:
         .join(MediaFileTitle, MediaFileTitle.media_file_id == MediaFile.id)
         .join(Root, Root.id == MediaFile.root_id)
         .where(used, MediaFile.facts_id.is_not(None))
-        .group_by(*_video(Root.media_type, MediaFile.id))
+        .group_by(*video_columns(Root.media_type, MediaFile.id))
         .subquery()
     )
     videos = [
@@ -330,7 +337,7 @@ def preview_title(db: Session, title_id: int, policy: Policy) -> list[TitleOutco
     rows = db.execute(
         select(
             *(MediaFile.id, MediaFile.version, MediaFile.tracks_version, MediaFile.probe_state),
-            *(MediaFileTitle.episode_id, case((_unnumbered(Root.media_type), MediaFile.id)).label("file_id")),
+            *video_columns(Root.media_type, MediaFile.id),
         )
         .join(MediaFileTitle, MediaFileTitle.media_file_id == MediaFile.id)
         .join(Root, Root.id == MediaFile.root_id)
@@ -479,16 +486,6 @@ def forget_unused_facts(db: Session) -> None:
 class _Profile:
     policy: Policy
     rule_ids: tuple[int, ...]
-
-
-def _unnumbered(kind: Any) -> ColumnElement[bool]:
-    return and_(kind == MediaKind.SERIES, MediaFileTitle.episode_id.is_(None))
-
-
-def _video(kind: Any, file_id: Any) -> list[Any]:
-    """The columns that are the same for all files of a video."""
-    own = case((_unnumbered(kind), file_id)).label("file_id")
-    return [kind, MediaFileTitle.title_id, MediaFileTitle.episode_id, own]
 
 
 def _worst(outcomes: Sequence[Outcome]) -> Outcome:

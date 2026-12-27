@@ -11,7 +11,6 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from submon.api.schemas import (
-    CoverageReason,
     Detected,
     EpisodeItem,
     FileItem,
@@ -60,7 +59,9 @@ from submon.profiles.coverage import (
     language_of,
     per_video,
     rule_languages,
+    video_columns,
 )
+from submon.profiles.model import CoverageReason
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -91,18 +92,17 @@ def title_items(db: Session, ids: Sequence[int], profile_id: int | None = None) 
     files: defaultdict[int, dict[int, Any]] = defaultdict(dict)
     videos, unread, away = (defaultdict[int, set[Any]](set) for _ in range(3))
     linked = (
-        select(MediaFileTitle.title_id, MediaFileTitle.episode_id, MediaFile.id, MediaFile.path)
+        select(*video_columns(Root.media_type, MediaFile.id), MediaFile.id, MediaFile.path)
         .add_columns(MediaFile.duration, MediaFile.profile_id, MediaFile.probe_state)
-        .add_columns(Root.path.label("root"), Root.health, Root.media_type)
+        .add_columns(Root.path.label("root"), Root.health)
         .join(MediaFile, MediaFile.id == MediaFileTitle.media_file_id)
         .join(Root, Root.id == MediaFile.root_id)
         .where(of_these, MediaFile.missing_since.is_(None))
     )
     for row in db.execute(linked):
-        # A file with two episodes is linked twice. One without an episode is a video of its own.
+        # A file with two episodes is linked twice.
         files[row.title_id][row.id] = row
-        is_unnumbered = row.media_type is MediaKind.SERIES and row.episode_id is None
-        video = row.episode_id, row.id if is_unnumbered else None
+        video = row.episode_id, row.file_id
         videos[row.title_id].add(video)
         if row.health is not Health.OK:
             away[row.title_id].add(video)
@@ -189,6 +189,7 @@ def title_detail(db: Session, title: MediaTitle) -> TitleDetail:
     for season, episode in videos:
         if season is not None:
             seasons[season].append(episode)
+    unnumbered = [episode for season, episode in videos if season is None]
     return TitleDetail(
         **vars(item),
         summary=title.summary,
@@ -203,7 +204,8 @@ def title_detail(db: Session, title: MediaTitle) -> TitleDetail:
             SeasonItem(season=season, languages=_of_season(episodes, order), episodes=episodes)
             for season, episodes in sorted(seasons.items())
         ],
-        unnumbered=[episode for season, episode in videos if season is None],
+        unnumbered=unnumbered,
+        unnumbered_languages=_of_season(unnumbered, order),
     )
 
 
@@ -298,7 +300,7 @@ def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem
                 language=row.language,
                 required=row.required,
                 status=row.status,
-                reason=cast("CoverageReason", row.reason),
+                reason=CoverageReason(row.reason),
                 choice=why.choice,
                 tracks=sorted(why.tracks),
                 subtitles=sorted(why.subtitles),

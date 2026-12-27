@@ -1,17 +1,17 @@
 from collections.abc import Hashable
 
 from submon.kinds import Form, HearingImpaired
-from submon.language import Reason as LanguageReason
+from submon.language import DetectionReason
 from submon.names.tags import base_of
-from submon.profiles.model import Facts, Outcome, Policy, Reason, Rule, Status, Sub
+from submon.profiles.model import CoverageReason, Facts, Outcome, Policy, Rule, Status, Sub
 
 _FORMS = {
     HearingImpaired.ACCEPT: (Form.FULL, Form.SDH),
     HearingImpaired.REQUIRE: (Form.SDH,),
     HearingImpaired.REJECT: (Form.FULL,),
 }
-_ORDER = list(Reason)
-_MAY_BE_PRESENT = (Reason.FORMAT_UNKNOWN, Reason.LANGUAGE_UNKNOWN)
+_ORDER = list(CoverageReason)
+_MAY_BE_PRESENT = (CoverageReason.FORMAT_UNKNOWN, CoverageReason.LANGUAGE_UNKNOWN)
 
 
 def evaluate(facts: Facts, policy: Policy) -> tuple[Outcome, ...]:
@@ -30,52 +30,54 @@ def _evaluate(facts: Facts, rule: Rule, policy: Policy) -> Outcome:
     if rule.unless_audio:
         spoken = [language for language in facts.audio if language and base_of(language) == rule.language]
         if spoken:
-            return Outcome(Status.NOT_NEEDED, Reason.AUDIO, None, tuple(spoken))
+            return Outcome(Status.NOT_NEEDED, CoverageReason.AUDIO, None, tuple(spoken))
         if not facts.read:
-            return Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
+            return Outcome(Status.UNKNOWN, CoverageReason.NOT_READ, None)
         if None in facts.audio:
-            return Outcome(Status.UNKNOWN, Reason.AUDIO_UNKNOWN, None)
+            return Outcome(Status.UNKNOWN, CoverageReason.AUDIO_UNKNOWN, None)
 
     checked = [(sub, _check(sub, rule, policy)) for sub in facts.subs]
-    present = [sub for sub, reason in checked if reason is Reason.PRESENT]
+    present = [sub for sub, reason in checked if reason is CoverageReason.PRESENT]
     for choice in rule.choices:
         if by := tuple(sub for sub in present if sub.language == choice):
             sources = {sub.external for sub in by}
             one = Status.EXTERNAL if True in sources else Status.EMBEDDED
-            return Outcome(Status.BOTH if len(sources) == 2 else one, Reason.PRESENT, choice, by)
+            return Outcome(Status.BOTH if len(sources) == 2 else one, CoverageReason.PRESENT, choice, by)
 
     if not facts.read:
-        return Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
-    closest = min((reason for _, reason in checked), key=_ORDER.index, default=Reason.NONE)
+        return Outcome(Status.UNKNOWN, CoverageReason.NOT_READ, None)
+    closest = min((reason for _, reason in checked), key=_ORDER.index, default=CoverageReason.NONE)
     return Outcome(Status.UNKNOWN if closest in _MAY_BE_PRESENT else Status.MISSING, closest, None)
 
 
-def _check(sub: Sub, rule: Rule, policy: Policy) -> Reason:
+def _check(sub: Sub, rule: Rule, policy: Policy) -> CoverageReason:
     """`PRESENT` when the subtitle satisfies the rule, else what keeps it from doing so."""
     refused = _refusal(sub, policy)
     if sub.language is None:
-        too_short = sub.reason == LanguageReason.TOO_SHORT
-        return Reason.NONE if refused or too_short else Reason.LANGUAGE_UNKNOWN
+        too_short = sub.reason == DetectionReason.TOO_SHORT
+        return CoverageReason.NONE if refused or too_short else CoverageReason.LANGUAGE_UNKNOWN
     if base_of(sub.language) != rule.language:
-        return Reason.NONE
+        return CoverageReason.NONE
     if refused:
         return refused
     if sub.language not in rule.choices:
-        return Reason.REGION_UNKNOWN if sub.language == rule.language else Reason.OTHER_VARIANT
+        return (
+            CoverageReason.REGION_UNKNOWN if sub.language == rule.language else CoverageReason.OTHER_VARIANT
+        )
     if sub.is_text is None and not (policy.count_text and policy.count_picture):
-        return Reason.FORMAT_UNKNOWN
-    return Reason.PRESENT
+        return CoverageReason.FORMAT_UNKNOWN
+    return CoverageReason.PRESENT
 
 
-def _refusal(sub: Sub, policy: Policy) -> Reason | None:
+def _refusal(sub: Sub, policy: Policy) -> CoverageReason | None:
     """Why the policy does not count this subtitle, whatever its language."""
     if sub.form == Form.FORCED:
-        return Reason.FORCED_ONLY
+        return CoverageReason.FORCED_ONLY
     if sub.form not in _FORMS[policy.hearing_impaired]:
         wants_it = policy.hearing_impaired == HearingImpaired.REQUIRE
-        return Reason.NOT_HEARING_IMPAIRED if wants_it else Reason.HEARING_IMPAIRED_ONLY
+        return CoverageReason.NOT_HEARING_IMPAIRED if wants_it else CoverageReason.HEARING_IMPAIRED_ONLY
     if sub.is_text is False and not policy.count_picture:
-        return Reason.PICTURE_ONLY
+        return CoverageReason.PICTURE_ONLY
     if sub.is_text is True and not policy.count_text:
-        return Reason.TEXT_ONLY
+        return CoverageReason.TEXT_ONLY
     return None

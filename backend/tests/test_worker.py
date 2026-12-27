@@ -47,7 +47,7 @@ from submon.db.models import (
     TrackFacts,
 )
 from submon.kinds import MediaKind
-from submon.language import Reason
+from submon.language import DetectionReason
 from submon.library import scan as scanning
 from submon.library import tracks
 from submon.library.walk import Folder
@@ -326,8 +326,8 @@ def test_stop_during_a_scan_leaves_it_to_be_continued(
     assert sorted(probes.asked) == [f"Film {n:03}.mkv" for n in range(6)]
 
 
-ENGLISH = 'LanguageResult("en", Reason.DETECTED, 1.0, None, 9)'
-HANGS = "LanguageResult(None, Reason.MIXED, None, None, 0) if time.sleep(600) else None"
+ENGLISH = 'LanguageResult("en", DetectionReason.DETECTED, 1.0, None, 9)'
+HANGS = "LanguageResult(None, DetectionReason.MIXED, None, None, 0) if time.sleep(600) else None"
 
 
 def answering(answer: str) -> str:
@@ -455,7 +455,7 @@ def text(tmp_path: Path) -> Path:
 
 def test_language_is_detected_in_another_process(pool: Checkers, text: Path) -> None:
     result = pool.check(text)
-    assert (result.language, result.reason) == ("sv", Reason.DETECTED)
+    assert (result.language, result.reason) == ("sv", DetectionReason.DETECTED)
 
 
 def test_process_that_died_while_idle_is_replaced(
@@ -485,7 +485,7 @@ def test_file_without_permission_is_unreadable(
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "open", refuse)
-        assert pool.check(text).reason is Reason.UNREADABLE
+        assert pool.check(text).reason is DetectionReason.UNREADABLE
 
 
 def test_language_process_loads_no_database() -> None:

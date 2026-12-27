@@ -32,7 +32,7 @@ from submon.db.models import (
     TrackKind,
 )
 from submon.kinds import Form, MediaKind
-from submon.language import DETECTOR_VERSION, LanguageResult, Reason
+from submon.language import DETECTOR_VERSION, DetectionReason, LanguageResult
 from submon.library import languages, tracks
 from submon.library.languages import (
     Resolved,
@@ -104,14 +104,14 @@ def settle_coverage(sessions: Sessions) -> None:
 
 
 def found(
-    language: str | None, reason: Reason = Reason.DETECTED, runner_up: str | None = None
+    language: str | None, reason: DetectionReason = DetectionReason.DETECTED, runner_up: str | None = None
 ) -> LanguageResult:
     return LanguageResult(language, reason, 0.9, runner_up, 1000)
 
 
-SHORT, UNSURE = found(None, Reason.TOO_SHORT), found(None, Reason.LOW_CONFIDENCE)
-MIXED, UNREADABLE = found(None, Reason.MIXED), found(None, Reason.UNREADABLE)
-SOUTH_SLAVIC = found(None, Reason.CLOSE_LANGUAGES, "sr")
+SHORT, UNSURE = found(None, DetectionReason.TOO_SHORT), found(None, DetectionReason.LOW_CONFIDENCE)
+MIXED, UNREADABLE = found(None, DetectionReason.MIXED), found(None, DetectionReason.UNREADABLE)
+SOUTH_SLAVIC = found(None, DetectionReason.CLOSE_LANGUAGES, "sr")
 
 
 @pytest.mark.parametrize(
@@ -413,7 +413,7 @@ def test_check_of_an_older_version_is_dropped(films: Path, sessions: Sessions) -
     assert subtitle(sessions).check_state is CheckState.PENDING
 
 
-@pytest.mark.parametrize("result", [found("es"), found(None, Reason.CLOSE_LANGUAGES, "bs")])
+@pytest.mark.parametrize("result", [found("es"), found(None, DetectionReason.CLOSE_LANGUAGES, "bs")])
 def test_new_name_is_settled_without_reading_again(
     films: Path, sessions: Sessions, result: LanguageResult
 ) -> None:

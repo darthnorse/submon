@@ -10,10 +10,10 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from submon.language import MAX_BYTES, LanguageResult, Reason, detect_language
+from submon.language import MAX_BYTES, DetectionReason, LanguageResult, detect_language
 from submon.process import Cancelled
 
-_UNREADABLE = LanguageResult(None, Reason.UNREADABLE, None, None, 0)
+_UNREADABLE = LanguageResult(None, DetectionReason.UNREADABLE, None, None, 0)
 _CHECK_LIMIT = 60.0
 _START_LIMIT = 60.0
 _CANCEL_CHECK = 0.1

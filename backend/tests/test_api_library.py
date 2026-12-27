@@ -17,7 +17,7 @@ from typing import Any, get_args
 
 import pysubs2
 import pytest
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 
 from api import config_in, service_of, sessions_of
 from fake_media_server import FakeLibrary, FakeTitle
@@ -27,7 +27,7 @@ from gen.subtitles import make_cues, to_srt
 from home import Home, Owner, at_home, read_server
 from library_db import before_statement
 from submon.api.routes import titles as titles_routes
-from submon.api.schemas import CoverageReason, DetectionReason, UnknownReason
+from submon.api.schemas import UnknownReason
 from submon.db.models import (
     Actor,
     CheckState,
@@ -41,6 +41,7 @@ from submon.db.models import (
     MediaTitle,
     ProbeState,
     Profile,
+    ProfileRule,
     Root,
     Scan,
     ScanState,
@@ -48,16 +49,14 @@ from submon.db.models import (
     SubtitleVideo,
 )
 from submon.kinds import Form, Match, MediaKind
-from submon.language import MAX_BYTES
+from submon.language import MAX_BYTES, DetectionReason
 from submon.language import LanguageResult as LanguageOfText
-from submon.language import Reason as DetectionResult
 from submon.library.folders import Looks, TooSlow
 from submon.library.languages import resolve_language
 from submon.library.roots import set_health
 from submon.names.fold import fold
 from submon.profiles.coverage import language_of, save_policy
 from submon.profiles.model import Policy, Rule
-from submon.profiles.model import Reason as CoverageResult
 from submon.worker.schedule import request_scan
 from world import ENGLISH, FAMILY, NOW, OTHER, SPANISH, SWEDISH, Beside, Video, World
 
@@ -358,10 +357,10 @@ def test_every_stored_reason_is_in_the_schema() -> None:
     """The web app has a sentence for each, and an answer with another one would not be sent."""
     detected = [
         LanguageOfText(language, reason, 0.9, runner_up, 500)
-        for reason in DetectionResult
-        for language in ((None, "en", "sv") if reason is DetectionResult.DETECTED else (None,))
+        for reason in DetectionReason
+        for language in ((None, "en", "sv") if reason is DetectionReason.DETECTED else (None,))
         for runner_up in (None, "da", "en")
-        if language or reason is not DetectionResult.DETECTED
+        if language or reason is not DetectionReason.DETECTED
     ]
     unknown = {
         resolve_language(name, found).reason
@@ -370,8 +369,6 @@ def test_every_stored_reason_is_in_the_schema() -> None:
     }
     waiting = SimpleNamespace(check_state=CheckState.PENDING, language="en", review_reason=None)
     assert {*unknown, language_of(waiting)[1]} - {None} == set(get_args(UnknownReason.__value__))
-    assert set(CoverageResult) == set(get_args(CoverageReason.__value__))
-    assert set(DetectionResult) == set(get_args(DetectionReason.__value__))
 
 
 def test_a_title_in_the_list(owner: Owner, world: World) -> None:
@@ -467,6 +464,12 @@ def test_a_show_with_its_seasons(owner: Owner, world: World) -> None:
     assert (other["number"], other["file_ids"], by_language(other)) == (
         None, [loose.id], {"en": "unknown", "sv": "unknown"},
     )  # fmt: skip
+    assert [
+        (each["language"], each["status"], each["unknown"]) for each in shown["unnumbered_languages"]
+    ] == [
+        ("en", "unknown", 1),
+        ("sv", "unknown", 1),
+    ]
     assert len(shown["files"]) == 3
     [item] = owner.get("/titles", kind="series")["items"]
     assert shown["languages"] == item["languages"]
@@ -1076,6 +1079,46 @@ def test_review_tabs(owner: Owner, world: World) -> None:
     first, second, _ = review(owner, "unreadable_videos")["items"]
     assert (first["state"], first["message"], first["places"][0]["name"]) == ("failed", "No video.", "Broken")
     assert (second["state"], second["places"]) == ("partial", [])
+
+
+def test_an_example_of_a_name_with_its_language(owner: Owner, world: World) -> None:
+    latin = world.profile(Policy((Rule("es", ("es-419", "es")),)))
+    first = world.film(name="Film", path="Film/Film.mkv")
+    other = world.film(name="Other", path="Other/Other.mkv", picked=latin)
+    world.refresh()
+    unknown = {"language": None, "needs_review": True, "review_reason": "low_confidence"}
+    found = {
+        subtitle(world, first.root, "Film/Film.forcés.srt", first, form=Form.FORCED, **unknown): None,
+        subtitle(world, first.root, "Film/Film.srt", first, **unknown): ("sr", None),
+        subtitle(world, first.root, "Film/Film.1.srt", first, **unknown): (None, "be"),
+        subtitle(world, other.root, "Other/Other.sordos.srt", other, form=Form.SDH, **unknown): None,
+        subtitle(world, first.root, "Stray.srt", **unknown): None,
+    }
+    with world.sessions.begin() as db:
+        for id, result in found.items():
+            if result:
+                language, runner_up = result
+                shared = {"reason": "low_confidence", "detector_version": 1, "version": 1}
+                values = {"subtitle_file_id": id, "language": language, "runner_up": runner_up, **shared}
+                db.execute(insert(LanguageResult).values(values))
+        wanted = db.scalar(select(ProfileRule.language).join(Profile).where(Profile.is_default).limit(1))
+    examples = {item["path"]: item["example"] for item in review(owner, "language")["items"]}
+    assert examples == {
+        "Film/Film.forcés.srt": f"Film.{wanted}.forced.srt",
+        "Film/Film.srt": "Film.sr.srt",
+        "Film/Film.1.srt": "Film.1.bel.srt",
+        "Other/Other.sordos.srt": "Other.es-419.sdh.srt",
+        "Stray.srt": f"Stray.{wanted}.srt",
+    }
+    assert review(owner, "unmatched")["items"][0]["example"] is None
+
+
+def test_there_is_no_example_when_nothing_is_wanted(owner: Owner, world: World) -> None:
+    with world.sessions.begin() as db:
+        db.execute(delete(ProfileRule))
+    film = world.film(name="Film", path="Film.mkv")
+    subtitle(world, film.root, "Film.srt", film, language=None, needs_review=True, review_reason="not_text")
+    assert review(owner, "language")["items"][0]["example"] is None
 
 
 def test_a_place_names_its_episode(owner: Owner, world: World) -> None:

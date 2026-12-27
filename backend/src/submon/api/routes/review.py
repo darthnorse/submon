@@ -17,7 +17,7 @@ from submon.api.schemas import (
 from submon.api.service import Snapshot
 from submon.db.models import LanguageResult, MediaFile, Root, SubtitleFile
 from submon.library.languages import found_now
-from submon.library.review import SUBTITLES, VIDEOS, Tab, count_tabs, suggest_names
+from submon.library.review import SUBTITLES, VIDEOS, Tab, count_tabs, example_names, suggest_names
 from submon.library.sidecars import links_of
 from submon.library.titles import places_of
 from submon.profiles.coverage import language_of
@@ -65,6 +65,8 @@ def _subtitles(db: Session, tab: Tab, skip: int) -> list[ReviewItem]:
     videos = links_of(db, [subtitle.id for subtitle in subtitles])
     places = places_of(db, {video for found in videos.values() for video in found})
     names = suggest_names(db, subtitles) if tab == "names" else {}
+    of_text = ((subtitle, result) for subtitle, _, result in rows)
+    examples = example_names(db, of_text) if tab == "language" else {}
     items = []
     for subtitle, root, result in rows:
         language, reason = language_of(subtitle)
@@ -83,6 +85,7 @@ def _subtitles(db: Session, tab: Tab, skip: int) -> list[ReviewItem]:
                 reason=cast("UnknownReason | None", reason),
                 detected=Detected.of(result),
                 suggestion=names.get(subtitle.id),
+                example=examples.get(subtitle.id),
             )
         )
     return items

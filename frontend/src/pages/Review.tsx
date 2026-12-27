@@ -7,7 +7,6 @@ import {
   isAtRest,
   ok,
   type Place,
-  profilesQuery,
   progressQuery,
   type ReviewItem,
   type ReviewTab,
@@ -59,7 +58,6 @@ export default function Review() {
   }, [changedAt, endedAt]);
   const names = useLanguageNames();
   const { data: roots = [] } = useQuery(rootsQuery);
-  const { data: profiles } = useQuery(profilesQuery);
   const { data: servers } = useQuery(serversQuery);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -142,7 +140,6 @@ export default function Review() {
                     names={names}
                     root={roots.find(({ id }) => id === item.root_id)}
                     server={servers?.[0]?.name}
-                    code={profiles?.[0]?.rules[0]?.language}
                     onAnswer={setAnswer}
                   />
                 ))}
@@ -177,19 +174,15 @@ interface ItemProps {
   names: Names;
   root: Root | undefined;
   server: string | undefined;
-  /** Of a language that the owner wants, for an example. */
-  code: string | undefined;
   onAnswer: (answer: Answer | null) => void;
 }
 
-function Item({ item, tab, names, server, code, onAnswer }: ItemProps) {
+function Item({ item, tab, names, server, onAnswer }: ItemProps) {
   const { root_path, path, places, suggestion, message } = item;
   const [folder, name] = parted(path);
   const { wrong, advice } = reviewed(tab, item, {
     nameOf: names.of,
-    inFileName: names.inFileName,
     server,
-    code,
   });
   return (
     <li>

@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import { type LanguageState, LanguageTags, stateOf } from "./LanguageTag";
 
 const of = (code: string | null) => ({ sv: "Swedish", es: "Spanish", fa: "فارسی" })[code ?? ""] ?? "";
-const names = { of, exact: of, inFileName: () => undefined };
+const names = { of, exact: of };
 const counted = (counts: Partial<LanguageState>): LanguageState => ({
   language: "sv",
   required: true,

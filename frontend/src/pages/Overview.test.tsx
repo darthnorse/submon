@@ -10,7 +10,6 @@ const NAMES: Record<string, string> = { en: "English", sv: "Swedish" };
 const languages = Object.entries(NAMES).map(([code, name]) => ({
   code,
   name,
-  name_code: code,
   variants: [],
   files: 1,
 }));

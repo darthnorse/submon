@@ -16,7 +16,7 @@ const languages = [
   { code: "es", name: "Spanish", files: 40, variants },
   { code: "sv", name: "Swedish", files: 0 },
   { code: "ar", name: "Arabic", files: 0 },
-].map((each) => ({ name_code: each.code, variants: [{ code: each.code, name: each.name }], ...each }));
+].map((each) => ({ variants: [{ code: each.code, name: each.name }], ...each }));
 const rule = (language: string, more: Partial<Rule> = {}): Rule => ({
   ...{ language, choices: [language], required: true, unless_audio: false, ...more },
 });

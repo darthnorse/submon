@@ -5,11 +5,10 @@ import type { Progress, ReviewItem, ReviewTab } from "../api";
 import { type Answers, type Asked, later, page, serve, show } from "../test-api";
 import Review from "./Review";
 
-const NAMES: Record<string, string> = { en: "English", sv: "Swedish", es: "Spanish", be: "Belarusian" };
+const NAMES: Record<string, string> = { en: "English", sv: "Swedish", es: "Spanish" };
 const languages = Object.entries(NAMES).map(([code, name]) => ({
   code,
   name,
-  name_code: code === "be" ? "bel" : code,
   variants:
     code === "es"
       ? [
@@ -19,7 +18,6 @@ const languages = Object.entries(NAMES).map(([code, name]) => ({
       : [],
   files: 1,
 }));
-const profile = { id: 1, name: "Family", version: 2, is_default: true, rules: [{ language: "sv" }] };
 const idle: Progress = {
   scans: 0,
   waiting: 0,
@@ -83,7 +81,6 @@ function open(items: () => Items, at = "", more: Answers = {}) {
       return [200, { items: its, total: its.length, page: 1, pages: 1, counts }];
     },
     "GET /languages": () => page(...languages),
-    "GET /profiles": () => page(profile),
     "GET /roots": () => page({ id: 1, name: "Films", kind: "movie", health: "ok" }),
     "GET /servers": () => page({ id: 1, name: "Living room" }),
     "GET /progress": () => [200, idle],
@@ -121,39 +118,16 @@ test("it opens at the first tab with something in it, and each tab has its numbe
 test.each<[ReviewTab, ReviewItem, string[]]>([
   [
     "language",
-    subtitle({ reason: "low_confidence" }),
-    ["Its text fits no language clearly.", "such as Alien (1979).sv.srt"],
+    subtitle({ reason: "low_confidence", example: "Alien (1979).sv.srt" }),
+    ["Its text fits no language clearly.", "put its code into the name, such as Alien (1979).sv.srt"],
   ],
+  // Nothing is wanted, so there is no language for an example.
+  ["language", subtitle({ reason: "too_short", example: null }), ["put its code into the name"]],
   [
     "language",
-    subtitle({ reason: "too_short", form: "forced", path: "Alien (1979)/Alien (1979).forced.srt" }),
-    ["such as Alien (1979).sv.forced.srt"],
+    subtitle({ reason: "mixed", example: "Alien (1979).sv.srt" }),
+    ["counts for none", "one file for each language"],
   ],
-  [
-    "language",
-    subtitle({ reason: "not_text", form: "sdh", path: "Alien (1979)/Alien (1979).SDH.sup" }),
-    ["such as Alien (1979).sv.sdh.sup"],
-  ],
-  [
-    "language",
-    subtitle({ reason: "too_short", form: "sdh", path: "Alien (1979)/Alien (1979).cc.srt" }),
-    ["such as Alien (1979).sv.sdh.srt"],
-  ],
-  [
-    "language",
-    subtitle({
-      reason: "close_languages",
-      detected: { language: null, reason: "close_languages", confidence: null, runner_up: "be" },
-    }),
-    ["such as Alien (1979).bel.srt"],
-  ],
-  // Without a marker that is known, nothing of the name is taken away.
-  [
-    "language",
-    subtitle({ reason: "too_short", path: "The Forced/The Forced.srt" }),
-    ["such as The Forced.sv.srt"],
-  ],
-  ["language", subtitle({ reason: "mixed" }), ["counts for none", "one file for each language"]],
   [
     "disagree",
     subtitle({

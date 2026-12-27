@@ -806,7 +806,11 @@ export interface components {
             /** Percent */
             percent: number | null;
         };
-        /** @enum {string} */
+        /**
+         * CoverageReason
+         * @description Why a language has its status. When several fit, the first in this order is given.
+         * @enum {string}
+         */
         CoverageReason: "audio" | "audio_unknown" | "present" | "not_read" | "format_unknown" | "language_unknown" | "region_unknown" | "other_variant" | "picture_only" | "text_only" | "not_hearing_impaired" | "hearing_impaired_only" | "forced_only" | "none";
         /**
          * CoverageStatus
@@ -826,7 +830,10 @@ export interface components {
             /** Runner Up */
             runner_up: string | null;
         };
-        /** @enum {string} */
+        /**
+         * DetectionReason
+         * @enum {string}
+         */
         DetectionReason: "detected" | "too_short" | "low_confidence" | "mixed" | "close_languages" | "unreadable";
         /** EpisodeItem */
         EpisodeItem: {
@@ -1112,8 +1119,6 @@ export interface components {
             code: string;
             /** Name */
             name: string;
-            /** Name Code */
-            name_code: string;
             /** Variants */
             variants: components["schemas"]["VariantItem"][];
             /** Files */
@@ -1630,6 +1635,8 @@ export interface components {
             reason?: components["schemas"]["UnknownReason"] | null;
             detected?: components["schemas"]["Detected"] | null;
             suggestion?: components["schemas"]["Suggestion"] | null;
+            /** Example */
+            example?: string | null;
             state?: components["schemas"]["ProbeState"] | null;
             /** Message */
             message?: string | null;
@@ -1987,6 +1994,8 @@ export interface components {
             seasons: components["schemas"]["SeasonItem"][];
             /** Unnumbered */
             unnumbered: components["schemas"]["EpisodeItem"][];
+            /** Unnumbered Languages */
+            unnumbered_languages: components["schemas"]["TitleLanguage"][];
         };
         /** TitleLanguage */
         TitleLanguage: {

@@ -1,3 +1,4 @@
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -18,6 +19,8 @@ from submon.names.tags import (
 )
 
 _AFTER_STEM = ".-_ "
+_SEPARATORS = r"\s._\[\](){}+,&|-"
+"""Between the words of a name, for a set in a pattern."""
 
 
 @dataclass(frozen=True)
@@ -52,10 +55,30 @@ def suggest_name(video: str, language: str, form: Form, extension: str) -> str:
     return f"{stem}.{name_code(language)}{marker}{extension}"
 
 
+def example_name(name: str, language: str, form: Form) -> str:
+    """The name of a subtitle with its language in it, when `name` does not say one and its video may not be
+    known. What says the form at its end is replaced by SubMon's own word."""
+    stem, dot, ending = name.rpartition(".")
+    if form != Form.FULL:
+        stem = _without_marker(stem)
+    return suggest_name(stem, language, form, dot + ending)
+
+
 def name_code(language: str) -> str:
     """What says this language in a file name. A code that is also a country is replaced by one of three
     letters."""
     return Language.fromalpha2(language).alpha3b if language in COUNTRY_CODES else language
+
+
+def _without_marker(stem: str) -> str:
+    """Without the last word, when it says the form. One before it may belong to the title."""
+    words = read_words(stem, file_name=True)
+    if not words or words[-1].kind not in (Kind.SDH, Kind.FORCED, Kind.HI):
+        return stem
+    # Cut from the name itself, as the words are normalized. A closing bracket before them stays.
+    pieces = len(words[-1].text)
+    end = re.search(rf"[\s._\[({{+,&|-]+(?:[^{_SEPARATORS}]+(?:[{_SEPARATORS}]+|$)){{{pieces}}}$", stem)
+    return stem[: end.start()] if end else stem
 
 
 def _videos_of(stem: str, videos: Sequence[str]) -> tuple[tuple[str, ...], str] | None:

@@ -35,7 +35,7 @@ interface Group {
 }
 
 /** The newest season first, then the specials, then the videos that are no known episode. */
-function groupsOf({ seasons, unnumbered }: Title): Group[] {
+function groupsOf({ seasons, unnumbered, unnumbered_languages }: Title): Group[] {
   const numbered = seasons.filter(({ season }) => season > 0).reverse();
   const specials = seasons.filter(({ season }) => season === 0);
   const groups: Group[] = [...numbered, ...specials].map(({ season, episodes, languages }) => ({
@@ -45,22 +45,13 @@ function groupsOf({ seasons, unnumbered }: Title): Group[] {
     languages,
   }));
   if (unnumbered.length > 0)
-    groups.push({ key: "other", name: "Other videos", episodes: unnumbered, languages: counted(unnumbered) });
+    groups.push({
+      key: "other",
+      name: "Other videos",
+      episodes: unnumbered,
+      languages: unnumbered_languages,
+    });
   return groups;
-}
-
-/** The API adds up the seasons only. */
-function counted(episodes: Episode[]): Group["languages"] {
-  const found = new Map<string, Group["languages"][number]>();
-  for (const { languages } of episodes)
-    for (const { language, required, status } of languages) {
-      const key = `${language} ${required}`;
-      const none = { embedded: 0, external: 0, missing: 0, unknown: 0, not_needed: 0, percent: null };
-      const counts = found.get(key) ?? { ...none, language, required, status: null };
-      counts[status === "both" ? "embedded" : status] += 1;
-      found.set(key, counts);
-    }
-  return [...found.values()];
 }
 
 const keyOf = ({ id, file_ids }: Episode) => (id === null ? `v${file_ids[0]}` : `${id}`);

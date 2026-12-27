@@ -8,12 +8,21 @@ from typing import Any, Literal
 from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.orm import Session
 
-from submon.db.models import Identity, MediaFile, SubtitleFile, SubtitleVideo, shown
+from submon.db.models import (
+    Identity,
+    LanguageResult,
+    MediaFile,
+    Profile,
+    ProfileRule,
+    SubtitleFile,
+    SubtitleVideo,
+    shown,
+)
 from submon.kinds import Match
 from submon.library.sidecars import inside
 from submon.library.titles import UNREADABLE
 from submon.names.fold import same_name
-from submon.names.subtitle import suggest_name
+from submon.names.subtitle import example_name, suggest_name
 from submon.profiles.coverage import COUNTS, LANGUAGE_IS_KNOWN
 
 type Tab = Literal["language", "disagree", "unmatched", "names", "unknown_videos", "unreadable_videos"]
@@ -84,6 +93,38 @@ def suggest_names(db: Session, subtitles: Iterable[Any]) -> dict[int, Suggestion
             )
             found[id] = Suggestion(shown(os.fsencode(names[id])), conflict)
     return found
+
+
+def example_names(
+    db: Session, subtitles: Iterable[tuple[SubtitleFile, LanguageResult | None]]
+) -> dict[int, str]:
+    """For subtitles whose language is not known, each with what was found in its text: the name with the
+    likeliest language in it, else with the first one that the profile of its video wants. Renames nothing."""
+    subtitles = list(subtitles)
+    rules = (
+        select(ProfileRule.profile_id, ProfileRule.choices)
+        .join(Profile, Profile.id == ProfileRule.profile_id)
+        .order_by(Profile.is_default.desc(), Profile.id, ProfileRule.position)
+    )
+    first: dict[int | None, str] = {}
+    for profile, choices in db.execute(rules):
+        first.setdefault(profile, choices[0])
+    usual = next(iter(first.values()), None)
+    profiles = dict(
+        db.execute(
+            select(SubtitleVideo.subtitle_file_id, func.min(MediaFile.profile_id))
+            .join(MediaFile, MediaFile.id == SubtitleVideo.media_file_id)
+            .where(SubtitleVideo.subtitle_file_id.in_([subtitle.id for subtitle, _ in subtitles]))
+            .group_by(SubtitleVideo.subtitle_file_id)
+        ).all()
+    )
+    examples = {}
+    for subtitle, result in subtitles:
+        found = result and (result.language or result.runner_up)
+        if language := found or first.get(profiles.get(subtitle.id)) or usual:
+            name = example_name(_name(subtitle.raw_path), language, subtitle.form)
+            examples[subtitle.id] = shown(os.fsencode(name))
+    return examples
 
 
 def _name(raw_path: bytes) -> str:

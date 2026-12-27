@@ -13,8 +13,8 @@ from submon.language import (
     MAX_BYTES,
     SAMPLE_CHARS,
     SAMPLE_RUNS,
+    DetectionReason,
     Ranking,
-    Reason,
     Thresholds,
     _cues,
     _rank,
@@ -36,7 +36,7 @@ def srt(language: str, count: int, seed: int = 1) -> bytes:
 def test_detects_owner_languages(language: str) -> None:
     result = detect_language(srt(language, 200))
     assert result.language == language
-    assert result.reason is Reason.DETECTED
+    assert result.reason is DetectionReason.DETECTED
     assert result.confidence is not None
     assert result.runner_up != language
 
@@ -44,14 +44,14 @@ def test_detects_owner_languages(language: str) -> None:
 def test_short_and_forced_samples_are_unknown() -> None:
     result = detect_language(srt("es", 3))
     assert result.language is None
-    assert result.reason is Reason.TOO_SHORT
+    assert result.reason is DetectionReason.TOO_SHORT
 
 
 def test_two_languages_in_each_cue_are_mixed() -> None:
     pairs = zip(make_cues("en", count=100, seed=1), make_cues("sv", count=100, seed=1), strict=True)
     cues = with_texts([f"{a.text}\n{b.text}" for a, b in pairs])
     result = detect_language(to_srt(cues).encode())
-    assert (result.language, result.reason) == (None, Reason.MIXED)
+    assert (result.language, result.reason) == (None, DetectionReason.MIXED)
 
 
 @pytest.mark.parametrize("language", ["es", "sv"])
@@ -101,12 +101,12 @@ def test_markup_does_not_count_as_dialogue() -> None:
 )
 def test_unreadable(content: bytes) -> None:
     result = detect_language(content)
-    assert (result.language, result.reason) == (None, Reason.UNREADABLE)
+    assert (result.language, result.reason) == (None, DetectionReason.UNREADABLE)
 
 
 def test_only_sound_descriptions_is_too_short() -> None:
     content = to_srt(with_texts(["[MUSIC]", "(wind howling)"] * 50)).encode()
-    assert detect_language(content).reason is Reason.TOO_SHORT
+    assert detect_language(content).reason is DetectionReason.TOO_SHORT
 
 
 def test_never_returns_a_region() -> None:
@@ -130,7 +130,7 @@ def test_two_languages_are_mixed_in_every_layout(first: str, second: str, layout
     a, b = lines(first, 200, seed=1), lines(second, 200, seed=2)
     texts = BILINGUAL_LAYOUTS[layout](a, b)
     result = detect_language(to_srt(with_texts(texts)).encode())
-    assert (result.language, result.reason) == (None, Reason.MIXED)
+    assert (result.language, result.reason) == (None, DetectionReason.MIXED)
 
 
 def test_one_foreign_phrase_does_not_make_a_file_mixed() -> None:
@@ -171,12 +171,12 @@ def test_hostile_text_is_cleaned_quickly(unit: str) -> None:
 
 
 def test_oversized_input_is_not_parsed() -> None:
-    assert detect_language(b"a" * (MAX_BYTES + 1)).reason is Reason.UNREADABLE
+    assert detect_language(b"a" * (MAX_BYTES + 1)).reason is DetectionReason.UNREADABLE
 
 
 def test_no_dialogue_with_a_zero_minimum() -> None:
     content = to_srt(with_texts(["[MUSIC]"] * 5)).encode()
-    assert detect_language(content, Thresholds(min_chars=0)).reason is Reason.TOO_SHORT
+    assert detect_language(content, Thresholds(min_chars=0)).reason is DetectionReason.TOO_SHORT
 
 
 def test_number_signs_lyrics_and_speakers() -> None:
@@ -276,14 +276,14 @@ def test_block_of_second_language_is_mixed(first: str, second: str, position: st
     main, block = lines(first, 900, seed=1), lines(second, 300, seed=2)
     at = {"start": 0, "middle": 450, "end": 900}[position]
     content = to_srt(with_texts(main[:at] + block + main[at:])).encode()
-    assert detect_language(content).reason is Reason.MIXED
+    assert detect_language(content).reason is DetectionReason.MIXED
 
 
 @pytest.mark.parametrize("layout", BILINGUAL_LAYOUTS)
 def test_two_languages_are_mixed_in_every_layout_of_a_long_file(layout: str) -> None:
     a, b = lines("en", 600, seed=1), lines("sv", 600, seed=2)
     content = to_srt(with_texts(BILINGUAL_LAYOUTS[layout](a, b))).encode()
-    assert detect_language(content).reason is Reason.MIXED
+    assert detect_language(content).reason is DetectionReason.MIXED
 
 
 CROATIAN = [
@@ -304,7 +304,7 @@ def in_turns(rankings: list[Ranking], monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_close_languages_are_not_chosen_between() -> None:
     result = detect_language(to_srt(with_texts(CROATIAN * 40)).encode())
-    assert (result.language, result.reason) == (None, Reason.CLOSE_LANGUAGES)
+    assert (result.language, result.reason) == (None, DetectionReason.CLOSE_LANGUAGES)
     assert result.runner_up in {"hr", "bs", "sr"}
 
 
@@ -313,20 +313,20 @@ def test_close_languages_are_judged_as_one(group: frozenset[str], monkeypatch: p
     first, second, *_ = sorted(group)
     in_turns([[(first, 0.95), ("en", 0.05)], [(second, 0.5), (first, 0.45), ("en", 0.05)]], monkeypatch)
     result = detect_language(srt("en", 200))
-    assert (result.language, result.reason) == (None, Reason.CLOSE_LANGUAGES)
+    assert (result.language, result.reason) == (None, DetectionReason.CLOSE_LANGUAGES)
     assert result.confidence == pytest.approx(0.95)
     assert result.runner_up in group
 
 
 def test_unsure_about_the_whole_group_is_low_confidence(monkeypatch: pytest.MonkeyPatch) -> None:
     in_turns([[("hr", 0.4), ("bs", 0.3), ("sl", 0.3)]], monkeypatch)
-    assert detect_language(srt("en", 200)).reason is Reason.LOW_CONFIDENCE
+    assert detect_language(srt("en", 200)).reason is DetectionReason.LOW_CONFIDENCE
 
 
 @pytest.mark.parametrize("layout", BILINGUAL_LAYOUTS)
 def test_close_language_with_another_language_is_mixed(layout: str) -> None:
     texts = BILINGUAL_LAYOUTS[layout](CROATIAN * 40, lines("en", 200, seed=1))
-    assert detect_language(to_srt(with_texts(texts)).encode()).reason is Reason.MIXED
+    assert detect_language(to_srt(with_texts(texts)).encode()).reason is DetectionReason.MIXED
 
 
 JAPANESE = [
@@ -342,14 +342,14 @@ def test_dense_scripts_need_fewer_characters(language: str, texts: list[str]) ->
     result = detect_language(to_srt(with_texts(texts * 3)).encode())
     assert result.chars < Thresholds().min_chars
     assert result.language == language
-    assert detect_language(to_srt(with_texts(texts)).encode()).reason is Reason.TOO_SHORT
+    assert detect_language(to_srt(with_texts(texts)).encode()).reason is DetectionReason.TOO_SHORT
 
 
 def test_short_chinese_with_english_is_too_short() -> None:
     english = "Where did you leave the keys?"
     result = detect_language(to_srt(with_texts([*CHINESE * 3, english])).encode())
     assert Thresholds().min_chars_dense < result.chars < Thresholds().min_chars
-    assert result.reason is Reason.TOO_SHORT
+    assert result.reason is DetectionReason.TOO_SHORT
 
 
 @pytest.mark.parametrize(
@@ -365,7 +365,7 @@ def test_short_chinese_with_english_is_too_short() -> None:
 def test_short_chinese_with_japanese_is_too_short(texts: list[str]) -> None:
     result = detect_language(to_srt(with_texts(texts)).encode())
     assert Thresholds().min_chars_dense < result.chars < Thresholds().min_chars
-    assert result.reason is Reason.TOO_SHORT
+    assert result.reason is DetectionReason.TOO_SHORT
 
 
 @pytest.mark.parametrize("chinese_first", [True, False])
@@ -374,7 +374,7 @@ def test_dots_do_not_make_chinese_lines_japanese(chinese_first: bool) -> None:
     texts = chinese + JAPANESE * 2 if chinese_first else JAPANESE * 2 + chinese
     result = detect_language(to_srt(with_texts(texts)).encode())
     assert Thresholds().min_chars_dense < result.chars < Thresholds().min_chars
-    assert result.reason is Reason.TOO_SHORT
+    assert result.reason is DetectionReason.TOO_SHORT
 
 
 def test_short_chinese_with_a_dotted_name_is_chinese() -> None:
@@ -390,7 +390,7 @@ def test_scripts_are_counted_by_letters_only(pattern: re.Pattern[str]) -> None:
 
 
 def test_text_without_letters_is_too_short() -> None:
-    assert detect_language(to_srt(with_texts(["1984"] * 30)).encode()).reason is Reason.TOO_SHORT
+    assert detect_language(to_srt(with_texts(["1984"] * 30)).encode()).reason is DetectionReason.TOO_SHORT
 
 
 def rank_by_letter(text: str) -> Ranking:
@@ -404,7 +404,7 @@ def test_sample_keeps_the_turns_of_the_file(monkeypatch: pytest.MonkeyPatch) -> 
     # Runs of 15 cues that all start on an even one: counting within the sample would swap every other run.
     size = SAMPLE_CHARS // SAMPLE_RUNS // 15
     turns = ["a" * size, "b" * size] * 578
-    assert detect_language(to_srt(with_texts(turns[:-1])).encode()).reason is Reason.MIXED
+    assert detect_language(to_srt(with_texts(turns[:-1])).encode()).reason is DetectionReason.MIXED
 
 
 @pytest.mark.parametrize("middle", [["www.example.com", "b" * 40], ["[DOOR SLAMS]"]])
@@ -413,4 +413,6 @@ def test_a_cue_without_dialogue_does_not_hide_turns(
 ) -> None:
     monkeypatch.setattr("submon.language._rank", rank_by_letter)
     turns = ["a" * 40, "b" * 40] * 60
-    assert detect_language(to_srt(with_texts(turns + middle + turns)).encode()).reason is Reason.MIXED
+    assert (
+        detect_language(to_srt(with_texts(turns + middle + turns)).encode()).reason is DetectionReason.MIXED
+    )

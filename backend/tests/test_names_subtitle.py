@@ -5,8 +5,9 @@ import babelfish
 import pytest
 from lingua import Language
 
+from submon.kinds import Form
 from submon.names import tags
-from submon.names.subtitle import SubtitleName, name_code, parse_subtitle, suggest_name
+from submon.names.subtitle import SubtitleName, example_name, name_code, parse_subtitle, suggest_name
 from submon.names.tags import (
     VARIANTS,
     display_name,
@@ -614,6 +615,41 @@ def test_suggested_names_read_back(form: str) -> None:
         for tag in tags:
             name = suggest_name(video, tag, form, ".srt")
             assert parse_subtitle(name, [video]) == SubtitleName("exact", (video,), tag, form, ()), name
+
+
+@pytest.mark.parametrize(
+    ("name", "language", "form", "example"),
+    [
+        ("Film.sordos.srt", "es", "sdh", "Film.es.sdh.srt"),
+        ("Film.forcés.srt", "fr", "forced", "Film.fr.forced.srt"),
+        ("Film.force\u0301s.srt", "fr", "forced", "Film.fr.forced.srt"),
+        ("Film.srt", "es-419", "full", "Film.es-419.srt"),
+        ("Film.forced.srt", "sr", "forced", "Film.sr.forced.srt"),
+        ("Film.srt", "zh-Hant", "full", "Film.zh-Hant.srt"),
+        ("Film.CC.srt", "be", "sdh", "Film.bel.sdh.srt"),
+        ("Film (2001).forced.sup", "zh", "forced", "Film (2001).zh.forced.sup"),
+        ("Film (2001) [HI].srt", "en", "sdh", "Film (2001).en.sdh.srt"),
+        ("Film - Hearing Impaired.SRT", "en", "sdh", "Film.en.sdh.SRT"),
+        ("Film.forced.subs.srt", "sv", "forced", "Film.forced.subs.sv.forced.srt"),
+        ("The Deaf.forced.srt", "sv", "forced", "The Deaf.sv.forced.srt"),
+        ("Forced.srt", "sv", "forced", "Forced.sv.forced.srt"),
+        # Neither says anything of the form, so it stays a part of the name.
+        ("The Deaf.srt", "sv", "full", "The Deaf.sv.srt"),
+    ],
+)
+def test_example_name(name: str, language: str, form: Form, example: str) -> None:
+    assert example_name(name, language, form) == example
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_example_names_read_back(form: Form) -> None:
+    markers = {"full": ("",), "sdh": (".sordos", ".cc", " [HI]"), "forced": (".forcés", ".foreign.forced")}
+    for tag in known_languages() + [tag for variants in VARIANTS.values() for tag in variants]:
+        for marker in markers[form]:
+            name = example_name(f"Film (2001){marker}.srt", tag, form)
+            assert parse_subtitle(name, ["Film (2001).mkv"]) == SubtitleName(
+                "exact", ("Film (2001).mkv",), tag, form, ()
+            ), name
 
 
 @pytest.mark.parametrize("hostile", ["pt-" * 3000 + "ús", "es-419-" * 1500 + "ús"])

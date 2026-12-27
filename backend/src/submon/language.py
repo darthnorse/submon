@@ -29,7 +29,7 @@ type Ranking = list[tuple[str, float]]
 type GroupRanking = list[tuple[frozenset[str], float]]
 
 
-class Reason(StrEnum):
+class DetectionReason(StrEnum):
     DETECTED = "detected"
     TOO_SHORT = "too_short"
     LOW_CONFIDENCE = "low_confidence"
@@ -49,7 +49,7 @@ class Thresholds:
 @dataclass(frozen=True)
 class LanguageResult:
     language: str | None
-    reason: Reason
+    reason: DetectionReason
     confidence: float | None
     runner_up: str | None
     chars: int
@@ -165,11 +165,11 @@ def detect_language(
     limits = thresholds or Thresholds()
     cues = _cues(content)
     if cues is None:
-        return LanguageResult(None, Reason.UNREADABLE, None, None, 0)
+        return LanguageResult(None, DetectionReason.UNREADABLE, None, None, 0)
     chars = sum(map(_size, cues))
     shortest = _shortest(cues, chars, limits)
     if not chars or chars < shortest:
-        return LanguageResult(None, Reason.TOO_SHORT, None, None, chars)
+        return LanguageResult(None, DetectionReason.TOO_SHORT, None, None, chars)
     if sample:
         cues = _sample(cues)
 
@@ -187,12 +187,12 @@ def detect_language(
     other = next((language for language, _ in ranked if language not in best), None)
 
     if _has_second_language(windows, best, limits) or _has_parallel_languages(cues, shortest / 2, limits):
-        return LanguageResult(None, Reason.MIXED, confidence, other, chars)
+        return LanguageResult(None, DetectionReason.MIXED, confidence, other, chars)
     if confidence < limits.min_confidence:
-        return LanguageResult(None, Reason.LOW_CONFIDENCE, confidence, other, chars)
+        return LanguageResult(None, DetectionReason.LOW_CONFIDENCE, confidence, other, chars)
     if len(best) > 1:
-        return LanguageResult(None, Reason.CLOSE_LANGUAGES, confidence, leader, chars)
-    return LanguageResult(leader, Reason.DETECTED, confidence, other, chars)
+        return LanguageResult(None, DetectionReason.CLOSE_LANGUAGES, confidence, leader, chars)
+    return LanguageResult(leader, DetectionReason.DETECTED, confidence, other, chars)
 
 
 def _decode_as(content: bytes, encoding: str) -> str | None:

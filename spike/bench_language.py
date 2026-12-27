@@ -21,7 +21,7 @@ from submon.language import (
     CLOSE_LANGUAGES,
     SAMPLE_CHARS,
     SAMPLE_RUNS,
-    Reason,
+    DetectionReason,
     Thresholds,
     detect_language,
 )
@@ -263,12 +263,12 @@ def measure_modes(cases: list[Case], pool: ProcessPoolExecutor) -> tuple[dict, d
         gate[f"{group}_cases"] += 1
         for mode, answer in zip(tables, pair, strict=True):
             tables[mode].setdefault(kind, {}).setdefault(expected, Counter())[answer] += 1
-            named = answer not in set(Reason)
+            named = answer not in set(DetectionReason)
             gate[f"{group}_wrong_{mode}"] += named and answer != expected
         if kind in ("film_block_25%", "film_block_50%") and group == "two_languages_film":
             gate["blocks_from_25%_cases"] += 1
             gate["blocks_from_25%_found_whole_missed_sampled"] += (
-                pair[0] == Reason.MIXED and pair[1] != Reason.MIXED
+                pair[0] == DetectionReason.MIXED and pair[1] != DetectionReason.MIXED
             )
     return tables, gate
 
@@ -276,9 +276,9 @@ def measure_modes(cases: list[Case], pool: ProcessPoolExecutor) -> tuple[dict, d
 def outcome(kind: str, expected: str, content: bytes, limits: Thresholds | None) -> tuple[str, str]:
     result = detect_language(content, limits, sample=False)
     if kind == "mixed":
-        return ("correct" if result.reason is Reason.MIXED else "wrong" if result.language else "unknown"), (
-            result.language or result.reason
-        )
+        return (
+            "correct" if result.reason is DetectionReason.MIXED else "wrong" if result.language else "unknown"
+        ), (result.language or result.reason)
     if result.language is None:
         return "unknown", result.reason
     return ("correct" if result.language == expected else "wrong"), result.language

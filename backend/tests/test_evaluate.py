@@ -8,7 +8,7 @@ import pytest
 from submon.db import models
 from submon.kinds import CoverageStatus, HearingImpaired
 from submon.profiles.evaluate import evaluate, what_matters
-from submon.profiles.model import Facts, Outcome, Policy, PolicyError, Reason, Rule, Status, Sub
+from submon.profiles.model import CoverageReason, Facts, Outcome, Policy, PolicyError, Rule, Status, Sub
 
 ENGLISH, SWEDISH = Rule("en", ("en",)), Rule("sv", ("sv",))
 SPANISH = Rule("es", ("es-419", "es-ES"))
@@ -150,11 +150,11 @@ def test_nothing_there_and_only_forced() -> None:
 
 
 def test_unread_video_keeps_what_files_beside_it_prove() -> None:
-    unknown = Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
+    unknown = Outcome(Status.UNKNOWN, CoverageReason.NOT_READ, None)
     assert evaluate(facts(audio=(), read=False), FAMILY) == (unknown,) * 3
     found = facts(beside("en"), beside("sv", "forced"), audio=(), read=False)
     assert evaluate(found, FAMILY) == (
-        Outcome(Status.EXTERNAL, Reason.PRESENT, "en", (beside("en"),)), unknown, unknown,
+        Outcome(Status.EXTERNAL, CoverageReason.PRESENT, "en", (beside("en"),)), unknown, unknown,
     )  # fmt: skip
 
 
@@ -179,9 +179,9 @@ def test_conditional_rule_of_a_partly_read_video() -> None:
     policy = Policy((SWEDISH_UNLESS_AUDIO,))
     for audio in ((), ("en",), (None,)):
         (outcome,) = evaluate(facts(beside("sv"), audio=audio, read=False), policy)
-        assert outcome == Outcome(Status.UNKNOWN, Reason.NOT_READ, None)
+        assert outcome == Outcome(Status.UNKNOWN, CoverageReason.NOT_READ, None)
     (outcome,) = evaluate(facts(beside("sv"), audio=(None, "sv"), read=False), policy)
-    assert outcome == Outcome(Status.NOT_NEEDED, Reason.AUDIO, None, ("sv",))
+    assert outcome == Outcome(Status.NOT_NEEDED, CoverageReason.AUDIO, None, ("sv",))
 
 
 @pytest.mark.parametrize(
@@ -243,7 +243,7 @@ def test_unknown_subtitle_changes_only_missing_languages() -> None:
     before = evaluate(facts(inside("en"), inside("es")), FAMILY)
     after = evaluate(facts(inside("en"), inside("es"), beside(None)), FAMILY)
     assert [outcome.status for outcome in before] == ["embedded", "missing", "missing"]
-    unknown = Outcome(Status.UNKNOWN, Reason.LANGUAGE_UNKNOWN, None)
+    unknown = Outcome(Status.UNKNOWN, CoverageReason.LANGUAGE_UNKNOWN, None)
     assert after == (before[0], unknown, unknown)
 
 
@@ -269,15 +269,15 @@ def test_unknown_subtitle_counts_only_when_it_could_satisfy(
 def test_the_closest_reason_wins() -> None:
     policy = Policy((LATIN,), count_picture=False, hearing_impaired=HearingImpaired.REJECT)
     closest_first = [
-        (beside("es-419"), Reason.PRESENT),
-        (beside("es-419", text=None), Reason.FORMAT_UNKNOWN),
-        (beside(None), Reason.LANGUAGE_UNKNOWN),
-        (beside("es"), Reason.REGION_UNKNOWN),
-        (beside("es-ES"), Reason.OTHER_VARIANT),
-        (beside("es-419", text=False), Reason.PICTURE_ONLY),
-        (beside("es-419", "sdh"), Reason.HEARING_IMPAIRED_ONLY),
-        (beside("es-419", "forced"), Reason.FORCED_ONLY),
-        (beside("en"), Reason.NONE),
+        (beside("es-419"), CoverageReason.PRESENT),
+        (beside("es-419", text=None), CoverageReason.FORMAT_UNKNOWN),
+        (beside(None), CoverageReason.LANGUAGE_UNKNOWN),
+        (beside("es"), CoverageReason.REGION_UNKNOWN),
+        (beside("es-ES"), CoverageReason.OTHER_VARIANT),
+        (beside("es-419", text=False), CoverageReason.PICTURE_ONLY),
+        (beside("es-419", "sdh"), CoverageReason.HEARING_IMPAIRED_ONLY),
+        (beside("es-419", "forced"), CoverageReason.FORCED_ONLY),
+        (beside("en"), CoverageReason.NONE),
     ]
     for place, (_, reason) in enumerate(closest_first):
         (outcome,) = evaluate(facts(*(sub for sub, _ in closest_first[place:])), policy)
@@ -285,8 +285,8 @@ def test_the_closest_reason_wins() -> None:
 
     other_way = Policy((LATIN,), count_text=False, hearing_impaired=HearingImpaired.REQUIRE)
     text, plain, forced = beside("es-419", "sdh"), beside("es-419"), beside("es-419", "forced")
-    assert evaluate(facts(text, plain, forced), other_way)[0].reason == Reason.TEXT_ONLY
-    assert evaluate(facts(plain, forced), other_way)[0].reason == Reason.NOT_HEARING_IMPAIRED
+    assert evaluate(facts(text, plain, forced), other_way)[0].reason == CoverageReason.TEXT_ONLY
+    assert evaluate(facts(plain, forced), other_way)[0].reason == CoverageReason.NOT_HEARING_IMPAIRED
 
 
 def test_optional_rules_are_evaluated_the_same() -> None:
@@ -376,7 +376,9 @@ def test_order_never_matters_and_adding_a_subtitle_never_loses_one() -> None:
         assert evaluate(Facts(read, tuple(audio), tuple(subs)), policy) == before
         for old, new in zip(before, more, strict=True):
             seen.add(old.status)
-            assert (old.status in PRESENT) == (old.choice is not None) == (old.reason == Reason.PRESENT)
+            assert (
+                (old.status in PRESENT) == (old.choice is not None) == (old.reason == CoverageReason.PRESENT)
+            )
             if old.status == Status.NOT_NEEDED:
                 assert new == old
             else:

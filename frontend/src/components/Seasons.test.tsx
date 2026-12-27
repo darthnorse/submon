@@ -125,9 +125,11 @@ function shown(seasons: Season[], files: VideoFile[], values: Partial<Title> = {
     files,
     seasons,
     unnumbered: [],
+    unnumbered_languages: [],
     ...values,
   };
 }
+const other = episode(0, [full(40)], { id: null, number: null, name: null });
 const SHOW = shown(
   [
     season(0, [episode(1, [full(1)])]),
@@ -136,7 +138,7 @@ const SHOW = shown(
     season(3, third),
   ],
   [full(1), full(11), file(21, ["missing", "external", "embedded"]), lacking, unclear, full(33), full(40)],
-  { unnumbered: [episode(0, [full(40)], { id: null, number: null, name: null })] },
+  { unnumbered: [other], unnumbered_languages: season(0, [other]).languages },
 );
 
 let address = "";

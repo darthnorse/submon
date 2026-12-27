@@ -198,7 +198,8 @@ export async function makeLongSeason(page: Page, length: number, seasons = 1) {
       folders: ["/media/tv/Long"],
     },
     ...{ audio: ["en"], profiles: [{ id: 1, name: "Family" }], imdb_id: null, tmdb_id: null, tvdb_id: null },
-    ...{ pick: { profile_id: null, differs: false }, other_languages: [], unnumbered: [], languages, files },
+    ...{ pick: { profile_id: null, differs: false }, other_languages: [], languages, files },
+    ...{ unnumbered: [], unnumbered_languages: [] },
     seasons: Array.from({ length: seasons }, (_, at) => ({
       ...{ season: at + 1, languages },
       episodes: episodes.slice(at * length, (at + 1) * length),

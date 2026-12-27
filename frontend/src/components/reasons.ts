@@ -12,7 +12,7 @@ import type {
 } from "../api";
 import type { components } from "../api-types";
 import type { LanguageState } from "./LanguageTag";
-import { count, parted } from "./text";
+import { count } from "./text";
 
 /** What codes of the API mean, in sentences for the owner. A new code without a sentence does not compile. */
 
@@ -250,20 +250,7 @@ export const FORMS: Record<SubtitleFile["form"], string | null> = {
 
 interface ReviewContext {
   nameOf: (code: string | null) => string;
-  inFileName: (code: string) => string | undefined;
   server: string | undefined;
-  /** Of a language that the owner wants. */
-  code: string | undefined;
-}
-
-/** The marker that the backend reads at the end of a name, and its form in a suggested name. */
-const MARKER = /[ ._-]+(sdh|cc|hi|forced|foreign)$/i;
-
-function exampleName(name: string, code: string, form: ReviewItem["form"]) {
-  const dot = name.lastIndexOf(".");
-  const isMarked = form === "sdh" || form === "forced";
-  const stem = isMarked ? name.slice(0, dot).replace(MARKER, "") : name.slice(0, dot);
-  return `${stem}.${code}${isMarked ? `.${form}` : ""}${name.slice(dot)}`;
 }
 
 const NAME_IT = "If you know the language, put its code into the name";
@@ -288,17 +275,14 @@ const REVIEW_LANGUAGE: Record<NonNullable<ReviewItem["reason"]>, [wrong: string,
 export function reviewed(
   tab: ReviewTab,
   item: ReviewItem,
-  { nameOf, inFileName, server, code }: ReviewContext,
+  { nameOf, server }: ReviewContext,
 ): { wrong: string; advice: string } {
-  const { path, places, reason, detected, name_language, language, suggestion, state } = item;
+  const { places, reason, detected, name_language, language, suggestion, example, state } = item;
   const found = detected?.language ?? detected?.runner_up ?? null;
   switch (tab) {
     case "language": {
       const [wrong, advice] = reason ? REVIEW_LANGUAGE[reason] : ["Its language is not known.", NAME_IT];
-      const known = found ?? code;
-      const example = known && inFileName(known);
-      if (advice !== NAME_IT || !example) return { wrong, advice };
-      return { wrong, advice: `${NAME_IT}, such as ${exampleName(parted(path)[1], example, item.form)}` };
+      return { wrong, advice: advice === NAME_IT && example ? `${NAME_IT}, such as ${example}` : advice };
     }
     case "disagree":
       return {

@@ -7,7 +7,7 @@ import { happened } from "./events";
 
 const LANGUAGES: Record<string, string> = { en: "English", sv: "Swedish", he: "עברית" };
 const of = (code: string | null) => LANGUAGES[code ?? ""] ?? "";
-const names = { of, exact: of, inFileName: () => undefined };
+const names = { of, exact: of };
 const place = {
   title_id: 4,
   kind: "movie",

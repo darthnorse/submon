@@ -12,7 +12,7 @@ const LANGUAGES: Record<string, string> = {
   zh: "Chinese",
 };
 const of = (code: string | null) => LANGUAGES[code ?? ""] ?? "";
-const names = { of, exact: of, inFileName: () => undefined };
+const names = { of, exact: of };
 const none = { embedded: 0, external: 0, missing: 0, unknown: 0, not_needed: 0 };
 const history = (days: Record<string, Record<string, number | null>>): CoverageHistory => ({
   from: "2026-11-27",

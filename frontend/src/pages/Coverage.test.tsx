@@ -15,7 +15,7 @@ const languages = [
   ["en", "English"],
   ["es", "Spanish"],
   ["sv", "Swedish"],
-].map(([code, name]) => ({ code, name, name_code: code, variants: [], files: 1 }));
+].map(([code, name]) => ({ code, name, variants: [], files: 1 }));
 const idle = { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null };
 const root = (kind: string, more = {}) => ({
   id: kind === "movie" ? 1 : 2,
