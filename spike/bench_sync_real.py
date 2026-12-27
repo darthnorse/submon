@@ -1,4 +1,4 @@
-"""Usage: bench_sync_real.py FOLDER, holding <film>/film.* and <film>/<language>.srt as listed in FILMS."""
+"""Usage: bench_sync_real.py FOLDER SET, holding <film>/film.* and <film>/<language>.srt as FILMS[SET] says."""
 
 import json
 import os
@@ -8,12 +8,11 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date
-from difflib import SequenceMatcher
 from functools import cache
 from itertools import pairwise
 from pathlib import Path
@@ -27,26 +26,19 @@ import pysubs2
 
 from gen.subtitles import Cue, to_srt
 from gen.timing import cut, scale, shift, start_errors
-from submon.media import probe
 from submon.sync import engine, service
-from submon.sync.confidence import RATE, Mask, agreement, shared_window, speech_mask
-from submon.sync.cues import Span
-from submon.sync.service import DEFAULTS, Reference, ReferenceKind, SyncThresholds, Verdict, check_sync
+from submon.sync.evidence import Mask
+from submon.sync.service import LEFT_ALONE, LIMITS, Reference, ReferenceKind, SyncResult, Verdict, check_sync
 
 RESULTS = Path(__file__).parent / "results" / "sync_real.json"
-WORKERS = 2
-RIGHT_RULE = "Accepted, median line of every part within 0.5 s of the published time, 95% of lines within 1 s"
-MEDIAN_LIMIT, LINE_LIMIT, LINES_WITHIN = 0.5, 1.0, 0.95
-OTHER_TIMING_RULE = "Accepted, and the sound rises within 0.5 s of the line starts in every fifth of the film"
+WORKERS = 3
+RIGHT = 0.5
+RIGHT_RULE = (
+    "The median line of every fifth, and of each side of a cut, is within 0.5 s of the published time"
+)
+OTHER_TIMING_RULE = "The sound rises within 0.5 s of the line starts in every fifth"
 STEP = 0.05
 SHORT = 30
-PARTS = 5
-REACH = 15
-PROPOSED: dict[ReferenceKind, dict[str, Any]] = {
-    ReferenceKind.AUDIO: {"min_lines": 100, "min_confidence": 0.25, "split": False, "parts_within": 0.5},
-    ReferenceKind.SUBTITLE: {"min_lines": 100, "min_confidence": 0.7, "split": True, "parts_within": None},
-}
-"""Chosen after seeing these results, so the counts under it are a fit and not a test."""
 
 type Row = dict[str, Any]
 
@@ -66,66 +58,69 @@ class Film:
     """Stands in for a text track inside the video."""
     other_copy: str | None = None
     """A copy of the film that runs differently, for which the subtitle was not made."""
+    series: str | None = None
 
 
 _COMMONS = "https://commons.wikimedia.org/wiki/File:"
 _TIMED_TEXT = "TimedText pages of that very file on Wikimedia Commons, CC BY-SA 4.0"
-FILMS = {
-    "charade": Film(
-        "Charade (1963)",
-        "en",
-        f"{_COMMONS}Charade_(1963).webm (480p)",
-        "public domain",
-        _TIMED_TEXT,
-        fits="fr",
-        other_timing=("en", "es"),
-        track="en",
-    ),
-    "living-dead": Film(
-        "Night of the Living Dead (1968)",
-        "en",
-        f"{_COMMONS}Night_of_the_Living_Dead_(1968).webm (480p)",
-        "public domain",
-        _TIMED_TEXT,
-        fits="fr",
-        other_timing=("en", "es", "eu"),
-        track="en",
-    ),
-    "mclintock": Film(
-        "McLintock! (1963)",
-        "en",
-        f"{_COMMONS}McLintock!_(1963_film).webm (480p)",
-        "public domain",
-        _TIMED_TEXT,
-        fits="en",
-    ),
-    "sita": Film(
-        "Sita Sings the Blues (2008)",
-        "en",
-        "https://archive.org/details/Sita_Sings_the_Blues (Sita_Sings_the_Blues.mp4)",
-        "CC0",
-        "TimedText pages of Sita_Sings_the_Blues.webm on Wikimedia Commons (same length), CC BY-SA 4.0",
-        fits="en",
-        other_timing=("es", "fi"),
-        track="fi",
-    ),
-    "tears-of-steel": Film(
-        "Tears of Steel (2012), 12 minutes",
-        "en",
-        f"{_COMMONS}Tears_of_Steel_1080p.webm (480p)",
-        "CC BY 3.0",
-        _TIMED_TEXT,
-        fits="en",
-    ),
-    "valkaama": Film(
-        "Valkaama (2010)",
-        "pl",
-        "https://archive.org/details/valkaama (Valkaama_720p.mp4)",
-        "CC BY-SA 4.0",
-        "From the makers, published beside the film; CC BY-SA 4.0",
-        fits="pl",
-        other_copy="valkaama-dvd",
-    ),
+FILMS: dict[str, dict[str, Film]] = {
+    "tuning": {
+        "charade": Film(
+            "Charade (1963)",
+            "en",
+            f"{_COMMONS}Charade_(1963).webm (480p)",
+            "public domain",
+            _TIMED_TEXT,
+            fits="fr",
+            other_timing=("en", "es"),
+            track="en",
+        ),
+        "living-dead": Film(
+            "Night of the Living Dead (1968)",
+            "en",
+            f"{_COMMONS}Night_of_the_Living_Dead_(1968).webm (480p)",
+            "public domain",
+            _TIMED_TEXT,
+            fits="fr",
+            other_timing=("en", "es", "eu"),
+            track="en",
+        ),
+        "mclintock": Film(
+            "McLintock! (1963)",
+            "en",
+            f"{_COMMONS}McLintock!_(1963_film).webm (480p)",
+            "public domain",
+            _TIMED_TEXT,
+            fits="en",
+        ),
+        "sita": Film(
+            "Sita Sings the Blues (2008)",
+            "en",
+            "https://archive.org/details/Sita_Sings_the_Blues (Sita_Sings_the_Blues.mp4)",
+            "CC0",
+            "TimedText pages of Sita_Sings_the_Blues.webm on Wikimedia Commons (same length), CC BY-SA 4.0",
+            fits="en",
+            other_timing=("es", "fi"),
+            track="fi",
+        ),
+        "tears-of-steel": Film(
+            "Tears of Steel (2012), 12 minutes",
+            "en",
+            f"{_COMMONS}Tears_of_Steel_1080p.webm (480p)",
+            "CC BY 3.0",
+            _TIMED_TEXT,
+            fits="en",
+        ),
+        "valkaama": Film(
+            "Valkaama (2010)",
+            "pl",
+            "https://archive.org/details/valkaama (Valkaama_720p.mp4)",
+            "CC BY-SA 4.0",
+            "From the makers, published beside the film; CC BY-SA 4.0",
+            fits="pl",
+            other_copy="valkaama-dvd",
+        ),
+    },
 }
 
 
@@ -188,148 +183,53 @@ def rises_of(sound: np.ndarray, cues: list[Cue]) -> list[float | None]:
     return rises(sound, [cue.start for cue in cues], [cue.end for cue in cues])
 
 
-def recognised(cues: list[Cue], transcript: Path) -> dict[str, float] | None:
-    """Compare with the machine transcript archive.org made of the same copy, by words said at line starts."""
-    if not transcript.exists():
-        return None
-    events = pysubs2.SSAFile.from_string(transcript.read_text(), format_="srt")
-    spoken = [Cue(e.start / 1000, e.end / 1000, e.plaintext) for e in events]
-    ours, theirs = (
-        [(w, c.start, n) for c in side for n, w in enumerate(re.findall(r"[a-z']+", c.text.lower()))]
-        for side in (cues, spoken)
-    )
-    blocks = SequenceMatcher(None, [w for w, *_ in ours], [w for w, *_ in theirs], autojunk=False)
-    gaps = [
-        theirs[b + k][1] - ours[a + k][1]
-        for a, b, size in blocks.get_matching_blocks()
-        for k in range(size)
-        if size >= 3 and ours[a + k][2] == theirs[b + k][2] == 0
-    ]
-    return {"lines": len(gaps), "median": round(median(gaps), 2)}
-
-
 @dataclass(frozen=True)
 class Case:
+    group: str
     name: str
     cues: list[Cue]
     truth: list[Cue] | None
-    """None when nothing may be accepted."""
+    """None when nothing may be confirmed."""
     parts: tuple[int, ...] = ()
 
 
 def right_cases(truth: list[Cue]) -> Iterator[Case]:
-    yield Case("as_published", truth, truth)
-    for seconds in (0.5, 2, 10, 60):
-        for sign in (1, -1):
-            # A file cannot hold lines before zero.
-            kept = [cue for cue in truth if cue.start + sign * seconds >= 0]
-            yield Case(f"shift_{sign * seconds:+g}", shift(kept, sign * seconds), kept)
-    yield Case("drift_25/23.976", scale(truth, 25 / 23.976), truth)
-    yield Case("drift_23.976/25", scale(truth, 23.976 / 25), truth)
-    middle, late = len(truth) // 2, len(truth) - 25
-    for name, at, seconds in (
-        ("cut_middle", middle, 8),
-        ("cut_middle", middle, -8),
-        ("cut_late", late, 8),
-        ("cut_late", late, -1.5),
-    ):
-        yield Case(f"{name}_{seconds:+g}", cut(truth, truth[at].start, seconds), truth, (at,))
-    yield Case("every_second_line_missing", truth[::2], truth[::2])
-    chosen = sorted(random.Random(1).sample(range(len(truth)), max(SHORT, len(truth) // 5)))
-    some = [truth[n] for n in chosen]
-    yield Case("four_fifths_missing", some, some)
-    yield Case("second_half_missing", truth[:middle], truth[:middle])
-    yield Case("four_fifths_missing_shift_+10", shift(some, 10), some)
-    for name, first in (("start", 0), ("middle", middle)):
+    yield Case("as_published", "", truth, truth)
+    for seconds in (0.5, -0.5, 2, -2, 10, -10, 60, -60):
+        # A file cannot hold lines before zero.
+        kept = [cue for cue in truth if cue.start + seconds >= 0]
+        yield Case("shifted", f"{seconds:+g}", shift(kept, seconds), kept)
+    yield Case("drifted", "25/23.976", scale(truth, 25 / 23.976), truth)
+    yield Case("drifted", "23.976/25", scale(truth, 23.976 / 25), truth)
+    count = len(truth)
+    for seconds in (8, -8, 1.5, -1.5):
+        for group, at in (("cut_middle", count // 2), ("cut_late", count - 25), ("cut_early", 25)):
+            yield Case(group, f"{seconds:+g}", cut(truth, truth[at].start, seconds), truth, (at,))
+    yield Case("lines_missing", "every second", truth[::2], truth[::2])
+    some = [truth[n] for n in sorted(random.Random(1).sample(range(count), count // 5))]
+    yield Case("lines_missing", "four of five", some, some)
+    for first in (0, count // 2):
         few = truth[first : first + SHORT]
-        yield Case(f"only_30_lines_{name}_shift_+5", shift(few, 5), few)
+        yield Case("excerpt", f"line {first}", shift(few, 5), few)
 
 
-def wrong_cases(truth: list[Cue], others: dict[str, list[Cue]]) -> Iterator[Case]:
-    yield Case("beyond_reach_+300", shift(truth, 300), None)
-    for name, cues in others.items():
-        for seconds in (0, 150, 300):
-            yield Case(f"other_film:{name}:{seconds:+d}", shift(cues, seconds), None)
-        middle = len(cues) // 2
-        yield Case(f"other_film_30_lines:{name}", cues[middle : middle + SHORT], None)
-        half = truth[: len(truth) // 2]
-        tail = [cue for cue in cues if cue.start > half[-1].end]
-        if len(tail) >= len(half) // 2:
-            yield Case(f"half_other_film:{name}", half + tail, None)
-
-
-def standing_out(spans: list[Span], speech: Mask) -> float | None:
-    """How far the agreement here is above the agreement 3 to 60 s away, in standard deviations."""
-    mask = speech_mask(spans)
-    here = agreement(mask, speech, shared_window(mask, speech))
-    away = []
-    for frames in [n for n in range(-6000, 6001, 50) if abs(n) >= 300]:
-        moved = np.pad(mask, (frames, 0)) if frames > 0 else mask[-frames:]
-        if moved.any():
-            away.append(agreement(moved, speech, shared_window(moved, speech)))
-    spread = float(np.std(away))
-    return (here - float(np.mean(away))) / spread if spread else None
-
-
-def parts_apart(spans: list[Span], speech: Mask) -> float:
-    """The largest shift, up to REACH seconds, that any fifth of the lines would still want for itself."""
-    lines = sorted(span for span in spans if span[1] > span[0])
-    mask, reach = speech_mask(lines), REACH * RATE
-    largest = 0
-    for n in range(PARTS):
-        part = lines[len(lines) * n // PARTS : len(lines) * (n + 1) // PARTS]
-        first, last = round(part[0][0] * RATE), round(max(end for _, end in part) * RATE)
-        wanted = mask[first:last].astype(np.float64)
-        wanted -= wanted.mean()
-        around = np.zeros(len(wanted) + 2 * reach)
-        source = speech[max(0, first - reach) : last + reach]
-        offset = max(0, reach - first)
-        around[offset : offset + len(source)] = source
-        size = len(around) + len(wanted)
-        match = np.fft.irfft(np.fft.rfft(around, size) * np.conj(np.fft.rfft(wanted, size)), size)
-        largest = max(largest, abs(int(match[: 2 * reach + 1].argmax()) - reach))
-    return largest / RATE
-
-
-def errors(off: list[float], case: Case) -> Row:
-    edges = [0, *case.parts, len(off)]
-    middle = max(median(off[a:b]) for a, b in pairwise(edges))
-    within = sum(distance <= LINE_LIMIT for distance in off) / len(off)
-    return {
-        "median_error": middle,
-        "worst_line": max(off),
-        "within_a_second": within,
-        "timing_right": middle <= MEDIAN_LIMIT and within >= LINES_WITHIN,
-    }
-
-
-def proposed_accepts(row: Row, kind: ReferenceKind) -> bool:
-    rule = PROPOSED[kind]
-    if row["confidence"] is None or row["lines"] < rule["min_lines"]:
-        return False
-    confidence = row["confidence"] if rule["split"] else row["whole_confidence"]
-    if confidence < rule["min_confidence"]:
-        return False
-    return rule["parts_within"] is None or row["parts_apart"] <= rule["parts_within"]
-
-
-def pieces_in(whole: list[Span], pieces: list[Span]) -> int:
-    moves = [after[0] - before[0] for before, after in sorted(zip(whole, pieces, strict=True))]
-    return 1 + sum(abs(b - a) > 0.1 for a, b in pairwise(moves))
-
-
-@contextmanager
-def recorded(hear: Callable[..., Mask]) -> Iterator[dict[str, Any]]:
-    """Reuse what was heard in a film and keep both alignments, which the service does not return."""
-    seen: dict[str, Any] = {}
-
-    def align(cues: list[Span], speech: Mask, *, split: bool, timeout: float) -> list[Span]:
-        found = engine.align(cues, speech, split=split, timeout=timeout)
-        seen["pieces" if split else "whole"], seen["speech"] = found, speech
-        return found
-
-    with patch.multiple(service, hear=hear, align=align):
-        yield seen
+def wrong_cases(film: str, films: dict[str, Film], folder: Path, truth: list[Cue]) -> Iterator[Case]:
+    yield Case("beyond_reach", "+300", shift(truth, 300), None)
+    series = films[film].series
+    for name, other in films.items():
+        if name == film:
+            continue
+        group = "other_episode" if series and other.series == series else "other_film"
+        for language in (other.fits, *other.other_timing):
+            cues, label = load(folder, name, language), f"{name}-{language}"
+            for seconds in (0, 150, 300):
+                yield Case(group, f"{label} {seconds:+d}", shift(cues, seconds), None)
+            middle = len(cues) // 2
+            yield Case("excerpt_of_another", label, cues[middle : middle + SHORT], None)
+            half = truth[: len(truth) // 2]
+            tail = [cue for cue in cues if cue.start > half[-1].end]
+            if len(tail) >= len(half) // 2:
+                yield Case("half_wrong", label, half + tail, None)
 
 
 @cache
@@ -337,93 +237,83 @@ def _heard(path: Path, track: int) -> Mask:
     return engine.hear(path, track, timeout=900)
 
 
-def measure(case: Case, reference: Reference, scratch: Path) -> tuple[Row, bytes, list[Span]]:
+def check(cues: list[Cue], reference: Reference, scratch: Path) -> SyncResult:
     subtitle = scratch / "subtitle.srt"
-    subtitle.write_text(to_srt(case.cues))
-    limits = DEFAULTS[reference.kind]
-    anything = SyncThresholds(min_confidence=-1, tolerance=limits.tolerance)
-    with recorded(lambda path, track, *, timeout: _heard(path, track)) as seen:
-        started = time.perf_counter()
-        result = check_sync(subtitle, reference, thresholds=anything)
-        seconds = time.perf_counter() - started
-    refused = result.verdict is Verdict.REFUSED or (result.confidence or -1) < limits.min_confidence
+    subtitle.write_text(to_srt(cues))
+    with patch.object(service, "hear", lambda path, track, **_: _heard(path, track)):
+        return check_sync(subtitle, reference)
+
+
+def worst_part(content: bytes, truth: list[Cue], parts: tuple[int, ...]) -> float:
+    off = start_errors(content, truth)
+    fifths = [len(off) * n // 5 for n in range(6)]
+    pieces = [*pairwise(fifths), *zip((0, *parts), (*parts, len(off)), strict=True)]
+    return max(median(off[a:b]) for a, b in pieces if b > a)
+
+
+def measure(case: Case, reference: Reference, scratch: Path) -> Row:
+    result = check(case.cues, reference, scratch)
     row: Row = {
+        "group": case.group,
         "case": case.name,
         "lines": len(case.cues),
-        "verdict": Verdict.REFUSED if refused else result.verdict,
-        "verdict_without_limit": result.verdict,
+        "verdict": result.verdict,
         "reason": result.reason,
-        "confidence": result.confidence,
-        "split": result.split,
-        "seconds": seconds,
+        "share": result.confidence,
+        "suggested": result.suggestion is not None,
     }
-    if "pieces" in seen:
-        whole, speech = seen["whole"], seen["speech"]
-        mask = speech_mask(whole)
-        row["whole_confidence"] = agreement(mask, speech, shared_window(mask, speech))
-        row["whole_stands_out"] = standing_out(whole, speech)
-        row["pieces"] = pieces_in(whole, seen["pieces"])
-        row["parts_apart"] = parts_apart(whole, speech)
-    content = result.content or subtitle.read_bytes()
     if case.truth and result.verdict is not Verdict.REFUSED:
-        row |= errors(start_errors(content, case.truth), case)
-        whole_off = [abs(at - cue.start) for (at, _), cue in zip(seen["whole"], case.truth, strict=True)]
-        row |= {f"whole_{name}": value for name, value in errors(whole_off, case).items()}
-    elif case.truth is None:
-        row["timing_right"] = row["whole_timing_right"] = False
-    row["proposed_accepts"] = proposed_accepts(row, reference.kind)
-    return row, content, seen.get("whole", [])
+        content = result.content or to_srt(case.cues).encode()
+        row["worst_part"] = worst_part(content, case.truth, case.parts)
+    if case.truth and result.suggestion:
+        off = start_errors(result.suggestion.content, case.truth)
+        row["suggestion_right_lines"] = sum(distance <= RIGHT for distance in off) / len(off)
+    return row
 
 
-def run_film(folder: Path, film: str) -> dict[str, Any]:
+def measure_other(cues: list[Cue], path: Path, scratch: Path, label: str) -> Row:
+    result = check(cues, Reference(path, ReferenceKind.AUDIO), scratch)
+    sound = loudness(path)
+    events = pysubs2.SSAFile.from_string((result.content or to_srt(cues).encode()).decode())
+    after = rises(sound, [e.start / 1000 for e in events], [e.end / 1000 for e in events])
+    return {
+        "case": label,
+        "verdict": result.verdict,
+        "share": result.confidence,
+        "suggested": result.suggestion is not None,
+        "rises_before": rises_of(sound, cues),
+        "rises_after": after,
+        "right": all(abs(r) <= RIGHT for r in after if r is not None),
+    }
+
+
+def run_film(folder: Path, name: str, film: str) -> dict[str, Any]:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
-    facts = FILMS[film]
+    films = FILMS[name]
+    facts = films[film]
     path = video(folder, film)
     truth = load(folder, film, facts.fits)
-    others = {
-        f"{name}-{language}": load(folder, name, language)
-        for name, other in FILMS.items()
-        if name != film
-        for language in (other.fits, *other.other_timing)
-    }
-    sound = loudness(path)
-    rows, other_timing, text_rows = [], [], []
-    with TemporaryDirectory(dir=folder) as name:
-        scratch = Path(name)
-        by_sound = Reference(path, ReferenceKind.AUDIO)
-        for case in (*right_cases(truth), *wrong_cases(truth, others)):
-            rows.append(measure(case, by_sound, scratch)[0])
-        copies = [(f"other_timing:{name}", load(folder, film, name), path) for name in facts.other_timing]
+    cases = [*right_cases(truth), *wrong_cases(film, films, folder, truth)]
+    with TemporaryDirectory(dir=folder) as scratch_name:
+        scratch = Path(scratch_name)
+        found: dict[str, Any] = {
+            "lines": len(truth),
+            "sound_rises_after_line_start": rises_of(loudness(path), truth),
+            "sound": [measure(case, Reference(path, ReferenceKind.AUDIO), scratch) for case in cases],
+            "other_timing": [
+                measure_other(load(folder, film, language), path, scratch, language)
+                for language in facts.other_timing
+            ],
+            "text": [],
+        }
         if facts.other_copy:
-            copies.append((f"other_copy:{facts.other_copy}", truth, video(folder, facts.other_copy)))
-        for label, cues, copy in copies:
-            row, content, whole = measure(
-                Case(label, cues, None), Reference(copy, ReferenceKind.AUDIO), scratch
-            )
-            events = pysubs2.SSAFile.from_string(content.decode())
-            heard = sound if copy == path else loudness(copy)
-            row["rises_before"] = rises_of(heard, cues)
-            row["rises_after"] = rises(
-                heard, [e.start / 1000 for e in events], [e.end / 1000 for e in events]
-            )
-            row["rises_whole"] = rises(heard, *map(list, zip(*sorted(whole), strict=True)))
-            for right, found in (("timing_right", "rises_after"), ("whole_timing_right", "rises_whole")):
-                row[right] = all(abs(r) <= MEDIAN_LIMIT for r in row[found] if r is not None)
-            other_timing.append(row)
+            copy = video(folder, facts.other_copy)
+            found["other_timing"].append(measure_other(truth, copy, scratch, facts.other_copy))
         if facts.track:
-            by_text = Reference(folder / film / f"{facts.track}.srt", ReferenceKind.SUBTITLE)
-            for case in (*right_cases(truth), *wrong_cases(truth, others)):
-                text_rows.append(measure(case, by_text, scratch)[0])
+            track = Reference(folder / film / f"{facts.track}.srt", ReferenceKind.SUBTITLE)
+            found["text"] = [measure(case, track, scratch) for case in cases]
     print(film, "done", flush=True)
-    return {
-        "fit": {
-            "sound_rises_after_line_start": rises_of(sound, truth),
-            "machine_transcript": recognised(truth, folder / film / "asr.txt"),
-        },
-        "sound": rows,
-        "other_timing": other_timing,
-        "text": text_rows,
-    }
+    return found
 
 
 def _tree(root: int) -> list[int]:
@@ -466,28 +356,16 @@ def watched() -> Iterator[dict[str, float]]:
         usage["read_mb"] = sum(read.values()) / 1e6
 
 
-def _timed(step: str, function: Callable[..., Any], spent: dict[str, float]) -> Callable[..., Any]:
-    def run(*arguments: Any, **options: Any) -> Any:
-        started = time.perf_counter()
-        try:
-            return function(*arguments, **options)
-        finally:
-            name = f"{step}_split" if options.get("split") else step
-            spent[name] = spent.get(name, 0) + time.perf_counter() - started
-
-    return run
-
-
 def full_check(path: Path, subtitle: Path) -> dict[str, float]:
-    """One uncached check exactly as the product runs it."""
-    spent: dict[str, float] = {}
-    timed_probe = _timed("probe", probe, spent)
-    listen, align = _timed("listen", engine.hear, spent), _timed("align", engine.align, spent)
-    with patch.multiple(service, probe=timed_probe, hear=listen, align=align), watched() as usage:
+    """One check exactly as the product runs it."""
+    with watched() as usage:
         started = time.perf_counter()
         check_sync(subtitle, Reference(path, ReferenceKind.AUDIO))
         total = time.perf_counter() - started
-    numbers = {"total": total, **spent, **usage, "file_mb": path.stat().st_size / 1e6}
+    started = time.perf_counter()
+    engine.hear(path, 0, timeout=900)
+    listening = time.perf_counter() - started
+    numbers = {"total": total, "listening": listening, **usage, "file_mb": path.stat().st_size / 1e6}
     return {name: round(value, 2) for name, value in numbers.items()}
 
 
@@ -519,29 +397,25 @@ def make_large(path: Path, target: Path) -> None:
     subprocess.run([*command, "-allow_raw_vfw", "1", "-shortest", "-y", str(target)], check=True)
 
 
-def speed(folder: Path) -> dict[str, Any]:
+def speed(folder: Path, name: str) -> dict[str, Any]:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     report: dict[str, Any] = {}
-    for film, facts in FILMS.items():
-        path = video(folder, film)
-        subtitle = folder / film / f"{facts.fits}.srt"
-        runs = [full_check(path, subtitle) for _ in range(3)]
+    for film, facts in FILMS[name].items():
+        runs = [full_check(video(folder, film), folder / film / f"{facts.fits}.srt") for _ in range(3)]
         report[film] = sorted(runs, key=lambda run: run["total"])[1]
-        first, second = (engine.hear(path, 0, timeout=900) for _ in range(2))
-        report[film]["heard_the_same_twice"] = bool(np.array_equal(first, second))
         print(film, report[film], flush=True)
-    path = video(folder, "mclintock")
-    subtitle = folder / "mclintock" / "en.srt"
-    with TemporaryDirectory(dir=folder) as name:
-        large = Path(name) / "large.mkv"
-        make_large(path, large)
-        report["two_hours_large_file"] = full_check(large, subtitle)
-        report["ffmpeg_alone"] = {
-            "small_from_disk": decode(path, None),
-            "small_at_10_mb_a_second": decode(path, 10),
-            "large_from_disk": decode(large, None),
-            "large_at_100_mb_a_second": decode(large, 100),
-        }
+    if name == "tuning":
+        path = video(folder, "mclintock")
+        with TemporaryDirectory(dir=folder) as scratch:
+            large = Path(scratch) / "large.mkv"
+            make_large(path, large)
+            report["two_hours_large_file"] = full_check(large, folder / "mclintock" / "en.srt")
+            report["ffmpeg_alone"] = {
+                "small_from_disk": decode(path, None),
+                "small_at_10_mb_a_second": decode(path, 10),
+                "large_from_disk": decode(large, None),
+                "large_at_100_mb_a_second": decode(large, 100),
+            }
     return report
 
 
@@ -553,53 +427,50 @@ def rounded(value: Any) -> Any:
     return [rounded(item) for item in value] if isinstance(value, list) else value
 
 
-def summary(rows: list[Row], kind: ReferenceKind) -> dict[str, Any]:
-    timing = "timing_right" if PROPOSED[kind]["split"] else "whole_timing_right"
+def summary(rows: list[Row]) -> dict[str, Any]:
     cells: dict[str, Any] = {}
-    for name in dict.fromkeys(row["case"].split(":")[0] for row in rows):
-        group = [row for row in rows if row["case"].split(":")[0] == name]
-        accepted = [row for row in group if row["verdict"] != Verdict.REFUSED]
-        scored = [row["confidence"] for row in group if row["confidence"] is not None]
-        timed = [row for row in group if "median_error" in row]
-        proposed = [row for row in group if row["proposed_accepts"]]
+    for name in dict.fromkeys(row["group"] for row in rows):
+        group = [row for row in rows if row["group"] == name]
+        confirmed = [row for row in group if row["verdict"] != Verdict.REFUSED]
+        worst = [row["worst_part"] for row in confirmed if "worst_part" in row]
         cells[name] = {
             "samples": len(group),
-            "accepted_right": sum(row["timing_right"] for row in accepted),
-            "accepted_wrong": sum(not row["timing_right"] for row in accepted),
-            "refused": len(group) - len(accepted),
-            "timing_right_without_limit": sum(row.get("timing_right", False) for row in group),
-            "whole_timing_right_without_limit": sum(row.get("whole_timing_right", False) for row in group),
-            "proposed_accepted_right": sum(row[timing] for row in proposed),
-            "proposed_accepted_wrong": sum(not row[timing] for row in proposed),
-            "confidence": [min(scored), max(scored)] if scored else None,
-            "median_error": median(row["median_error"] for row in timed) if timed else None,
-            "median_error_worst_film": max(row["median_error"] for row in timed) if timed else None,
-            "worst_line": max(row["worst_line"] for row in timed) if timed else None,
+            "confirmed_right": sum(distance <= RIGHT for distance in worst),
+            "confirmed_wrong": len(confirmed) - sum(distance <= RIGHT for distance in worst),
+            "suggested": sum(row["suggested"] for row in group),
+            "worst_part": max(worst, default=None),
         }
     return cells
 
 
 def main() -> None:
-    folder = Path(sys.argv[1]).absolute()
+    folder, name = Path(sys.argv[1]).absolute(), sys.argv[2]
+    films = FILMS[name]
     with ProcessPoolExecutor(WORKERS) as pool:
-        found = dict(zip(FILMS, pool.map(run_film, [folder] * len(FILMS), FILMS), strict=True))
+        found = dict(
+            zip(films, pool.map(run_film, [folder] * len(films), [name] * len(films), films), strict=True)
+        )
+    about = ("lines", "sound_rises_after_line_start")
     report = {
         "date": date.today().isoformat(),
-        "right_means": RIGHT_RULE,
-        "right_means_for_other_timing": OTHER_TIMING_RULE,
-        "proposed": PROPOSED,
-        "limits": {kind: DEFAULTS[kind].min_confidence for kind in ReferenceKind},
-        "films": {name: vars(film) | found[name]["fit"] for name, film in FILMS.items()},
-        "sound": summary([row for film in found.values() for row in film["sound"]], ReferenceKind.AUDIO),
-        "text": summary([row for film in found.values() for row in film["text"]], ReferenceKind.SUBTITLE),
-        "speed": speed(folder),
+        "limits": {kind: asdict(LIMITS[kind]) | {"left_alone": LEFT_ALONE[kind]} for kind in ReferenceKind},
+        "films": {
+            key: asdict(film) | {part: found[key][part] for part in about} for key, film in films.items()
+        },
+        "sound": summary([row for film in found.values() for row in film["sound"]]),
+        "text": summary([row for film in found.values() for row in film["text"]]),
+        "speed": speed(folder, name),
         "rows": {
-            name: {key: film[key] for key in ("sound", "other_timing", "text")}
-            for name, film in found.items()
+            key: {part: film[part] for part in ("sound", "other_timing", "text")}
+            for key, film in found.items()
         },
     }
-    text = json.dumps(rounded(report), indent=2)
-    RESULTS.write_text(re.sub(r"\n {10,}", " ", text).replace("\n        }", " }") + "\n")
+    everything = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
+    everything |= {"right_means": RIGHT_RULE, "right_means_for_other_timing": OTHER_TIMING_RULE}
+    everything[name] = rounded(report)
+    text = json.dumps(everything, indent=1)
+    # One line for each case, so that the file can be read.
+    RESULTS.write_text(re.sub(r"\n {6,}|\n {5}(?=[\]}])", " ", text) + "\n")
 
 
 if __name__ == "__main__":

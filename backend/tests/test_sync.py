@@ -14,8 +14,8 @@ from gen.media import AudioSpec, SubSpec, make_media
 from gen.subtitles import Cue, make_cues, to_ass, to_srt, translate_cues
 from gen.timing import cut, scale, shift, start_errors
 from submon.media import extract_text, probe
-from submon.sync.confidence import speech_mask
-from submon.sync.service import Reference, ReferenceKind, SyncResult, SyncThresholds, Verdict, check_sync
+from submon.sync.evidence import speech_mask
+from submon.sync.service import Reference, ReferenceKind, SyncResult, Verdict, check_sync, time_limit
 
 TRUTH = make_cues("en", count=400, seed=1, start=60)
 REFERENCE = translate_cues(TRUTH, "sv", seed=2)
@@ -55,13 +55,35 @@ def test_corrects_framerate_drift(tmp_path: Path, factor: float) -> None:
     assert result.scale == pytest.approx(1 / factor, abs=0.001)
 
 
-def test_corrects_mid_file_cut(tmp_path: Path) -> None:
-    result = sync(tmp_path, cut(TRUTH, TRUTH[200].start, 8))
-    assert result.verdict is Verdict.CORRECTED
-    assert result.split is True
-    found = errors(result)
-    assert median(found[:200]) <= 0.5
-    assert median(found[200:]) <= 0.5
+@pytest.mark.parametrize("line", [133, 200, 370])
+@pytest.mark.parametrize("seconds", [8, -1.5])
+def test_lines_that_want_two_shifts_are_not_confirmed(tmp_path: Path, line: int, seconds: float) -> None:
+    result = sync(tmp_path, cut(TRUTH, TRUTH[line].start, seconds))
+    assert (result.verdict, result.content) == (Verdict.REFUSED, None)
+
+
+def test_a_late_cut_comes_with_a_suggestion(tmp_path: Path) -> None:
+    result = sync(tmp_path, cut(shift(TRUTH, 5), TRUTH[370].start + 5, 8))
+    assert (result.verdict, result.content, result.offset) == (Verdict.REFUSED, None, None)
+    assert result.suggestion is not None
+    assert result.suggestion.offset == pytest.approx(-5, abs=0.2)
+    assert result.suggestion.scale == 1
+    assert median(start_errors(result.suggestion.content, TRUTH)[:370]) <= 0.2
+
+
+def test_nothing_is_suggested_when_most_lines_fit_already(tmp_path: Path) -> None:
+    result = sync(tmp_path, cut(TRUTH, TRUTH[370].start, 8))
+    assert (result.verdict, result.suggestion) == (Verdict.REFUSED, None)
+    assert "part of the lines" in result.reason
+
+
+def test_a_text_that_covers_only_the_opening_confirms_nothing(tmp_path: Path) -> None:
+    result = sync(tmp_path, shift(TRUTH, 5), REFERENCE[:150])
+    assert (result.verdict, result.content) == (Verdict.REFUSED, None)
+
+
+def test_a_slow_share_has_time_for_a_large_film() -> None:
+    assert time_limit(60_000_000_000) > 60_000 / 100 * 2
 
 
 def test_leaves_synced_subtitle_alone(tmp_path: Path) -> None:
@@ -71,7 +93,7 @@ def test_leaves_synced_subtitle_alone(tmp_path: Path) -> None:
 
 def test_refuses_wrong_episode(tmp_path: Path) -> None:
     result = sync(tmp_path, make_cues("en", count=400, seed=9, start=60))
-    assert (result.verdict, result.content) == (Verdict.REFUSED, None)
+    assert (result.verdict, result.content, result.suggestion) == (Verdict.REFUSED, None, None)
     assert result.confidence is not None
 
 
@@ -175,46 +197,6 @@ def test_credit_line_pushed_before_the_start_is_kept_at_zero(tmp_path: Path) -> 
     assert events[1].start / 1000 == pytest.approx(TRUTH[0].start, abs=0.2)
 
 
-@pytest.mark.parametrize("cue", [10, 370, 385])
-def test_corrects_cut_near_either_end(tmp_path: Path, cue: int) -> None:
-    result = sync(tmp_path, cut(TRUTH, TRUTH[cue].start, 8))
-    assert (result.verdict, result.split) == (Verdict.CORRECTED, True)
-    found = errors(result)
-    assert median(found[:cue]) <= 0.5
-    assert median(found[cue:]) <= 0.5
-
-
-@pytest.mark.parametrize("seed", [38, 69, 73])
-def test_refuses_wrong_subtitle_that_barely_overlaps(tmp_path: Path, seed: int) -> None:
-    wrong = make_cues("en", count=40, seed=seed, start=300)
-    trusting = SyncThresholds(min_confidence=0.61, tolerance=0.1, min_cues=1, min_coverage=0)
-    assert sync(tmp_path, wrong, REFERENCE[:40], thresholds=trusting).verdict is Verdict.CORRECTED
-    assert sync(tmp_path, wrong, REFERENCE[:40]).verdict is Verdict.REFUSED
-
-
-@pytest.mark.parametrize("seed", [1003, 1015])
-def test_corrects_small_mid_file_cut(tmp_path: Path, seed: int) -> None:
-    truth = make_cues("en", count=400, seed=seed, start=60)
-    result = sync(tmp_path, cut(truth, truth[133].start, -1.5), translate_cues(truth, "sv", seed=seed))
-    assert result.content is not None
-    found = start_errors(result.content, truth)
-    assert result.split is True
-    assert median(found[:133]) <= 0.2
-    assert median(found[133:]) <= 0.2
-
-
-def test_refuses_reference_that_covers_only_the_opening(tmp_path: Path) -> None:
-    result = sync(tmp_path, shift(TRUTH, 5), REFERENCE[:40])
-    assert result.verdict is Verdict.REFUSED
-    assert "too little" in result.reason
-
-
-def test_short_subtitle_against_a_full_reference(tmp_path: Path) -> None:
-    result = sync(tmp_path, shift(TRUTH[:40], 5))
-    assert result.verdict is Verdict.CORRECTED
-    assert result.offset == pytest.approx(-5, abs=0.2)
-
-
 def test_word_timings_inside_vtt_cues_move_too(tmp_path: Path) -> None:
     def vtt(cues: list[Cue]) -> str:
         blocks = [
@@ -235,11 +217,6 @@ def test_spaces_around_ass_timestamps_are_kept(tmp_path: Path) -> None:
     result = check(tmp_path, "film.en.ass", original.encode())
     assert result.content is not None
     assert without_times(result.content.decode()) == without_times(original)
-
-
-def test_twenty_matching_cues_are_enough(tmp_path: Path) -> None:
-    cues = [replace(cue, start=cue.start + 0.006, end=cue.end - 0.006) for cue in TRUTH[:20]]
-    assert sync(tmp_path, cues, cues).verdict is Verdict.ALREADY_SYNCED
 
 
 def test_empty_cues_are_not_evidence(tmp_path: Path) -> None:

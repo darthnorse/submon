@@ -54,7 +54,7 @@ from submon.sync.service import ReferenceKind, SyncResult, Verdict
 from submon.worker.checkers import Checkers
 from submon.worker.schedule import request_scan
 
-TRUTH = make_cues("en", count=60, seed=1)
+TRUTH = make_cues("en", count=140, seed=1)
 SWEDISH = translate_cues(TRUTH, "sv", seed=2)
 NAME = "The Matrix (1999)"
 IN_SYNC = SyncResult(Verdict.ALREADY_SYNCED, ReferenceKind.SUBTITLE, "already in sync", 0.9)
@@ -318,7 +318,7 @@ def test_another_language_is_asked_about(shelf: Shelf) -> None:
 @pytest.mark.usefixtures("quick")
 def test_a_mixture_of_languages_is_asked_about(shelf: Shelf) -> None:
     """The library would send this file to review."""
-    shelf.site.content = to_srt([*TRUTH[:30], *SWEDISH[30:]]).encode()
+    shelf.site.content = to_srt([*TRUTH[:70], *SWEDISH[70:]]).encode()
     done = shelf.fetch()
     assert done["detected"]["reason"] == "mixed"
     assert (done["state"], done["question"]) == ("asking", "mixed_languages")
@@ -357,9 +357,9 @@ def test_what_is_discarded_leaves_nothing(shelf: Shelf, quick: Callable[[SyncRes
 @pytest.fixture(scope="module")
 def spoken(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[Cue]]:
     folder = tmp_path_factory.mktemp("spoken")
-    cues = speak(make_cues("en", count=80, seed=1, start=20), "en", folder / "speech.wav")
+    cues = speak(make_cues("en", count=140, seed=1, start=20), "en", folder / "speech.wav")
     # Another film's text, which cannot confirm anything.
-    wrong = SubSpec(to_srt(make_cues("en", count=80, seed=9, start=20)), "srt", "eng")
+    wrong = SubSpec(to_srt(make_cues("en", count=140, seed=9, start=20)), "srt", "eng")
     audio = [AudioSpec("eng", source=folder / "speech.wav")]
     video = make_media(folder / "film.mkv", duration=cues[-1].end + 5, audio=audio, subtitles=[wrong])
     return video, cues
@@ -375,7 +375,7 @@ def test_the_text_in_the_video_comes_before_its_sound(film: Path, spoken: tuple[
     video, cues = spoken
     result = timing(video, shift(cues, 4))
     assert (result.verdict, result.reference) == (Verdict.CORRECTED, ReferenceKind.AUDIO)
-    result = timing(video, make_cues("en", count=80, seed=5, start=20))
+    result = timing(video, make_cues("en", count=140, seed=5, start=20))
     assert (result.verdict, result.reference) == (Verdict.REFUSED, ReferenceKind.AUDIO)
 
 

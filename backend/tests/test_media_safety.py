@@ -12,7 +12,7 @@ from submon import media, process
 from submon.media import MediaError, SubtitleTrack, extract_text, probe
 from submon.sync.service import Reference, ReferenceKind, Verdict, check_sync
 
-CUES = make_cues("en", count=60, seed=1)
+CUES = make_cues("en", count=140, seed=1)
 VTT = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nprivate text\n"
 
 

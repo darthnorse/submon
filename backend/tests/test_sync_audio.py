@@ -1,8 +1,10 @@
 import subprocess
+import threading
 import time
 from pathlib import Path
 from statistics import median
 
+import numpy as np
 import pytest
 
 from gen.files import snapshot_folder
@@ -11,8 +13,10 @@ from gen.speech import speak
 from gen.subtitles import Cue, make_cues, to_srt
 from gen.timing import shift, start_errors
 from submon.media import MediaInfo, probe
+from submon.process import Cancelled
 from submon.sync import service
-from submon.sync.engine import SyncError
+from submon.sync.engine import SyncError, hear
+from submon.sync.hearing import SAMPLES, STEP, listen
 from submon.sync.service import Reference, ReferenceKind, SyncResult, Verdict, check_sync
 
 
@@ -48,20 +52,55 @@ def test_leaves_synced_subtitle_alone(tmp_path: Path, film: tuple[Path, list[Cue
 
 def test_refuses_wrong_episode(tmp_path: Path, film: tuple[Path, list[Cue]]) -> None:
     result = sync(tmp_path, film[0], make_cues("en", count=140, seed=9, start=20))
-    assert (result.verdict, result.content) == (Verdict.REFUSED, None)
+    assert (result.verdict, result.content, result.suggestion) == (Verdict.REFUSED, None, None)
     assert result.confidence is not None
+
+
+def test_listening_can_be_stopped(film: tuple[Path, list[Cue]]) -> None:
+    stopping = threading.Event()
+    stopping.set()
+    with pytest.raises(Cancelled):
+        hear(film[0], 0, timeout=60, cancel=stopping)
+
+
+def test_a_video_whose_track_cannot_be_heard(film: tuple[Path, list[Cue]]) -> None:
+    with pytest.raises(SyncError):
+        hear(film[0], 7, timeout=60)
+
+
+def test_pieces_are_heard_as_one(film: tuple[Path, list[Cue]]) -> None:
+    """The sound is cut into minutes. What is heard may not depend on where."""
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-i",
+        str(film[0]),
+        "-ac",
+        "1",
+        "-ar",
+        str(SAMPLES),
+        "-f",
+        "s16le",
+        "-",
+    ]
+    sound = subprocess.run(command, check=True, capture_output=True, timeout=60).stdout
+    later = STEP * 2 * 500
+    whole, rest = listen(iter([sound])) > 0.5, listen(iter([sound[later:]])) > 0.5
+    assert len(whole) == -(-len(sound) // (STEP * 2))
+    assert np.mean(whole[500:] != rest) < 0.01
 
 
 def test_refuses_video_without_audio(tmp_path: Path) -> None:
     video = make_media(tmp_path / "silent.mkv", duration=5, audio=[], subtitles=[])
-    result = sync(tmp_path, video, make_cues("en", count=50, seed=1))
+    result = sync(tmp_path, video, make_cues("en", count=140, seed=1))
     assert result.verdict is Verdict.REFUSED
     assert "no audio" in result.reason
 
 
 def test_refuses_a_file_that_is_not_a_video(tmp_path: Path) -> None:
     (tmp_path / "film.mkv").write_text("not a video")
-    result = sync(tmp_path, tmp_path / "film.mkv", make_cues("en", count=50, seed=1))
+    result = sync(tmp_path, tmp_path / "film.mkv", make_cues("en", count=140, seed=1))
     assert result.verdict is Verdict.REFUSED
 
 
