@@ -110,6 +110,8 @@ const title: Title = {
   year: 1988,
   poster: null,
   videos: 1,
+  unread: 0,
+  away: 0,
   file_count: 1,
   duration: 7920,
   folders: ["/media/films/Die Hard (1988)"],
@@ -266,7 +268,9 @@ test("every version has a section of its own", async () => {
 
 test("a file that is gone or whose folder is away says so", async () => {
   open(() => having({ missing_since: "2026-12-20T10:00:00Z", root_health: "unavailable" }));
-  expect((await screen.findByText(/This file has been gone since/)).textContent).toContain("20 December 2026");
+  expect((await screen.findByText(/This file has been gone since/)).textContent).toContain(
+    "20 December 2026",
+  );
   expect(screen.getByText(/The folder of this video is not available now./)).toBeTruthy();
   expect(screen.queryByRole("img")).toBeNull();
 });

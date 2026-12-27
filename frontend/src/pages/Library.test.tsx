@@ -34,6 +34,8 @@ const title = (id: number, name: string, values: Partial<ListedTitle> = {}): Lis
   year: 1988,
   poster: null,
   videos: 1,
+  unread: 0,
+  away: 0,
   file_count: 1,
   duration: 7920,
   folders: [`/media/films/${name}`],

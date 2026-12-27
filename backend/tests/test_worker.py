@@ -751,6 +751,65 @@ def test_pictures_of_another_server_are_a_problem(
     assert pictures(sessions) == 0
 
 
+@pytest.mark.parametrize("reply", [None, Reply(503), Reply(body=b"no")])
+def test_a_reading_lasts_from_the_question_to_its_end(
+    films: Path, sessions: Sessions, stepping: Stepping, reply: Reply | None
+) -> None:
+    worker, _, work = stepping
+    scan_before(sessions, add_root(sessions, make_library(films, many(1))))
+    with media_server(sessions, *many(1)) as server:
+        title = server.libraries[0].titles[0]
+        title.poster = "p"
+        server.images[f"/library/metadata/{title.id}/thumb/p"] = JPEG
+        seen: dict[str, bool] = {}
+        real = server.answer
+
+        def answer(asked: Asked) -> Reply:
+            seen["pictures" if "photo" in asked.path else asked.path] = worker.is_reading_server()
+            return real(asked)
+
+        server.answer = answer  # type: ignore[method-assign]
+        server.replies = {LISTS: reply} if reply else {}
+        assert not worker.is_reading_server()
+        worker.read_server()
+        assert worker.is_reading_server()
+        work()
+        assert seen[LISTS]
+        # The lists are stored then, and fetching pictures can take long.
+        assert seen.get("pictures") is (None if reply else False)
+        assert not worker.is_reading_server()
+
+
+def test_a_reading_that_breaks_off_has_ended(
+    films: Path, sessions: Sessions, stepping: Stepping, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker, clock, work = stepping
+    add_root(sessions, films)
+
+    def locked(*args: object, **how: object) -> None:
+        assert worker.is_reading_server()
+        raise OperationalError("", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(supervisor, "read_catalog", locked)
+    with media_server(sessions, *many(1)) as server:
+        worker.read_server()
+        work()
+        assert not worker.is_reading_server()
+        # A short question is none, but the reading that it leads to is one.
+        with sessions.begin() as db:
+            db.execute(update(MediaServer).values(problem="Busy.", problem_code="busy"))
+        real = server.answer
+
+        def answer(asked: Asked) -> Reply:
+            assert not worker.is_reading_server()
+            return real(asked)
+
+        server.answer = answer  # type: ignore[method-assign]
+        clock.now += timedelta(minutes=11)
+        work()
+        assert not worker.is_reading_server()
+
+
 def test_owner_can_have_the_server_asked_again(
     films: Path, sessions: Sessions, probes: Probes, tmp_path: Path
 ) -> None:

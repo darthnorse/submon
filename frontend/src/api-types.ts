@@ -806,6 +806,8 @@ export interface components {
             /** Percent */
             percent: number | null;
         };
+        /** @enum {string} */
+        CoverageReason: "audio" | "audio_unknown" | "present" | "not_read" | "format_unknown" | "language_unknown" | "region_unknown" | "other_variant" | "picture_only" | "text_only" | "not_hearing_impaired" | "hearing_impaired_only" | "forced_only" | "none";
         /**
          * CoverageStatus
          * @enum {string}
@@ -818,13 +820,14 @@ export interface components {
         Detected: {
             /** Language */
             language: string | null;
-            /** Reason */
-            reason: string;
+            reason: components["schemas"]["DetectionReason"];
             /** Confidence */
             confidence: number | null;
             /** Runner Up */
             runner_up: string | null;
         };
+        /** @enum {string} */
+        DetectionReason: "detected" | "too_short" | "low_confidence" | "mixed" | "close_languages" | "unreadable";
         /** EpisodeItem */
         EpisodeItem: {
             /** Id */
@@ -930,8 +933,7 @@ export interface components {
             /** Required */
             required: boolean;
             status: components["schemas"]["CoverageStatus"];
-            /** Reason */
-            reason: string;
+            reason: components["schemas"]["CoverageReason"];
             /** Choice */
             choice: string | null;
             /** Tracks */
@@ -1174,6 +1176,10 @@ export interface components {
             poster: string | null;
             /** Videos */
             videos: number;
+            /** Unread */
+            unread: number;
+            /** Away */
+            away: number;
             /** File Count */
             file_count: number;
             /** Duration */
@@ -1612,8 +1618,7 @@ export interface components {
             language?: string | null;
             /** Name Language */
             name_language?: string | null;
-            /** Reason */
-            reason?: string | null;
+            reason?: components["schemas"]["UnknownReason"] | null;
             detected?: components["schemas"]["Detected"] | null;
             suggestion?: components["schemas"]["Suggestion"] | null;
             state?: components["schemas"]["ProbeState"] | null;
@@ -1815,6 +1820,8 @@ export interface components {
             token_stored: boolean;
             /** Last Read */
             last_read: string | null;
+            /** Reading */
+            reading: boolean;
             problem: components["schemas"]["ErrorCode"] | null;
             /** Problem Message */
             problem_message: string | null;
@@ -1905,8 +1912,7 @@ export interface components {
             state: components["schemas"]["CheckState"];
             /** Language */
             language: string | null;
-            /** Reason */
-            reason: string | null;
+            reason: components["schemas"]["UnknownReason"] | null;
             language_from: components["schemas"]["LanguageFrom"] | null;
             /** Name Language */
             name_language: string | null;
@@ -1937,6 +1943,10 @@ export interface components {
             poster: string | null;
             /** Videos */
             videos: number;
+            /** Unread */
+            unread: number;
+            /** Away */
+            away: number;
             /** File Count */
             file_count: number;
             /** Duration */
@@ -2022,8 +2032,7 @@ export interface components {
             /** Required */
             required: boolean;
             status: components["schemas"]["CoverageStatus"] | null;
-            /** Reason */
-            reason: string | null;
+            reason: components["schemas"]["CoverageReason"] | null;
             /** Choice */
             choice: string | null;
         };
@@ -2053,6 +2062,8 @@ export interface components {
          * @enum {string}
          */
         TrackKind: "audio" | "subtitle";
+        /** @enum {string} */
+        UnknownReason: "pending" | "not_text" | "name_disagrees" | "too_short" | "low_confidence" | "mixed" | "close_languages" | "unreadable";
         /** UserSignIn */
         UserSignIn: {
             /** Id */

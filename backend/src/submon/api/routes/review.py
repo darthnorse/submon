@@ -1,11 +1,19 @@
 from itertools import chain
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from submon.api.schemas import Detected, PageNumber, ReviewCounts, ReviewItem, ReviewPage, turn_to
+from submon.api.schemas import (
+    Detected,
+    PageNumber,
+    ReviewCounts,
+    ReviewItem,
+    ReviewPage,
+    UnknownReason,
+    turn_to,
+)
 from submon.api.service import Snapshot
 from submon.db.models import LanguageResult, MediaFile, Root, SubtitleFile
 from submon.library.languages import found_now
@@ -72,7 +80,7 @@ def _subtitles(db: Session, tab: Tab, skip: int) -> list[ReviewItem]:
                 form=subtitle.form,
                 language=language,
                 name_language=subtitle.name_language,
-                reason=reason,
+                reason=cast("UnknownReason | None", reason),
                 detected=Detected.of(result),
                 suggestion=names.get(subtitle.id),
             )

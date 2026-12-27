@@ -116,6 +116,8 @@ class Worker:
         self._paused = False
         self._server: _Job[None] | None = None
         self._server_due = False
+        self._server_read = False
+        """The lists are read now, or are about to be."""
         self._question_due = False
         """Whether to find out if a problem of the server is over."""
         self._asked_in_vain: _Problem | None = None
@@ -155,6 +157,11 @@ class Worker:
         """Asks the media server again, as after its address or token changed."""
         self._server_due = True
         self._wake.set()
+
+    def is_reading_server(self) -> bool:
+        """Whether a reading was asked for that has not ended. Its result is stored before it ends."""
+        # In this order, because the first becomes the second.
+        return self._server_due or self._server_read
 
     def record_again(self) -> None:
         """Counts today again. A removed root leaves no marked file that would say so."""
@@ -359,6 +366,7 @@ class Worker:
             return
         ask_first = not self._server_due
         if not ask_first:
+            self._server_read = True
             self._server_due = False
         self._question_due = self._in_pictures = False
         self._server_asked = now
@@ -366,10 +374,19 @@ class Worker:
 
     def _ask_server(self, *, ask_first: bool = False) -> None:
         """`ask_first`: reads the lists only when a short question shows that the server is back."""
+        try:
+            read = self._read_lists(ask_first=ask_first)
+        finally:
+            self._server_read = False
+        if read:
+            self._fetch_pictures(*read)
+
+    def _read_lists(self, *, ask_first: bool) -> tuple[MediaServer, MediaServerClient] | None:
+        """Gives the server when it can be asked for pictures too."""
         with self._sessions() as db:
             row = db.scalars(select(MediaServer).order_by(MediaServer.id).limit(1)).first()
         if row is None:
-            return
+            return None
         problem: ServerError | None = None
         self._asked_in_vain = None
         answered = False
@@ -379,19 +396,22 @@ class Worker:
             if ask_first:
                 must_be(server, row.server_id)
                 server.libraries()
-                answered = True
+                answered = self._server_read = True
             read_catalog(self._sessions, server, stop=self._stopping.is_set)
         except ServerError as error:
             problem = error
             if answered:
                 self._asked_in_vain = str(error), error.code
         if self._stopping.is_set():
-            return
+            return None
         self._store_outcome(row, problem)
         if problem:
             _log.warning("The media server could not be read: %s", problem)
         if server is None or (problem and problem.code != "bad_answer"):
-            return
+            return None
+        return row, server
+
+    def _fetch_pictures(self, row: MediaServer, server: MediaServerClient) -> None:
         begin = monotonic()
         self._in_pictures = True
 

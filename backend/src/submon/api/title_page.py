@@ -4,13 +4,14 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePath
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlencode
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from submon.api.schemas import (
+    CoverageReason,
     Detected,
     EpisodeItem,
     FileItem,
@@ -24,16 +25,19 @@ from submon.api.schemas import (
     TitleItem,
     TitleLanguage,
     TrackItem,
+    UnknownReason,
 )
 from submon.api.service import API
 from submon.db.engine import among
 from submon.db.models import (
     Coverage,
     Episode,
+    Health,
     LanguageResult,
     MediaFile,
     MediaFileTitle,
     MediaTitle,
+    ProbeState,
     Profile,
     Root,
     SubtitleFile,
@@ -43,7 +47,7 @@ from submon.db.models import (
 )
 from submon.kinds import CoverageStatus, Form, Match, MediaKind
 from submon.library.languages import found_now, is_picture
-from submon.library.titles import common_folders, present_files
+from submon.library.titles import common_folders
 from submon.names.tags import base_of
 from submon.profiles.assign import picked_profile
 from submon.profiles.coverage import (
@@ -84,19 +88,26 @@ def title_items(db: Session, ids: Sequence[int], profile_id: int | None = None) 
     """In the order of `ids`. With a profile the statuses are those of its files."""
     titles = {title.id: title for title in db.scalars(select(MediaTitle).where(MediaTitle.id.in_(ids)))}
     of_these = MediaFileTitle.title_id.in_(ids)
-    videos = count_statuses(db, per_video(of_these, files=present_files()), "title_id")
-    files = defaultdict(list)
+    files: defaultdict[int, dict[int, Any]] = defaultdict(dict)
+    videos, unread, away = (defaultdict[int, set[Any]](set) for _ in range(3))
     linked = (
-        select(MediaFileTitle.title_id, MediaFile.path, MediaFile.duration, MediaFile.profile_id)
-        .add_columns(Root.path.label("root"))
+        select(MediaFileTitle.title_id, MediaFileTitle.episode_id, MediaFile.id, MediaFile.path)
+        .add_columns(MediaFile.duration, MediaFile.profile_id, MediaFile.probe_state)
+        .add_columns(Root.path.label("root"), Root.health, Root.media_type)
         .join(MediaFile, MediaFile.id == MediaFileTitle.media_file_id)
         .join(Root, Root.id == MediaFile.root_id)
         .where(of_these, MediaFile.missing_since.is_(None))
-        # A file with two episodes is linked twice.
-        .group_by(MediaFileTitle.title_id, MediaFile.id)
     )
     for row in db.execute(linked):
-        files[row.title_id].append(row)
+        # A file with two episodes is linked twice. One without an episode is a video of its own.
+        files[row.title_id][row.id] = row
+        is_unnumbered = row.media_type is MediaKind.SERIES and row.episode_id is None
+        video = row.episode_id, row.id if is_unnumbered else None
+        videos[row.title_id].add(video)
+        if row.health is not Health.OK:
+            away[row.title_id].add(video)
+        elif row.probe_state is ProbeState.PENDING:
+            unread[row.title_id].add(video)
     audio = _audio(db, of_these)
     names = dict(db.execute(select(Profile.id, Profile.name)).all())
     rules = rule_languages(db)
@@ -110,9 +121,10 @@ def title_items(db: Session, ids: Sequence[int], profile_id: int | None = None) 
             statuses[title].append(_title_language(language, required, counts))
     items = []
     for title in map(titles.__getitem__, ids):
-        profiles = {file.profile_id for file in files[title.id]} & names.keys()
+        its_files = files[title.id].values()
+        profiles = {file.profile_id for file in its_files} & names.keys()
         order = _order(rules, profiles if profile_id is None else {profile_id})
-        durations = [file.duration for file in files[title.id] if file.duration]
+        durations = [file.duration for file in its_files if file.duration]
         items.append(
             TitleItem(
                 id=title.id,
@@ -120,10 +132,12 @@ def title_items(db: Session, ids: Sequence[int], profile_id: int | None = None) 
                 name=title.name,
                 year=title.year,
                 poster=_address(title.id, "poster", title.poster_file),
-                videos=sum(videos[title.id,].values()),
-                file_count=len(files[title.id]),
+                videos=len(videos[title.id]),
+                unread=len(unread[title.id]),
+                away=len(away[title.id]),
+                file_count=len(its_files),
                 duration=max(durations, default=None) if title.kind is MediaKind.MOVIE else None,
-                folders=common_folders((file.root, file.path) for file in files[title.id]),
+                folders=common_folders((file.root, file.path) for file in its_files),
                 audio=[language for language, _ in audio[title.id].most_common()],
                 profiles=[ProfileRef(id=id, name=names[id]) for id in sorted(profiles)],
                 languages=sorted(statuses[title.id], key=lambda each: order(each.language)),
@@ -284,7 +298,7 @@ def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem
                 language=row.language,
                 required=row.required,
                 status=row.status,
-                reason=row.reason,
+                reason=cast("CoverageReason", row.reason),
                 choice=why.choice,
                 tracks=sorted(why.tracks),
                 subtitles=sorted(why.subtitles),
@@ -352,7 +366,7 @@ def _subtitle_items(db: Session, files: Collection[int]) -> defaultdict[int, lis
                 form=subtitle.form,
                 state=subtitle.check_state,
                 language=language,
-                reason=reason,
+                reason=cast("UnknownReason | None", reason),
                 language_from=subtitle.language_from,
                 name_language=subtitle.name_language,
                 detected=Detected.of(result),

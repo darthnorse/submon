@@ -13,6 +13,7 @@ const server = {
   address: "http://nas:8096",
   token_stored: true,
   last_read: null,
+  reading: false,
   problem: null,
   problem_message: null,
   roots: 0,

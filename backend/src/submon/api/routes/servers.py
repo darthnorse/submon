@@ -83,9 +83,11 @@ Looking = Annotated[Looks, Depends(_looks)]
 
 
 @router.get("/servers")
-def list_servers(db: Database) -> Page[ServerItem]:
+def list_servers(db: Database, worker: Background) -> Page[ServerItem]:
+    # Before the servers: when a reading has ended by now, they have its result.
+    reading = worker.is_reading_server()
     servers = db.scalars(select(MediaServer).order_by(MediaServer.id))
-    return Page.whole([_item(db, server) for server in servers])
+    return Page.whole([_item(db, server, reading=reading) for server in servers])
 
 
 @router.post("/servers/test")
@@ -194,7 +196,7 @@ def store_server(
             found.store(server)
             db.add(server)
             db.flush()
-            return _item(db, server)
+            return _item(db, server, reading=False)
         server = unchanged_server(db, before)
         must_be_confirmed(server, found.kind, found.info.id, confirm=confirm)
         if not found.is_same(server):
@@ -204,7 +206,7 @@ def store_server(
             server.last_read = None
         found.store(server)
         db.flush()
-        item = _item(db, server)
+        item = _item(db, server, reading=True)
     worker.read_server()
     return item
 
@@ -521,7 +523,7 @@ def cannot_ask(error: ServerError) -> ApiError:
     return ApiError(status, error.code, str(error), retryable=error.code in ("unreachable", "busy"))
 
 
-def _item(db: Session, server: MediaServer) -> ServerItem:
+def _item(db: Session, server: MediaServer, *, reading: bool) -> ServerItem:
     roots = db.scalars(select(Root).where(Root.server_id == server.id).order_by(Root.id)).all()
     return ServerItem(
         id=server.id,
@@ -530,6 +532,7 @@ def _item(db: Session, server: MediaServer) -> ServerItem:
         name=server.name,
         token_stored=bool(server.token),
         last_read=server.last_read,
+        reading=reading,
         problem=server.problem_code,
         problem_message=server.problem,
         roots=len(roots),

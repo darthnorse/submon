@@ -71,6 +71,22 @@ Day = Annotated[date, Field(ge=date(1970, 1, 2), le=date(2200, 1, 1))]
 """In the time zone of this machine. The first and last ones a `date` can have cannot be converted."""
 
 
+type CoverageReason = Literal[
+    "audio", "audio_unknown", "present", "not_read", "format_unknown", "language_unknown", "region_unknown",
+    "other_variant", "picture_only", "text_only", "not_hearing_impaired", "hearing_impaired_only",
+    "forced_only", "none",
+]  # fmt: skip
+"""Why a language has its status."""
+type DetectionReason = Literal[
+    "detected", "too_short", "low_confidence", "mixed", "close_languages", "unreadable"
+]
+type UnknownReason = Literal[
+    "pending", "not_text", "name_disagrees", "too_short", "low_confidence", "mixed", "close_languages",
+    "unreadable",
+]  # fmt: skip
+"""Why the language of a subtitle is not known. `pending`: it was not checked yet."""
+
+
 class ErrorDetail(BaseModel):
     code: str
     message: str
@@ -144,6 +160,8 @@ class ServerItem(BaseModel):
     name: str
     token_stored: bool
     last_read: datetime | None
+    reading: bool
+    """From when a reading is asked for until it has ended. What it found is in the other fields then."""
     problem: ErrorCode | None
     """Why the server could not be used or read the last time."""
     problem_message: str | None
@@ -403,6 +421,10 @@ class TitleItem(BaseModel):
     poster: str | None
     """The address of the picture. Another picture has another address."""
     videos: int
+    unread: int
+    """How many of them have a file that waits to be read, in a folder that is there."""
+    away: int
+    """How many of them have a file in a folder that is not available."""
     file_count: int
     duration: float | None
     """Of a movie, in seconds. The longest of its files."""
@@ -484,7 +506,7 @@ class ProfileItem(PolicyBody):
 
 
 class TitlePreview(TitleLanguage):
-    reason: str | None
+    reason: CoverageReason | None
     """Like `status`, only when it is about a single video."""
     choice: str | None
 
@@ -546,7 +568,7 @@ class LanguageStatus(BaseModel):
 
 
 class FileLanguage(LanguageStatus):
-    reason: str
+    reason: CoverageReason
     choice: str | None
     """The variant that was found, such as `es-419`."""
     tracks: list[int]
@@ -574,7 +596,7 @@ class Detected(BaseModel):
     """What the text says."""
 
     language: str | None
-    reason: str
+    reason: DetectionReason
     confidence: float | None
     runner_up: str | None
 
@@ -595,8 +617,7 @@ class SubtitleItem(BaseModel):
     form: Form
     state: CheckState
     language: str | None
-    reason: str | None
-    """Why the language is unknown. `pending`: it was not checked yet."""
+    reason: UnknownReason | None
     language_from: LanguageFrom | None
     name_language: str | None
     detected: Detected | None
@@ -812,7 +833,7 @@ class ReviewItem(BaseModel):
     form: Form | None = None
     language: str | None = None
     name_language: str | None = None
-    reason: str | None = None
+    reason: UnknownReason | None = None
     detected: Detected | None = None
     suggestion: Suggestion | None = None
     state: ProbeState | None = None

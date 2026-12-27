@@ -1,13 +1,11 @@
 import type { FileLanguage, Lane, SubtitleFile, VideoFile } from "../api";
 import type { components } from "../api-types";
 
-/** What codes of the API mean, in sentences for the owner. Where the API names all codes of a kind, one
- * without a sentence does not compile. The others are plain text in its schema: a new one gets a general
- * sentence. */
+/** What codes of the API mean, in sentences for the owner. A new code without a sentence does not compile. */
 
 type RetryAnswer = components["schemas"]["RetryItem"];
 
-const GAPS: Record<string, string> = {
+const GAPS: Record<Exclude<FileLanguage["reason"], "audio" | "present">, string> = {
   audio_unknown: "It may not be needed: the language of the audio is not known.",
   not_read: "The video was not read yet, so it may be inside.",
   format_unknown: "There is one, but SubMon does not know whether it is text or pictures.",
@@ -28,10 +26,10 @@ export function whyNot({ status, reason }: FileLanguage, { state }: VideoFile): 
   if (reason === "not_read" && state === "failed") return "The video could not be read, so it may be inside.";
   if (reason === "not_read" && state === "partial")
     return "The video could only be read in part, so it may be inside.";
-  return GAPS[reason] ?? (status === "missing" ? "None was found." : "SubMon does not know yet.");
+  return reason === "audio" || reason === "present" ? null : GAPS[reason];
 }
 
-const UNKNOWN_LANGUAGE: Record<string, string> = {
+const UNKNOWN_LANGUAGE: Record<NonNullable<SubtitleFile["reason"]>, string> = {
   pending: "Not checked yet",
   too_short: "Too short to tell",
   low_confidence: "The text fits no language clearly",
@@ -39,6 +37,7 @@ const UNKNOWN_LANGUAGE: Record<string, string> = {
   close_languages: "The text fits several related languages",
   unreadable: "The file could not be read",
   not_text: "It holds pictures, and its name says no language",
+  name_disagrees: "The file name and the text disagree",
 };
 
 const KNOWN_FROM: Record<NonNullable<SubtitleFile["language_from"]>, string> = {
@@ -56,7 +55,7 @@ export function languageFrom(subtitle: SubtitleFile, nameOf: (code: string) => s
     const text = found ? `, the text is ${nameOf(found)}` : ", the text says otherwise";
     return `The file name says ${nameOf(name_language)}${text}`;
   }
-  return UNKNOWN_LANGUAGE[reason ?? ""] ?? "SubMon could not tell";
+  return reason ? UNKNOWN_LANGUAGE[reason] : "SubMon could not tell";
 }
 
 export const LANE_PROBLEMS: Record<NonNullable<Lane["problem"]>, string> = {

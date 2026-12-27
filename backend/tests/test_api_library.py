@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pysubs2
 import pytest
@@ -27,6 +27,7 @@ from gen.subtitles import make_cues, to_srt
 from home import Home, Owner, at_home, read_server
 from library_db import before_statement
 from submon.api.routes import titles as titles_routes
+from submon.api.schemas import CoverageReason, DetectionReason, UnknownReason
 from submon.db.models import (
     Actor,
     CheckState,
@@ -48,11 +49,15 @@ from submon.db.models import (
 )
 from submon.kinds import Form, Match, MediaKind
 from submon.language import MAX_BYTES
+from submon.language import LanguageResult as LanguageOfText
+from submon.language import Reason as DetectionResult
 from submon.library.folders import Looks, TooSlow
+from submon.library.languages import resolve_language
 from submon.library.roots import set_health
 from submon.names.fold import fold
-from submon.profiles.coverage import save_policy
+from submon.profiles.coverage import language_of, save_policy
 from submon.profiles.model import Policy, Rule
+from submon.profiles.model import Reason as CoverageResult
 from submon.worker.schedule import request_scan
 from world import ENGLISH, FAMILY, NOW, OTHER, SPANISH, SWEDISH, Beside, Video, World
 
@@ -325,6 +330,48 @@ def test_titles_of_an_unavailable_folder_are_still_listed(owner: Owner, world: W
     [item] = owner.get("/titles", profile=world.default)["items"]
     assert (item["name"], item["languages"]) == ("Away", [])
     assert owner.get(f"/titles/{item['id']}")["files"][0]["root_health"] == "unavailable"
+
+
+def test_what_the_list_knows_nothing_about(owner: Owner, world: World) -> None:
+    title, [first, second, third] = world.title(MediaKind.SERIES, 3, name="Show")
+    shows, away = world.root(MediaKind.SERIES), world.root(MediaKind.SERIES)
+    world.add(
+        # Two episodes in a file, one of them in another that was read.
+        Video("Show/1-2.mkv", shows, [(title, first), (title, second)], read="pending"),
+        Video("Show/2.mkv", shows, [(title, second)]),
+        Video("Show/x.mkv", shows, [(title, None)], read="pending"),
+        Video("Show/y.mkv", shows, [(title, None)], read="pending"),
+        Video("Show/old.mkv", shows, [(title, third)], read="pending", gone=True),
+        Video("Show/bad.mkv", shows, [(title, third)], read="failed"),
+        Video("Show/3.mkv", away, [(title, third)], read="pending"),
+    )
+    world.film(name="Two versions")
+    with world.sessions.begin() as db:
+        set_health(db, db.get_one(Root, away), Health.UNAVAILABLE, "It is empty.")
+    world.refresh()
+    [movie, show] = owner.get("/titles")["items"][::-1]
+    assert (movie["unread"], movie["away"]) == (0, 0)
+    assert (show["videos"], show["unread"], show["away"]) == (5, 4, 1)
+
+
+def test_every_stored_reason_is_in_the_schema() -> None:
+    """The web app has a sentence for each, and an answer with another one would not be sent."""
+    detected = [
+        LanguageOfText(language, reason, 0.9, runner_up, 500)
+        for reason in DetectionResult
+        for language in ((None, "en", "sv") if reason is DetectionResult.DETECTED else (None,))
+        for runner_up in (None, "da", "en")
+        if language or reason is not DetectionResult.DETECTED
+    ]
+    unknown = {
+        resolve_language(name, found).reason
+        for name in (None, "en", "sv", "zu")
+        for found in (None, *detected)
+    }
+    waiting = SimpleNamespace(check_state=CheckState.PENDING, language="en", review_reason=None)
+    assert {*unknown, language_of(waiting)[1]} - {None} == set(get_args(UnknownReason.__value__))
+    assert set(CoverageResult) == set(get_args(CoverageReason.__value__))
+    assert set(DetectionResult) == set(get_args(DetectionReason.__value__))
 
 
 def test_a_title_in_the_list(owner: Owner, world: World) -> None:

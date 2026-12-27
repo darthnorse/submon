@@ -92,6 +92,7 @@ def test_connect_a_server_and_scan_its_folders(tmp_path: Path, kind: str) -> Non
             "name": "Living room",
             "token_stored": True,
             "last_read": None,
+            "reading": False,
             "problem": None,
             "problem_message": None,
             "roots": 0,
@@ -1280,6 +1281,21 @@ def test_asking_for_the_libraries_updates_the_problem(home: Home) -> None:
         assert (kept["problem"], kept["problem_message"], asks(home)) == ("bad_answer", "No", ["server"])
     read_server(home)
     assert problem() is None
+
+
+def test_a_server_says_that_it_is_read(home: Home) -> None:
+    worker = service_of(home.client).worker
+
+    def reading() -> bool:
+        found: bool = home.get("/servers")["items"][0]["reading"]
+        return found
+
+    home.connect()
+    assert reading() is False
+    assert home.ask("PUT", "/servers/1", home.server())["reading"] is True
+    assert reading() is True
+    worker._server_due = False
+    assert reading() is False
 
 
 def test_another_server_does_not_get_the_problem_of_the_last(home: Home) -> None:
