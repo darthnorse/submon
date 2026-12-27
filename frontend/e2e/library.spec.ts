@@ -37,7 +37,9 @@ async function openTitle(page: Page, query: string, name = query) {
 test("a movie is found, and shows what it has and what is missing", async ({ page, submon }) => {
   await makeExample(page, submon);
   await page.goto("/");
-  await expect(heading(page, "Library")).toBeVisible();
+  await expect(heading(page, "Overview")).toBeVisible();
+  await page.getByRole("link", { name: "Library" }).click();
+  await expect(heading(page, "Library")).toBeFocused();
   await expect(page.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
   await find(page).fill("die h");
   await expect(page.getByRole("row")).toHaveCount(2);

@@ -180,8 +180,8 @@ const tags = (of: HTMLElement) =>
 test("the newest season comes first and is open, the specials and other videos are last", async () => {
   await open(SHOW);
   const names = screen.getAllByRole("heading", { level: 2 }).map(({ textContent }) => textContent);
-  expect(names).toEqual(["Season 3", "Season 2", "Season 1", "Specials", "Other videos"]);
-  expect(names.map((name) => isOpen(name ?? ""))).toEqual([true, false, false, false, false]);
+  expect(names).toEqual(["Season 3", "Season 2", "Season 1", "Specials", "Other videos", "History"]);
+  expect(names.slice(0, -1).map((name) => isOpen(name ?? ""))).toEqual([true, false, false, false, false]);
   expect(screen.getAllByRole("button", { name: /^Episode/ }).map((each) => each.textContent)).toEqual([
     "1",
     "2",

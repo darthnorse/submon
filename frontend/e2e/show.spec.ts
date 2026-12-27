@@ -42,6 +42,7 @@ test("a show by season: order, what is missing, and what is open after a reload"
     "Season 1",
     "Specials",
     "Other videos",
+    "History",
   ]);
   await expect(season(page, "Season 3")).toHaveAttribute("aria-expanded", "true");
   await expect(season(page, "Season 2")).toHaveAttribute("aria-expanded", "false");
@@ -142,8 +143,8 @@ test("each tab of the review has its example, and nothing is changed from there"
   submon,
 }) => {
   await makeExample(page, submon);
-  await page.goto("/library");
-  await page.getByRole("link", { name: "To review", exact: true }).click();
+  await page.goto("/overview");
+  await page.getByRole("link", { name: "Everything to review" }).click();
   await expect(heading(page, "To review")).toBeFocused();
   const list = page.getByRole("main").getByRole("listitem");
   const item = (name: string) => list.filter({ has: page.getByRole("heading", { name, exact: true }) });

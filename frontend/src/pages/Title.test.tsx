@@ -148,6 +148,7 @@ function open(now: () => Title, more: Answers = {}) {
     "GET /titles/1": () => [200, now()],
     "GET /titles/1/lanes": () => lanes(lane(8)),
     "GET /languages": () => page(...languages),
+    "GET /activity": () => page(),
     "GET /profiles": () => page(profile(1, "Family"), profile(2, "Kids")),
     "GET /progress": () => [
       200,

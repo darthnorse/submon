@@ -16,6 +16,13 @@ beforeEach(() => {
     addEventListener: (_: string, listener: () => void) => device.changed.add(listener),
     removeEventListener: (_: string, listener: () => void) => device.changed.delete(listener),
   }));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
   Element.prototype.scrollIntoView ??= () => {};
   HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
     this.open = true;

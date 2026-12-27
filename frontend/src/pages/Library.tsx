@@ -1,14 +1,5 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import {
-  lazy,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useEffectEvent,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { lazy, type RefObject, useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useSearchParams } from "react-router";
 import {
   forget,
@@ -21,7 +12,6 @@ import {
   profilesQuery,
   progressQuery,
   type Root,
-  reviewQuery,
   rootsQuery,
   type Server,
   serversQuery,
@@ -31,6 +21,7 @@ import {
 } from "../api";
 import { Empty } from "../components/Empty";
 import { Failure } from "../components/Failure";
+import { Folded } from "../components/Folded";
 import { useFilters } from "../components/filters";
 import { Heading } from "../components/Heading";
 import { Inspector } from "../components/Inspector";
@@ -40,6 +31,7 @@ import { STATUSES } from "../components/Mark";
 import { useIsNarrow } from "../components/narrow";
 import { Pager } from "../components/Pager";
 import { ROOT_PROBLEMS, whyNoLanguages } from "../components/reasons";
+import { Search } from "../components/Search";
 import { Select } from "../components/Select";
 import { Tabs } from "../components/Tabs";
 import { TitleTable } from "../components/TitleTable";
@@ -171,13 +163,13 @@ function Library() {
   return (
     <>
       <div className="head">
-        <div className="named-page">
-          <Heading>Library</Heading>
-          <ToReview changedAt={changedAt} isBusy={isBusy} />
-        </div>
+        <Heading>Library</Heading>
         <div className="controls">
-          <Search value={filters.q} onChange={(q) => change({ q })} />
-          <Folded isSet={[asked.show !== "all", asked.lang, asked.profile, asked.sort !== "name"]}>
+          <Search value={filters.q} onChange={(q) => change({ q })} hint="Name, path or IMDb id" />
+          <Folded
+            name="Filters and order"
+            isSet={[asked.show !== "all", asked.lang, asked.profile, asked.sort !== "name"]}
+          >
             <Select
               label="Subtitles"
               value={asked.show ?? "all"}
@@ -260,33 +252,6 @@ function Library() {
       )}
     </>
   );
-}
-
-/** On a phone the filters take half of the screen, so they are behind a button. */
-function Folded({ isSet, children }: { isSet: unknown[]; children: ReactNode }) {
-  const [isOpen, setIsOpen] = useState(false);
-  if (!useIsNarrow()) return children;
-  const number = isSet.filter(Boolean).length;
-  return (
-    <>
-      <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)}>
-        Filters and order{number > 0 && `, ${number} set`}
-      </button>
-      {isOpen && children}
-    </>
-  );
-}
-
-/** Until the overview says it. */
-function ToReview({ changedAt, isBusy }: { changedAt: number; isBusy: boolean }) {
-  const query = reviewQuery("language", 1);
-  const { data } = useQuery({ ...query, refetchInterval: isBusy ? 10_000 : false });
-  useEffect(() => {
-    if (changedAt) forget({ queryKey: ["review"] });
-  }, [changedAt]);
-  // One file can be in several tabs, so that their numbers cannot be added up.
-  const hasSome = data && Object.values(data.counts).some((number) => number > 0);
-  return hasSome && <Link to="/review">To review</Link>;
 }
 
 /** The profiles that the titles can follow. */
@@ -376,47 +341,6 @@ function Titles(props: TitlesProps) {
       {current && !isNarrow && (
         <Inspector title={current} names={names} whyEmpty={whyEmpty} isListed={isListed} />
       )}
-    </div>
-  );
-}
-
-/** Waits a moment while the owner types. */
-function Search({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const [typed, setTyped] = useState(value);
-  const [seen, setSeen] = useState(value);
-  const [sent, setSent] = useState(value);
-  const id = useId();
-  if (value !== seen) {
-    setSeen(value);
-    // Somebody else changed it, such as "Show everything" or the back button.
-    if (value !== sent) {
-      setTyped(value);
-      setSent(value);
-    }
-  }
-  const send = useEffectEvent(() => {
-    setSent(typed);
-    onChange(typed);
-  });
-  useEffect(() => {
-    if (typed === sent) return;
-    const timer = setTimeout(send, 300);
-    return () => clearTimeout(timer);
-  }, [typed, sent]);
-  return (
-    <div className="field">
-      <label htmlFor={id}>Find</label>
-      <input
-        id={id}
-        type="search"
-        value={typed}
-        onChange={({ target }) => setTyped(target.value)}
-        maxLength={200}
-        placeholder="Name, path or IMDb id"
-        autoComplete="off"
-        autoCapitalize="none"
-        spellCheck={false}
-      />
     </div>
   );
 }

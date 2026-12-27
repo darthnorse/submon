@@ -34,6 +34,10 @@ export interface SubMon extends Addresses {
   /** The library of the films gets another id at every server. */
   makeLibraryAnew: () => Promise<unknown>;
   switchJellyfinOff: () => Promise<unknown>;
+  /** Thirty days of coverage and events, once everything is read. */
+  writeThirtyDays: () => Promise<unknown>;
+  /** 100,000 of them, within a year. */
+  writeManyEvents: () => Promise<unknown>;
 }
 
 class Server {
@@ -98,6 +102,8 @@ export const test = base.extend<Fixtures>({
       endSignIns: () => server.ask("end the sign-ins at Jellyfin"),
       makeLibraryAnew: () => server.ask("make the first library anew"),
       switchJellyfinOff: () => server.ask("switch Jellyfin off"),
+      writeThirtyDays: () => server.ask("write thirty days"),
+      writeManyEvents: () => server.ask("write many events"),
     });
     await server.stop();
   },
@@ -284,6 +290,8 @@ export async function takeAway(page: Page, submon: SubMon, kind: "movie" | "seri
 
 /** What a person with other needs would stumble over, in the colors that are shown now. */
 export async function expectAccessible(page: Page) {
+  // What is about to be replaced is pale for a moment.
+  await expect(page.locator(".old")).toHaveCount(0);
   const { violations } = await new AxeBuilder({ page }).analyze();
   const serious = violations.filter(({ impact }) => impact === "serious" || impact === "critical");
   expect(serious.map(({ id, nodes }) => [id, nodes.map(({ html }) => html)])).toEqual([]);

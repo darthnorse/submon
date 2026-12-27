@@ -1,13 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { Link, useParams } from "react-router";
-import { ApiProblem, askAgain, type Title, titleQuery } from "../api";
+import { ApiProblem, activityQuery, askAgain, forget, progressQuery, type Title, titleQuery } from "../api";
+import { TitleEvents } from "../components/EventList";
 import { Failure } from "../components/Failure";
 import { Heading } from "../components/Heading";
 import { useLanes } from "../components/Lanes";
 import { type Names, useLanguageNames } from "../components/LanguageTag";
 import { Seasons } from "../components/Seasons";
 import { TitleHeader } from "../components/TitleHeader";
+import { count } from "../components/text";
 import { VideoDetails } from "../components/VideoDetails";
 
 /** How long the page goes on asking after a video was read, and at least once, until its coverage is worked
@@ -73,6 +75,7 @@ function Known({ id }: { id: number }) {
       ) : (
         <Seasons title={title} names={names} onAsked={followOn} />
       )}
+      <History id={id} names={names} />
     </>
   );
 }
@@ -107,4 +110,30 @@ function Movie({ title, names, onAsked }: Props) {
       onAsked={onAsked}
     />
   ));
+}
+
+const MOST_EVENTS = 5;
+
+/** What happened to this title and its files lately. */
+function History({ id, names }: { id: number; names: Names }) {
+  const { data: progress } = useQuery(progressQuery);
+  const { data, error, refetch } = useQuery(activityQuery({ title: id, page: 1 }));
+  const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: What was listed before the work ended is out of date.
+  useEffect(() => {
+    if (changedAt) forget({ queryKey: ["activity"] });
+  }, [changedAt, endedAt]);
+  return (
+    <section className="past" aria-labelledby="history">
+      <h2 id="history">History</h2>
+      {error && !data && <Failure problem={error} onRetry={refetch} />}
+      {data?.total === 0 && <p>Nothing has changed yet.</p>}
+      {data && data.total > 0 && <TitleEvents events={data.items.slice(0, MOST_EVENTS)} names={names} />}
+      {data && data.total > MOST_EVENTS && (
+        <p>
+          <Link to={`/activity?tab=history&title=${id}`}>All {count(data.total)}</Link>
+        </p>
+      )}
+    </section>
+  );
 }

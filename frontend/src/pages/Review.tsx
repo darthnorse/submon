@@ -25,8 +25,8 @@ import { Heading } from "../components/Heading";
 import { type Names, useLanguageNames } from "../components/LanguageTag";
 import { Pager } from "../components/Pager";
 import { Path } from "../components/Path";
+import { PlaceName } from "../components/PlaceName";
 import { ROOT_PROBLEMS, retried, reviewed } from "../components/reasons";
-import { toEpisode } from "../components/Seasons";
 import { Tabs } from "../components/Tabs";
 import { parted, plural } from "../components/text";
 
@@ -236,28 +236,11 @@ const MOST_PLACES = 5;
 function Places({ places }: { places: Place[] }) {
   return (
     <ul className="places">
-      {places.slice(0, MOST_PLACES).map((place) => {
-        const { title_id, kind, name, year, season, episode, episode_name, episode_id } = place;
-        const its =
-          season === null
-            ? []
-            : [season === 0 ? "specials" : `season ${season}`, episode !== null && `episode ${episode}`];
-        const open = kind === "series" ? toEpisode(season, episode_id) : "";
-        return (
-          <li key={`${title_id} ${season} ${episode}`}>
-            <Link to={`/library/${title_id}${open}`}>
-              <bdi>{name}</bdi>
-              {year && ` (${year})`}
-            </Link>
-            {its.filter(Boolean).map((part) => `, ${part}`)}
-            {episode_name && (
-              <>
-                : <bdi>{episode_name}</bdi>
-              </>
-            )}
-          </li>
-        );
-      })}
+      {places.slice(0, MOST_PLACES).map((place) => (
+        <li key={`${place.title_id} ${place.season} ${place.episode}`}>
+          <PlaceName place={place} isLink />
+        </li>
+      ))}
       {places.length > MOST_PLACES && <li className="quiet">and {places.length - MOST_PLACES} more</li>}
     </ul>
   );

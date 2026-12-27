@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import uvicorn
+from sqlalchemy.orm import Session
 
 from fake_media_server import (
     TOKEN,
@@ -29,6 +30,7 @@ from fake_media_server import (
 from fake_plex_tv import FakePlexTv, connection, resource
 from gen.example import Example, example, make_example
 from gen.library import die_hard, make_library
+from gen.past import write_many_events, write_past
 from submon.api.app import create_app
 from submon.api.errors import ApiError
 from submon.api.service import Service
@@ -153,11 +155,18 @@ def main() -> None:
                 with service.sessions.begin() as db:
                     # The machine that tests may be small.
                     change_settings(db, {"probe_workers": 1, "language_workers": 1})
+
+                def store(write: Callable[[Session], None]) -> None:
+                    with service.sessions.begin() as db:
+                        write(db)
+
                 print(json.dumps(asdict(addresses)), flush=True)
                 does: dict[str, Callable[[], None]] = {
                     "allow at Plex": plex_tv.allow,
                     "end the sign-ins at Jellyfin": jellyfin.issued.clear,
                     "switch Jellyfin off": lambda: jellyfin.replies.update(OFF),
+                    "write thirty days": lambda: store(write_past),
+                    "write many events": lambda: store(write_many_events),
                     "make the first library anew": lambda: setattr(found[0], "id", "7"),
                 }
                 for line in sys.stdin:

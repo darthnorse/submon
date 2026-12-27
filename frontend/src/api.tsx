@@ -30,6 +30,18 @@ export type ReviewItem = Schemas["ReviewItem"];
 export type ReviewTab = keyof Schemas["ReviewCounts"];
 export type Place = Schemas["Place"];
 export type MediaKind = Schemas["MediaKind"];
+export type Scan = Schemas["ScanItem"];
+export type Overview = Schemas["OverviewItem"];
+export type CoveredLanguage = Overview["languages"][number];
+export type Attention = Overview["attention"][number];
+export type CoverageHistory = Schemas["HistoryItem"];
+export type HistoryEvent = Schemas["EventItem"];
+export type EventKind = Schemas["EventKind"];
+type QueryOf<Path extends keyof paths> = paths[Path] extends { get: { parameters: { query?: infer Query } } }
+  ? NonNullable<Query>
+  : never;
+export type Scope = QueryOf<"/api/v1/overview">;
+export type EventFilters = QueryOf<"/api/v1/activity">;
 export type TitleFilters = NonNullable<paths["/api/v1/titles"]["get"]["parameters"]["query"]> & {
   kind: MediaKind;
 };
@@ -198,6 +210,35 @@ export const reviewQuery = (tab: ReviewTab, page: number) =>
       const params = { query: { tab, page } };
       return { ...(await ok(api.GET("/api/v1/review", { params, signal }))), tab };
     },
+  });
+
+export const overviewQuery = (query: Scope) =>
+  queryOptions({
+    queryKey: ["overview", query],
+    // As for the titles: its numbers and their lists must be of the same scope.
+    queryFn: async ({ signal }) => {
+      const askedAt = Date.now();
+      const numbers = await ok(api.GET("/api/v1/overview", { params: { query }, signal }));
+      return { ...numbers, asked: query, askedAt };
+    },
+  });
+
+export const coverageHistoryQuery = (query: Scope & { days: number }) =>
+  queryOptions({
+    queryKey: ["coverage history", query],
+    queryFn: ({ signal }) => ok(api.GET("/api/v1/coverage/history", { params: { query }, signal })),
+  });
+
+export const activityQuery = (query: EventFilters) =>
+  queryOptions({
+    queryKey: ["activity", query],
+    queryFn: ({ signal }) => ok(api.GET("/api/v1/activity", { params: { query }, signal })),
+  });
+
+export const scansQuery = (page: number) =>
+  queryOptions({
+    queryKey: ["scans", page],
+    queryFn: ({ signal }) => ok(api.GET("/api/v1/scans", { params: { query: { page } }, signal })),
   });
 
 export const isWorking = (progress: Progress | undefined): boolean =>

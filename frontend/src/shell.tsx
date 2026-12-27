@@ -26,11 +26,13 @@ interface Page {
 
 /** The menu, in its order. A page of its own has `/*` after its path here, and so gets all addresses below. */
 const PAGES: Page[] = [
+  { path: "/overview", name: "Overview", Content: lazy(() => import("./pages/Overview")) },
   { path: "/library", name: "Library", Content: lazy(() => import("./pages/Library")) },
+  { path: "/activity", name: "Activity", Content: lazy(() => import("./pages/Activity")) },
   { path: "/settings", name: "Settings", Content: lazy(() => import("./pages/Settings")), atEnd: true },
 ];
 /** Where SubMon opens once it is set up. */
-export const HOME = "/library";
+export const HOME = "/overview";
 
 const Start = lazy(() => import("./pages/Start"));
 const Setup = lazy(() => import("./pages/Setup"));

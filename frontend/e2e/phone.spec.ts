@@ -17,47 +17,49 @@ test.setTimeout(240_000);
 
 /** Everything to tap has 44 px that it shares with nothing else, and iOS does not zoom in on any field. */
 async function expectTouchable(page: Page) {
-  const wrong = await page.evaluate(() => {
-    const dialog = document.querySelector("dialog:modal");
-    const isShown = (element: Element) =>
-      element.checkVisibility({ visibilityProperty: true }) && (!dialog || dialog.contains(element));
-    // A box to tick is as large as its label, and a link in a table as the row that does the same.
-    const place = (element: Element) =>
-      (element.matches("input[type=checkbox], input[type=radio]") && element.closest("label")) ||
-      element.closest("table tbody tr") ||
-      element;
-    const small = [
-      ...document.querySelectorAll("a:not(.skip), button, input, select, textarea, summary, [role=button]"),
-    ]
-      .filter(isShown)
-      .filter((element) => {
+  const wrong = () =>
+    page.evaluate(() => {
+      const dialog = document.querySelector("dialog:modal");
+      const isShown = (element: Element) =>
+        element.checkVisibility({ visibilityProperty: true }) && (!dialog || dialog.contains(element));
+      // A box to tick is as large as its label, and a link in a table as the row that does the same.
+      const place = (element: Element) =>
+        (element.matches("input[type=checkbox], input[type=radio]") && element.closest("label")) ||
+        element.closest("table tbody tr") ||
+        element;
+      const small = [
+        ...document.querySelectorAll("a:not(.skip), button, input, select, textarea, summary, [role=button]"),
+      ]
+        .filter(isShown)
+        .filter((element) => {
+          const { width, height } = place(element).getBoundingClientRect();
+          return height < 43.5 || width < 24;
+        });
+      const zooming = [...document.querySelectorAll("input, select, textarea")].filter(
+        (field) => isShown(field) && Number.parseFloat(getComputedStyle(field).fontSize) < 16,
+      );
+      const targets = [...document.querySelectorAll("a:not(.skip), button, input, select, textarea, summary")]
+        .filter(isShown)
+        .filter((element) => !element.closest(".working"))
+        .map((element) => ({ element, on: place(element), box: place(element).getBoundingClientRect() }));
+      const crowded = targets.flatMap(({ on, box }, at) =>
+        targets.slice(at + 1).flatMap((other) => {
+          if (on.contains(other.on) || other.on.contains(on)) return [];
+          const across = Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left);
+          const down = Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top);
+          return across > 1 && down > 1
+            ? [`${down} px of ${on.outerHTML.slice(0, 90)} on ${other.on.outerHTML.slice(0, 90)}`]
+            : [];
+        }),
+      );
+      const said = [...small, ...zooming].map((element) => {
         const { width, height } = place(element).getBoundingClientRect();
-        return height < 43.5 || width < 24;
+        return `${width} x ${height} ${element.outerHTML.slice(0, 160)}`;
       });
-    const zooming = [...document.querySelectorAll("input, select, textarea")].filter(
-      (field) => isShown(field) && Number.parseFloat(getComputedStyle(field).fontSize) < 16,
-    );
-    const targets = [...document.querySelectorAll("a:not(.skip), button, input, select, textarea, summary")]
-      .filter(isShown)
-      .filter((element) => !element.closest(".working"))
-      .map((element) => ({ element, on: place(element), box: place(element).getBoundingClientRect() }));
-    const crowded = targets.flatMap(({ on, box }, at) =>
-      targets.slice(at + 1).flatMap((other) => {
-        if (on.contains(other.on) || other.on.contains(on)) return [];
-        const across = Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left);
-        const down = Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top);
-        return across > 1 && down > 1
-          ? [`${down} px of ${on.outerHTML.slice(0, 90)} on ${other.on.outerHTML.slice(0, 90)}`]
-          : [];
-      }),
-    );
-    const said = [...small, ...zooming].map((element) => {
-      const { width, height } = place(element).getBoundingClientRect();
-      return `${width} x ${height} ${element.outerHTML.slice(0, 160)}`;
+      return [...said, ...crowded];
     });
-    return [...said, ...crowded];
-  });
-  expect(wrong).toEqual([]);
+  // What depends on the width of the screen follows a moment later.
+  await expect.poll(wrong).toEqual([]);
 }
 
 const PICTURES = process.env.SUBMON_PICTURES;
@@ -102,7 +104,7 @@ test("setting up and signing in with a finger", async ({ page, submon }) => {
   await expect(heading(page, "Your library")).toBeVisible();
   await look(page, "06-done");
   await tap(page.getByRole("link", { name: "Open SubMon" }));
-  await expect(heading(page, "Library")).toBeVisible();
+  await expect(heading(page, "Overview")).toBeVisible();
 
   await tap(page.getByRole("link", { name: "Settings" }));
   await expect(page.getByRole("link", { name: "Change address" })).toBeVisible();
@@ -131,7 +133,7 @@ test("setting up and signing in with a finger", async ({ page, submon }) => {
   await look(page, "16-sign-in");
   await page.getByLabel("Password").fill(PASSWORD);
   await tap(page.getByRole("button", { name: "Sign in" }));
-  await expect(heading(page, "Library")).toBeVisible();
+  await expect(heading(page, "Overview")).toBeVisible();
 });
 
 test.describe("with the example library", () => {
@@ -139,7 +141,7 @@ test.describe("with the example library", () => {
 
   test("finding a movie and opening it with a finger", async ({ page, submon }) => {
     await makeExample(page, submon);
-    await page.goto("/");
+    await page.goto("/library");
     await expect(page.getByRole("table", { name: "Movies" })).toBeVisible();
     await look(page, "20-library");
     await tap(page.getByRole("button", { name: "Filters and order" }));
@@ -180,8 +182,8 @@ test.describe("with the example library", () => {
       "There is a subtitle whose language is not known.",
     );
     await look(page, "23-show");
-    await page.goto("/library");
-    await tap(page.getByRole("link", { name: "To review", exact: true }));
+    await tap(page.getByRole("link", { name: "Overview" }));
+    await tap(page.getByRole("link", { name: "Everything to review" }));
     await expect(heading(page, "To review")).toBeVisible();
     await look(page, "24-review");
     await tap(page.getByRole("link", { name: "No matching video" }));
@@ -201,6 +203,35 @@ test.describe("with the example library", () => {
     await look(page, "25-review-videos");
   });
 
+  test("the overview and the activity with a finger", async ({ page, submon }) => {
+    await makeExample(page, submon, ["en", "es", "sv", "da", "ar", "pt", "zh", "he"]);
+    await submon.writeThirtyDays();
+    await page.goto("/");
+    const chart = page.getByRole("slider", { name: "Coverage on a day" });
+    await expect(chart).toBeVisible();
+    await look(page, "28-overview");
+    const today = await chart.getAttribute("aria-valuetext");
+    await chart.tap({ position: { x: 180, y: 120 } });
+    await expect(chart).not.toHaveAttribute("aria-valuetext", today ?? "");
+    await expect(page.locator(".on-day")).not.toHaveText("Last recorded");
+    if (PICTURES) await photograph(page, `${PICTURES}/phone-32-overview-on-a-day-390.png`);
+    await tap(page.getByRole("link", { name: /^English, movies: \d+ missing$/ }));
+    await expect(heading(page, "Library")).toBeVisible();
+
+    await tap(page.getByRole("link", { name: "Activity" }));
+    await expect(page.locator(".scans > li").first()).toBeVisible();
+    await look(page, "29-scans");
+    await tap(page.getByRole("link", { name: "History" }));
+    const first = page.locator("li.event").first();
+    await tap(first.getByRole("button"));
+    await expect(first.getByRole("button")).toHaveAttribute("aria-expanded", "true");
+    await look(page, "30-history");
+    await tap(page.getByRole("button", { name: "Filters" }));
+    await page.getByLabel("What").selectOption("Replaced");
+    await expect(page.getByRole("button", { name: "Filters, 1 set" })).toBeVisible();
+    await look(page, "31-history-filters");
+  });
+
   test("a link goes to its episode in a season of 800, and a reload stays there", async ({
     page,
     submon,
@@ -218,6 +249,7 @@ test.describe("with the example library", () => {
     const before = await top();
     await page.reload();
     await expect(table).toHaveAttribute("aria-busy", "false");
-    await expect.poll(top).toBe(before);
+    // The browser scrolls by whole pixels, and rows end between them.
+    await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
   });
 });

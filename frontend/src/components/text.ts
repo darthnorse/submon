@@ -27,6 +27,20 @@ export function when(time: string, now = new Date()) {
   return `${name} at ${at.toLocaleTimeString("en-GB", CLOCK)}`;
 }
 
+/** The time of an event that stands under `day`. The day of the server can be another one than here. */
+export function timeOn(day: string, time: string) {
+  const at = new Date(time);
+  const clock = at.toLocaleTimeString("en-GB", CLOCK);
+  const here = at.toLocaleDateString("sv-SE");
+  return here === day
+    ? clock
+    : `${at.toLocaleDateString("en-GB", { day: "numeric", month: "long" })}, ${clock}`;
+}
+
+/** Of a day as the API gives it, such as 2026-12-26, whatever the time zone. */
+export const dayName = (day: string, options: Intl.DateTimeFormatOptions = { weekday: "long", ...DAY }) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { ...options, timeZone: "UTC" });
+
 /** As a file manager shows it. */
 export function size(bytes: number) {
   const units = ["bytes", "KB", "MB", "GB", "TB"];

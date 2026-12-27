@@ -5,6 +5,9 @@ interface Props<Value extends string> {
   onChange: (value: Value) => void;
 }
 
+export const optionsOf = <Value extends string>(texts: Record<Value, string>) =>
+  Object.entries(texts) as [Value, string][];
+
 export function Select<Value extends string>({ label, value, options, onChange }: Props<Value>) {
   return (
     <label className="field">

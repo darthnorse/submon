@@ -1,4 +1,15 @@
-import type { FileLanguage, Lane, Profile, ReviewItem, ReviewTab, SubtitleFile, VideoFile } from "../api";
+import type {
+  Attention,
+  EventKind,
+  FileLanguage,
+  Lane,
+  Profile,
+  ReviewItem,
+  ReviewTab,
+  Settings,
+  SubtitleFile,
+  VideoFile,
+} from "../api";
 import type { components } from "../api-types";
 import { count, parted } from "./text";
 
@@ -311,3 +322,69 @@ export function reviewed(
       };
   }
 }
+
+/** Why the media server cannot be read, after its name. */
+export const SERVER_PROBLEMS: Record<NonNullable<Attention["problem"]>, string> = {
+  unreachable: "does not answer",
+  refused: "wants you to sign in again",
+  wrong_server: "is not what answers at its address",
+  bad_answer: "gives answers that SubMon cannot read",
+  busy: "is busy",
+  another_server: "is not the server that answers at its address",
+  not_administrator: "does not show everything to this user",
+  encryption_required: "only allows an encrypted address",
+};
+
+export const SCHEDULES: Record<Settings["schedule"], string> = {
+  nightly: "Every night at 04:00",
+  six_hours: "Every 6 hours",
+  manual: "Only when I ask",
+};
+
+export const PROFILE_OPTIONS = {
+  count_text: "Subtitles as text",
+  count_picture: "Subtitles as pictures",
+  hearing_impaired: "Subtitles for the hearing impaired",
+} satisfies Partial<Record<keyof Profile, string>>;
+
+export const HEARING_IMPAIRED: Record<Profile["hearing_impaired"], string> = {
+  accept: "count too",
+  require: "are the only ones that count",
+  reject: "do not count",
+};
+
+/** For the filter of the history. */
+export const EVENT_KINDS: Record<EventKind, string> = {
+  added: "New",
+  replaced: "Replaced",
+  gone: "Gone",
+  back: "Back",
+  identified: "Named by the server",
+  moved: "Moved to another title",
+  unidentified: "Lost its title",
+  renamed: "Title renamed",
+  corrected: "Title corrected",
+  profile_picked: "Profile chosen",
+  profile_created: "Profile created",
+  profile_changed: "Profile changed",
+  profile_folders_changed: "Folders of a profile",
+  profile_deleted: "Profile deleted",
+  settings_changed: "Settings",
+};
+
+/** Why something is in the history. The API does not list these codes, so an unknown one is not told. */
+export const EVENT_REASONS: Readonly<Record<string, string>> = {
+  new_file: "A scan found it for the first time.",
+  found_again: "A scan found it again, unchanged.",
+  found_again_changed: "A scan found it again, with another size or time.",
+  size_or_time_changed: "The file has the same name as before, but another size or time.",
+  not_found: "A scan of the folder no longer found it.",
+  excluded: "The settings of its folder leave it out now.",
+  found_on_server: "The media server lists this file.",
+  episode_changed: "The media server lists it as another episode.",
+  title_changed: "The media server lists it under another title.",
+  title_corrected: "The title was corrected on the media server.",
+  ids_changed: "The media server says that this title is another one.",
+  name_changed: "The media server gives another name or year.",
+  owner_picked: "It was chosen on the page of the title.",
+};

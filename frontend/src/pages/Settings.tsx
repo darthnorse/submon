@@ -34,7 +34,8 @@ import { Field } from "../components/Field";
 import { Folders, isConfirmable } from "../components/Folders";
 import { Heading } from "../components/Heading";
 import { isScanning, RootFolder } from "../components/RootFolder";
-import { Select } from "../components/Select";
+import { SCHEDULES } from "../components/reasons";
+import { optionsOf, Select } from "../components/Select";
 import { ServerStatus } from "../components/ServerStatus";
 import { isolated } from "../components/text";
 import { useTheme } from "../components/theme";
@@ -394,11 +395,7 @@ function ReadingForm({ stored }: { stored: Values }) {
           <Select
             label="Look for changes"
             value={values.schedule}
-            options={[
-              ["nightly", "Every night at 04:00"],
-              ["six_hours", "Every 6 hours"],
-              ["manual", "Only when I ask"],
-            ]}
+            options={optionsOf(SCHEDULES)}
             onChange={(schedule) => change({ schedule })}
           />
           <Select

@@ -65,10 +65,6 @@ function counted(episodes: Episode[]): Group["languages"] {
 
 const keyOf = ({ id, file_ids }: Episode) => (id === null ? `v${file_ids[0]}` : `${id}`);
 
-/** What follows the address of a show, so that it opens at this episode. */
-export const toEpisode = (season: number | null, id: number | null) =>
-  `?open=${season ?? "other"}${id === null ? "" : `&episodes=${id}#${id}`}`;
-
 /** What is open is in the address: it survives a reload and the way back also where nothing may be stored. */
 const NONE = "none";
 function useOpened(groups: Group[]) {

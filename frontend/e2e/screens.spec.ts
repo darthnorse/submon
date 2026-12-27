@@ -116,6 +116,11 @@ test.describe("without mounted folders", () => {
     await look(page, "15-libraries-not-found");
     await page.goto("/setup/done");
     await look(page, "16-no-library");
+    await page.goto("/overview");
+    await expect(page.getByText("No library was added yet.")).toBeVisible();
+    await look(page, "93-overview-empty");
+    await page.goto("/activity");
+    await look(page, "105-no-scan");
     await page.goto("/settings");
     await look(page, "17-settings");
     await page.goto("/nothing-here");
@@ -353,6 +358,56 @@ test.describe("with the example library", () => {
     await page.getByRole("button", { name: "Episode 1" }).click();
     await expect(page.locator(".video")).toBeVisible();
     await look(page, "92-show-folder-away", ALL);
+  });
+
+  test("the screens of the overview", async ({ page, submon }) => {
+    test.setTimeout(500_000);
+    const see = async (name: string) => {
+      await page.goto("/overview");
+      await expect(page.locator(".stack").first()).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      await look(page, name, ALL);
+    };
+    await makeExample(page, submon, ["sv"]);
+    await submon.writeThirtyDays();
+    await see("94-overview-one-language");
+    await want(page, ["en", "es", "sv"]);
+    await untilIdle(page);
+    await see("95-overview-new-languages");
+    await submon.writeThirtyDays();
+    await see("96-overview-three-languages");
+    await page.getByRole("slider").focus();
+    for (let step = 0; step < 7; step += 1) await page.keyboard.press("ArrowLeft");
+    await expect(page.locator(".told")).toBeVisible();
+    if (pictures) await page.screenshot({ path: `${pictures}/97-overview-on-a-day.png`, fullPage: true });
+    await page.getByText("As a table").click();
+    await look(page, "98-overview-table", ALL);
+    await want(page, ["en", "es", "sv", "da", "ar", "pt", "zh", "he"]);
+    await untilIdle(page);
+    await submon.writeThirtyDays();
+    await see("99-overview-eight-languages");
+    await takeAway(page, submon);
+    await see("100-overview-folder-away");
+  });
+
+  test("the screens of the activity", async ({ page, submon }) => {
+    test.setTimeout(400_000);
+    await makeExample(page, submon);
+    await page.goto("/activity?tab=history&q=zzz");
+    await expect(page.getByText("Nothing here matches.")).toBeVisible();
+    await look(page, "101-history-nothing", ALL);
+    await submon.writeThirtyDays();
+    await want(page, ["en", "sv"]);
+    await untilIdle(page);
+    await page.goto("/activity");
+    await expect(page.locator(".scans > li").first()).toBeVisible();
+    await look(page, "102-scans", ALL);
+    await page.goto("/activity?tab=history");
+    await page.locator("li.event").getByRole("button").first().click();
+    await page.locator("li.event").getByRole("button").nth(4).click();
+    await look(page, "103-history", ALL);
+    await open(page, "/library?q=die+hard", "Die Hard");
+    await look(page, "104-movie-with-history", ALL);
   });
 
   test("the screens of a folder that is away", async ({ page, submon }) => {
