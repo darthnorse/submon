@@ -837,6 +837,11 @@ tbody th {
 }
 .notice {
   margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+/* What is still to be told keeps no room. */
+.notice:empty {
+  margin: 0;
 }
 .split {
   display: grid;
@@ -991,6 +996,9 @@ tbody th {
 }
 .about .facts {
   gap: 6px 20px;
+}
+.about .facts > div {
+  display: contents;
 }
 .about select {
   max-width: 100%;
@@ -1162,18 +1170,19 @@ summary {
 .lacks .mark {
   margin-right: 2px;
 }
+button[aria-expanded] {
+  gap: 10px;
+}
 .season button,
 .episode button {
   min-height: 0;
   padding: 0;
-  gap: 10px;
   background: none;
   border: 0;
   font: inherit;
   font-variant-numeric: tabular-nums;
 }
-.season button::before,
-.episode button::before {
+button[aria-expanded]::before {
   content: "";
   width: 7px;
   height: 7px;
@@ -1181,8 +1190,7 @@ summary {
   border-width: 0 2px 2px 0;
   rotate: -45deg;
 }
-.season [aria-expanded="true"]::before,
-.episode [aria-expanded="true"]::before {
+button[aria-expanded="true"]::before {
   translate: 0 -2px;
   rotate: 45deg;
 }
@@ -1338,6 +1346,9 @@ dialog > * + * {
     flex: 1;
     min-width: 0;
   }
+  .controls > button {
+    justify-self: start;
+  }
   .split {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1393,10 +1404,16 @@ dialog > * + * {
   }
   .about .facts {
     grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
   }
-  .about .facts dd {
-    margin-bottom: 8px;
+  /* On one line where both have room. */
+  .about .facts > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 12px;
+  }
+  .about .facts dt {
+    min-width: 5.5rem;
   }
   .seasons col.number {
     width: 3.6rem;
@@ -1491,5 +1508,8 @@ dialog > * + * {
   }
   .episode > * {
     padding-block: 11px;
+  }
+  .places > li {
+    padding-block: 12px;
   }
 }

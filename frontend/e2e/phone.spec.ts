@@ -6,6 +6,7 @@ import {
   expectNoSidewaysScrolling,
   heading,
   makeExample,
+  makeLongSeason,
   PASSWORD,
   photograph,
   setPassword,
@@ -14,10 +15,12 @@ import {
 
 test.setTimeout(240_000);
 
-/** Everything to tap has 44 px, with what is around it, and iOS does not zoom in on any field. */
+/** Everything to tap has 44 px that it shares with nothing else, and iOS does not zoom in on any field. */
 async function expectTouchable(page: Page) {
   const wrong = await page.evaluate(() => {
-    const isShown = (element: Element) => element.checkVisibility({ visibilityProperty: true });
+    const dialog = document.querySelector("dialog:modal");
+    const isShown = (element: Element) =>
+      element.checkVisibility({ visibilityProperty: true }) && (!dialog || dialog.contains(element));
     // A box to tick is as large as its label, and a link in a table as the row that does the same.
     const place = (element: Element) =>
       (element.matches("input[type=checkbox], input[type=radio]") && element.closest("label")) ||
@@ -34,10 +37,25 @@ async function expectTouchable(page: Page) {
     const zooming = [...document.querySelectorAll("input, select, textarea")].filter(
       (field) => isShown(field) && Number.parseFloat(getComputedStyle(field).fontSize) < 16,
     );
-    return [...small, ...zooming].map((element) => {
+    const targets = [...document.querySelectorAll("a:not(.skip), button, input, select, textarea, summary")]
+      .filter(isShown)
+      .filter((element) => !element.closest(".working"))
+      .map((element) => ({ element, on: place(element), box: place(element).getBoundingClientRect() }));
+    const crowded = targets.flatMap(({ on, box }, at) =>
+      targets.slice(at + 1).flatMap((other) => {
+        if (on.contains(other.on) || other.on.contains(on)) return [];
+        const across = Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left);
+        const down = Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top);
+        return across > 1 && down > 1
+          ? [`${down} px of ${on.outerHTML.slice(0, 90)} on ${other.on.outerHTML.slice(0, 90)}`]
+          : [];
+      }),
+    );
+    const said = [...small, ...zooming].map((element) => {
       const { width, height } = place(element).getBoundingClientRect();
       return `${width} x ${height} ${element.outerHTML.slice(0, 160)}`;
     });
+    return [...said, ...crowded];
   });
   expect(wrong).toEqual([]);
 }
@@ -47,7 +65,6 @@ const PICTURES = process.env.SUBMON_PICTURES;
 /** The screen upright, on a narrower phone, and on its side. */
 async function look(page: Page, name: string) {
   await expect(page.locator("main h1")).toBeVisible();
-  await expectTouchable(page);
   await expectAccessible(page);
   for (const [width, height] of [
     [360, 740],
@@ -55,6 +72,7 @@ async function look(page: Page, name: string) {
     [390, 844],
   ] as const) {
     await page.setViewportSize({ width, height });
+    await expectTouchable(page);
     await expectNoSidewaysScrolling(page);
     if (PICTURES) await photograph(page, `${PICTURES}/phone-${name}-${width}.png`);
   }
@@ -124,6 +142,13 @@ test.describe("with the example library", () => {
     await page.goto("/");
     await expect(page.getByRole("table", { name: "Movies" })).toBeVisible();
     await look(page, "20-library");
+    await tap(page.getByRole("button", { name: "Filters and order" }));
+    await page.getByRole("combobox", { name: "Subtitles" }).selectOption("Missing");
+    await expect(page.getByRole("button", { name: "Filters and order, 1 set" })).toBeVisible();
+    await look(page, "26-library-filters");
+    await page.getByRole("combobox", { name: "Subtitles" }).selectOption("All");
+    await tap(page.getByRole("button", { name: "Filters and order" }));
+    await expect(page.getByRole("combobox")).toHaveCount(0);
     await tap(page.getByRole("searchbox", { name: "Find" }));
     await page.getByRole("searchbox", { name: "Find" }).fill("die h");
     const row = page.getByRole("row", { name: /Die Hard/ });
@@ -156,11 +181,43 @@ test.describe("with the example library", () => {
     );
     await look(page, "23-show");
     await page.goto("/library");
-    await tap(page.getByRole("link", { name: /^To review/ }));
+    await tap(page.getByRole("link", { name: "To review", exact: true }));
     await expect(heading(page, "To review")).toBeVisible();
     await look(page, "24-review");
+    await tap(page.getByRole("link", { name: "No matching video" }));
+    await expect(page.getByText("its name is another").first()).toBeVisible();
+    await page.route("**/api/v1/review?*", async (route) => {
+      const answer = await (await route.fetch()).json();
+      const [item] = answer.items;
+      const places = [1, 2, 3].map((id) => ({ ...item.places[0], title_id: id }));
+      await route.fulfill({ json: { ...answer, items: [{ ...item, places }] } });
+    });
+    await page.reload();
+    await expect(page.getByText("It may belong to one of these videos")).toBeVisible();
+    await look(page, "27-review-places");
+    await page.unrouteAll();
     await tap(page.getByRole("link", { name: "Videos not fully read" }));
     await expect(page.getByRole("button", { name: "Read again" })).toHaveCount(2);
     await look(page, "25-review-videos");
+  });
+
+  test("a link goes to its episode in a season of 800, and a reload stays there", async ({
+    page,
+    submon,
+  }) => {
+    await makeExample(page, submon);
+    await makeLongSeason(page, 800);
+    const button = page.getByRole("button", { name: "Episode 700", exact: true });
+    const top = () => button.evaluate((each) => Math.round(each.getBoundingClientRect().top));
+    const table = page.getByRole("table", { name: "Episodes" });
+    await page.goto("/library/1?open=1&episodes=700#700");
+    await expect(button).toBeFocused();
+    await expect(table).toHaveAttribute("aria-busy", "false");
+    await expect(button).toBeInViewport();
+    await button.evaluate(() => scrollBy(0, -150));
+    const before = await top();
+    await page.reload();
+    await expect(table).toHaveAttribute("aria-busy", "false");
+    await expect.poll(top).toBe(before);
   });
 });

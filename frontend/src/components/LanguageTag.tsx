@@ -93,10 +93,10 @@ interface TagProps {
   state: LanguageState;
   names: Names;
   /** Its meaning is then also shown to who goes there by keyboard. Not where a row has the focus. */
-  focusable?: boolean;
+  tabIndex?: 0 | -1;
 }
 
-export function LanguageTag({ state, names, focusable = false }: TagProps) {
+export function LanguageTag({ state, names, tabIndex }: TagProps) {
   const { look, text, spoken } = stateOf(state);
   const meaning = spoken(names.of(state.language));
   const hasGap = state.status === null && (look === "missing" || look === "unknown");
@@ -106,7 +106,7 @@ export function LanguageTag({ state, names, focusable = false }: TagProps) {
       role="img"
       aria-label={meaning}
       data-tip={state.why ? `${meaning}. ${state.why}` : meaning}
-      tabIndex={focusable ? 0 : undefined}
+      tabIndex={tabIndex}
     >
       {state.language}
       {hasGap && ` ${text.replace(" of ", "/").replace(", optional", "")}`}
@@ -123,20 +123,26 @@ interface TagsProps {
   others?: readonly string[];
   /** What to say when there are none, from `whyNoLanguages`. */
   empty?: string;
-  focusable?: boolean;
+  /** The place of the tag that the tab key goes to, or -1 when it goes to none. Without it, no tag can have the
+   * focus. */
+  tabStop?: number;
 }
 
+/** Those that have a tag. */
+export const tagged = (languages: readonly LanguageState[]) =>
+  languages.filter((state) => stateOf(state).look !== "not_needed");
+
 export function LanguageTags(props: TagsProps) {
-  const { languages, names, others = [], empty = "Not checked yet", focusable = false } = props;
-  const needed = languages.filter((state) => stateOf(state).look !== "not_needed");
+  const { languages, names, others = [], empty = "Not checked yet", tabStop } = props;
+  const needed = tagged(languages);
   return (
     <span className="tags">
-      {needed.map((state) => (
+      {needed.map((state, place) => (
         <LanguageTag
           key={`${state.language} ${state.required}`}
           state={state}
           names={names}
-          focusable={focusable}
+          {...(tabStop !== undefined && { tabIndex: place === tabStop ? 0 : -1 })}
         />
       ))}
       {needed.length === 0 && (

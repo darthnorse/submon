@@ -1,7 +1,15 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation } from "react-router";
 import { expect, test } from "vitest";
-import type { Episode, FileLanguage, Season, SubtitleFile, Title, VideoFile } from "../api";
+import {
+  type Episode,
+  type FileLanguage,
+  queryClient,
+  type Season,
+  type SubtitleFile,
+  type Title,
+  type VideoFile,
+} from "../api";
 import TitlePage from "../pages/Title";
 import { type Answers, page, serve, show } from "../test-api";
 import { device } from "../test-setup";
@@ -198,7 +206,6 @@ test("an episode has its tags in the order of the profile, and what else was fou
   expect(within(second).getByText("French")).toBeTruthy();
   expect(second.querySelectorAll("td")[0]?.textContent).toBe("");
   const tag = within(second).getByRole("img", { name: "Swedish: unknown" });
-  expect(tag.tabIndex).toBe(0);
   expect(tag.dataset.tip).toBe("Swedish: unknown. There is a subtitle whose language is not known.");
 });
 
@@ -280,6 +287,44 @@ test("one of two versions that is away or broken is named beside the tags of the
   expect(row("Episode 1").textContent).toContain("1 of 2 files is in a folder that is not available");
   expect(tags(row("Episode 1"))).toHaveLength(3);
   expect(row("Episode 2").textContent).toContain("Could not be read");
+  expect(heading("Season 1").textContent).toContain("1 with a file in a folder that is not available");
+});
+
+test.each<[string, Partial<VideoFile>, string, string]>([
+  ["not worked out yet", {}, "1 with a file not checked yet", "1 of 2 files is not checked yet"],
+  ["gone", { missing_since: "2026-12-01T00:00:00Z" }, "1 with a file that is gone", "1 of 2 files is gone"],
+  [
+    "in a folder that is away",
+    { root_health: "unavailable" },
+    "1 with a file in a folder that is not available",
+    "1 of 2 files is in a folder that is not available",
+  ],
+])("a season is not complete while one of two versions is %s", async (_, values, inHeading, inRow) => {
+  const [fine, other, whole] = [full(1), file(2, [], values), full(3)];
+  await open(shown([season(1, [episode(1, [fine, other]), episode(2, [whole])])], [fine, other, whole]));
+  await waitFor(() => expect(row("Episode 1").textContent).toContain(inRow));
+  expect(heading("Season 1").textContent).toBe(`Season 12 episodes${inHeading}`);
+  expect(tags(row("Episode 1"))).toHaveLength(3);
+});
+
+test("a version whose profile wants nothing keeps no season from being complete", async () => {
+  const [fine, other] = [full(1), file(2, [], { profile: { id: 2, name: "Profile 2" } })];
+  await open(shown([season(1, [episode(1, [fine, other])])], [fine, other]), "", {
+    "GET /profiles": () => page(profile(1, WANTED), profile(2, [])),
+  });
+  await waitFor(() => expect(heading("Season 1").textContent).toBe("Season 11 episodeComplete"));
+  expect(row("Episode 1").textContent).not.toContain("not checked");
+});
+
+test("a season whose files are all gone says so in the plural", async () => {
+  const missing_since = "2026-12-01T00:00:00Z";
+  const [one, two, three] = [1, 2, 3].map((id) => file(id, [], { missing_since })) as [
+    VideoFile,
+    VideoFile,
+    VideoFile,
+  ];
+  await open(shown([season(1, [episode(1, [one]), episode(2, [two, three])])], [one, two, three]));
+  expect(heading("Season 1").textContent).toBe("Season 12 episodesThe files are gone");
 });
 
 test("a season that was not read yet is not said to lack anything", async () => {
@@ -319,6 +364,113 @@ test("a long season is drawn in parts, until all of it is there", async () => {
   await waitFor(() => expect(rows()).toBe(300), { timeout: 5_000 });
   expect(table.getAttribute("aria-busy")).toBe("false");
 }, 15_000);
+
+const long = (length: number) => {
+  const files = Array.from({ length }, (_, n) => full(n + 1));
+  return shown(
+    [
+      season(
+        1,
+        files.map((each, n) => episode(n + 1, [each], { id: n + 1 })),
+      ),
+    ],
+    files,
+  );
+};
+const stops = () =>
+  [...document.querySelectorAll<HTMLElement>("tr.episode :is(button, .tag)")].filter(
+    ({ tabIndex }) => tabIndex === 0,
+  );
+const focused = () => {
+  const { activeElement } = document;
+  return [activeElement?.closest("tr")?.querySelector("button")?.ariaLabel, activeElement?.ariaLabel];
+};
+const press = (key: string) => fireEvent.keyDown(document.activeElement ?? document.body, { key });
+
+test("the episodes of a season are one stop, and the arrow keys go between them", async () => {
+  await open(SHOW);
+  fireEvent.click(season_("Season 2"));
+  await waitFor(() => expect(isOpen("Season 2")).toBe(true));
+  expect(stops().map(({ ariaLabel }) => ariaLabel)).toEqual(["Episode 1", "Episode 1"]);
+  stops()[0]?.focus();
+  press("ArrowUp");
+  press("ArrowLeft");
+  expect(focused()).toEqual(["Episode 1", "Episode 1"]);
+  press("ArrowRight");
+  press("ArrowRight");
+  press("ArrowRight");
+  expect(focused()).toEqual(["Episode 1", "Danish: missing"]);
+  expect(stops()[0]).toBe(document.activeElement);
+  expect(stops()).toHaveLength(2);
+  press("ArrowRight");
+  expect(focused()).toEqual(["Episode 1", "Danish: missing"]);
+  // The second has only two languages that it needs.
+  press("ArrowDown");
+  expect(focused()).toEqual(["Episode 2", "Swedish: unknown"]);
+  press("End");
+  expect(focused()[0]).toBe("Episode 3");
+  press("ArrowDown");
+  expect(focused()[0]).toBe("Episode 3");
+  press("Home");
+  press("ArrowLeft");
+  press("ArrowLeft");
+  expect(focused()).toEqual(["Episode 1", "Episode 1"]);
+  expect(stops()).toHaveLength(2);
+});
+
+test("the stop stays through a reload that takes its tag, and through closing its season", async () => {
+  let title = SHOW;
+  await open(SHOW, "", { "GET /titles/1": () => [200, title] });
+  within(row("Episode 1")).getByRole("img", { name: "Danish: missing" }).focus();
+  press("ArrowDown");
+  expect(focused()).toEqual(["Episode 2", "Swedish: unknown"]);
+  const better = file(32, ["embedded", "not_needed", "not_needed"]);
+  const [first, , last] = third as [Episode, Episode, Episode];
+  title = shown([season(3, [first, episode(2, [better]), last])], [lacking, better, full(33)]);
+  await act(() => queryClient.invalidateQueries());
+  await waitFor(() => expect(tags(row("Episode 2"))).toEqual(["English: embedded"]));
+  expect(focused()).toEqual(["Episode 2", "English: embedded"]);
+  title = shown([season(3, [first])], [lacking]);
+  await act(() => queryClient.invalidateQueries());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Episode 2" })).toBeNull());
+  expect(focused()[0]).toBe("Episode 1");
+  expect(stops()).toHaveLength(1);
+  fireEvent.click(season_("Season 3"));
+  await waitFor(() => expect(isOpen("Season 3")).toBe(false));
+  fireEvent.click(season_("Season 3"));
+  await waitFor(() => expect(stops()).toHaveLength(1));
+});
+
+test("a long season has its one stop while it is drawn, and the focus stays where it is", async () => {
+  const table = await open(long(300));
+  expect(stops()).toHaveLength(1);
+  stops()[0]?.focus();
+  press("End");
+  const at = focused();
+  expect(at[0]).not.toBe("Episode 1");
+  await waitFor(() => expect(table.getAttribute("aria-busy")).toBe("false"), { timeout: 5_000 });
+  expect(focused()).toEqual(at);
+  expect(stops()).toHaveLength(1);
+}, 15_000);
+
+test("a link to an episode opens it, scrolls to it and gives it the focus", async () => {
+  const seen: string[] = [];
+  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+    seen.push(this.querySelector("button")?.ariaLabel ?? "");
+  };
+  await open(long(300), "?open=1&episodes=250#250");
+  await waitFor(() => expect(focused()).toEqual(["Episode 250", "Episode 250"]));
+  expect(seen).toEqual(["Episode 250"]);
+  expect(row("Episode 250").getAttribute("data-key")).toBe("250");
+  expect(within(row("Episode 250")).getByRole("button").getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("region", { name: "Episode 250.mkv" })).toBeTruthy();
+}, 15_000);
+
+test("a link to an episode that is there no longer shows the show", async () => {
+  await open(SHOW, "?open=3&episodes=999#999");
+  await waitFor(() => expect(isOpen("Season 3")).toBe(true));
+  expect(stops()).toHaveLength(1);
+});
 
 test("on a phone the languages stand below the name", async () => {
   device.dark = true;

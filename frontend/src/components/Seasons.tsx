@@ -1,14 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import {
+  type KeyboardEvent,
+  memo,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { useLocation, useSearchParams } from "react-router";
 import { type Episode, type Profile, profilesQuery, type Season, type Title, type VideoFile } from "../api";
 import { NameList } from "./Inspector";
 import { useLanes } from "./Lanes";
-import { type LanguageState, LanguageTags, type Names } from "./LanguageTag";
+import { type LanguageState, LanguageTags, type Names, tagged } from "./LanguageTag";
 import { Legend } from "./Legend";
 import { Mark, STATUSES } from "./Mark";
 import { useIsNarrow } from "./narrow";
-import { fileProblems, forSome, isAway, whyNoLanguagesOf, whyNot } from "./reasons";
+import { fileProblems, isAway, seasonGaps, whyNoLanguagesOf, whyNot } from "./reasons";
 import { count, parted, plural } from "./text";
 import { VideoDetails } from "./VideoDetails";
 
@@ -57,6 +65,10 @@ function counted(episodes: Episode[]): Group["languages"] {
 
 const keyOf = ({ id, file_ids }: Episode) => (id === null ? `v${file_ids[0]}` : `${id}`);
 
+/** What follows the address of a show, so that it opens at this episode. */
+export const toEpisode = (season: number | null, id: number | null) =>
+  `?open=${season ?? "other"}${id === null ? "" : `&episodes=${id}#${id}`}`;
+
 /** What is open is in the address: it survives a reload and the way back also where nothing may be stored. */
 const NONE = "none";
 function useOpened(groups: Group[]) {
@@ -92,19 +104,20 @@ function toggle(keys: Set<string>, key: string) {
 const FIRST = 40;
 const STEP = 60;
 
-/** How many rows of each open season are drawn. */
-function useDrawn(groups: Group[], opened: ReadonlySet<string>) {
-  const start = (keys: ReadonlySet<string>, before: Record<string, number> = {}) => {
+/** How many rows of each open season are drawn, at first at least as far as the row `to`. */
+function useDrawn(groups: Group[], opened: ReadonlySet<string>, to: string | undefined) {
+  const start = (keys: ReadonlySet<string>, before: Record<string, number>, to?: string) => {
     const now = { ...before };
     let left = FIRST;
     for (const { key, episodes } of groups) {
       if (!keys.has(key)) continue;
-      now[key] = Math.min(episodes.length, left);
-      left -= now[key];
+      const place = to === undefined ? -1 : episodes.findIndex((episode) => keyOf(episode) === to);
+      now[key] = Math.min(episodes.length, Math.max(left, place + 1 + (place < 0 ? 0 : FIRST)));
+      left = Math.max(0, left - now[key]);
     }
     return now;
   };
-  const [drawn, setDrawn] = useState(() => start(opened));
+  const [drawn, setDrawn] = useState(() => start(opened, {}, to));
   const next = groups.find(
     ({ key, episodes }) => opened.has(key) && (drawn[key] ?? 0) < episodes.length,
   )?.key;
@@ -128,15 +141,154 @@ function useDrawn(groups: Group[], opened: ReadonlySet<string>) {
   };
 }
 
+interface Place {
+  visit: string;
+  key: string;
+  /** From the top of the window. */
+  top: number;
+}
+
+const PLACE = "place";
+/** The key is that of the router: whoever follows a link again is not on the same visit. */
+const visit = () => `${history.state?.key} ${location.href}`;
+/** Undefined when it is of another visit, or nothing may be stored. */
+function placeBefore(): Place | undefined {
+  try {
+    const place = JSON.parse(sessionStorage.getItem(PLACE) ?? "null");
+    return place?.visit === visit() ? place : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where to begin on the page: where it was before a reload, or at the episode of a link. */
+function useBeginning(isReady: boolean) {
+  const { hash } = useLocation();
+  const table = useRef<HTMLTableElement>(null);
+  const [before] = useState(placeBefore);
+  const linked = hash.slice(1) || undefined;
+  const to = useRef(before?.key ?? linked);
+  const rowOf = (key: string) =>
+    table.current?.querySelector<HTMLElement>(`tr.episode[data-key="${CSS.escape(key)}"]`);
+
+  // Not before the header has its last height, as not every browser makes up for what grows above.
+  useEffect(() => {
+    if (!isReady || to.current === undefined) return;
+    const row = rowOf(to.current);
+    to.current = undefined;
+    if (before) {
+      sessionStorage.removeItem(PLACE);
+      if (row) scrollBy(0, row.getBoundingClientRect().top - before.top);
+    } else if (row) {
+      row.scrollIntoView({ block: "start" });
+      row.querySelector("button")?.focus({ preventScroll: true });
+    }
+  });
+  // The browser gives up its own place before the episodes are there.
+  useEffect(() => {
+    const keep = () => {
+      for (const row of table.current?.querySelectorAll<HTMLElement>("tr.episode") ?? []) {
+        const { top, bottom } = row.getBoundingClientRect();
+        if (bottom <= 0) continue;
+        const place: Place = { visit: visit(), key: row.dataset.key ?? "", top };
+        try {
+          if (scrollY > 0) sessionStorage.setItem(PLACE, JSON.stringify(place));
+        } catch {
+          // Then the page begins at its top.
+        }
+        return;
+      }
+    };
+    addEventListener("pagehide", keep);
+    return () => removeEventListener("pagehide", keep);
+  }, []);
+  return { table, to: before?.key ?? linked };
+}
+
+/** What can have the focus in the row of an episode: its button, and then its tags. */
+const itemsOf = (row: Element) => [...row.querySelectorAll<HTMLElement>("button, .tag")];
+
+interface Stop {
+  row: string;
+  /** Where the row was, for when it is gone. */
+  place: number;
+  item: number;
+}
+
+/** The episodes of a season are one stop of the tab key. */
+function useStops() {
+  const [stops, setStops] = useState<Record<string, Stop>>({});
+  /** The season with the focus on an episode. */
+  const focused = useRef<HTMLTableSectionElement | null>(null);
+
+  // What has the focus can go when the page is loaded again. What is now the stop gets it.
+  useLayoutEffect(() => {
+    if (!focused.current || document.activeElement !== document.body) return;
+    const season = focused.current;
+    const stop = season.querySelector<HTMLElement>('tr.episode [tabindex="0"]');
+    (stop ?? season.querySelector("button"))?.focus();
+  });
+
+  function onKeyDown(event: KeyboardEvent<HTMLElement>) {
+    const { target, key, currentTarget } = event;
+    const row = target instanceof Element && target.closest("tr.episode");
+    if (!row || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const items = itemsOf(row);
+    const item = items.indexOf(target as HTMLElement);
+    const inRow = { ArrowLeft: items[item - 1], ArrowRight: items[item + 1] };
+    if (key in inRow) {
+      event.preventDefault();
+      return inRow[key as keyof typeof inRow]?.focus();
+    }
+    const rows = [...currentTarget.querySelectorAll("tr.episode")];
+    const place = rows.indexOf(row);
+    const to = { ArrowDown: rows[place + 1], ArrowUp: rows[place - 1], Home: rows[0], End: rows.at(-1) };
+    if (!(key in to)) return;
+    event.preventDefault();
+    const next = to[key as keyof typeof to];
+    if (next)
+      itemsOf(next)
+        .slice(0, item + 1)
+        .at(-1)
+        ?.focus();
+  }
+
+  return {
+    /** Which item of which of these rows is the stop. */
+    stopOf(season: string, rows: readonly Episode[]) {
+      const stop = stops[season] ?? { row: "", place: 0, item: 0 };
+      const found = rows.findIndex((episode) => keyOf(episode) === stop.row);
+      return { place: found < 0 ? Math.min(stop.place, rows.length - 1) : found, item: stop.item };
+    },
+    handlers: (season: string) => ({
+      onKeyDown,
+      onFocus({ target, currentTarget }: { target: Element; currentTarget: HTMLTableSectionElement }) {
+        const row = target.closest<HTMLElement>("tr.episode");
+        focused.current = row ? currentTarget : null;
+        if (!row) return;
+        const place = [...currentTarget.querySelectorAll("tr.episode")].indexOf(row);
+        const stop = { row: row.dataset.key ?? "", place, item: itemsOf(row).indexOf(target as HTMLElement) };
+        setStops((now) => ({ ...now, [season]: stop }));
+      },
+      onBlur({ currentTarget }: { currentTarget: Element }) {
+        // Another window can take the focus, and gives it back.
+        if (!currentTarget.contains(document.activeElement)) focused.current = null;
+      },
+    }),
+  };
+}
+
 const NO_PROFILES: Profile[] = [];
 
 /** All episodes of a show, by season. */
 export function Seasons({ title, names, onAsked }: Props) {
-  const { data: profiles = NO_PROFILES } = useQuery(profilesQuery);
+  const { data: profiles = NO_PROFILES, isPending: awaitsProfiles } = useQuery(profilesQuery);
   const isNarrow = useIsNarrow();
   const groups = groupsOf(title);
   const { seasons, episodes, write } = useOpened(groups);
-  const { drawn, isComplete, begin } = useDrawn(groups, seasons);
+  const { table, to } = useBeginning(!awaitsProfiles);
+  const { drawn, isComplete, begin } = useDrawn(groups, seasons, to);
+  const { stopOf, handlers } = useStops();
   const files = useFilesById(title.files);
   const columns = isNarrow ? 2 : 4;
 
@@ -183,6 +335,7 @@ export function Seasons({ title, names, onAsked }: Props) {
       </div>
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: Each row has a button, whose clicks arrive here too. */}
       <table
+        ref={table}
         aria-label="Episodes"
         aria-busy={!isComplete}
         onClick={({ target }) => target instanceof Element && onToggle(target)}
@@ -213,8 +366,9 @@ export function Seasons({ title, names, onAsked }: Props) {
           const isOpen = seasons.has(group.key);
           const shown = isOpen ? group.episodes.slice(0, drawn[group.key] ?? 0) : [];
           const left = isOpen ? group.episodes.length - shown.length : 0;
+          const stop = stopOf(group.key, shown);
           return (
-            <tbody key={group.key}>
+            <tbody key={group.key} {...handlers(group.key)}>
               <tr className="season" data-key={group.key}>
                 <th scope="rowgroup" colSpan={columns}>
                   <h2>
@@ -230,7 +384,7 @@ export function Seasons({ title, names, onAsked }: Props) {
                   </span>
                 </th>
               </tr>
-              {shown.map((episode) => {
+              {shown.map((episode, place) => {
                 const key = keyOf(episode);
                 const isShown = episodes.has(key);
                 return [
@@ -243,6 +397,7 @@ export function Seasons({ title, names, onAsked }: Props) {
                     names={names}
                     isOpen={isShown}
                     isNarrow={isNarrow}
+                    stop={place === stop.place ? stop.item : null}
                   />,
                   isShown && (
                     <tr className="details" key={`${key} details`}>
@@ -300,13 +455,6 @@ interface LacksProps {
 /** What a season does not have, or is not known of it. */
 function Lacks({ group, files, profiles, names }: LacksProps) {
   const { episodes, languages } = group;
-  const videos = episodes.map((episode) => filesOf(episode, files));
-  const reasons = videos.map((its, place) =>
-    its.every(isAway) || episodes[place]?.languages.length === 0 ? whyNoLanguagesOf(its, profiles) : null,
-  );
-  const unread = videos.filter(
-    (its, place) => reasons[place] === null && its.some((file) => !isAway(file) && file.state === "pending"),
-  ).length;
   const told: [key: string, ReactNode][] = (["missing", "unknown"] as const).flatMap((what) => {
     const gaps = languages.filter((each) => each.required && each[what] > 0);
     if (gaps.length === 0) return [];
@@ -316,13 +464,8 @@ function Lacks({ group, files, profiles, names }: LacksProps) {
     ]);
     return [[what, [<Mark key="mark" status={what} />, " ", ...list]] as [string, ReactNode]];
   });
-  if (unread > 0) told.push(["unread", `${count(unread)} not read yet`]);
-  for (const reason of new Set(reasons)) {
-    if (reason === null) continue;
-    const number = reasons.filter((each) => each === reason).length;
-    const text = number === episodes.length ? reason : forSome(reason, count(number));
-    if (text) told.push([reason, text]);
-  }
+  const videos = episodes.map((episode) => filesOf(episode, files));
+  for (const gap of seasonGaps(videos, profiles)) told.push([gap, gap]);
   if (told.length === 0) return "Complete";
   return told.map(([key, text]) => <span key={key}>{text}</span>);
 }
@@ -335,24 +478,28 @@ interface RowProps {
   names: Names;
   isOpen: boolean;
   isNarrow: boolean;
+  /** The place of its item that the tab key goes to. Null when it goes to another row. */
+  stop: number | null;
 }
 
 const EpisodeRow = memo(function EpisodeRow(props: RowProps) {
-  const { id, episode, files, profiles, names, isOpen, isNarrow } = props;
+  const { id, episode, files, profiles, names, isOpen, isNarrow, stop } = props;
   const { number, audio, other_languages } = episode;
   const its = filesOf(episode, files);
   const isKnown = episode.id !== null;
   const name = isKnown ? episode.name : parted(its[0]?.path ?? "")[1];
-  const problems = fileProblems(its);
+  const problems = fileProblems(its, profiles);
   const isKept = its.some((file) => !isAway(file));
   const languages = isKept ? episode.languages.map((state) => withReason(state, its)) : [];
+  // The last one when a reload took the one that was the stop.
+  const at = stop === null ? -1 : Math.min(stop, tagged(languages).length);
   const tags = (
     <LanguageTags
       languages={languages}
       names={names}
       others={isKept ? other_languages : []}
       empty={whyNoLanguagesOf(its, profiles)}
-      focusable
+      tabStop={at - 1}
     />
   );
   return (
@@ -360,6 +507,7 @@ const EpisodeRow = memo(function EpisodeRow(props: RowProps) {
       <th scope="row">
         <button
           type="button"
+          tabIndex={at === 0 ? 0 : -1}
           aria-expanded={isOpen}
           aria-label={isKnown ? `Episode ${number ?? "without a number"}` : name || "Video"}
         >

@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation } from "react-router";
 import { expect, test } from "vitest";
 import type { Progress, ReviewItem, ReviewTab } from "../api";
-import { type Answers, type Asked, page, serve, show } from "../test-api";
+import { type Answers, type Asked, later, page, serve, show } from "../test-api";
 import Review from "./Review";
 
 const NAMES: Record<string, string> = { en: "English", sv: "Swedish", es: "Spanish" };
@@ -123,6 +123,27 @@ test.each<[ReviewTab, ReviewItem, string[]]>([
     subtitle({ reason: "low_confidence" }),
     ["Its text fits no language clearly.", "such as Alien (1979).sv.srt"],
   ],
+  [
+    "language",
+    subtitle({ reason: "too_short", form: "forced", path: "Alien (1979)/Alien (1979).forced.srt" }),
+    ["such as Alien (1979).sv.forced.srt"],
+  ],
+  [
+    "language",
+    subtitle({ reason: "not_text", form: "sdh", path: "Alien (1979)/Alien (1979).SDH.sup" }),
+    ["such as Alien (1979).sv.sdh.sup"],
+  ],
+  [
+    "language",
+    subtitle({ reason: "too_short", form: "sdh", path: "Alien (1979)/Alien (1979).cc.srt" }),
+    ["such as Alien (1979).sv.sdh.srt"],
+  ],
+  // Without a marker that is known, nothing of the name is taken away.
+  [
+    "language",
+    subtitle({ reason: "too_short", path: "The Forced/The Forced.srt" }),
+    ["such as The Forced.sv.srt"],
+  ],
   ["language", subtitle({ reason: "mixed" }), ["counts for none", "one file for each language"]],
   [
     "disagree",
@@ -144,6 +165,11 @@ test.each<[ReviewTab, ReviewItem, string[]]>([
   ],
   ["unmatched", subtitle({ places: [] }), ["No video beside it has this name."]],
   ["unmatched", subtitle({}), ["It may belong to this video", "Alien"]],
+  [
+    "unmatched",
+    subtitle({ places: [place, { ...place, title_id: 5 }] }),
+    ["It may belong to one of these videos, but"],
+  ],
   [
     "names",
     subtitle({ language: "es", suggestion: { name: "Alien (1979).es.srt", conflict: null } }),
@@ -178,11 +204,24 @@ test.each<[ReviewTab, ReviewItem, string[]]>([
   expect(buttons).toHaveLength(tab === "unreadable_videos" ? 1 : 0);
 });
 
-test("an episode leads to its season", async () => {
+test("an episode leads to itself, and a video that is none to where it is listed", async () => {
   const its = { ...place, kind: "series", name: "Show", year: null, season: 0, episode: 3 } as const;
-  open(() => ({ language: [subtitle({ reason: "mixed", places: [{ ...its, episode_name: "Three" }] })] }));
+  open(() => ({
+    language: [
+      subtitle({
+        reason: "mixed",
+        places: [
+          { ...its, episode_name: "Three", episode_id: 31 },
+          { ...place, kind: "series", name: "Other" },
+        ],
+      }),
+    ],
+  }));
   const link = await screen.findByRole("link", { name: "Show" });
-  expect(link.getAttribute("href")).toBe("/library/4?open=0");
+  expect(link.getAttribute("href")).toBe("/library/4?open=0&episodes=31#31");
+  expect(screen.getByRole("link", { name: "Other (1979)" }).getAttribute("href")).toBe(
+    "/library/4?open=other",
+  );
   expect(link.closest("li")?.textContent).toBe("Show, specials, episode 3: Three");
 });
 
@@ -215,6 +254,16 @@ test("a video is read again, and the focus stays on the page when it goes from t
   expect(await screen.findByText("Nothing to review here.")).toBeTruthy();
   expect(sent).toHaveLength(1);
   await waitFor(() => expect(document.activeElement?.className).toBe("reason"));
+  expect(screen.getByRole("status").textContent).toBe("Alien (1979).mkv: SubMon reads this video next.");
+  fireEvent.click(screen.getByRole("link", { name: /^Unknown videos/ }));
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe(""));
+});
+
+test("the list does not wait for the profiles, which only give an example", async () => {
+  open(() => ({ language: [subtitle({ reason: "too_short" })] }), "", {
+    "GET /profiles": () => later().answer,
+  });
+  expect((await item()).textContent).toContain("Its text is too short to tell the language.");
 });
 
 test("a folder that is away is named", async () => {

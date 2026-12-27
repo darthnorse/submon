@@ -26,6 +26,7 @@ import { type Names, useLanguageNames } from "../components/LanguageTag";
 import { Pager } from "../components/Pager";
 import { Path } from "../components/Path";
 import { ROOT_PROBLEMS, retried, reviewed } from "../components/reasons";
+import { toEpisode } from "../components/Seasons";
 import { Tabs } from "../components/Tabs";
 import { parted, plural } from "../components/text";
 
@@ -60,6 +61,7 @@ export default function Review() {
   const { data: roots = [] } = useQuery(rootsQuery);
   const { data: profiles } = useQuery(profilesQuery);
   const { data: servers } = useQuery(serversQuery);
+  const [answer, setAnswer] = useState<Answer | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const hadFocus = useRef(false);
   // An item that is dealt with goes, and takes the focus with it.
@@ -104,7 +106,15 @@ export default function Review() {
         </p>
       ))}
       {error && !data && <Failure problem={error} onRetry={refetch} />}
-      {isListed && names && profiles && (
+      {/* Above the list: a video that is read goes from it at once. */}
+      <p role="status" className="notice">
+        {answer?.tab === tab && (
+          <>
+            <bdi>{answer.name}</bdi>: {answer.text}
+          </>
+        )}
+      </p>
+      {isListed && names && (
         // biome-ignore lint/a11y/noStaticElementInteractions: It only remembers where the focus was.
         <div
           ref={list}
@@ -132,7 +142,8 @@ export default function Review() {
                     names={names}
                     root={roots.find(({ id }) => id === item.root_id)}
                     server={servers?.[0]?.name}
-                    code={profiles[0]?.rules[0]?.language}
+                    code={profiles?.[0]?.rules[0]?.language}
+                    onAnswer={setAnswer}
                   />
                 ))}
               </ul>
@@ -154,6 +165,12 @@ export default function Review() {
   );
 }
 
+interface Answer {
+  tab: ReviewTab;
+  name: string;
+  text: string;
+}
+
 interface ItemProps {
   item: ReviewItem;
   tab: ReviewTab;
@@ -162,9 +179,10 @@ interface ItemProps {
   server: string | undefined;
   /** Of a language that the owner wants, for an example. */
   code: string | undefined;
+  onAnswer: (answer: Answer | null) => void;
 }
 
-function Item({ item, tab, names, server, code }: ItemProps) {
+function Item({ item, tab, names, server, code, onAnswer }: ItemProps) {
   const { root_path, path, places, suggestion, message } = item;
   const [folder, name] = parted(path);
   const { wrong, advice } = reviewed(tab, item, { nameOf: names.of, server, code });
@@ -201,7 +219,7 @@ function Item({ item, tab, names, server, code }: ItemProps) {
               <p className="path">{message}</p>
             </details>
           )}
-          <ReadAgain id={item.id} />
+          <ReadAgain id={item.id} onAnswer={(text) => onAnswer(text ? { tab, name, text } : null)} />
         </>
       )}
     </li>
@@ -214,12 +232,12 @@ function Places({ places }: { places: Place[] }) {
   return (
     <ul className="places">
       {places.slice(0, MOST_PLACES).map((place) => {
-        const { title_id, kind, name, year, season, episode, episode_name } = place;
+        const { title_id, kind, name, year, season, episode, episode_name, episode_id } = place;
         const its =
           season === null
             ? []
             : [season === 0 ? "specials" : `season ${season}`, episode !== null && `episode ${episode}`];
-        const open = kind === "series" ? `?open=${season ?? "other"}` : "";
+        const open = kind === "series" ? toEpisode(season, episode_id) : "";
         return (
           <li key={`${title_id} ${season} ${episode}`}>
             <Link to={`/library/${title_id}${open}`}>
@@ -240,16 +258,14 @@ function Places({ places }: { places: Place[] }) {
   );
 }
 
-function ReadAgain({ id }: { id: number }) {
-  const [told, setTold] = useState<string | null>(null);
+function ReadAgain({ id, onAnswer }: { id: number; onAnswer: (text: string | null) => void }) {
   const reading = useAction(async () => {
-    setTold(null);
-    setTold(retried(await ok(api.POST("/api/v1/files/{id}/retry", { params: { path: { id } } }))));
+    onAnswer(null);
+    onAnswer(retried(await ok(api.POST("/api/v1/files/{id}/retry", { params: { path: { id } } }))));
     forget(progressQuery, { queryKey: ["review"] });
   });
   return (
     <>
-      <p role="status">{told}</p>
       {reading.problem && <Failure problem={reading.problem} />}
       <Button busy={reading.busy} waiting="Wait…" onClick={reading.start}>
         Read again

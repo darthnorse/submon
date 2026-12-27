@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { api, ok, type Profile, profilesQuery, queryClient, type Title, titleQuery, useAction } from "../api";
 import { Failure } from "./Failure";
 import { Heading } from "./Heading";
@@ -39,7 +39,7 @@ export function TitleHeader({ title, names, onAsked }: Props) {
               (["missing", "unknown"] as const).map(
                 (what) =>
                   gaps(what).length > 0 && (
-                    <Fragment key={what}>
+                    <div key={what}>
                       <dt>
                         <Mark status={what} />
                       </dt>
@@ -50,19 +50,19 @@ export function TitleHeader({ title, names, onAsked }: Props) {
                           ))}
                         </Listed>
                       </dd>
-                    </Fragment>
+                    </div>
                   ),
               )}
             {audio.length > 0 && (
-              <>
+              <div>
                 <dt>Audio</dt>
                 <dd>
                   <NameList codes={audio} names={names} />
                 </dd>
-              </>
+              </div>
             )}
             {kind === "series" && folders.length > 0 && (
-              <>
+              <div>
                 <dt>{folders.length === 1 ? "Folder" : "Folders"}</dt>
                 <dd>
                   {folders.map((folder) => (
@@ -71,7 +71,7 @@ export function TitleHeader({ title, names, onAsked }: Props) {
                     </span>
                   ))}
                 </dd>
-              </>
+              </div>
             )}
             {!isGone && <PickedProfile title={title} names={names} onAsked={onAsked} />}
             <Ids title={title} />
@@ -86,7 +86,7 @@ function Listed({ children }: { children: ReactNode[] }) {
   return children.map((child, place) => [place > 0 && ", ", child]);
 }
 
-function lengthOf({ kind, year, duration, videos, seasons }: Title) {
+function lengthOf({ kind, year, duration, videos, seasons, unnumbered }: Title) {
   const facts = [year];
   const said: string[] = [];
   if (kind === "movie") {
@@ -96,7 +96,11 @@ function lengthOf({ kind, year, duration, videos, seasons }: Title) {
     const hasSpecials = numbered < seasons.length;
     const named = [numbered > 0 && plural(numbered, "season"), hasSpecials && "specials"].filter(Boolean);
     if (named.length > 0) said.push(named.join(" and "));
-    said.push(plural(videos, "episode"));
+    const others = unnumbered.length;
+    const episodes = videos - others;
+    if (others === 0) said.push(plural(episodes, "episode"));
+    else if (episodes === 0) said.push(plural(others, "video"));
+    else said.push(`${plural(episodes, "episode")} and ${plural(others, "other video")}`);
   }
   return [...facts, ...said].filter(Boolean).join(", ");
 }
@@ -127,7 +131,7 @@ function Ids({ title }: { title: Title }) {
   const known = SITES.filter(({ key }) => title[key]);
   if (known.length === 0) return null;
   return (
-    <>
+    <div>
       <dt>Known as</dt>
       <dd className="ids">
         {known.map(({ site, key, form, link }) => {
@@ -144,7 +148,7 @@ function Ids({ title }: { title: Title }) {
           );
         })}
       </dd>
-    </>
+    </div>
   );
 }
 
@@ -190,7 +194,7 @@ function PickedProfile({ title, names, onAsked }: Props) {
   const source = sources.length === 1 && sources[0] ? PROFILE_FROM[sources[0]] : null;
 
   return (
-    <>
+    <div>
       <dt>Profile</dt>
       <dd>
         {(profiles.length > 1 || picked) && (
@@ -216,7 +220,7 @@ function PickedProfile({ title, names, onAsked }: Props) {
         ))}
         {title.profiles.length === 0 && <span className="block">Not worked out yet</span>}
       </dd>
-    </>
+    </div>
   );
 }
 

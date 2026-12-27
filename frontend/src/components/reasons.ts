@@ -60,20 +60,59 @@ export function whyNoLanguagesOf(files: readonly VideoFile[], profiles: readonly
   return whyNoLanguages(files.length > 0 && its.length === 0, ids, profiles);
 }
 
-const FOR_SOME: Record<NoLanguages, string | null> = {
-  "Folder not available": "in a folder that is not available",
-  "Not checked yet": "not checked yet",
-  "The file is gone": "whose file is gone",
-  "The files are gone": "whose files are gone",
-  // It lacks nothing.
-  [WANTS_NONE]: null,
+/** It is there, but nothing is known of its languages, which its profile asks for. */
+const isUnchecked = (file: VideoFile, profiles: readonly Profile[]) =>
+  !isAway(file) && file.languages.length === 0 && whyNoLanguagesOf([file], profiles) !== WANTS_NONE;
+
+type FileGap = "gone" | "away" | "unchecked" | "unread";
+/** For all videos of a season, for some of them, and for videos of which another file is fine. */
+const FILE_GAPS: Record<FileGap, Record<"all" | "some" | "part", (number: number) => string>> = {
+  gone: {
+    all: (number) => (number === 1 ? "The file is gone" : "The files are gone"),
+    some: (number) => `${count(number)} whose ${number === 1 ? "file is" : "files are"} gone`,
+    part: (number) => `${count(number)} with a file that is gone`,
+  },
+  away: {
+    all: () => "Folder not available",
+    some: (number) => `${count(number)} in a folder that is not available`,
+    part: (number) => `${count(number)} with a file in a folder that is not available`,
+  },
+  unchecked: {
+    all: () => "Not checked yet",
+    some: (number) => `${count(number)} not checked yet`,
+    part: (number) => `${count(number)} with a file not checked yet`,
+  },
+  unread: {
+    all: (number) => `${count(number)} not read yet`,
+    some: (number) => `${count(number)} not read yet`,
+    part: (number) => `${count(number)} with a file not read yet`,
+  },
 };
-/** The same where it is about so many videos of several. */
-export const forSome = (reason: NoLanguages, number: string) =>
-  FOR_SOME[reason] && `${number} ${FOR_SOME[reason]}`;
+
+/** What keeps a season from being known in full, by the files of each of its videos. */
+export function seasonGaps(videos: readonly VideoFile[][], profiles: readonly Profile[]): string[] {
+  const gapOf = (file: VideoFile): FileGap | null => {
+    if (isGone(file)) return "gone";
+    if (isAway(file)) return "away";
+    if (isUnchecked(file, profiles)) return "unchecked";
+    return file.state === "pending" && file.languages.length > 0 ? "unread" : null;
+  };
+  const gaps = videos.map((files) => (files.length === 0 ? ["unchecked" as const] : files.map(gapOf)));
+  const told = (Object.keys(FILE_GAPS) as FileGap[]).flatMap((gap) => {
+    const whole = gaps.filter((its) => its.every((each) => each === gap)).length;
+    const part = gaps.filter((its) => its.includes(gap)).length - whole;
+    const { all, some, part: ofPart } = FILE_GAPS[gap];
+    return [
+      ...(whole > 0 ? [(whole === videos.length ? all : some)(whole)] : []),
+      ...(part > 0 ? [ofPart(part)] : []),
+    ];
+  });
+  const wantsNone = videos.every((files) => whyNoLanguagesOf(files, profiles) === WANTS_NONE);
+  return told.length === 0 && wantsNone ? [WANTS_NONE] : told;
+}
 
 /** What is wrong with the files of one video, as far as its languages do not say it. */
-export function fileProblems(files: readonly VideoFile[]): string[] {
+export function fileProblems(files: readonly VideoFile[], profiles: readonly Profile[]): string[] {
   const all = files.length;
   const problems: [one: string, ones: string, many: string, fits: (file: VideoFile) => boolean][] = [
     ["", "is gone", "are gone", isGone],
@@ -85,6 +124,7 @@ export function fileProblems(files: readonly VideoFile[]): string[] {
       "were only read in part",
       ({ state }) => state === "partial",
     ],
+    ["", "is not checked yet", "are not checked yet", (file) => isUnchecked(file, profiles)],
   ];
   const left = new Set(files);
   return problems.flatMap(([one, ones, many, fits]) => {
@@ -183,6 +223,16 @@ interface ReviewContext {
   code: string | undefined;
 }
 
+/** The marker that the backend reads at the end of a name, and its form in a suggested name. */
+const MARKER = /[ ._-]+(sdh|cc|hi|forced|foreign)$/i;
+
+function exampleName(name: string, code: string, form: ReviewItem["form"]) {
+  const dot = name.lastIndexOf(".");
+  const isMarked = form === "sdh" || form === "forced";
+  const stem = isMarked ? name.slice(0, dot).replace(MARKER, "") : name.slice(0, dot);
+  return `${stem}.${code}${isMarked ? `.${form}` : ""}${name.slice(dot)}`;
+}
+
 const NAME_IT = "If you know the language, put its code into the name";
 const REVIEW_LANGUAGE: Record<NonNullable<ReviewItem["reason"]>, [wrong: string, advice: string]> = {
   pending: ["SubMon has not checked it yet.", ""],
@@ -212,10 +262,9 @@ export function reviewed(
   switch (tab) {
     case "language": {
       const [wrong, advice] = reason ? REVIEW_LANGUAGE[reason] : ["Its language is not known.", NAME_IT];
-      const [, name] = parted(path);
-      const dot = name.lastIndexOf(".");
-      const example = `${name.slice(0, dot)}.${found ?? code ?? "en"}${name.slice(dot)}`;
-      return { wrong, advice: advice === NAME_IT ? `${NAME_IT}, such as ${example}` : advice };
+      const example = found ?? code;
+      if (advice !== NAME_IT || !example) return { wrong, advice };
+      return { wrong, advice: `${NAME_IT}, such as ${exampleName(parted(path)[1], example, item.form)}` };
     }
     case "disagree":
       return {
@@ -228,7 +277,7 @@ export function reviewed(
     case "unmatched":
       return places.length > 0
         ? {
-            wrong: "It may belong to this video, but its name is another.",
+            wrong: `It may belong to ${places.length === 1 ? "this video" : "one of these videos"}, but its name is another.`,
             advice: "If it does, give it the name of the video, with the language after it.",
           }
         : {

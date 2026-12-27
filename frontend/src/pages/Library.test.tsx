@@ -654,3 +654,45 @@ test("a clock that is set back does not make the list load without a pause", asy
   await pass(8);
   expect(times()).toBeLessThanOrEqual(4);
 });
+
+const counts = (values: object = {}) => ({
+  language: 0,
+  disagree: 0,
+  unmatched: 0,
+  names: 0,
+  unknown_videos: 0,
+  unreadable_videos: 0,
+  ...values,
+});
+
+test("the way to the review is there when a tab has something, and adds nothing up", async () => {
+  const review = { items: [], total: 0, page: 1, pages: 1 };
+  open(() => listed(THREE), { "GET /review": () => [200, { ...review, counts: counts() }] });
+  await screen.findByRole("grid");
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(screen.queryByRole("link", { name: /^To review/ })).toBeNull();
+  cleanup();
+  open(() => listed(THREE), {
+    "GET /review": () => [200, { ...review, counts: counts({ names: 2, unmatched: 1 }) }],
+  });
+  expect((await screen.findByRole("link", { name: /^To review/ })).textContent).toBe("To review");
+});
+
+test("on a phone the filters are behind a button that says how many are set", async () => {
+  device.dark = true;
+  open(() => listed(THREE));
+  await screen.findByRole("table");
+  const folded = () => screen.getByRole("button", { name: /^Filters and order/ });
+  expect(screen.getByRole("searchbox", { name: "Find" })).toBeTruthy();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(folded().textContent).toBe("Filters and order");
+  fireEvent.click(folded());
+  expect(folded().getAttribute("aria-expanded")).toBe("true");
+  fireEvent.change(screen.getByRole("combobox", { name: "Subtitles" }), { target: { value: "missing" } });
+  await waitFor(() => expect(folded().textContent).toBe("Filters and order, 1 set"));
+  fireEvent.change(screen.getByRole("combobox", { name: "Order" }), { target: { value: "year" } });
+  await waitFor(() => expect(folded().textContent).toBe("Filters and order, 2 set"));
+  fireEvent.click(folded());
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(folded().textContent).toBe("Filters and order, 2 set");
+});

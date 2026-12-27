@@ -5,6 +5,7 @@ import {
   expectNoSidewaysScrolling,
   heading,
   makeExample,
+  makeLongSeason,
   takeAway,
   test,
   untilIdle,
@@ -34,7 +35,7 @@ test("a show by season: order, what is missing, and what is open after a reload"
 }) => {
   await makeExample(page, submon);
   await openShow(page);
-  await expect(page.getByText("2015, 3 seasons and specials, 16 episodes")).toBeVisible();
+  await expect(page.getByText("2015, 3 seasons and specials, 15 episodes and 1 other video")).toBeVisible();
   await expect(page.getByRole("heading", { level: 2 })).toHaveText([
     "Season 3",
     "Season 2",
@@ -95,7 +96,7 @@ test("a show by keyboard: seasons, tags and episodes", async ({ page, submon }) 
   await season(page, "Season 3").focus();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Episode 1", exact: true })).toBeFocused();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowRight");
   const tag = episode(page, 1).getByRole("img", { name: "English: missing" });
   await expect(tag).toBeFocused();
   const told = (place: Locator) => place.evaluate((each) => getComputedStyle(each, "::after").display);
@@ -107,7 +108,15 @@ test("a show by keyboard: seasons, tags and episodes", async ({ page, submon }) 
   expect(await other.evaluate((each) => getComputedStyle(each, "::after").content)).toBe(
     '"Danish: missing. None was found."',
   );
-  await page.getByRole("button", { name: "Episode 1", exact: true }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(episode(page, 2).getByRole("img", { name: "English: embedded" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(season(page, "Season 2")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(episode(page, 2).getByRole("img", { name: "English: embedded" })).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(tag).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("region", { name: "Łódź S03E01.mkv" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Episode 1", exact: true })).toBeFocused();
@@ -134,7 +143,7 @@ test("each tab of the review has its example, and nothing is changed from there"
 }) => {
   await makeExample(page, submon);
   await page.goto("/library");
-  await page.getByRole("link", { name: /^To review \d/ }).click();
+  await page.getByRole("link", { name: "To review", exact: true }).click();
   await expect(heading(page, "To review")).toBeFocused();
   const list = page.getByRole("main").getByRole("listitem");
   const item = (name: string) => list.filter({ has: page.getByRole("heading", { name, exact: true }) });
@@ -159,6 +168,81 @@ test("each tab of the review has its example, and nothing is changed from there"
   await expect(item("Partial (1998).mkv")).toContainText("Only a part of this video could be read.");
   await item("Broken (1999).mkv").getByRole("button", { name: "Read again" }).click();
   await untilIdle(page);
+  await expect(page.getByRole("status").filter({ hasText: "Broken (1999).mkv: SubMon" })).toBeVisible();
   await expect(item("Broken (1999).mkv")).toContainText("This video could not be read.");
   await expectAccessible(page);
+});
+
+/** The first episode in the window, and how far from its top. */
+const atTop = (page: Page) =>
+  page.evaluate(() => {
+    for (const row of document.querySelectorAll("tr.episode")) {
+      const { top, bottom } = row.getBoundingClientRect();
+      if (bottom > 0) return [row.querySelector("button")?.ariaLabel, Math.round(top)];
+    }
+  });
+const isDrawn = (page: Page) =>
+  expect(page.getByRole("table", { name: "Episodes" })).toHaveAttribute("aria-busy", "false");
+
+test("a season of 800 episodes opens at once, and keeps its place", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await makeLongSeason(page, 800);
+  await page.goto("/library/1?open=none");
+  await expect(season(page, "Season 1")).toBeVisible();
+  const took = await season(page, "Season 1").evaluate((button: HTMLElement) => {
+    const start = performance.now();
+    button.click();
+    return new Promise<number>((resolve) => {
+      const look = () => {
+        const isThere = document.querySelector("tr.episode");
+        requestAnimationFrame(isThere ? () => setTimeout(() => resolve(performance.now() - start)) : look);
+      };
+      look();
+    });
+  });
+  expect(took).toBeLessThan(1_000);
+  await isDrawn(page);
+  await expect(page.locator("tr.episode")).toHaveCount(800);
+
+  await season(page, "Season 1").focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("End");
+  await expect(season(page, "Episode 800")).toBeFocused();
+  await expect(season(page, "Episode 800")).toBeInViewport();
+  await expect(page.locator("tr.episode :is(button, .tag)[tabindex='0']")).toHaveCount(1);
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await season(page, "Episode 500").evaluate((button) => button.scrollIntoView());
+    const before = await atTop(page);
+    await page.reload();
+    await isDrawn(page);
+    await expect.poll(() => atTop(page)).toEqual(before);
+  }
+});
+
+test("the review leads to the episode itself, also in a season of 800", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await makeLongSeason(page, 800);
+  await page.route("**/api/v1/review?*", (route) => {
+    const place = { title_id: 1, kind: "series", name: "Long", year: 2001, season: 1, episode: 700 };
+    const item = {
+      ...{ id: 1, type: "subtitle", root_id: 1, root_path: "/media/tv", path: "Long/Long S01E700.srt" },
+      ...{ places: [{ ...place, episode_name: null, episode_id: 700 }], form: "full", reason: "mixed" },
+    };
+    const counts = { language: 1, disagree: 0, unmatched: 0, names: 0, unknown_videos: 0 };
+    const json = { items: [item], total: 1, page: 1, pages: 1, counts: { ...counts, unreadable_videos: 0 } };
+    return route.fulfill({ json });
+  });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/review");
+    await page.getByRole("link", { name: "Long (2001)" }).click();
+    await expect(season(page, "Episode 700")).toBeFocused();
+    await expect(page.getByRole("region", { name: "Long S01E700.mkv" })).toBeInViewport();
+    await isDrawn(page);
+    await expect(season(page, "Episode 700")).toBeFocused();
+    const [name, top] = (await atTop(page)) ?? [];
+    expect([name === "Episode 700" || name === "Episode 699", Number(top) < 100]).toEqual([true, true]);
+  }
 });

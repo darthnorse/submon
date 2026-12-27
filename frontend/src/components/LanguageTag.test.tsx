@@ -45,12 +45,12 @@ test("tags keep their order, leave out what is not needed, and say what they mea
         counted({ status: "unknown" }),
       ]}
       others={["es"]}
-      focusable
+      tabStop={1}
     />,
   );
   const tags = screen.getAllByRole("img");
   expect(tags.map((tag) => tag.getAttribute("aria-label"))).toEqual(["فارسی: external", "Swedish: unknown"]);
-  expect(tags.map((tag) => tag.tabIndex)).toEqual([0, 0]);
+  expect(tags.map((tag) => tag.tabIndex)).toEqual([-1, 0]);
   expect(tags[1]?.textContent).toContain("sv ?");
   expect(screen.getByText("Spanish")).toBeTruthy();
 });

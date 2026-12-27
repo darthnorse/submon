@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import {
@@ -375,6 +375,25 @@ test("a show has its numbers", async () => {
   expect(screen.getByText("1 Swedish")).toBeTruthy();
   expect(screen.getByRole("link", { name: /TMDB/ }).getAttribute("href")).toContain("/tv/562");
   expect(queryClient.getQueryCache().find({ queryKey: ["lanes"], exact: false })).toBeUndefined();
+});
+
+test("a video that is no episode is not counted as one", async () => {
+  const other = (id: number) => ({
+    id: null,
+    number: null,
+    name: null,
+    file_ids: [id],
+    audio: [],
+    languages: [],
+    other_languages: [],
+  });
+  let show = { ...title, kind: "series" as const, videos: 16, seasons: [], unnumbered: [other(8)] };
+  open(() => show);
+  expect(await screen.findByText("1988, 15 episodes and 1 other video")).toBeTruthy();
+  cleanup();
+  show = { ...show, videos: 2, unnumbered: [other(8), other(9)] };
+  open(() => show);
+  expect(await screen.findByText("1988, 2 videos")).toBeTruthy();
 });
 
 test("while its folder is away a movie keeps what is known, and nothing is made of it", async () => {

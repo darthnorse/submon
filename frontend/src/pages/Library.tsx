@@ -1,5 +1,14 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { lazy, type RefObject, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import {
+  lazy,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Link, Route, Routes, useSearchParams } from "react-router";
 import {
   forget,
@@ -34,7 +43,7 @@ import { ROOT_PROBLEMS, whyNoLanguages } from "../components/reasons";
 import { Select } from "../components/Select";
 import { Tabs } from "../components/Tabs";
 import { TitleTable } from "../components/TitleTable";
-import { count, plural } from "../components/text";
+import { plural } from "../components/text";
 
 const Title = lazy(() => import("./Title"));
 
@@ -168,37 +177,39 @@ function Library() {
         </div>
         <div className="controls">
           <Search value={filters.q} onChange={(q) => change({ q })} />
-          <Select
-            label="Subtitles"
-            value={asked.show ?? "all"}
-            options={SHOW}
-            onChange={(show) => change({ show })}
-          />
-          <Select
-            label="Language"
-            value={asked.lang ?? ""}
-            options={[
-              ["", "Any"],
-              ...[...new Set([...offered, ...(asked.lang ? [asked.lang] : [])])].map(
-                (code) => [code, names?.of(code) ?? code] as const,
-              ),
-            ]}
-            onChange={(lang) => change({ lang })}
-          />
-          {(profiles.length > 1 || asked.profile) && (
+          <Folded isSet={[asked.show !== "all", asked.lang, asked.profile, asked.sort !== "name"]}>
             <Select
-              label="Profile"
-              value={chosen.length > 0 ? `${asked.profile}` : ""}
-              options={[["", "All"], ...profiles.map(({ id, name }) => [`${id}`, name] as const)]}
-              onChange={(profile) => change({ profile, lang: "" })}
+              label="Subtitles"
+              value={asked.show ?? "all"}
+              options={SHOW}
+              onChange={(show) => change({ show })}
             />
-          )}
-          <Select
-            label="Order"
-            value={asked.sort ?? "name"}
-            options={SORT}
-            onChange={(sort) => change({ sort })}
-          />
+            <Select
+              label="Language"
+              value={asked.lang ?? ""}
+              options={[
+                ["", "Any"],
+                ...[...new Set([...offered, ...(asked.lang ? [asked.lang] : [])])].map(
+                  (code) => [code, names?.of(code) ?? code] as const,
+                ),
+              ]}
+              onChange={(lang) => change({ lang })}
+            />
+            {(profiles.length > 1 || asked.profile) && (
+              <Select
+                label="Profile"
+                value={chosen.length > 0 ? `${asked.profile}` : ""}
+                options={[["", "All"], ...profiles.map(({ id, name }) => [`${id}`, name] as const)]}
+                onChange={(profile) => change({ profile, lang: "" })}
+              />
+            )}
+            <Select
+              label="Order"
+              value={asked.sort ?? "name"}
+              options={SORT}
+              onChange={(sort) => change({ sort })}
+            />
+          </Folded>
         </div>
       </div>
       <Waiting progress={progress} server={servers?.[0]} />
@@ -251,6 +262,21 @@ function Library() {
   );
 }
 
+/** On a phone the filters take half of the screen, so they are behind a button. */
+function Folded({ isSet, children }: { isSet: unknown[]; children: ReactNode }) {
+  const [isOpen, setIsOpen] = useState(false);
+  if (!useIsNarrow()) return children;
+  const number = isSet.filter(Boolean).length;
+  return (
+    <>
+      <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)}>
+        Filters and order{number > 0 && `, ${number} set`}
+      </button>
+      {isOpen && children}
+    </>
+  );
+}
+
 /** Until the overview says it. */
 function ToReview({ changedAt, isBusy }: { changedAt: number; isBusy: boolean }) {
   const query = reviewQuery("language", 1);
@@ -258,8 +284,9 @@ function ToReview({ changedAt, isBusy }: { changedAt: number; isBusy: boolean })
   useEffect(() => {
     if (changedAt) forget({ queryKey: ["review"] });
   }, [changedAt]);
-  const total = data ? Object.values(data.counts).reduce((sum, number) => sum + number, 0) : 0;
-  return <Link to="/review">To review{total > 0 && <span className="count"> {count(total)}</span>}</Link>;
+  // One file can be in several tabs, so that their numbers cannot be added up.
+  const hasSome = data && Object.values(data.counts).some((number) => number > 0);
+  return hasSome && <Link to="/review">To review</Link>;
 }
 
 /** The profiles that the titles can follow. */
