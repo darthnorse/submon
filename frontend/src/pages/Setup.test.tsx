@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import { Route, Routes } from "react-router";
 import { expect, test } from "vitest";
 import { type Profile, type Progress, queryClient, type Root, type Server, sessionQuery } from "../api";
-import { type Answers, page, refusal, serve, show } from "../test-api";
+import { type Answers, later, page, refusal, serve, show } from "../test-api";
 import Setup, { missingStep, nextStep, readingState } from "./Setup";
 
 const server = { id: 1 } as Server;
@@ -77,4 +77,32 @@ test("the last page tells when the progress cannot be asked for", async () => {
   works = true;
   fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
   expect(await screen.findByText("Everything is read.")).toBeTruthy();
+});
+
+test("the button that changes the server says that it waits", async () => {
+  const { answer, give } = later();
+  const connected = { ...server, kind: "jellyfin", name: "Living room", address: "http://nas:8096" };
+  let asked = 0;
+  serve({
+    "GET /servers": () => {
+      asked += 1;
+      return asked === 1 ? page(connected) : answer;
+    },
+    "GET /roots": () => page(),
+    "GET /profiles": () => page({ ...saved, rules: [] }),
+    "GET /languages": () => page(),
+  });
+  queryClient.setQueryData(sessionQuery.queryKey, { state: "signed_in" });
+  show(
+    <Routes>
+      <Route path="/setup/:step?" element={<Setup />} />
+    </Routes>,
+    "/setup/server",
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Connect again or change it" }));
+  expect((await screen.findByRole("button", { name: "Opening…" })).getAttribute("aria-disabled")).toBe(
+    "true",
+  );
+  give(page(connected));
+  expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
 });

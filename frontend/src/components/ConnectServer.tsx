@@ -34,8 +34,8 @@ export interface Connecting {
   connect: (send: Send) => Promise<void>;
   busy: boolean;
   problem: ApiProblem | null;
-  /** Takes the problem away. */
-  forgive: () => void;
+  /** Begins another form: what was asked by this one is no longer told. */
+  leave: () => void;
 }
 
 type Way = "window" | "code" | "password" | "token";
@@ -96,14 +96,18 @@ export function ConnectServer({ server, onConnected }: Props) {
     connect: (send) => action.start(send, false),
     busy: action.busy,
     problem: action.problem,
-    forgive: action.forgive,
+    leave,
   };
 
-  function change(to: ServerKind, by: Way) {
+  function leave() {
     form.current += 1;
+    action.forgive();
+  }
+
+  function change(to: ServerKind, by: Way) {
     setKind(to);
     setWay(by);
-    action.forgive();
+    leave();
   }
 
   return (

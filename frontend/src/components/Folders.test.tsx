@@ -249,3 +249,35 @@ test("every name in a path has a direction of its own", () => {
   const names = [...(row("סדרות/ילדים").getByText("סדרות").closest(".path")?.querySelectorAll("bdi") ?? [])];
   expect(names.map((name) => name.textContent)).toEqual(["data", "סדרות", "ילדים"]);
 });
+
+test("looking again fills in a path that the owner emptied", async () => {
+  const libraries = [library("Films", [folder("a")])];
+  show(libraries, added, server, { "GET /servers/1/libraries": () => page(...libraries) });
+  typePath("a", "  ");
+  fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+  await screen.findByRole("button", { name: "Add 1 folder" });
+  expect(row("a").getByLabelText<HTMLInputElement>("In SubMon").value).toBe("/media/a");
+});
+
+test("a suggestion that the owner unticked stays so, however often SubMon looks again", async () => {
+  const libraries = [library("Films", [folder("a"), folder("b")])];
+  let looked = 0;
+  show(libraries, added, server, {
+    "GET /servers/1/libraries": () => {
+      looked += 1;
+      return page(...libraries);
+    },
+  });
+  fireEvent.click(boxOf("a"));
+  for (const times of [1, 2]) {
+    fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+    await waitFor(() => expect(looked).toBe(times));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Look again" }).getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(boxOf("a").checked).toBe(false);
+    expect(boxOf("b").checked).toBe(true);
+  }
+  fireEvent.click(boxOf("a"));
+  expect(screen.getByRole("button", { name: "Add 2 folders" })).toBeTruthy();
+});

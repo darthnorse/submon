@@ -139,3 +139,50 @@ test("a late question about another server is not asked either", async () => {
   );
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test("a sign-in that starts again while Connect runs is not over when the late answer says so", async () => {
+  const { answer, give } = later();
+  let started = 0;
+  serve({
+    "POST /servers/plex/sign-in": () => {
+      started += 1;
+      return [201, { id: `sign-in-${started}`, code: `AB0${started}`, window: null }];
+    },
+    "GET /servers/plex/sign-in/sign-in-1": () => [200, ready],
+    "GET /servers/plex/sign-in/sign-in-2": () => [200, { state: "waiting", servers: [] }],
+    "POST /servers/plex/choose": () => answer,
+  });
+  show(<ConnectServer onConnected={vi.fn()} />);
+  choose("Plex");
+  choose("Code for plex.tv/link");
+  press("Get a code");
+  fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+  press("Start again");
+  await screen.findByLabelText("Code");
+  await act(async () => give(refusal(404, "not_found", "This sign-in is over.")));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(screen.getByLabelText("Code").textContent).toBe("AB02");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("the window of a sign-in that is over closes when another one starts", async () => {
+  const popups = [1, 2].map(() => ({ closed: false, close: vi.fn(), location: { href: "" } }));
+  let opened = 0;
+  vi.stubGlobal("open", () => popups[opened++]);
+  let started = 0;
+  serve({
+    "POST /servers/plex/sign-in": () => {
+      started += 1;
+      return [201, { id: `sign-in-${started}`, code: null, window: "https://app.plex.tv/x" }];
+    },
+    "GET /servers/plex/sign-in/sign-in-1": () => refusal(410, "expired", "The time to sign in is over."),
+    "GET /servers/plex/sign-in/sign-in-2": () => [200, { state: "waiting", servers: [] }],
+  });
+  show(<ConnectServer onConnected={vi.fn()} />);
+  choose("Plex");
+  press("Sign in with Plex");
+  fireEvent.click(await screen.findByRole("button", { name: "Start again" }));
+  await screen.findByText(/Waiting for you/);
+  expect(popups[0]?.close).toHaveBeenCalled();
+  expect(popups[1]?.close).not.toHaveBeenCalled();
+});

@@ -26,6 +26,7 @@ export function PlexSignIn({ way, onBlocked, ...connecting }: Props) {
   const opened = useRef<Window | null>(null);
 
   const begin = useAction(async (withCode: boolean) => {
+    opened.current?.close();
     // Browsers only allow a window that opens in the click itself, before SubMon has its address.
     const popup = withCode ? null : window.open("", "_blank", "popup,width=820,height=720");
     const isBlocked = !withCode && !popup;
@@ -69,7 +70,7 @@ export function PlexSignIn({ way, onBlocked, ...connecting }: Props) {
   useEffect(() => () => opened.current?.close(), [way]);
 
   const again = () => {
-    connecting.forgive();
+    connecting.leave();
     setStarted(null);
     begin.start(way === "code");
   };

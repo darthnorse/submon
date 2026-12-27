@@ -229,7 +229,7 @@ function ServerStep({ server }: { server: Server | undefined }) {
             <Button primary onClick={goOn}>
               Continue
             </Button>
-            <Button busy={busy} onClick={change}>
+            <Button busy={busy} waiting="Opening…" onClick={change}>
               Connect again or change it
             </Button>
           </div>

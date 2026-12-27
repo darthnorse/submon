@@ -69,8 +69,12 @@ interface Entry {
   /** It could not be found for certain that this is the folder. The owner has to say so. */
   unsure: boolean;
   wanted: boolean;
+  /** The owner does not want it, whatever is suggested. */
+  declined?: boolean;
   problem?: ApiProblem;
 }
+/** `declined` alone is what stays of an entry when its folder is looked for again. */
+type Kept = Entry | "declined";
 
 const isConfirmable = (code: string | null | undefined) => CONFIRMABLE.some((each) => each === code);
 const checked = (check: FolderCheck, typed: boolean): Entry => ({
@@ -89,6 +93,8 @@ const unchecked = (path: string, typed: boolean): Entry => ({
 });
 const suggested = ({ suggestion }: LibraryFolder): Entry =>
   suggestion ? checked(suggestion, false) : unchecked("", false);
+const entryOf = (folder: LibraryFolder, kept: Kept | undefined): Entry =>
+  kept === "declined" ? { ...suggested(folder), wanted: false, declined: true } : (kept ?? suggested(folder));
 const canAdd = ({ check }: Entry) =>
   check !== null && (check.problem === null || isConfirmable(check.problem));
 /** The folder that is here already and only needs its library, as after another server was connected. */
@@ -111,12 +117,12 @@ interface Props {
 export function Folders({ server, children }: Props) {
   const { data: libraries, error, refetch, isFetching } = useQuery(librariesQuery(server.id));
   const { data: roots } = useQuery(rootsQuery);
-  const [entries, setEntries] = useState<Record<string, Entry>>({});
+  const [entries, setEntries] = useState<Record<string, Kept>>({});
 
   const all = (libraries ?? []).flatMap((library) =>
     library.folders.map((folder) => {
       const key = keyOf(library, folder);
-      return { key, library, folder, entry: entries[key] ?? suggested(folder) };
+      return { key, library, folder, entry: entryOf(folder, entries[key]) };
     }),
   );
   const waiting = all.filter(({ folder, entry }) => folder.root_id === null && entry.wanted && canAdd(entry));
@@ -157,8 +163,15 @@ export function Folders({ server, children }: Props) {
   });
 
   function lookAgain() {
-    const typed = Object.entries(entries).filter(([, { typed }]) => typed);
-    setEntries(Object.fromEntries(typed.map(([key, { path }]) => [key, unchecked(path, true)])));
+    setEntries((now) => {
+      const kept: Record<string, Kept> = {};
+      for (const [key, entry] of Object.entries(now)) {
+        if (entry === "declined") kept[key] = entry;
+        else if (entry.typed && entry.path.trim()) kept[key] = unchecked(entry.path, true);
+        else if (entry.declined) kept[key] = "declined";
+      }
+      return kept;
+    });
     refetch();
   }
 
@@ -332,7 +345,7 @@ function FolderEntry({ server, library, folder, entry, busy, onChange }: FolderE
           type="checkbox"
           checked={wanted}
           disabled={busy || !canAdd(entry)}
-          onChange={(event) => onChange({ ...entry, wanted: event.target.checked })}
+          onChange={({ target }) => onChange({ ...entry, wanted: target.checked, declined: !target.checked })}
         />{" "}
         {unsure ? "Add it anyway" : "Add"}
       </label>
