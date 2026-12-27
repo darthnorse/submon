@@ -8,7 +8,7 @@ from copy import copy
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from functools import partial
-from ipaddress import IPv6Address, ip_address, ip_network
+from ipaddress import ip_address, ip_network
 from pathlib import PureWindowsPath
 from typing import Any, Self, cast
 from urllib.parse import quote, urljoin, urlsplit
@@ -212,12 +212,12 @@ class _Session(requests.Session):
             raise unsafe
 
     def _next_address(self, method: str, response: requests.Response) -> str:
-        """Only a file may come from another host: API requests carry the app key and the login."""
+        """Only a file may come from another host: API requests carry the app key and the login. Where a file
+        may come from is for `_require_public`."""
         old = response.url
         new = urljoin(old, response.headers["Location"])
         same_place = urlsplit(old)[:2] == urlsplit(new)[:2]
-        allowed = new.startswith("https://") if self.for_files else same_place and method == "GET"
-        if not allowed:
+        if not self.for_files and not (same_place and method == "GET"):
             raise self.failure(FailureKind.PERMANENT, "redirected to an unsafe address")
         return new
 
@@ -388,7 +388,8 @@ class _SubliminalAdapter:
         try:
             response = self._files.get(link)
         except ProviderFailure as failure:
-            if failure.kind is not FailureKind.TRANSIENT or self._files.status in _EXPIRED:
+            expired = self._files.status in _EXPIRED
+            if failure.kind is not FailureKind.TRANSIENT or expired or failure.retry_after:
                 raise
             response = self._files.get(link)
         if response.status_code == 404 or not response.content:
@@ -631,10 +632,11 @@ def _video(query: VideoQuery) -> Video:
 
 
 def _work(said: dict[str, Any]) -> Work:
+    """Its ids are numbers already."""
     kinds = {"movie": MediaKind.MOVIE, "episode": MediaKind.EPISODE}
     kind = kinds.get(str(said.get("feature_type")).lower())
     show = "parent_" if kind is MediaKind.EPISODE else ""
-    imdb, tmdb = _id_number(said.get(f"{show}imdb_id")), _id_number(said.get(f"{show}tmdb_id"))
+    imdb, tmdb = said.get(f"{show}imdb_id"), said.get(f"{show}tmdb_id")
     return Work(
         kind=kind,
         title=said.get(f"{show}title") or None,
@@ -668,11 +670,8 @@ def addresses_of(host: str) -> set[str]:
 
 def _is_public(text: str) -> bool:
     address = ip_address(text)
-    if isinstance(address, IPv6Address):
-        if inside := address.ipv4_mapped or address.sixtofour:
-            address = inside
-        elif address in _NAT64:
-            address = ip_address(int(address) & 0xFFFFFFFF)
+    if address in _NAT64:
+        address = ip_address(int(address) & 0xFFFFFFFF)
     return address.is_global and not address.is_multicast
 
 

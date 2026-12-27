@@ -42,7 +42,6 @@ from submon.names.subtitle import suggest_name
 from submon.names.tags import form_of, normalize
 from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
-from submon.sync.cues import ENDINGS
 from submon.sync.service import SyncResult, Verdict
 from submon.worker.checkers import CheckerFailed, Checkers
 
@@ -194,7 +193,6 @@ class Downloads:
                 row.state = DownloadState.SAVING
             else:
                 _end(row, DownloadState.REFUSED, "discarded")
-                self._found.pop(id, None)
             db.commit()
         self._wake.set()
         return row
@@ -219,7 +217,7 @@ class Downloads:
             if refusal := _folder_problem(root):
                 raise NotPossible(refusal)
             operation, known = row.operation_id, known_files(db, root)
-        place = root.allowed_place or b""
+        place = _open_place(root)
         if health_of(place, lambda: known)[0] is not Health.OK:
             raise NotPossible("folder_away")
         self._store(id, undoing=True)
@@ -238,7 +236,7 @@ class Downloads:
         """Does all that waits. For tests, which have no thread."""
         while self._step():
             pass
-        self._settle_undos()
+        self._tidy()
 
     def recover(self) -> None:
         """What was interrupted when SubMon last ended. Before the first step."""
@@ -250,6 +248,21 @@ class Downloads:
                     # Whether the provider counted one that was being fetched is not known.
                     _end(row, DownloadState.FAILED, "interrupted")
         self._settle_undos()
+
+    def _tidy(self) -> None:
+        self._settle_undos()
+        self._forget_handles()
+
+    def _forget_handles(self) -> None:
+        """Of downloads that have ended or whose row is gone, as with its library folder."""
+        if not self._found:
+            return
+        with self._sessions.begin() as db:
+            # `request` adds a handle under the same lock, before others can see its row.
+            lock_writes(db)
+            waiting = select(Download.id).where(Download.state == DownloadState.WAITING)
+            for id in self._found.keys() - set(db.scalars(waiting)):
+                del self._found[id]
 
     def _settle_undos(self) -> None:
         """Stores how an undo ended that was cut off, or that a disk which was away held up."""
@@ -285,7 +298,7 @@ class Downloads:
                     recovered = True
                 if self._step():
                     continue
-                self._settle_undos()
+                self._tidy()
             except Exception as error:
                 if isinstance(error, OperationalError | CheckerFailed):
                     _log.warning("A download is tried again later: %s", type(error).__name__)
@@ -348,9 +361,9 @@ class Downloads:
             raise Ended("interrupted", failed=True)
         row, place = self._read(id)
         self._require_video(place)
-        # The ending is known only when the allowance is used.
-        targets = [self._free_name(place, row, ending) for ending in ENDINGS]
-        if problem := self._files.why_not_savable(place.root_id, place.folder, place.allowed, targets[0]):
+        # The ending is known only later, but it is nearly always this one.
+        target = self._free_name(place, row, "srt")
+        if problem := self._files.why_not_savable(place.root_id, place.folder, place.allowed, target):
             raise Ended(_told(problem))
         self._found.pop(id, None)
         if not self._store(id, when=DownloadState.WAITING, state=DownloadState.FETCHING, retry_at=None):
@@ -498,7 +511,7 @@ class Downloads:
         with self._sessions() as db:
             row, file, root = _rows(db, id)
             db.refresh(row, ["content"])
-        allowed = root.allowed_place or b""
+        allowed = _open_place(root)
         return row, _Place(
             root_id=root.id,
             folder=Path(os.fsdecode(root.raw_path)),
@@ -596,6 +609,13 @@ def _folder_problem(root: Root) -> Literal["folder_away", "not_allowed"] | None:
     if root.health is not Health.OK:
         return "folder_away"
     return "not_allowed" if root.allowed_place is None else None
+
+
+def _open_place(root: Root) -> bytes:
+    """Only after `_folder_problem` found nothing."""
+    if root.allowed_place is None:
+        raise ValueError("the library folder is not open for writing")
+    return root.allowed_place
 
 
 def _told[Code: str](problem: Code) -> Code | Literal["not_allowed"]:

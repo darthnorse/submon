@@ -191,17 +191,14 @@ def _is_same(query: VideoQuery, work: Work) -> Literal["id", "title"] | None:
     """How it is known to be for this video, or None when it is for another."""
     if work.kind not in (None, query.kind):
         return None
-    if query.kind is MediaKind.EPISODE and (
-        work.season not in (None, query.season) or work.episode not in (None, query.episode)
-    ):
+    # The ids are the show's, so they do not say which episode it is.
+    if query.kind is MediaKind.EPISODE and (work.season, work.episode) != (query.season, query.episode):
         return None
     asked, said = ((_number(each.imdb_id), _number(each.tmdb_id)) for each in (query, work))
     ids = [one == other for one, other in zip(asked, said, strict=True) if one and other]
     if ids:
         return "id" if any(ids) else None
     if not work.title or fold(work.title) != fold(query.title):
-        return None
-    if query.kind is MediaKind.EPISODE and (work.season, work.episode) != (query.season, query.episode):
         return None
     if query.kind is MediaKind.MOVIE and query.year and work.year not in (None, query.year):
         return None

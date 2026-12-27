@@ -129,7 +129,6 @@ def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
         subliminal_adapter,
         "addresses_of",
         lambda host: known.get(host, {host if host[-1].isdigit() or ":" in host else PUBLIC}),
-        raising=False,
     )
     return known
 
@@ -817,6 +816,19 @@ def test_what_was_paid_for_is_not_paid_again(
     assert paid(mock) == 1 + paid_again
     adapter.fetch(adapter.search(FILM, SPANISH, timeout=5)[0], timeout=5)
     assert paid(mock) == 2 + paid_again
+
+
+def test_a_site_that_names_a_wait_is_not_asked_again_at_once(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    link = "https://files.opensubtitles.example/1.srt"
+    mock.replace("GET", link, status=503, headers={"Retry-After": "30"})
+    adapter = opensubtitles()
+    [found] = adapter.search(FILM, SPANISH, timeout=5)
+    assert failure(lambda: adapter.fetch(found, timeout=5)).kind is FailureKind.TRANSIENT
+    assert files_asked(mock) == [link]
+    mock.replace("GET", link, body=SRT)
+    assert adapter.fetch(found, timeout=5) == SRT
+    assert paid(mock) == 1
 
 
 def test_only_some_links_are_kept(mock: responses.RequestsMock, monkeypatch: pytest.MonkeyPatch) -> None:
