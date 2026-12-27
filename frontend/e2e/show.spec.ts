@@ -221,6 +221,63 @@ test("a season of 800 episodes opens at once, and keeps its place", async ({ pag
   }
 });
 
+test("a reload comes back to the same episode below another long season", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await makeLongSeason(page, 500, 2);
+  const row = page.locator('tr.episode[data-key="300"]');
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/library/1?open=2,1");
+    await isDrawn(page);
+    await row.evaluate((element) => element.scrollIntoView());
+    const top = () => row.evaluate((element) => Math.round(element.getBoundingClientRect().top));
+    const before = await top();
+    await page.reload();
+    await isDrawn(page);
+    // The browser scrolls by whole pixels, and rows end between them.
+    await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+
+    await page.goto("/library/1?open=2,1&episodes=300#300");
+    await isDrawn(page);
+    await expect(row.getByRole("button")).toBeFocused();
+    await expect(row).toBeInViewport();
+  }
+  // Who scrolls on from there while the rows above are still to come is left alone. They wait for that here.
+  await page.addInitScript(() => {
+    const frame = requestAnimationFrame.bind(window);
+    const held: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (draw) => {
+      held.push(draw);
+      return -1;
+    };
+    const scrollOn = () => {
+      const top = document.querySelector('tr.episode[data-key="300"]')?.getBoundingClientRect().top ?? -1;
+      if (top < 0 || top > innerHeight) return frame(scrollOn);
+      dispatchEvent(new WheelEvent("wheel"));
+      scrollTo(0, 0);
+      window.requestAnimationFrame = frame;
+      return held.map(frame);
+    };
+    frame(scrollOn);
+  });
+  await page.reload();
+  await isDrawn(page);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+});
+
+test("a reload at the top stays there, also after a link to an episode", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await makeLongSeason(page, 300);
+  await page.goto("/library/1?open=1&episodes=200#200");
+  await expect(season(page, "Episode 200")).toBeInViewport();
+  await isDrawn(page);
+  await page.evaluate(() => scrollTo(0, 0));
+  await page.reload();
+  await isDrawn(page);
+  await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+});
+
 test("the review leads to the episode itself, also in a season of 800", async ({ page, submon }) => {
   await makeExample(page, submon);
   await makeLongSeason(page, 800);

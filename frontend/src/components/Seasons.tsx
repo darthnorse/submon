@@ -144,8 +144,8 @@ function useDrawn(groups: Group[], opened: ReadonlySet<string>, to: string | und
 interface Place {
   visit: string;
   key: string;
-  /** From the top of the window. */
-  top: number;
+  /** From the top of the window. Null when the page was at its own top. */
+  top: number | null;
 }
 
 const PLACE = "place";
@@ -161,6 +161,15 @@ function placeBefore(): Place | undefined {
   }
 }
 
+/** What the owner scrolls with. The browser scrolls too, when something above grows. */
+const SCROLLING = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+
+/** Rows above this one that are still to be drawn, whose place is only guessed. */
+const hasGapAbove = (row: HTMLElement) =>
+  [...(row.closest("table")?.querySelectorAll("tr.gap") ?? [])].some(
+    (gap) => gap.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+
 /** Where to begin on the page: where it was before a reload, or at the episode of a link. */
 function useBeginning(isReady: boolean) {
   const { hash } = useLocation();
@@ -168,6 +177,7 @@ function useBeginning(isReady: boolean) {
   const [before] = useState(placeBefore);
   const linked = hash.slice(1) || undefined;
   const to = useRef(before?.key ?? linked);
+  const top = useRef<number | null>(null);
   const rowOf = (key: string) =>
     table.current?.querySelector<HTMLElement>(`tr.episode[data-key="${CSS.escape(key)}"]`);
 
@@ -175,24 +185,38 @@ function useBeginning(isReady: boolean) {
   useEffect(() => {
     if (!isReady || to.current === undefined) return;
     const row = rowOf(to.current);
-    to.current = undefined;
-    if (before) {
+    const keepAt = (wanted: number) => row && scrollBy(0, row.getBoundingClientRect().top - wanted);
+    if (top.current !== null) {
+      keepAt(top.current);
+    } else if (before) {
       sessionStorage.removeItem(PLACE);
-      if (row) scrollBy(0, row.getBoundingClientRect().top - before.top);
+      top.current = before.top;
+      if (before.top !== null) keepAt(before.top);
     } else if (row) {
       row.scrollIntoView({ block: "start" });
       row.querySelector("button")?.focus({ preventScroll: true });
+      top.current = row.getBoundingClientRect().top;
     }
+    if (!row || top.current === null || !hasGapAbove(row)) to.current = undefined;
   });
+  useEffect(() => {
+    const leaveIt = () => {
+      if (top.current !== null) to.current = undefined;
+    };
+    for (const each of SCROLLING) addEventListener(each, leaveIt, { passive: true });
+    return () => {
+      for (const each of SCROLLING) removeEventListener(each, leaveIt);
+    };
+  }, []);
   // The browser gives up its own place before the episodes are there.
   useEffect(() => {
     const keep = () => {
       for (const row of table.current?.querySelectorAll<HTMLElement>("tr.episode") ?? []) {
         const { top, bottom } = row.getBoundingClientRect();
         if (bottom <= 0) continue;
-        const place: Place = { visit: visit(), key: row.dataset.key ?? "", top };
+        const place: Place = { visit: visit(), key: row.dataset.key ?? "", top: scrollY > 0 ? top : null };
         try {
-          if (scrollY > 0) sessionStorage.setItem(PLACE, JSON.stringify(place));
+          sessionStorage.setItem(PLACE, JSON.stringify(place));
         } catch {
           // Then the page begins at its top.
         }
@@ -419,7 +443,7 @@ export function Seasons({ title, names, onAsked }: Props) {
               })}
               {left > 0 && (
                 // Keeps the place of what is still to be drawn, so that nothing below it moves far.
-                <tr>
+                <tr className="gap">
                   <td colSpan={columns} style={{ height: `${left * (isNarrow ? 4.5 : 2.7)}rem` }} />
                 </tr>
               )}

@@ -133,13 +133,18 @@ export const test = base.extend<Fixtures>({
 
 export { expect };
 
-/** Answers for the title 1 with a season of so many episodes, more than any example has files. */
-export async function makeLongSeason(page: Page, length: number) {
+/** Answers for the title 1 with seasons of so many episodes, more than any example has files. The first one has
+ * the ids from 1. */
+export async function makeLongSeason(page: Page, length: number, seasons = 1) {
   const wanted = ["en", "es", "sv", "da"];
   const statuses = (n: number) => ["embedded", "embedded", n % 3 ? "external" : "missing", "missing"];
-  const files = Array.from({ length }, (_, at) => ({
+  const files = Array.from({ length: length * seasons }, (_, at) => ({
     ...{ id: at + 1, root_id: 2, root_name: "Series", root_path: "/media/tv", root_health: "ok" },
-    ...{ path: `Long/Long S01E${at + 1}.mkv`, size: 1e9, modified: "2026-12-01T00:00:00Z" },
+    ...{
+      path: `Long/Long S0${Math.floor(at / length) + 1}E${(at % length) + 1}.mkv`,
+      size: 1e9,
+      modified: "2026-12-01T00:00:00Z",
+    },
     ...{ missing_since: null, duration: 1500, state: "ok", read_before: false, message: null },
     ...{ profile: { id: 1, name: "Family" }, profile_source: "default", tracks: [], subtitles: [] },
     languages: wanted.map((language, place) => {
@@ -149,7 +154,7 @@ export async function makeLongSeason(page: Page, length: number) {
     }),
   }));
   const episodes = files.map(({ id, languages }, at) => ({
-    ...{ id, number: id, name: `The one with number ${id}`, file_ids: [id], audio: ["en"] },
+    ...{ id, number: (at % length) + 1, name: `The one with number ${id}`, file_ids: [id], audio: ["en"] },
     languages: languages.map(({ language, required, status }) => ({ language, required, status })),
     other_languages: at % 5 ? [] : ["fr"],
   }));
@@ -167,7 +172,10 @@ export async function makeLongSeason(page: Page, length: number) {
     },
     ...{ audio: ["en"], profiles: [{ id: 1, name: "Family" }], imdb_id: null, tmdb_id: null, tvdb_id: null },
     ...{ pick: { profile_id: null, differs: false }, other_languages: [], unnumbered: [], languages, files },
-    seasons: [{ season: 1, languages, episodes }],
+    seasons: Array.from({ length: seasons }, (_, at) => ({
+      ...{ season: at + 1, languages },
+      episodes: episodes.slice(at * length, (at + 1) * length),
+    })),
   };
   await page.route("**/api/v1/titles/1", (route) => route.fulfill({ json: title }));
   await page.route("**/api/v1/titles/1/lanes*", (route) =>
