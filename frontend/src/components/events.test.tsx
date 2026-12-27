@@ -53,6 +53,8 @@ test.each<[Partial<HistoryEvent>, string]>([
   [{ kind: "replaced" }, "The video was replaced"],
   [{ kind: "gone", detail: { type: "subtitle", path: "a.srt" } }, "The subtitle is gone"],
   [{ kind: "back" }, "The video is there again"],
+  [{ kind: "subtitle_saved", actor: "owner" }, "Subtitle downloaded and saved"],
+  [{ kind: "subtitle_undone", actor: "owner" }, "Downloaded subtitle removed again"],
   [{ kind: "moved", reason: "episode_changed" }, "Is another episode now"],
   [{ kind: "moved", reason: "title_corrected" }, "Belongs to another title now"],
   [

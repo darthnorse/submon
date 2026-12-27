@@ -390,6 +390,8 @@ export const EVENT_KINDS: Record<EventKind, string> = {
   profile_folders_changed: "Folders of a profile",
   profile_deleted: "Profile deleted",
   settings_changed: "Settings",
+  subtitle_saved: "Subtitle downloaded",
+  subtitle_undone: "Download undone",
 };
 
 /** Why something is in the history. The API does not list these codes, so an unknown one is not told. */

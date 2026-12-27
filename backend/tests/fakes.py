@@ -33,7 +33,9 @@ class FakeProvider:
         )
     )
     allowance: Quota | None = None
+    content: bytes = b"1\n00:00:01,000 --> 00:00:02,000\nHello\n"
     calls: int = 0
+    fetched: list[str] = field(default_factory=list)
 
     def search(self, video: VideoQuery, languages: frozenset[str], *, timeout: float) -> list[Candidate]:
         if video.kind not in self.capabilities.media:
@@ -44,7 +46,8 @@ class FakeProvider:
 
     def fetch(self, candidate: Candidate, *, timeout: float) -> bytes:
         self._call()
-        return b"1\n00:00:01,000 --> 00:00:02,000\nHello\n"
+        self.fetched.append(candidate.id)
+        return self.content
 
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         return self.allowance

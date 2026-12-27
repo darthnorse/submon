@@ -16,6 +16,7 @@ from pydantic import (
 from submon.db.models import (
     Actor,
     CheckState,
+    DownloadState,
     EventKind,
     Health,
     LanguageFrom,
@@ -26,6 +27,8 @@ from submon.db.models import (
     TrackKind,
 )
 from submon.downloads.accounts import AccountProblem
+from submon.downloads.queue import Answer, Question
+from submon.downloads.run import Problem
 from submon.downloads.search import Apart, Fit
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
 from submon.language import DetectionReason
@@ -961,3 +964,47 @@ class SearchItem(BaseModel):
     """As the provider counts them, also for other apps."""
     items: list[FoundItem]
     """The best first."""
+
+
+class DownloadBody(BaseModel):
+    search_id: Annotated[Text, StringConstraints(max_length=100)]
+    result_id: Annotated[Text, StringConstraints(max_length=100)]
+
+
+class AnswerBody(BaseModel):
+    answer: Answer
+
+
+class TimingItem(BaseModel):
+    verdict: Literal["already_synced", "corrected", "unconfirmed"]
+    """`unconfirmed`: it may be right or wrong. It is saved as it was fetched."""
+    reference: Literal["subtitle", "audio"]
+    """What it was last compared with: a text in the video, or its sound."""
+    offset: float | None
+    """Seconds by which it was moved. None when nothing was, or when parts were moved differently."""
+    scale: float | None
+    split: bool
+
+
+class DownloadItem(BaseModel):
+    id: int
+    file_id: int
+    language: str
+    """With its region only when the provider stated that."""
+    language_name: str
+    form: Form
+    release: str | None
+    machine_translated: bool | None
+    state: DownloadState
+    question: Question | None
+    """While it is `asking`. With `other_language`, `timing` can be unconfirmed too."""
+    detected: Detected | None
+    timing: TimingItem | None
+    path: str | None
+    """Below the library folder, once it was saved."""
+    error: Problem | None
+    """Why it was refused or failed."""
+    retry_at: datetime | None
+    asked_at: datetime
+    ended_at: datetime | None
+    can_undo: bool

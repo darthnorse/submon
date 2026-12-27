@@ -70,6 +70,14 @@ _RECENT = timedelta(hours=24)
 """How long the media server gets to notice a new file. Jellyfin looks by itself every 12 hours."""
 
 
+class Downloads(Protocol):
+    """The thread that fetches and saves subtitles, which ends together with the worker's own."""
+
+    def start(self) -> None: ...
+
+    def stop(self, timeout: float) -> None: ...
+
+
 type _Problem = tuple[str, str]
 """As it is stored: `problem` and `problem_code`."""
 
@@ -100,8 +108,10 @@ class Worker:
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         on_healthy: Callable[[int], None] = lambda root_id: None,
+        downloads: Downloads | None = None,
     ) -> None:
         self._sessions = sessions
+        self._downloads = downloads
         self._on_healthy = on_healthy
         self._artwork = config.artwork
         self._clock = clock
@@ -136,6 +146,8 @@ class Worker:
 
     def start(self) -> None:
         self._thread.start()
+        if self._downloads:
+            self._downloads.start()
 
     def stop(self, timeout: float = 20) -> None:
         """Ends FFprobe and the language processes, and waits for everything but the media server.
@@ -145,7 +157,9 @@ class Worker:
         deadline = monotonic() + timeout
         self._stopping.set()
         self._wake.set()
-        self._thread.join(timeout)
+        if self._downloads:
+            self._downloads.stop(timeout)
+        self._thread.join(max(0.0, deadline - monotonic()))
         if self._scan:
             self._scan.join(max(0.0, deadline - monotonic()))
         # The thread that does this too may still be waiting for the database.

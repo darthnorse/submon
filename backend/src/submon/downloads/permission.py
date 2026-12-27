@@ -2,11 +2,19 @@ import errno
 import logging
 import os
 import threading
-from collections.abc import Collection
-from pathlib import Path
+from collections.abc import Callable, Collection
+from pathlib import Path, PurePath
 
-from submon.files.journal import FINISHED, Journal
-from submon.files.primitives import CannotWrite, FileOpError, UnsupportedFilesystem
+from submon.downloads.run import Outcome, SaveProblem, UndoProblem
+from submon.files.journal import FINISHED, Journal, JournalUnusable, Operation, State
+from submon.files.primitives import (
+    CannotWrite,
+    FileOpError,
+    OutsideRoot,
+    RollbackConflict,
+    TargetExists,
+    UnsupportedFilesystem,
+)
 from submon.files.service import FileService
 from submon.library.roots import WriteProblem
 
@@ -29,6 +37,20 @@ class NotAllowed(Exception):
         self.problem = problem
 
 
+class _TellingJournal(Journal):
+    """Tells the id of the operation before its first entry, so that it can be found after a crash."""
+
+    def __init__(self, directory: Path, tell: Callable[[str], None]) -> None:
+        super().__init__(directory)
+        self._tell: Callable[[str], None] | None = tell
+
+    def save(self, op: Operation) -> None:
+        if tell := self._tell:
+            tell(op.id)
+            self._tell = None
+        super().save(op)
+
+
 class LibraryFiles:
     """The file service of each library folder, for the API, which may not import that itself."""
 
@@ -37,35 +59,108 @@ class LibraryFiles:
         self._recovering: set[int] = set()
         self._turn = threading.Lock()
 
-    def service(self, root_id: int, folder: Path, allowed: Path) -> FileService:
-        """To save files with. `allowed` is where the folder led when the owner allowed that."""
+    def service(
+        self, root_id: int, folder: Path, allowed: Path, tell: Callable[[str], None] | None = None
+    ) -> FileService:
+        """To save files with. `allowed` is where the folder led when the owner allowed that.
+
+        `tell` is given the id of the first operation before anything is done for it."""
         if folder.resolve() != allowed:
             raise NotAllowed("folder_elsewhere")
         try:
             if self._finish(root_id):
                 raise NotAllowed("unfinished_changes")
-            return FileService(allowed, self._journal(root_id))
+            journal = _TellingJournal(self._folder(root_id), tell) if tell else self._journal(root_id)
+            return FileService(allowed, journal)
         except _UNREADABLE as error:
             _log.warning("Nothing can be saved in library folder %d: %s", root_id, _kind(error))
             raise NotAllowed("folder_not_writable") from None
 
-    def why_not_writable(self, root_id: int, place: Path) -> WriteProblem | None:
-        """Tries it with a file, which is removed again. `place` has no links in it."""
+    def why_not_writable(
+        self, root_id: int, place: Path, below: PurePath | None = None
+    ) -> WriteProblem | None:
+        """Tries it with a file, which is removed again. `place` has no links in it. `below` is the folder
+        in it to try, when that is another one."""
         try:
             if self._finish(root_id):
                 return "unfinished_changes"
-            FileService(place, self._journal(root_id)).can_write(place)
-        except CannotWrite as error:
-            if problem := _REFUSALS.get(error.code):
-                return problem
-            _log.warning("Library folder %d cannot be written: %s", root_id, _kind(error.__cause__ or error))
-        except UnsupportedFilesystem:
-            return "folder_not_supported"
+            FileService(place, self._journal(root_id)).can_write(place / below if below else place)
         except _UNREADABLE as error:
-            _log.warning("Library folder %d cannot be written: %s", root_id, _kind(error))
-        else:
-            return None
-        return "folder_not_writable"
+            return _problem(root_id, error)
+        return None
+
+    def why_not_savable(
+        self, root_id: int, folder: Path, allowed: Path, target: PurePath
+    ) -> SaveProblem | None:
+        """Tries what `save` would do, but under a private name."""
+        if folder.resolve() != allowed or not _is_plain(allowed / target.parent):
+            return "folder_elsewhere"
+        return self.why_not_writable(root_id, allowed, target.parent)
+
+    def save(
+        self,
+        root_id: int,
+        folder: Path,
+        allowed: Path,
+        target: PurePath,
+        content: bytes,
+        tell: Callable[[str], None],
+    ) -> SaveProblem | None:
+        """`target` is below the library folder. After a problem, `outcome` says whether anything is left
+        to be done."""
+        try:
+            service = self.service(root_id, folder, allowed, tell)
+            if not _is_plain(allowed / target.parent):
+                return "folder_elsewhere"
+            service.create(allowed / target, content)
+        except NotAllowed as refused:
+            return refused.problem
+        except OutsideRoot:
+            return "folder_elsewhere"
+        except TargetExists:
+            return "name_taken"
+        except _UNREADABLE as error:
+            return _problem(root_id, error)
+        return None
+
+    def outcome(self, root_id: int, op_id: str) -> Outcome:
+        """How a change ended, after trying to finish it."""
+        self.recover(root_id)
+        try:
+            journal = self._journal(root_id)
+            unfinished = {op.id for op in journal.unfinished()}
+            op = journal.get(op_id)
+        except JournalUnusable:
+            return "open"
+        except FileOpError:
+            # Killed before its first entry, and so before its first change.
+            return "failed"
+        except _UNREADABLE:
+            return "open"
+        if op.state in FINISHED:
+            return _OUTCOMES[op.state]
+        return "open" if op_id in unfinished else "given_up"
+
+    def undo(self, root_id: int, folder: Path, allowed: Path, op_id: str) -> UndoProblem | None:
+        """Removes a file that was saved, unless it was changed since. Once it is removed, again does
+        nothing."""
+        try:
+            service = self.service(root_id, folder, allowed)
+            state = self._journal(root_id).get(op_id).state
+            if state is State.ROLLED_BACK:
+                return None
+            if state is State.FAILED:
+                return "changed_since"
+            service.rollback(op_id)
+        except NotAllowed as refused:
+            return refused.problem
+        except OutsideRoot:
+            return "folder_elsewhere"
+        except RollbackConflict:
+            return "changed_since"
+        except _UNREADABLE as error:
+            return _problem(root_id, error)
+        return None
 
     def start(self, root_ids: Collection[int]) -> None:
         """Finishes what was interrupted when SubMon last ended."""
@@ -177,6 +272,28 @@ class LibraryFiles:
     def _folder(self, root_id: int) -> Path:
         # One for each, because recovery holds up everything else that uses the same journal.
         return self._journals / str(root_id)
+
+
+_OUTCOMES: dict[State, Outcome] = {
+    State.COMMITTED: "saved",
+    State.ROLLED_BACK: "undone",
+    State.FAILED: "failed",
+}
+
+
+def _is_plain(folder: Path) -> bool:
+    """Whether no link is on the way to it. A scan follows none, so it knows no video behind one."""
+    return folder.resolve() == folder
+
+
+def _problem(root_id: int, error: Exception) -> WriteProblem:
+    if isinstance(error, UnsupportedFilesystem):
+        return "folder_not_supported"
+    code = error.code if isinstance(error, CannotWrite) else getattr(error, "errno", None)
+    if problem := _REFUSALS.get(code or 0):
+        return problem
+    _log.warning("Library folder %d cannot be written: %s", root_id, _kind(error.__cause__ or error))
+    return "folder_not_writable"
 
 
 def _kind(error: BaseException) -> str:

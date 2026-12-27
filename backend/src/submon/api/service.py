@@ -15,7 +15,9 @@ from submon.config import Config
 from submon.db.engine import one_moment, open_database
 from submon.db.migrate import MigrationFailed, migrate
 from submon.db.models import MediaServer, Root
+from submon.downloads import run
 from submon.downloads.accounts import Accounts, Connect
+from submon.downloads.queue import Downloads
 from submon.downloads.search import Results
 from submon.library.roots import WriteProblem
 from submon.profiles.assign import make_first_profile
@@ -39,7 +41,7 @@ use that pool too.
 """
 
 
-class Files(Protocol):
+class Files(run.Files, Protocol):
     """What the API may have done to the files of a library. It comes from outside, see `create_app`."""
 
     def why_not_writable(self, root_id: int, place: Path) -> WriteProblem | None: ...
@@ -64,6 +66,7 @@ class Service:
     worker: Worker
     accounts: Accounts
     results: Results
+    downloads: Downloads
 
     def __init__(
         self, config: Config, *, worker: bool, files: Files | None = None, connect: Connect | None = None
@@ -118,7 +121,16 @@ class Service:
             self.results = Results(self.sessions, self.accounts)
             if self._files:
                 self._files.start(roots)
-                self.worker = Worker(self.sessions, self._config, on_healthy=self._files.recover_soon)
+                self.downloads = Downloads(
+                    *(self.sessions, self.accounts, self.results, self._files),
+                    on_change=lambda: self.worker.wake(),
+                )
+                self.worker = Worker(
+                    self.sessions,
+                    self._config,
+                    on_healthy=self._files.recover_soon,
+                    downloads=self.downloads,
+                )
             else:
                 self.worker = Worker(self.sessions, self._config)
             if self._with_worker and not self._stopping.is_set():

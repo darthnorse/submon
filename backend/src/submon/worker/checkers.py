@@ -42,7 +42,7 @@ class Checkers:
                 content = file.read(MAX_BYTES + 1)
         except OSError:
             return _UNREADABLE
-        return self._detect(content)
+        return self.detect(content)
 
     def close_idle(self) -> None:
         """Each holds some 200 MB, so they do not stay when there is nothing to check."""
@@ -55,7 +55,7 @@ class Checkers:
         except IndexError:
             return None
 
-    def _detect(self, content: bytes) -> LanguageResult:
+    def detect(self, content: bytes) -> LanguageResult:
         # Twice, because the system also ends processes when memory runs out.
         for attempt in range(2):
             checker = (None if attempt else self._take_idle()) or _Checker(self._cancel)

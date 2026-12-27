@@ -81,13 +81,20 @@ def probe(path: Path, *, timeout: float = 30, cancel: threading.Event | None = N
     )
 
 
-def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: float = 300) -> Path:
+def extract_text(
+    path: Path,
+    track: SubtitleTrack,
+    dest_dir: Path,
+    *,
+    timeout: float = 300,
+    cancel: threading.Event | None = None,
+) -> Path:
     if track.codec not in _EXTRACT_AS:
         raise NotExtractable(f"{track.codec} cannot be extracted as text")
     suffix, codec = _EXTRACT_AS[track.codec]
     target = dest_dir / f"track-{track.index}{suffix}"
     # FFmpeg's default rebases on the earliest stream, often audio priming, which moves every cue.
-    data, problems = _probe_json(path, timeout=timeout)
+    data, problems = _probe_json(path, timeout=timeout, cancel=cancel)
     if problems:
         raise MediaError("the video could not be read fully")
     video_start = _video_start(data)
@@ -97,7 +104,7 @@ def extract_text(path: Path, track: SubtitleTrack, dest_dir: Path, *, timeout: f
         command += ["-format_whitelist", _CONTAINERS, "-i", _url(path)]
         command += ["-map", f"0:{track.index}", "-c:s", codec]
         command += ["-output_ts_offset", str(-video_start), _url(partial)]
-        _run(command, timeout=timeout)
+        _run(command, timeout=timeout, cancel=cancel)
         try:
             os.link(partial, target)
         except FileExistsError:

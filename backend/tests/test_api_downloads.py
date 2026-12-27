@@ -134,7 +134,7 @@ def test_a_search_answers_without_the_link(place: Place) -> None:
             "fit": "other",
             "title_only": False,
             "language": "es",
-            "language_name": "Spanish, region not stated",
+            "language_name": "Spanish",
             "apart": None,
             "hearing_impaired": None,
             "forced": False,

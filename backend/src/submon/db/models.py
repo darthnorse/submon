@@ -81,6 +81,26 @@ class ScanState(StrEnum):
 ACTIVE_SCANS = (ScanState.QUEUED, ScanState.RUNNING)
 
 
+class DownloadState(StrEnum):
+    WAITING = "waiting"
+    FETCHING = "fetching"
+    CHECKING = "checking"
+    ASKING = "asking"
+    SAVING = "saving"
+    SAVED = "saved"
+    REFUSED = "refused"
+    """Nothing was saved, because of the file, the video, the folder or the owner's answer."""
+    FAILED = "failed"
+    """Nothing was saved, because the provider or SubMon could not do it."""
+    UNDONE = "undone"
+
+
+ACTIVE_DOWNLOADS = (
+    DownloadState.WAITING, DownloadState.FETCHING, DownloadState.CHECKING, DownloadState.ASKING,
+    DownloadState.SAVING,
+)  # fmt: skip
+
+
 class Actor(StrEnum):
     """Who started something."""
 
@@ -105,6 +125,8 @@ class EventKind(StrEnum):
     PROFILE_FOLDERS_CHANGED = "profile_folders_changed"
     PROFILE_DELETED = "profile_deleted"
     SETTINGS_CHANGED = "settings_changed"
+    SUBTITLE_SAVED = "subtitle_saved"
+    SUBTITLE_UNDONE = "subtitle_undone"
 
 
 class UTCDateTime(TypeDecorator[datetime]):
@@ -412,6 +434,42 @@ class SubtitleVideo(Base):
 
     subtitle_file_id: Mapped[int] = _ref("subtitle_file.id")
     media_file_id: Mapped[int] = _ref("media_file.id", index=True)
+
+
+class Download(Base):
+    """One subtitle that the owner chose from a search, until it is saved and after."""
+
+    __tablename__ = "download"
+    __table_args__ = (Index(None, "state"), _NEVER_REUSED)
+
+    media_file_id: Mapped[int] = _ref("media_file.id", index=True)
+    file_version: Mapped[int]
+    """The video as it was searched for. Nothing is saved beside another."""
+    language: Mapped[str]
+    """As it is written into the name."""
+    form: Mapped[Form] = mapped_column(_one_of(Form))
+    provider: Mapped[str]
+    candidate_id: Mapped[str]
+    candidate: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """What the provider said of it, for display only."""
+    state: Mapped[DownloadState] = mapped_column(_one_of(DownloadState), default=DownloadState.WAITING)
+    question: Mapped[str | None]
+    """Kept after the answer."""
+    detected: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    sync: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    content: Mapped[bytes | None] = mapped_column(deferred=True)
+    """What was fetched, then what is to be saved, until the download ends. So it is never fetched twice."""
+    ending: Mapped[str | None]
+    operation_id: Mapped[str | None]
+    """In the journal of the library folder. Set before the first change there."""
+    saved_path: Mapped[str | None] = mapped_column(FileName)
+    """Below the root. Set together with the operation."""
+    undoing: Mapped[bool] = mapped_column(default=False)
+    """An undo began and its end was not stored yet."""
+    error_code: Mapped[str | None]
+    retry_at: Mapped[datetime | None]
+    asked_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
 
 
 class LanguageResult(Base):

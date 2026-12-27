@@ -59,6 +59,8 @@ const SENTENCES: Record<EventKind, (event: HistoryEvent) => string> = {
   profile_folders_changed: () => "Folders of the profile changed",
   profile_deleted: () => "Profile deleted",
   settings_changed: () => "Settings changed",
+  subtitle_saved: () => "Subtitle downloaded and saved",
+  subtitle_undone: () => "Downloaded subtitle removed again",
 };
 
 export const happened = (event: HistoryEvent) => SENTENCES[event.kind](event);

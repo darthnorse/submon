@@ -69,7 +69,7 @@ _UNFINISHED = (
     "disk or share is away, bring it back and try again. Otherwise a file may keep a name that begins with "
     ".submon-."
 )
-_WRITE_PROBLEMS: dict[WriteProblem, str] = {
+WRITE_PROBLEMS: dict[WriteProblem, str] = {
     "folder_read_only": "This folder is mounted read-only. Mount it with write access and try again.",
     "folder_not_permitted": "SubMon may not write in this folder. Check its owner and permissions.",
     "disk_full": "The disk of this folder is full.",
@@ -235,7 +235,7 @@ def _try_writing(
     if health is not Health.OK:
         raise _away(detail)
     if problem:
-        raise ApiError(409, problem, _WRITE_PROBLEMS[problem])
+        raise ApiError(409, problem, WRITE_PROBLEMS[problem])
     return _Tried(raw_path, place)
 
 

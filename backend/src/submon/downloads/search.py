@@ -54,6 +54,8 @@ class Found:
 
     @property
     def language_name(self) -> str:
+        if self.language in VARIANTS and self.apart is None:
+            return language_name(self.language)
         if self.language in VARIANTS:
             return f"{language_name(self.language)}, region not stated"
         return display_name(self.language)

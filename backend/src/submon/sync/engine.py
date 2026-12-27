@@ -1,5 +1,6 @@
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -16,13 +17,13 @@ class SyncError(Exception):
     pass
 
 
-def hear(video: Path, audio_track: int, *, timeout: float) -> Mask:
+def hear(video: Path, audio_track: int, *, timeout: float, cancel: threading.Event | None = None) -> Mask:
     """Link the video into a private folder, because ffsubsync writes its result beside its reference."""
     with tempfile.TemporaryDirectory() as scratch:
         link = Path(scratch) / f"reference{video.suffix}"
         link.symlink_to(video.absolute())
         options = ["--serialize-speech", "--vad", "webrtc", "--reference-stream", f"0:a:{audio_track}"]
-        _run([str(link), *options], timeout=timeout)
+        _run([str(link), *options], timeout=timeout, cancel=cancel)
         try:
             with np.load(link.with_suffix(".npz")) as saved:
                 return np.asarray(saved["speech"] >= 1, dtype=np.bool_)
@@ -30,7 +31,14 @@ def hear(video: Path, audio_track: int, *, timeout: float) -> Mask:
             raise SyncError("the sync engine failed") from None
 
 
-def align(cues: list[Span], speech: Mask, *, split: bool, timeout: float) -> list[Span]:
+def align(
+    cues: list[Span],
+    speech: Mask,
+    *,
+    split: bool,
+    timeout: float,
+    cancel: threading.Event | None = None,
+) -> list[Span]:
     """Give ffsubsync numbered timings only: it rejects some ASS files and shortens cues over 10 seconds."""
     with tempfile.TemporaryDirectory() as scratch:
         reference, source, output = (Path(scratch) / name for name in ("speech.npz", "in.srt", "out.srt"))
@@ -42,7 +50,7 @@ def align(cues: list[Span], speech: Mask, *, split: bool, timeout: float) -> lis
         ]
         numbered.save(str(source), encoding="utf-8")
         command = [str(reference), "-i", str(source), "-o", str(output)]
-        _run([*command, "--split-penalty"] if split else command, timeout=timeout)
+        _run([*command, "--split-penalty"] if split else command, timeout=timeout, cancel=cancel)
         try:
             events = pysubs2.SSAFile.load(str(output), encoding="utf-8")
         except OSError, UnicodeDecodeError, pysubs2.exceptions.Pysubs2Error:
@@ -50,9 +58,10 @@ def align(cues: list[Span], speech: Mask, *, split: bool, timeout: float) -> lis
     return _moved(cues, {int(event.plaintext): (event.start / 1000, event.end / 1000) for event in events})
 
 
-def _run(arguments: list[str], *, timeout: float) -> None:
+def _run(arguments: list[str], *, timeout: float, cancel: threading.Event | None) -> None:
     try:
-        run_tool([str(_FFSUBSYNC), *arguments], timeout=timeout, warnings_are_errors=False)
+        command = [str(_FFSUBSYNC), *arguments]
+        run_tool(command, timeout=timeout, warnings_are_errors=False, cancel=cancel)
     except ToolTimeout:
         raise SyncError("the sync engine timed out") from None
     except ToolError:
