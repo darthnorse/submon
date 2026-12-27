@@ -95,11 +95,9 @@ const unchecked = (path: string, typed: boolean): Entry => ({
 });
 /** A library that was made anew on the server has the folder that the one before it had. */
 function suggested({ suggestion, server_folder }: LibraryFolder, toLink: ToLink[]): Entry {
-  // The server's list does not know that this one needs a library.
-  if (suggestion && !(suggestion.problem === "already_added" && rootAt(toLink, suggestion.path)))
-    return checked(suggestion, false);
+  if (suggestion) return checked(suggestion, false);
   const before = toLink.find((root) => root.server_folder === server_folder)?.path;
-  return unchecked(suggestion?.path ?? before ?? "", false);
+  return unchecked(before ?? "", false);
 }
 const entryOf = (folder: LibraryFolder, kept: Kept | undefined, toLink: ToLink[]): Entry =>
   kept === "declined"
@@ -140,7 +138,12 @@ export function Folders({ server, children }: Props) {
       return { key, library, folder, entry: entryOf(folder, entries[key], toLink) };
     }),
   );
-  const waiting = all.filter(({ folder, entry }) => folder.root_id === null && entry.wanted && canAdd(entry));
+  /** The list may be older than the roots, one of which can be gone since. */
+  const rootOf = ({ root_id }: LibraryFolder) => roots?.find(({ id }) => id === root_id);
+  const isAdded = (folder: LibraryFolder) =>
+    folder.root_id !== null && (!roots || rootOf(folder) !== undefined);
+  const waiting = all.filter(({ folder, entry }) => !isAdded(folder) && entry.wanted && canAdd(entry));
+  const links = waiting.filter(({ entry }) => rootAt(toLink, entry.path)).length;
 
   const change = (key: string, entry: Entry) => setEntries((now) => ({ ...now, [key]: entry }));
 
@@ -203,7 +206,7 @@ export function Folders({ server, children }: Props) {
   const leftOut = libraries.filter(({ folders }) => folders.length === 0);
   const lost = all.filter(({ folder }) => folder.problem === "not_found");
   const nothingFound =
-    lost[0] && all.every(({ folder }) => folder.root_id === null && folder.suggestion === null) && lost[0];
+    lost[0] && all.every(({ folder }) => !isAdded(folder) && folder.suggestion === null) && lost[0];
 
   return (
     <>
@@ -225,7 +228,7 @@ export function Folders({ server, children }: Props) {
           {all
             .filter((each) => each.library === library)
             .map(({ key, folder, entry }) =>
-              folder.root_id === null ? (
+              !isAdded(folder) ? (
                 <FolderEntry
                   key={key}
                   server={server}
@@ -240,8 +243,8 @@ export function Folders({ server, children }: Props) {
                 <fieldset className="folder" key={key} aria-label={folder.server_folder}>
                   <OnServer folder={folder} />
                   <div>
-                    <span className="label">Added to SubMon as</span>
-                    <Path>{roots?.find(({ id }) => id === folder.root_id)?.path ?? ""}</Path>
+                    <span className="label">Added to SubMon{roots && " as"}</span>
+                    {roots && <Path>{rootOf(folder)?.path ?? ""}</Path>}
                   </div>
                 </fieldset>
               ),
@@ -267,8 +270,8 @@ export function Folders({ server, children }: Props) {
       {error && !isFetching && <Failure problem={error} />}
       <div className="buttons">
         {waiting.length > 0 || adding.busy ? (
-          <Button primary busy={adding.busy} waiting="Adding…" disabled={isFetching} onClick={adding.start}>
-            Add {plural(waiting.length, "folder")}
+          <Button primary busy={adding.busy} waiting="Saving…" disabled={isFetching} onClick={adding.start}>
+            {whatToDo(waiting.length - links, links)}
           </Button>
         ) : (
           children
@@ -279,6 +282,12 @@ export function Folders({ server, children }: Props) {
       </div>
     </>
   );
+}
+
+/** Those that are here already are not added, they only get their library. */
+function whatToDo(news: number, links: number) {
+  if (links === 0) return `Add ${plural(news, "folder")}`;
+  return news === 0 ? `Link ${plural(links, "folder")}` : `Add ${plural(news, "folder")} and link ${links}`;
 }
 
 const LEFT_OUT: Record<string, string> = {
@@ -321,6 +330,7 @@ function FolderEntry({ server, toLink, library, folder, entry, busy, onChange }:
       onChange({ ...unchecked(path, true), problem: error as ApiProblem });
     }
   });
+  const verb = rootAt(toLink, path) ? "Link" : "Add";
   const id = useId();
   const isChanged = check === null && path !== "";
 
@@ -364,7 +374,7 @@ function FolderEntry({ server, toLink, library, folder, entry, busy, onChange }:
           disabled={busy || !canAdd(entry)}
           onChange={({ target }) => onChange({ ...entry, wanted: target.checked, declined: !target.checked })}
         />{" "}
-        {unsure ? "Add it anyway" : "Add"}
+        {unsure ? `${verb} it anyway` : verb}
       </label>
     </fieldset>
   );

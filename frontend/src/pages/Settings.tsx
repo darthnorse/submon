@@ -1,7 +1,14 @@
-import { type QueryKey, type UseQueryOptions, useQuery } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  queryOptions,
+  skipToken,
+  type UseQueryOptions,
+  useQuery,
+} from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router";
 import {
+  type ApiProblem,
   api,
   forget,
   librariesQuery,
@@ -15,6 +22,7 @@ import {
   sessionQuery,
   settingsQuery,
   useAction,
+  useIsHere,
   type Settings as Values,
 } from "../api";
 import { Button } from "../components/Button";
@@ -148,7 +156,21 @@ function ChangeServer({ purpose, title }: { purpose: "sign-in" | "address" | "sw
   );
 }
 
+interface NotSaved {
+  root: Root;
+  problem: ApiProblem;
+}
+/** Changes that were refused after the owner had left their form. */
+const notSavedQuery = queryOptions<NotSaved[]>({ queryKey: ["not saved"], queryFn: skipToken });
+queryClient.setQueryDefaults(notSavedQuery.queryKey, { gcTime: Number.POSITIVE_INFINITY });
+const noteNotSaved = (id: number, ...more: NotSaved[]) =>
+  queryClient.setQueryData(notSavedQuery.queryKey, (now = []) => [
+    ...now.filter(({ root }) => root.id !== id),
+    ...more,
+  ]);
+
 function Libraries() {
+  const { data: notSaved } = useQuery(notSavedQuery);
   const { data: servers } = useQuery(serversQuery);
   const {
     data: all,
@@ -180,6 +202,14 @@ function Libraries() {
           <bdi>{removed.name}</bdi> was removed.
         </p>
       )}
+      {notSaved?.map(({ root, problem }) => (
+        <div className="failure" role="alert" key={root.id}>
+          <p>
+            The changes to <bdi>{root.name}</bdi> were not saved. {problem.message}
+          </p>
+          <Button onClick={() => noteNotSaved(root.id)}>Close</Button>
+        </div>
+      ))}
       {error && !all && <Failure problem={error} onRetry={refetch} />}
       {roots?.map((root) => (
         <RootFolder key={root.id} root={root} onRemoved={() => forgetRoot(root)} />
@@ -244,7 +274,7 @@ function ChangeFolder() {
     root && (
       <>
         <Title>{`Change ${isolated(root.name)}`}</Title>
-        <FolderForm root={root} />
+        <FolderForm key={root.id} root={root} />
       </>
     )
   );
@@ -256,12 +286,15 @@ const linesOf = (text: string) =>
     .map((line) => line.trim())
     .filter(Boolean);
 
-function FolderForm({ root }: { root: Root }) {
+function FolderForm({ root: now }: { root: Root }) {
+  /** Another tab can change it meanwhile, which is no change of the owner's here. */
+  const [root] = useState(now);
   const [path, setPath] = useState(root.path);
   const [exclusions, setExclusions] = useState(root.exclusions.join("\n"));
   /** The path that SubMon is not sure about, which the owner may use all the same. */
   const [unsure, setUnsure] = useState<string | null>(null);
   const navigate = useNavigate();
+  const isHere = useIsHere();
   const field = useId();
   const saving = useAction(async (confirm: boolean) => {
     const lines = linesOf(exclusions);
@@ -269,17 +302,19 @@ function FolderForm({ root }: { root: Root }) {
       ...(path !== root.path && { path }),
       ...(lines.join("\n") !== root.exclusions.join("\n") && { exclusions: lines }),
     };
+    noteNotSaved(root.id);
     if (Object.keys(changes).length > 0) {
       const params = { path: { id: root.id } };
       try {
         await ok(api.PATCH("/api/v1/roots/{id}", { params, body: { ...changes, confirm } }));
       } catch (error) {
         setUnsure(isConfirmable((error as { code?: string }).code) ? path : null);
+        if (!isHere.current) noteNotSaved(root.id, { root, problem: error as ApiProblem });
         throw error;
       }
       forget(rootsQuery, progressQuery, librariesQuery(root.server_id));
     }
-    navigate("/settings/libraries");
+    if (isHere.current) navigate("/settings/libraries");
   });
 
   return (
@@ -409,7 +444,7 @@ function ReadingForm({ stored }: { stored: Values }) {
         )}
         {pausing.problem && <Failure problem={pausing.problem} />}
         <Button busy={pausing.busy} waiting="Wait…" onClick={pausing.start}>
-          {stored.paused ? "Go on" : "Pause reading"}
+          {stored.paused ? "Resume reading" : "Pause reading"}
         </Button>
       </div>
     </>

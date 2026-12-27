@@ -1,3 +1,4 @@
+import errno
 import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -291,6 +292,31 @@ def test_health_when_files_cannot_be_looked_at(
     assert health(sessions, root_id)[0] is Health.OK
     blocked = 10
     assert health(sessions, root_id)[0] is Health.UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        (errno.ENOENT, "The folder is not there. Is its disk or share mounted?"),
+        (errno.EACCES, "SubMon may not read the folder. Check its permissions."),
+        (errno.EPERM, "SubMon may not read the folder. Check its permissions."),
+        (errno.ENOTDIR, "This is not a folder."),
+        (errno.EIO, "The disk or share does not answer or gives errors."),
+        (errno.ESTALE, "The disk or share does not answer or gives errors."),
+        (errno.EHOSTDOWN, "The disk or share does not answer or gives errors."),
+        (errno.EMFILE, "The folder cannot be read."),
+    ],
+)
+def test_health_says_in_plain_words_why_a_folder_cannot_be_read(
+    tmp_path: Path, sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, code: int, text: str
+) -> None:
+    root_id = add_root(sessions, tmp_path)
+
+    def refuse(path: object) -> None:
+        raise OSError(code, os.strerror(code), str(tmp_path))
+
+    monkeypatch.setattr(os, "scandir", refuse)
+    assert health(sessions, root_id) == (Health.UNAVAILABLE, text)
 
 
 def test_shown_paths_are_valid_utf8(tmp_path: Path) -> None:

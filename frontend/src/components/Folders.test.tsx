@@ -44,7 +44,7 @@ type Answer = (sent: Sent) => [number, unknown];
 
 function show(libraries: Library[], answer: Answer, connected = server, more: Answers = {}) {
   const sent = serve({
-    "GET /roots": () => page(),
+    "GET /roots": () => page(...(queryClient.getQueryData(rootsQuery.queryKey) ?? [])),
     "POST /roots": answer,
     "POST /roots/check": answer,
     "PATCH /roots/7": answer,
@@ -115,7 +115,7 @@ test("a root that needs its library again is linked, not added a second time", a
     ...server,
     roots_to_link,
   });
-  fireEvent.click(screen.getByRole("button", { name: "Add 1 folder" }));
+  fireEvent.click(screen.getByRole("button", { name: "Link 1 folder" }));
   await waitFor(() =>
     expect(sent).toEqual([
       {
@@ -164,7 +164,7 @@ test("the typed path of a folder that needs its library is checked as that folde
   const sent = show([library("Films", [lost])], answer, connected);
   typePath("a", "/media//own/ ");
   fireEvent.click(row("a").getByRole("button", { name: "Check" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Add 1 folder" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Link 1 folder" }));
   await waitFor(() =>
     expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "POST /roots/check",
@@ -282,22 +282,42 @@ test("a suggestion that the owner unticked stays so, however often SubMon looks 
   expect(screen.getByRole("button", { name: "Add 2 folders" })).toBeTruthy();
 });
 
-test.each([
-  ["nothing", null],
-  ["the folder itself", check("/media/own", { confirmed: false, problem: "already_added" })],
-])("a folder whose library was made anew gets it when SubMon suggests %s", async (_, suggestion) => {
-  const gone = { id: 7, path: "/media/own", library_state: "gone", server_folder: "/data/a" } as Root;
-  const anew = library("Films", [folder("a", { problem: suggestion ? null : "not_found", suggestion })]);
+const gone = { id: 7, path: "/media/own", library_state: "gone", server_folder: "/data/a" } as Root;
+const knowing = (...roots: Root[]) => act(() => void queryClient.setQueryData(rootsQuery.queryKey, roots));
+
+test("a folder whose library was made anew is offered its own path when nothing was found", async () => {
+  const lost = folder("a", { problem: "not_found", suggestion: null });
   const answer: Answer = ({ path }) => [200, path === "/roots/check" ? check("/media/own") : gone];
-  const sent = show([anew], answer);
-  act(() => {
-    queryClient.setQueryData(rootsQuery.queryKey, [gone]);
-  });
+  const sent = show([library("Films", [lost])], answer);
+  knowing(gone);
   await waitFor(() =>
     expect(row("a").getByLabelText<HTMLInputElement>("In SubMon").value).toBe("/media/own"),
   );
   fireEvent.click(row("a").getByRole("button", { name: "Check" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Add 1 folder" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Link 1 folder" }));
   await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["/roots/check", "/roots/7"]));
   expect(sent[0]?.body.root_id).toBe(7);
+});
+
+test("folders that are here already are linked, and only new ones are added", async () => {
+  const unsure = check("/media/own", { confirmed: false, problem: "few_compared", sampled: 3, found: 3 });
+  const sent = show([library("Films", [folder("a", { suggestion: unsure }), folder("b")])], (asked) =>
+    asked.path === "/roots/7" ? [200, gone] : added(asked),
+  );
+  knowing(gone);
+  fireEvent.click(await row("a").findByRole("checkbox", { name: "Link it anyway" }));
+  expect(row("b").getByRole("checkbox", { name: "Add" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 folder and link 1" }));
+  await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["/roots/7", "/roots"]));
+});
+
+test("a folder that was removed since the libraries were read is not shown as added", async () => {
+  show(
+    [library("Films", [folder("a", { root_id: 9, suggestion: null }), folder("b", { root_id: 3 })])],
+    added,
+  );
+  knowing({ ...gone, id: 3, path: "/media/b", library_state: "ok" });
+  expect(await row("a").findByLabelText("In SubMon")).toBeTruthy();
+  expect(row("a").queryByText(/^Added/)).toBeNull();
+  expect(row("b").getByText("Added to SubMon as")).toBeTruthy();
 });

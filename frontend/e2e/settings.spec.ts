@@ -53,8 +53,10 @@ test("a folder that moved keeps what is known, and gets its new path", async ({ 
   const films = root(page, "Films");
   renameSync(`${submon.media}/films`, `${submon.media}/moved`);
   await films.getByRole("button", { name: "Scan now" }).click();
-  await expect(films).toContainText("The folder cannot be read", { timeout: 20_000 });
-  await expect(films).toContainText("Is its disk or share mounted?");
+  await expect(films).toContainText("The folder is not there. Is its disk or share mounted?", {
+    timeout: 20_000,
+  });
+  await expect(films).toContainText("stays as it was");
   await expect(films).toContainText("Videos61");
 
   await films.getByRole("link", { name: "Change" }).click();
@@ -112,6 +114,27 @@ test("folders and then the server are removed, and no file is", async ({ page, s
   await expect(page.getByRole("link", { name: "Connect a media server first" })).toBeVisible();
 });
 
+test("a question cannot be closed while its answer is carried out", async ({ page, submon }) => {
+  await makeLibrary(page, submon);
+  let goOn = () => {};
+  const held = new Promise<void>((resolve) => {
+    goOn = resolve;
+  });
+  await page.route("**/api/v1/roots/*", async (route) => {
+    await held;
+    await route.abort();
+  });
+  await root(page, "Films").getByRole("button", { name: "Remove" }).click();
+  const question = page.getByRole("dialog");
+  await question.getByRole("button", { name: "Remove from SubMon" }).click();
+  for (let times = 0; times < 3; times += 1) await page.keyboard.press("Escape");
+  await expect(question.getByRole("button", { name: "Removing…" })).toBeVisible();
+  goOn();
+  await expect(question.getByRole("alert")).toContainText("cannot be reached");
+  await page.keyboard.press("Escape");
+  await expect(question).toBeHidden();
+});
+
 test("another address needs the key again, and a wrong one is refused", async ({ page, submon }) => {
   await makeLibrary(page, submon);
   await page.getByRole("link", { name: "Media server" }).click();
@@ -123,7 +146,7 @@ test("another address needs the key again, and a wrong one is refused", async ({
   await expect(address).toHaveValue(submon.jellyfin);
   await address.fill("http://127.0.0.1:1");
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("alert")).toContainText("Enter the token.");
+  await expect(page.getByRole("alert")).toContainText("Enter the API key.");
   await expect(page.getByRole("dialog")).toBeHidden();
   const key = page.getByRole("textbox", { name: "API key" });
   await key.fill(submon.token);
@@ -183,7 +206,7 @@ test("switching to another server, and then giving each folder its library", asy
   await question.getByRole("button", { name: "Use this server instead" }).click();
   await expect(heading(page, "Folders of the media server")).toBeFocused();
   await expect(page.getByText("2 folders need their library")).toBeVisible();
-  await page.getByRole("button", { name: "Add 2 folders" }).click();
+  await page.getByRole("button", { name: "Link 2 folders" }).click();
   await page.getByRole("link", { name: "Done" }).click();
   await expect(root(page, "Films")).toContainText("Videos61");
   await expect(page.getByText("needs its library")).toBeHidden();
@@ -202,9 +225,9 @@ test("a library that was made anew on the server is chosen again", async ({ page
   await films.getByRole("link", { name: "Choose its library" }).click();
   const folder = page.getByRole("group", { name: "/data/films" });
   await expect(folder.getByLabel("In SubMon")).toHaveValue(`${submon.media}/films`);
-  await folder.getByRole("button", { name: "Check" }).click();
+  await expect(folder.getByRole("checkbox", { name: "Link" })).toBeChecked();
   await expect(folder).toContainText(/3\d of 40 videos found/);
-  await page.getByRole("button", { name: "Add 1 folder" }).click();
+  await page.getByRole("button", { name: "Link 1 folder" }).click();
   await page.getByRole("link", { name: "Done" }).click();
   await expect(films).toContainText("Videos61");
   await expect(films).not.toContainText("no longer has the library");
@@ -223,7 +246,7 @@ test("the settings for reading stay, and a pause can be ended", async ({ page })
   await page.reload();
   await expect(page.getByLabel("Look for changes")).toHaveValue("six_hours");
   await expect(page.getByLabel("Videos read at once")).toHaveValue("6");
-  await page.getByRole("button", { name: "Go on" }).click();
+  await page.getByRole("button", { name: "Resume reading" }).click();
   await expect(page.getByRole("button", { name: "Pause reading" })).toBeVisible();
 });
 

@@ -1274,6 +1274,39 @@ def test_asking_for_the_libraries_updates_the_problem(home: Home) -> None:
     asks(home)
     home.ask("GET", "/servers/1/libraries")
     assert (problem(), asks(home)) == ("bad_answer", ["server"])
+    # Entering the same server again reads no list either.
+    for token in ({"token": ""}, {}):
+        kept = home.ask("PUT", "/servers/1", home.server(**token))
+        assert (kept["problem"], kept["problem_message"], asks(home)) == ("bad_answer", "No", ["server"])
+    read_server(home)
+    assert problem() is None
+
+
+def test_another_server_does_not_get_the_problem_of_the_last(home: Home) -> None:
+    home.connect()
+    with sessions_of(home.client).begin() as db:
+        db.execute(update(MediaServer).values(problem_code="bad_answer", problem="No"))
+    with serving(FakeMediaServer("plex", [films()], id="server-2")) as other:
+        body = {"kind": "plex", "address": other.address, "token": TOKEN, "confirm": True}
+        assert home.ask("PUT", "/servers/1", body)["problem"] is None
+
+
+def test_the_folder_of_a_library_that_is_gone_is_suggested_again(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    shows = home.add(library_id="2", server_folder="/data/shows", path=str(home.media / "tv"))
+    home.fake.libraries[0].id = "7"
+    read_server(home)
+    assert [each["library_state"] for each in home.get("/roots")["items"]] == ["gone", "ok"]
+
+    first, second = home.get("/servers/1/libraries")["items"]
+    suggestion = first["folders"][0]["suggestion"]
+    assert (suggestion["path"], suggestion["problem"]) == (str(home.media / "films"), None)
+    assert suggestion["confirmed"]
+    assert second["folders"][0]["root_id"] == shows
+    link = {"library_id": "7", "server_folder": "/data/films"}
+    linked = home.ask("PATCH", f"/roots/{root}", {"link": link})
+    assert (linked["library_id"], linked["library_state"]) == ("7", "ok")
 
 
 @pytest.mark.parametrize("known", [None, "refused"])

@@ -1,6 +1,6 @@
 import { type FormEvent, useRef, useState } from "react";
 import {
-  type ApiProblem,
+  ApiProblem,
   api,
   forget,
   librariesQuery,
@@ -73,6 +73,8 @@ export function ConnectServer({ server, purpose: first, onConnected }: Props) {
   const [known, setKnown] = useState(first === "switch" ? undefined : server);
   const [kind, setKind] = useState<ServerKind | null>(known?.kind ?? null);
   const [way, setWay] = useState<Way>(known ? firstWay(known.kind) : "token");
+  /** Typed for the address alone, before signing in turned out to be needed. */
+  const [typed, setTyped] = useState("");
   const [question, setQuestion] = useState<{ send: Send } | null>(null);
 
   const isHere = useIsHere();
@@ -135,6 +137,7 @@ export function ConnectServer({ server, purpose: first, onConnected }: Props) {
           server={known}
           onSignIn={(address) => {
             setKnown({ ...known, address });
+            setTyped(address.trim());
             setPurpose("sign-in");
             leave();
           }}
@@ -150,7 +153,7 @@ export function ConnectServer({ server, purpose: first, onConnected }: Props) {
         />
       )}
       {purpose !== "address" && kind && (way === "window" || way === "code") && (
-        <PlexSignIn way={way} onBlocked={() => setWay("code")} {...connecting} />
+        <PlexSignIn way={way} address={typed} onBlocked={() => setWay("code")} {...connecting} />
       )}
       {purpose !== "address" && way === "password" && kind && kind !== "plex" && (
         <WithPassword key={kind} kind={kind} server={known} {...connecting} />
@@ -171,6 +174,7 @@ export function ConnectServer({ server, purpose: first, onConnected }: Props) {
               Use this server instead
             </Button>
           }
+          busy={action.busy}
           onClose={() => setQuestion(null)}
         >
           <p>
@@ -238,6 +242,13 @@ const TOKEN_HINTS: Record<ServerKind, string> = {
   emby: "Made in the settings of the Emby server, under API Keys",
 };
 
+const tokenName = (kind: ServerKind) => (kind === "plex" ? "Token" : "API key");
+/** SubMon calls it a token, whatever its field is called. */
+const inWordsOf = (kind: ServerKind, problem: ApiProblem) =>
+  problem.code === "token_needed" && kind !== "plex"
+    ? new ApiProblem(problem.code, problem.message.replace(/\btoken\b/g, tokenName(kind)))
+    : problem;
+
 interface TokenProps extends FormProps {
   /** For the address alone: the token that is stored may do, and whoever has none can sign in. */
   onSignIn?: (address: string) => void;
@@ -266,7 +277,7 @@ function WithToken({ kind, server, connect, busy, problem, onSignIn }: TokenProp
       <Field label="Address" value={address} onChange={setAddress} hint={addressHint(kind)} />
       {asksToken && (
         <Field
-          label={kind === "plex" ? "Token" : "API key"}
+          label={tokenName(kind)}
           type="password"
           value={token}
           onChange={setToken}
@@ -274,7 +285,7 @@ function WithToken({ kind, server, connect, busy, problem, onSignIn }: TokenProp
           optional={onSignIn !== undefined}
         />
       )}
-      {problem && <Failure problem={problem} />}
+      {problem && <Failure problem={inWordsOf(kind, problem)} />}
       <div className="buttons">
         <Button primary busy={busy} waiting="Connecting…">
           {onSignIn ? "Save" : "Connect"}

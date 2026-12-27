@@ -26,7 +26,7 @@ export function stateOf({ scan, health_message }: Root): { text: string; isProbl
     case "done":
       return { text: health_message ?? "Scanned", isProblem: health_message != null };
     case "stopped":
-      return { text: "The scan was stopped.", isProblem: false };
+      return { text: health_message ?? "The scan was stopped.", isProblem: health_message != null };
     case undefined:
       return { text: "Not scanned yet", isProblem: false };
     default:
@@ -82,7 +82,10 @@ export function RootFolder({ root, onRemoved }: Props) {
         <p className={state.isProblem ? "need" : undefined}>{state.text}</p>
       )}
       {(health === "unavailable" || health === "empty") && !isScanning(root) && (
-        <p>Is its disk or share mounted? What SubMon knows of this folder stays as it was.</p>
+        <p>
+          {health === "empty" && "Is its disk or share mounted? "}What SubMon knows of this folder stays as it
+          was.
+        </p>
       )}
       {library_state !== "ok" && (
         <p className="need">
@@ -138,6 +141,7 @@ export function RootFolder({ root, onRemoved }: Props) {
               Remove from SubMon
             </Button>
           }
+          busy={removing.busy}
           onClose={() => {
             setIsAsked(false);
             removing.forgive();
@@ -147,8 +151,9 @@ export function RootFolder({ root, onRemoved }: Props) {
             <Path>{path}</Path>
           </p>
           <p>
-            SubMon forgets its {plural(root.videos, "video")} and what it knows of their subtitles. No file is
-            touched, and you can add the folder again.
+            SubMon forgets its {plural(root.videos, "video")}, what it knows of their subtitles, what you left
+            out, and the profiles you chose for its files. No file is touched, and you can add the folder
+            again.
           </p>
           {removing.problem && <Failure problem={removing.problem} />}
         </Dialog>
@@ -200,6 +205,7 @@ function Accept({ shown, busy, problem, accept, close }: AcceptProps) {
           Accept and scan again
         </Button>
       }
+      busy={busy}
       onClose={close}
     >
       {problem && <Failure problem={problem} />}

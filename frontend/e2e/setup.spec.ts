@@ -159,7 +159,7 @@ test("folders that are here get their library on another server, also by a typed
   await films.getByLabel("In SubMon").fill(`${submon.media}/films/`);
   await films.getByRole("button", { name: "Check" }).click();
   await expect(films).toContainText(/3\d of 40 videos found/);
-  await page.getByRole("button", { name: "Add 2 folders" }).click();
+  await page.getByRole("button", { name: "Link 2 folders" }).click();
   await expect(films).toContainText("Added");
   await expect(page.getByRole("group", { name: "/data/shows" })).toContainText("Added");
   const after = await rootsNow();

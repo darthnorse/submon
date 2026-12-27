@@ -127,8 +127,6 @@ def list_libraries(
         row = get_server(db, id)
         roots = db.scalars(select(Root).where(Root.server_id == id)).all()
     linked = {(root.library_id, root.server_folder): root for root in roots if root.library_id}
-    # One that needs its library again is suggested like a new one.
-    taken = [folder_of(root) for root in linked.values()]
     with asking():
         server, libraries = open_server(sessions, row)
         if row.problem_code == "bad_answer":
@@ -142,6 +140,9 @@ def list_libraries(
                 for library in libraries
             },
         )
+    listed = {(library.id, folder) for library in libraries for folder in library.folders}
+    # One that needs its library again is suggested like a new one.
+    taken = [folder_of(root) for key, root in linked.items() if key in listed or not root.library_gone]
     wanted = [(sample, folder) for sample in samples.values() for folder in sample.files]
     suggestions = _suggest(looks, wanted, request.app.state.media, taken)
     items = []
@@ -365,9 +366,11 @@ class Found:
         return is_server(server, self.kind, self.info.id)
 
     def store(self, server: MediaServer) -> None:
+        # That one is about its lists. Only a reading can show that it is over.
+        if not (self.is_same(server) and server.problem_code == "bad_answer"):
+            server.note(None)
         server.kind, server.address, server.token = self.kind, self.address, self.token
         server.name, server.server_id = self.info.name, self.info.id
-        server.note(None)
 
 
 def is_server(server: MediaServer, kind: ServerKind, id: str) -> bool:

@@ -258,12 +258,12 @@ test("a changed address asks for the key when it is needed, and never for anothe
   expect(screen.queryByLabelText("API key")).toBeNull();
   type("Address", "http://other:8096");
   await press("Save");
-  expect((await screen.findByRole("alert")).textContent).toContain("Enter the token.");
+  expect((await screen.findByRole("alert")).textContent).toContain("Enter the API key.");
   expect(screen.queryByRole("dialog")).toBeNull();
   type("API key", "secret");
   await press("Save");
   await press("Use this server instead");
-  expect((await screen.findByRole("alert")).textContent).toContain("Enter the token again.");
+  expect((await screen.findByRole("alert")).textContent).toContain("Enter the API key again.");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByLabelText("API key")).toBeTruthy();
   expect(sent.map(({ body }) => [body.address, body.token, body.confirm])).toEqual([
@@ -388,7 +388,150 @@ test("reading is paused and goes on", async () => {
     },
   });
   await press("Pause reading");
-  await press("Go on");
+  await press("Resume reading");
   await screen.findByRole("button", { name: "Pause reading" });
   expect(sent.map(({ body }) => body)).toEqual([{ paused: true }, { paused: false }]);
+});
+
+test("a path that was changed elsewhere is not sent back, nor are its exclusions", async () => {
+  let now: Root = films;
+  const sent = open("libraries/1", {
+    "GET /roots": () => page(now),
+    "PATCH /roots/1": () => refusal(409, "changed", "Try again."),
+  });
+  await screen.findByLabelText("Path");
+  type("Left out", "Extras\nKids");
+  now = { ...films, path: "/media/moved", exclusions: ["Trailers"] };
+  await act(() => queryClient.refetchQueries(rootsQuery));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  await press("Save");
+  await screen.findByRole("alert");
+  type("Left out", "Extras");
+  type("Path", "/media/new");
+  await press("Save");
+  await waitFor(() =>
+    expect(sent.map(({ body }) => body)).toEqual([
+      { exclusions: ["Extras", "Kids"], confirm: false },
+      { path: "/media/new", confirm: false },
+    ]),
+  );
+});
+
+test.each([
+  ["works", [200, films] as [number, unknown]],
+  ["is refused", refusal(409, "missing", "SubMon does not see this folder.")],
+])("a save that %s after the owner left does not take them away", async (what, last) => {
+  const { answer, give } = later();
+  open("libraries/1", {
+    "PATCH /roots/1": () => answer,
+    "GET /settings": () => [200, settings],
+  });
+  await screen.findByLabelText("Path");
+  type("Path", "/media/new");
+  await press("Save");
+  fireEvent.click(screen.getByRole("link", { name: "Reading" }));
+  await screen.findByLabelText("Videos read at once");
+  type("Videos read at once", "9");
+  await act(async () => give(last));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(screen.getByLabelText<HTMLSelectElement>("Videos read at once").value).toBe("9");
+
+  fireEvent.click(screen.getByRole("link", { name: "Libraries" }));
+  await screen.findByRole("button", { name: "Scan now" });
+  if (what === "works") {
+    expect(screen.queryByRole("alert")).toBeNull();
+    return;
+  }
+  expect(screen.getByRole("alert").textContent).toMatch(/Films.*not saved.*SubMon does not see this folder/);
+  await press("Close");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test("the address typed for Plex is used after signing in", async () => {
+  const plex = { ...server, kind: "plex", address: "https://old.plex.direct:32400" } as Server;
+  const owned = { server_id: "s", name: "Living room", owned: true, addresses: [] };
+  const sent = open("server/address", {
+    "GET /servers": () => page(plex),
+    "PUT /servers/1": () => refusal(422, "token_needed", "Enter the token."),
+    "POST /servers/plex/sign-in": () => [201, { id: "a", code: "ABCD", window: null }],
+    "GET /servers/plex/sign-in/a": () => [200, { state: "ready", servers: [owned] }],
+    "POST /servers/plex/choose": () => [200, plex],
+  });
+  await screen.findByLabelText("Address");
+  type("Address", "http://10.0.0.9:32400");
+  await press("Save");
+  await press("Sign in instead");
+  fireEvent.click(await screen.findByLabelText("Code for plex.tv/link"));
+  await press("Get a code");
+  expect((await screen.findByLabelText<HTMLInputElement>("Address of the server")).value).toBe(
+    "http://10.0.0.9:32400",
+  );
+  await press("Connect");
+  await waitFor(() => expect(sent.at(-1)?.path).toBe("/servers/plex/choose"));
+  expect(sent.at(-1)?.body.address).toBe("http://10.0.0.9:32400");
+});
+
+test.each([null, 2])("a test tells when another server answers (%s)", async (same_as) => {
+  open("server", {
+    "POST /servers/test": () => [200, { address: server.address, name: "Other", same_as }],
+  });
+  await press("Test");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/Another media server.*Change the address.*switch/);
+  expect(document.body.textContent).not.toContain("answered.");
+});
+
+test("a test does not say that all is well while the lists are read again", async () => {
+  const ill: Server = { ...server, problem: "bad_answer", problem_message: "It sent a strange list." };
+  open("server", { "GET /servers": () => page(ill), "PUT /servers/1": () => [200, ill] });
+  await press("Test");
+  expect((await screen.findByText(/answered/)).textContent).toMatch(/reading its lists again/);
+  expect(screen.getByText("It sent a strange list.")).toBeTruthy();
+});
+
+const unknown = (state: string) =>
+  ({
+    ...films,
+    needs_accept: true,
+    health: "unrecognized",
+    health_message: "Only 3 of 40 known files were found.",
+    scan: { ...scan, state, error: state === "failed" ? "Only 3 of 40 known files were found." : null },
+  }) as Root;
+
+test.each(["failed", "stopped", "done"])(
+  "a folder that is not recognized says why (scan %s)",
+  async (state) => {
+    const sent = open("libraries", {
+      "GET /roots": () => page(unknown(state)),
+      "POST /roots/1/accept": () => [200, films],
+    });
+    expect((await screen.findByText("Only 3 of 40 known files were found.")).className).toContain("need");
+    await press("Accept the missing files");
+    const question = await dialog();
+    expect(question.getByText("Only 3 of 40 known files were found.")).toBeTruthy();
+    expect(question.getByText(/40 videos in this folder/)).toBeTruthy();
+    fireEvent.click(question.getByRole("button", { name: "Accept and scan again" }));
+    await waitFor(() => expect(sent[0]?.body).toEqual({ scan_id: 5 }));
+  },
+);
+
+test("a question stays while its answer is carried out, and shows how that failed", async () => {
+  const { answer, give } = later();
+  open("libraries", { "DELETE /roots/1": () => answer });
+  await press("Remove");
+  const question = await dialog();
+  expect(question.getByText(/forgets/).textContent).toMatch(/left out.*profiles/);
+  fireEvent.click(question.getByRole("button", { name: "Remove from SubMon" }));
+  const element = screen.getByRole<HTMLDialogElement>("dialog");
+  fireEvent.click(question.getByRole("button", { name: "Cancel" }));
+  expect(fireEvent(element, new Event("cancel", { cancelable: true }))).toBe(false);
+  // A second Escape closes it in Chromium whatever the page says.
+  element.open = false;
+  fireEvent(element, new Event("close"));
+  expect(element.isConnected).toBe(true);
+  expect(element.open).toBe(true);
+  await act(async () => give(refusal(503, "busy", "SubMon is busy.")));
+  expect((await question.findByRole("alert")).textContent).toContain("SubMon is busy.");
+  fireEvent.click(question.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

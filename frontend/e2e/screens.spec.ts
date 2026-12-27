@@ -149,7 +149,20 @@ test("the screens of the settings", async ({ page, submon }) => {
   mkdirSync(`${submon.media}/away`);
   for (let n = 0; n < 20; n += 1)
     renameSync(`${submon.media}/films/Film ${n} (2001)`, `${submon.media}/away/${n}`);
+  let goOn = () => {};
+  const held = new Promise<void>((resolve) => {
+    goOn = resolve;
+  });
+  await page.route("**/api/v1/roots/*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "Save" }).click();
   await page.getByRole("link", { name: "Cancel" }).click();
+  goOn();
+  await expect(page.getByRole("alert")).toContainText("were not saved");
+  await look(page, "49-changes-not-saved");
+  await page.getByRole("button", { name: "Close" }).click();
   await films.getByRole("button", { name: "Scan now" }).click();
   await expect(films).toContainText("20 of 62", { timeout: 20_000 });
   renameSync(`${submon.media}/tv`, `${submon.media}/tv-away`);
@@ -166,6 +179,12 @@ test("the screens of the settings", async ({ page, submon }) => {
   await page.getByRole("button", { name: "Test" }).click();
   await expect(page.getByText("answered.")).toBeVisible();
   await look(page, "36-media-server");
+  await page.route("**/api/v1/servers/test", (route) =>
+    route.fulfill({ json: { address: submon.jellyfin, name: "Other", same_as: null } }),
+  );
+  await page.getByRole("button", { name: "Test" }).click();
+  await expect(page.getByRole("alert")).toContainText("Another media server");
+  await look(page, "48-another-server-answers");
   await page.getByRole("link", { name: "Sign in again" }).click();
   await expect(page.getByLabel("Address")).toBeVisible();
   await look(page, "37-sign-in-again");

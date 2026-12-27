@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { api, askAgain, ok, queryClient, type Server, serversQuery, useAction } from "../api";
+import { ApiProblem, api, askAgain, ok, queryClient, type Server, serversQuery, useAction } from "../api";
 import { Button } from "./Button";
 import { KINDS } from "./ConnectServer";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
 import { plural, when } from "./text";
+
+const OTHER =
+  "Another media server answers at this address. Change the address if yours has moved, or switch to the other one.";
 
 /** The connected media server: how it is, and the ways to change it. */
 export function ServerStatus({ server }: { server: Server }) {
@@ -19,12 +22,16 @@ export function ServerStatus({ server }: { server: Server }) {
     if (!now) return;
     const body = { kind: now.kind, address: now.address };
     if (!now.problem) {
-      setAnswered((await ok(api.POST("/api/v1/servers/test", { body }))).name);
+      const found = await ok(api.POST("/api/v1/servers/test", { body }));
+      if (found.same_as !== now.id) throw new ApiProblem("another_server", OTHER);
+      setAnswered(found.name);
       return;
     }
     // A test stores nothing. This does, so that SubMon reads the server again right away.
     const path = { id: now.id };
-    const connected = await ok(api.PUT("/api/v1/servers/{id}", { params: { path }, body }));
+    const connected = await ok(api.PUT("/api/v1/servers/{id}", { params: { path }, body })).catch((error) => {
+      throw error.code === "another_server" ? new ApiProblem(error.code, OTHER) : error;
+    });
     queryClient.setQueryData(serversQuery.queryKey, [connected]);
     setAnswered(connected.name);
   });
@@ -59,6 +66,7 @@ export function ServerStatus({ server }: { server: Server }) {
       {answered && (
         <p role="status">
           <bdi>{answered}</bdi> answered.
+          {problem === "bad_answer" && " SubMon is reading its lists again."}
         </p>
       )}
       {testing.problem && <Failure problem={testing.problem} />}
@@ -108,6 +116,7 @@ function Remove({ server, hasRoots }: { server: Server; hasRoots: boolean }) {
               Remove from SubMon
             </Button>
           }
+          busy={busy}
           onClose={() => {
             setIsAsked(false);
             forgive();

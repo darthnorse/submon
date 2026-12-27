@@ -12,6 +12,8 @@ type SignIn = components["schemas"]["PlexSignIn"];
 
 interface Props extends Connecting {
   way: "window" | "code";
+  /** Entered before signing in, or empty. */
+  address: string;
   onBlocked: () => void;
 }
 
@@ -19,7 +21,7 @@ const OVER = ["expired", "not_found"];
 /** With these, another address may help, and the same sign-in still works. */
 const ABOUT_THE_ADDRESS = ["unreachable", "encryption_required", "wrong_server"];
 
-export function PlexSignIn({ way, onBlocked, ...connecting }: Props) {
+export function PlexSignIn({ way, address, onBlocked, ...connecting }: Props) {
   const [started, setStarted] = useState<{ signIn: SignIn; way: Props["way"] } | null>(null);
   const [asked, setAsked] = useState(way);
   const [blocked, setBlocked] = useState(false);
@@ -102,6 +104,7 @@ export function PlexSignIn({ way, onBlocked, ...connecting }: Props) {
       <ChooseServer
         key={signIn.id}
         signIn={signIn.id}
+        address={address}
         servers={data.servers}
         onAgain={again}
         {...connecting}
@@ -156,14 +159,15 @@ function Code({ code }: { code: string }) {
 
 interface ChooseProps extends Connecting {
   signIn: string;
+  address: string;
   servers: components["schemas"]["PlexServer"][];
   onAgain: () => void;
 }
 
-function ChooseServer({ signIn, servers, onAgain, connect, busy, problem }: ChooseProps) {
+function ChooseServer({ signIn, address: typed, servers, onAgain, connect, busy, problem }: ChooseProps) {
   const [chosen, setChosen] = useState(servers.find(({ owned }) => owned)?.server_id);
-  const [address, setAddress] = useState("");
-  const [asksAddress, setAsksAddress] = useState(false);
+  const [address, setAddress] = useState(typed);
+  const [asksAddress, setAsksAddress] = useState(typed !== "");
   if (!asksAddress && ABOUT_THE_ADDRESS.includes(problem?.code ?? "")) setAsksAddress(true);
 
   function submit(event: FormEvent) {

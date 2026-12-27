@@ -1,3 +1,4 @@
+import errno
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -120,11 +121,35 @@ def look_for(root: bytes, files: Sequence[bytes]) -> tuple[list[bytes], list[byt
     return present, absent
 
 
+_NO_ANSWER = "The disk or share does not answer or gives errors."
+_NOT_ALLOWED = "SubMon may not read the folder. Check its permissions."
+_UNAVAILABLE = {
+    errno.ENOENT: "The folder is not there. Is its disk or share mounted?",
+    errno.ENOTDIR: "This is not a folder.",
+    errno.EACCES: _NOT_ALLOWED,
+    errno.EPERM: _NOT_ALLOWED,
+    errno.EIO: _NO_ANSWER,
+    errno.ENXIO: _NO_ANSWER,
+    errno.ENODEV: _NO_ANSWER,
+    errno.ESTALE: _NO_ANSWER,
+    errno.ETIMEDOUT: _NO_ANSWER,
+    errno.ENOTCONN: _NO_ANSWER,
+    errno.ECONNREFUSED: _NO_ANSWER,
+    errno.ECONNRESET: _NO_ANSWER,
+    errno.ECONNABORTED: _NO_ANSWER,
+    errno.ENETDOWN: _NO_ANSWER,
+    errno.ENETUNREACH: _NO_ANSWER,
+    errno.EHOSTDOWN: _NO_ANSWER,
+    errno.EHOSTUNREACH: _NO_ANSWER,
+    errno.EREMOTEIO: _NO_ANSWER,
+}
+
+
 def _health(db: Session, root: Root) -> tuple[Health, str | None]:
     try:
         empty = is_empty(Path(os.fsdecode(root.raw_path)))
     except OSError as error:
-        return Health.UNAVAILABLE, f"The folder cannot be read: {error.strerror}."
+        return Health.UNAVAILABLE, _UNAVAILABLE.get(error.errno or 0, "The folder cannot be read.")
     if empty:
         return Health.EMPTY, "The folder is empty."
     known = known_files(db, root)
