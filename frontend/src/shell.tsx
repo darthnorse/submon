@@ -12,6 +12,7 @@ import {
   sessionQuery,
 } from "./api";
 import { Failure } from "./components/Failure";
+import { Finder } from "./components/Finder";
 import { Heading } from "./components/Heading";
 import "./components/signOut";
 import { isolated, plural } from "./components/text";
@@ -126,9 +127,10 @@ function Bar({ pages }: { pages: Page[] }) {
         SubMon
       </Link>
       {inMenu.length > 0 && <nav aria-label="Main">{links(inMenu)}</nav>}
+      {pages.length > 0 && <Finder />}
       <button
         type="button"
-        className="theme"
+        className="theme icon"
         aria-label={theme}
         title={theme}
         onClick={() => choose(isDark ? "light" : "dark")}

@@ -43,6 +43,8 @@ export interface SubMon extends Addresses {
   writeThirtyDays: () => Promise<unknown>;
   /** 100,000 of them, within a year. */
   writeManyEvents: () => Promise<unknown>;
+  /** 5,000 movies and 1,000 shows, and a subtitle for no video next to each movie. */
+  writeManyTitles: () => Promise<unknown>;
 }
 
 /** Where to put a picture of every screen. Without it, they are only checked. */
@@ -125,6 +127,7 @@ export const test = base.extend<Fixtures>({
       switchJellyfinOff: () => server.ask("switch Jellyfin off"),
       writeThirtyDays: () => server.ask("write thirty days"),
       writeManyEvents: () => server.ask("write many events"),
+      writeManyTitles: () => server.ask("write many titles"),
     });
     await server.stop();
   },
@@ -207,7 +210,7 @@ export async function makeLongSeason(page: Page, length: number, seasons = 1) {
   };
   await page.route("**/api/v1/titles/1", (route) => route.fulfill({ json: title }));
   await page.route("**/api/v1/titles/1/lanes*", (route) =>
-    route.fulfill({ json: { items: [], total: 0, page: 1, pages: 1 } }),
+    route.fulfill({ json: { items: [], total: 0, skip: 0 } }),
   );
 }
 
@@ -226,11 +229,54 @@ export async function makeLongShow(page: Page, seasons: number, length: number) 
       }),
     })),
   };
-  const answer = { items: [show], total: 1, page: 1, pages: 1, language: "es" };
+  const answer = { items: [show], total: 1, skip: 0, titles: 1, language: "es" };
   await page.route("**/api/v1/atlas?*", (route) => route.fulfill({ json: answer }));
 }
 
+/** Whether a long list has a row wherever one belongs in the window. */
+export const expectFilled = (page: Page) =>
+  expect
+    .poll(() =>
+      page.evaluate(() => {
+        const rows = [...document.querySelectorAll("[data-row]")].map((row) => row.getBoundingClientRect());
+        const gap = (side: string) => document.querySelector(`[data-gap=${side}]`);
+        const [first, last] = [rows[0], rows.at(-1)];
+        if (!first || !last) return false;
+        return (!gap("before") || first.top <= 0) && (!gap("after") || last.bottom >= innerHeight);
+      }),
+    )
+    .toBe(true);
+
+/** The rows of a long list that are in the window: their ids, numbers and places. */
+export const rowsInWindow = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("[data-row]")].flatMap((row) => {
+      const { top, bottom } = row.getBoundingClientRect();
+      const number = row.ariaRowIndex ? Number(row.ariaRowIndex) - 1 : Number(row.ariaPosInSet);
+      return bottom > 0 && top < innerHeight ? [{ id: row.dataset.row, number, top: Math.round(top) }] : [];
+    }),
+  );
+
+/** Whether the same rows are where they were, but for a part of a pixel. */
+export const expectSamePlace = (page: Page, before: Awaited<ReturnType<typeof rowsInWindow>>) =>
+  expect
+    .poll(async () => {
+      const now = await rowsInWindow(page);
+      return before.filter(({ id, top }) => now.every((row) => row.id !== id || Math.abs(row.top - top) > 1));
+    })
+    .toEqual([]);
+
 export const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
+
+/** By the search in the bar, which opens the library with it. */
+export async function search(page: Page, text: string) {
+  await page.keyboard.press("Control+k");
+  const field = page.getByRole("combobox", { name: "Find a title" });
+  await expect(field).toBeFocused();
+  await field.fill(text);
+  await field.press("Enter");
+  await expect(field).not.toBeFocused();
+}
 
 export async function setPassword(page: Page) {
   await page.goto("/");

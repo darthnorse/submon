@@ -4,13 +4,12 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query
 from sqlalchemy import ColumnElement, func, or_, select
 
-from submon.api.schemas import Day, EventItem, Id, Page, PageNumber, SearchText, turn_to
+from submon.api.parts import Asked, place_in
+from submon.api.schemas import Day, EventItem, Id, Part, SearchText
 from submon.api.service import Snapshot
 from submon.db.models import Event, EventKind, MediaFileTitle, MediaTitle
 from submon.library.catalog import is_about
 from submon.library.titles import places_of_events, search
-
-_PER_PAGE = 25
 
 router = APIRouter()
 
@@ -18,14 +17,14 @@ router = APIRouter()
 @router.get("/activity")
 def list_activity(
     db: Snapshot,
+    asked: Asked,
     kind: EventKind | None = None,
     type: Literal["video", "subtitle", "title", "profile", "settings"] | None = None,
     title: Id | None = None,
     q: SearchText = "",
     first: Annotated[Day | None, Query(alias="from")] = None,
     last: Annotated[Day | None, Query(alias="to")] = None,
-    page: PageNumber = 1,
-) -> Page[EventItem]:
+) -> Part[EventItem]:
     """The newest first. `from` and `to` are days that count too."""
     where: list[ColumnElement[bool]] = []
     if kind:
@@ -41,9 +40,10 @@ def list_activity(
     if last:
         where.append(Event.at < start_of(last + timedelta(days=1)))
     total = db.scalar(select(func.count(Event.id)).where(*where)) or 0
-    page, pages, skipped = turn_to(page, total, _PER_PAGE)
-    in_order = select(Event).where(*where).order_by(Event.at.desc(), Event.id.desc())
-    events = db.scalars(in_order.offset(skipped).limit(_PER_PAGE)).all()
+    order = Event.at.desc(), Event.id.desc()
+    skip = asked.start(total, place_in(db, Event.id, order, *where))
+    in_order = select(Event).where(*where).order_by(*order)
+    events = db.scalars(in_order.offset(skip).limit(asked.limit)).all()
     places = places_of_events(db, events)
     items = [
         EventItem.model_validate(
@@ -56,7 +56,7 @@ def list_activity(
         )
         for event in events
     ]
-    return Page(items=items, total=total, page=page, pages=pages)
+    return Part(items=items, total=total, skip=skip)
 
 
 def start_of(day: date) -> datetime:

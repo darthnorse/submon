@@ -1,0 +1,234 @@
+# Install SubMon
+
+SubMon shows which subtitles your films and series have. It only reads them: every example here gives it your
+videos read-only. You need Docker and a Plex, Jellyfin or Emby server.
+
+There is no finished image to download yet, so Docker builds it on your machine. That takes a few minutes and about
+2 GB of disk space, of which the image keeps about 700 MB. It runs on 64-bit Intel and AMD machines.
+
+The examples expect your videos in a share named `media`. If you have several shares, such as `Movies` and `TVShows`,
+each section shows how to give SubMon all of them. They have to be **the same shares your media server uses**: SubMon
+finds each video by the place your media server gives for it.
+
+## unRAID
+
+Open the terminal of unRAID and paste this. It builds SubMon in an empty temporary folder:
+
+```sh
+cd "$(mktemp -d)"
+curl -L https://github.com/darthnorse/submon/archive/refs/heads/main.tar.gz | tar xz --strip-components=1
+docker build --tag submon .
+```
+
+Then this starts it:
+
+```sh
+mkdir -p /mnt/user/appdata/submon
+chown 99:100 /mnt/user/appdata/submon
+docker run --detach --name submon --restart unless-stopped --stop-timeout 30 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --publish 8383:8383 \
+  --env TZ="$(sed -n 's/^timeZone="\([^"]*\)".*/\1/p' /boot/config/ident.cfg)" \
+  --mount type=bind,src=/mnt/user/appdata/submon,dst=/config \
+  --mount type=bind,src=/mnt/user/media,dst=/media,readonly \
+  submon
+```
+
+**Several shares:** replace the line with `/mnt/user/media` by one line for each share, all below `/media`:
+
+```sh
+  --mount type=bind,src=/mnt/user/Movies,dst=/media/Movies,readonly \
+  --mount type=bind,src=/mnt/user/TVShows,dst=/media/TVShows,readonly \
+```
+
+SubMon is now on the Docker page, where you can start and stop it. Keep `appdata` on a disk or pool of the server
+itself, never on a network share.
+
+**Update:** paste the first block again, then `docker rm --force submon`, then the second block. Your settings stay,
+as they are in `appdata`.
+
+### With a Compose file
+
+If you start your containers from Compose files, for example with DockMon, build the image with the first block above.
+Then make the folder for the settings, as SubMon may not change its owner itself:
+
+```sh
+mkdir -p /mnt/user/appdata/submon
+chown 99:100 /mnt/user/appdata/submon
+```
+
+This is the whole Compose file. Change the time zone and the shares:
+
+```yaml
+services:
+  submon:
+    image: submon
+    pull_policy: never
+    container_name: submon
+    restart: unless-stopped
+    user: "99:100"
+    ports:
+      - "8383:8383"
+    environment:
+      TZ: Europe/Stockholm
+    volumes:
+      - /mnt/user/appdata/submon:/config
+      - /mnt/user/Movies:/media/Movies:ro
+      - /mnt/user/TVShows:/media/TVShows:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+```
+
+**Update:** build the image again, then recreate the container.
+
+## Docker Compose
+
+You need Git and Docker with Compose. Change the line with `MEDIA` if your videos are somewhere else:
+
+```sh
+git clone https://github.com/darthnorse/submon.git
+cd submon
+cat > .env <<END
+MEDIA=/mnt/media
+TZ=$(timedatectl show --property=Timezone --value)
+END
+docker compose up --detach --build
+```
+
+**Several folders:** if your videos are in different places, write them into a file `compose.override.yaml` beside
+`compose.yaml`, each below `/media`. They then replace `MEDIA`, but its line has to stay in `.env`:
+
+```yaml
+services:
+  submon:
+    volumes: !override
+      - config:/config
+      - {type: bind, source: /mnt/movies, target: /media/movies, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: /srv/series, target: /media/series, read_only: true, bind: {create_host_path: false}}
+```
+
+Then run `docker compose up --detach`.
+
+**Update:** in the same folder, `git pull && docker compose up --detach --build`. Your settings stay, as they are in
+a Docker volume.
+
+These lines can be added to `.env`. Run `docker compose up --detach` after a change:
+
+| Line | What it does |
+| --- | --- |
+| `PORT=8484` | Opens SubMon on another port than 8383 |
+| `TZ=Europe/Stockholm` | Your time zone. Without it, a new day begins at midnight UTC |
+| `TRUSTED_PROXIES=192.168.1.5` | See [Behind a reverse proxy](#behind-a-reverse-proxy) |
+| `RUN_AS=1000:1000` | See [SubMon cannot read the videos](#submon-cannot-read-the-videos) |
+
+## First start
+
+1. Open SubMon by the **IP address** of the machine, such as `http://192.168.1.10:8383`. For safety, the first setup
+   is refused under a name such as `submon.example.com`. Later, any name works.
+2. Choose a password.
+3. Connect your media server. Use its IP address too, not `localhost`, which inside a container is the container.
+   - **Plex:** sign in with Plex. To use a token instead, follow
+     [Plex's own guide](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/):
+     open a film in the web app, choose *Get Info*, then *View XML*, and copy what follows `X-Plex-Token=` in the
+     address. It must be the account that owns the server.
+   - **Jellyfin:** sign in as an administrator, or open the *Dashboard*, then *API Keys*, and make a key.
+   - **Emby:** sign in as an administrator, or open the settings of the server, then *API Keys*, and make a key.
+4. SubMon suggests where it sees the folders of your libraries. You can add as many as you have. Everything you gave
+   it is below `/media`: the folder `movies` of a share `media` is `/media/movies`, and one of several shares has its
+   own name there, such as `/media/TVShows`.
+5. Choose the languages you want.
+
+## Good to know
+
+### Network folders
+
+If your videos are on another machine, mount its share before SubMon starts, and restart SubMon after mounting it
+again. When that machine is off:
+
+- SubMon says that the folder is unavailable. It forgets nothing, and goes on when the folder is back.
+- Some network folders do not fail, but never answer. SubMon then waits 10 seconds for a check of a folder and says
+  that it did not answer in time. A scan of that folder waits until it answers, and other scans wait behind it.
+- After eight checks that never got an answer, SubMon refuses to check any folder, also healthy ones. This ends when
+  the folder answers or SubMon restarts. If the restart hangs too, bring the other machine back or unmount its share.
+
+### Backup
+
+SubMon backs up its database before an upgrade changes it. To make a backup yourself:
+
+```sh
+docker exec submon submon backup          # unRAID
+docker compose exec submon submon backup  # Compose
+```
+
+On unRAID it is in `/mnt/user/appdata/submon/backups`. With Compose, this copies all backups into the current folder:
+
+```sh
+docker compose cp submon:/config/backups .
+```
+
+The sign-in for your media server is stored encrypted. Its key is the file `secret.key` beside the database, and it is
+**not in the backups**. Without the key everything else is still there, and you sign in to the media server again.
+
+### Keep the key somewhere else
+
+Whoever can read the whole `/config` folder has both the encrypted sign-in and its key. You can keep the key apart.
+It is a file of exactly 32 random bytes, not a text. SubMon must be able to read it. If you do this after the first
+start, sign in to the media server again.
+
+With Compose, in the folder `submon`:
+
+```sh
+head -c 32 /dev/urandom > submon.key
+sudo chown 99:100 submon.key
+sudo chmod 400 submon.key
+cat > compose.override.yaml <<END
+services:
+  submon:
+    environment:
+      SUBMON_KEY_FILE: /run/submon.key
+    volumes:
+      - ./submon.key:/run/submon.key:ro
+END
+docker compose up --detach
+```
+
+If you already have a `compose.override.yaml` for several folders, this would replace it. Add the lines with
+`submon.key` and `SUBMON_KEY_FILE` to that file yourself instead.
+
+On unRAID, make the file the same way in a folder that is not in `appdata`, and add
+`--env SUBMON_KEY_FILE=/run/submon.key` and a `--mount` for the file to the command that starts SubMon.
+
+### Behind a reverse proxy
+
+SubMon slows down whoever enters wrong passwords. Behind a proxy all visitors seem to be one, so tell SubMon the
+address of the proxy: `TRUSTED_PROXIES` in `.env`, or `--env SUBMON_TRUSTED_PROXIES=192.168.1.5` on unRAID. Name **only
+the proxy, never a whole network**: every address in it could pretend to be somebody else. If the proxy is a container
+too, give it a fixed address. Do the first setup through the IP address, not through the proxy.
+
+Do not open SubMon to the internet without a proxy that uses HTTPS.
+
+### SubMon cannot read the videos
+
+SubMon runs as user 99 and group 100, the usual ones on unRAID. If only another user can read your videos, look up its
+numbers with `id` and write them into `.env`, such as `RUN_AS=1000:1000`. If SubMon has run before, give its
+settings to that user as well:
+
+```sh
+docker compose down
+docker compose run --rm --user 0 --cap-add ALL --entrypoint sh submon -c 'chown -R "$0" /config' "$(sed -n 's/^RUN_AS=//p' .env)"
+docker compose up --detach
+```
+
+### Forgotten password
+
+```sh
+docker exec --interactive --tty submon submon reset-password  # unRAID
+docker compose exec submon submon reset-password              # Compose
+```
+
+### Licences
+
+SubMon is under the MIT licence. The folder `/licenses` in the image has the texts for everything in it. FFmpeg is
+Debian's build, under the GPL; `/licenses/ffmpeg` says how it was built and where its source is.

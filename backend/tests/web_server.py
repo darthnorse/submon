@@ -31,7 +31,7 @@ from fake_plex_tv import FakePlexTv, connection, resource
 from gen.example import Example, example, make_example
 from gen.household import MOVIES, SERIES, household, make_household
 from gen.library import die_hard, make_library
-from gen.past import write_many_events, write_past
+from gen.past import write_many_events, write_many_titles, write_past
 from submon.api.app import create_app
 from submon.api.errors import ApiError
 from submon.api.service import Service
@@ -183,6 +183,7 @@ def main() -> None:
                     "switch Jellyfin off": lambda: jellyfin.replies.update(OFF),
                     "write thirty days": lambda: store(write_past),
                     "write many events": lambda: store(write_many_events),
+                    "write many titles": lambda: store(write_many_titles),
                     "make the first library anew": lambda: setattr(found[0], "id", "7"),
                 }
                 for line in sys.stdin:

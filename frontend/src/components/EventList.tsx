@@ -1,8 +1,10 @@
 import { useState } from "react";
-import type { HistoryEvent } from "../api";
+import type { HistoryEvent, Part } from "../api";
 import { explained, happened } from "./events";
 import type { Names } from "./LanguageTag";
+import { Gap } from "./LongList";
 import { PlaceName } from "./PlaceName";
+import type { LongList } from "./parts";
 import { dayName, parted, timeOn, when } from "./text";
 
 /** What it is about, as it is called now. Null when what happened says it all. */
@@ -11,16 +13,6 @@ export function subjectOf({ place, detail }: HistoryEvent, isOnTitle = false) {
   if (place) return <PlaceName place={place} />;
   if (typeof detail.path === "string") return <bdi>{parted(detail.path)[1]}</bdi>;
   return typeof detail.name === "string" ? <bdi>{detail.name}</bdi> : null;
-}
-
-function byDay(events: readonly HistoryEvent[]) {
-  const days: { day: string; events: HistoryEvent[] }[] = [];
-  for (const event of events) {
-    const last = days.at(-1);
-    if (last?.day === event.day) last.events.push(event);
-    else days.push({ day: event.day, events: [event] });
-  }
-  return days;
 }
 
 interface Props {
@@ -32,40 +24,69 @@ interface Props {
 export const TitleEvents = ({ events, names }: Props) => (
   <ul className="of-title">
     {events.map((event) => (
-      <Row key={event.id} event={event} names={names} isOnTitle />
+      <TitleRow key={event.id} event={event} names={names} />
     ))}
   </ul>
 );
 
-/** The newest first, under the days of the server. */
-export function EventList({ events, names }: Props) {
-  return byDay(events).map(({ day, events }) => (
-    <section className="day" key={day} aria-label={dayName(day)}>
-      <h3>{dayName(day)}</h3>
-      <ul>
-        {events.map((event) => (
-          <Row key={event.id} event={event} names={names} />
-        ))}
-      </ul>
-    </section>
-  ));
+interface ListProps {
+  list: LongList<Part<HistoryEvent>>;
+  part: Part<HistoryEvent>;
+  names: Names;
 }
 
-function Row({
-  event,
-  names,
-  isOnTitle = false,
-}: {
+/** The newest first. The first of each day begins with the day, which is the one of the server. */
+export function EventList({ list, part, names }: ListProps) {
+  // Here, because a row that is far from the window is taken off the page.
+  const [opened, setOpened] = useState<ReadonlySet<number>>(new Set());
+  const { items, skip, total } = part;
+  return (
+    <ul className="events" aria-label="Entries" {...list.of<HTMLUListElement>()}>
+      <Gap list={part} side="before" />
+      {items.map((event, index) => (
+        <Row
+          key={event.id}
+          event={event}
+          names={names}
+          isFirstOfDay={items[index - 1]?.day !== event.day}
+          place={{ "data-row": event.id, "aria-setsize": total, "aria-posinset": skip + index + 1 }}
+          isOpen={opened.has(event.id)}
+          onToggle={() =>
+            setOpened((now) => {
+              const next = new Set(now);
+              if (!next.delete(event.id)) next.add(event.id);
+              return next;
+            })
+          }
+        />
+      ))}
+      <Gap list={part} side="after" />
+    </ul>
+  );
+}
+
+function TitleRow(props: { event: HistoryEvent; names: Names }) {
+  const [isOpen, setIsOpen] = useState(false);
+  return <Row {...props} isOnTitle isOpen={isOpen} onToggle={() => setIsOpen(!isOpen)} />;
+}
+
+interface RowProps {
   event: HistoryEvent;
   names: Names;
   isOnTitle?: boolean;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
+  isFirstOfDay?: boolean;
+  place?: object;
+  isOpen: boolean;
+  onToggle: () => void;
+}
+
+function Row({ event, names, isOnTitle = false, isFirstOfDay, place: inList, isOpen, onToggle }: RowProps) {
   const { at, day, place } = event;
   const subject = subjectOf(event, isOnTitle);
   return (
-    <li className="event">
-      <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)}>
+    <li className="event" {...inList}>
+      {isFirstOfDay && <h3>{dayName(day)}</h3>}
+      <button type="button" aria-expanded={isOpen} onClick={onToggle}>
         <time dateTime={at}>{isOnTitle ? when(at) : timeOn(day, at)}</time>
         {subject && <b>{subject}</b>}
         <span>{happened(event)}</span>

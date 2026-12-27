@@ -55,8 +55,8 @@ def test_drill_down_matches_overview(owner: Owner, world: World) -> None:
                     answer = owner.get("/titles", **linked)
                     assert counts[segment] == answer["videos"] == answer["kinds"][kind]["videos"]
                     items = answer["items"]
-                    for page in range(2, answer["pages"] + 1):
-                        items += owner.get("/titles", page=page, **linked)["items"]
+                    while len(items) < answer["total"]:
+                        items += owner.get("/titles", skip=len(items), limit=100, **linked)["items"]
                     assert len(items) == answer["total"]
                     assert sum(item["matching"] for item in items) == answer["videos"]
                     if kind == "movie":
@@ -72,8 +72,8 @@ def test_drill_down_matches_overview(owner: Owner, world: World) -> None:
                     if profile is not None:
                         assert counts[segment] == expected[kind, profile, counts["language"], segment]
                     seen += counts[segment]
-                atlas = owner.get("/atlas", kind=kind, lang=counts["language"], **scope)
-                assert atlas["pages"] == 1
+                atlas = owner.get("/atlas", kind=kind, lang=counts["language"], limit=100, **scope)
+                assert atlas["total"] == len(atlas["items"])
                 for segment in SEGMENTS:
                     assert sum(item[segment] for item in atlas["items"]) == counts[segment]
     assert seen > 1000
@@ -174,7 +174,7 @@ def test_atlas_of_shows(owner: Owner, simple: World) -> None:
         )
     simple.refresh()
     answer = owner.get("/atlas", kind="series", lang="sv")
-    assert (answer["total"], answer["pages"], len(answer["items"]), answer["language"]) == (14, 2, 12, "sv")
+    assert (answer["total"], answer["titles"], len(answer["items"]), answer["language"]) == (14, 14, 14, "sv")
     show = answer["items"][1]
     assert (show["name"], show["year"], show["percent"], show["missing"]) == ("Show 01", 2001, 50, 1)
     assert [
@@ -193,7 +193,11 @@ def test_atlas_of_shows(owner: Owner, simple: World) -> None:
 
     gaps = owner.get("/atlas", kind="series", lang="sv", gaps=True)
     assert (gaps["total"], [item["name"] for item in gaps["items"]][:2]) == (7, ["Show 01", "Show 03"])
-    assert owner.get("/atlas", kind="series", lang="sv", page=9)["page"] == 2
+    [last] = owner.get("/atlas", kind="series", lang="sv", skip=13)["items"]
+    assert last["name"] == "Show 13"
+    around = owner.get("/atlas", kind="series", lang="sv", at=last["id"], before=2)
+    assert around["skip"] == 11
+    assert [item["name"] for item in around["items"]] == ["Show 11", "Show 12", "Show 13"]
 
 
 def test_atlas_of_movies(owner: Owner, simple: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,9 +218,22 @@ def test_atlas_of_movies(owner: Owner, simple: World, monkeypatch: pytest.Monkey
     ]  # fmt: skip
     # The percentage is that of the decade, whatever part of it is shown.
     assert shown(gaps=True) == [(1990, 50, nineties[:1]), (None, 0, [("D", "missing")])]
-    monkeypatch.setattr("submon.api.routes.overview._MOVIES_PER_PAGE", 2)
-    assert shown(page=1) == [(2000, 100, [("C", "embedded")]), (1990, 50, nineties[:1])]
-    assert shown(page=2) == [(1990, 50, nineties[1:]), (None, 0, [("D", "missing")])]
+    monkeypatch.setattr("submon.api.routes.overview._MOST_MOVIES", 1)
+    whole = [
+        (2000, 100, [("C", "embedded")]), (1990, 50, nineties[:1]), (1990, 50, nineties[1:]),
+        (None, 0, [("D", "missing")]),
+    ]  # fmt: skip
+    assert shown() == whole
+    assert shown(skip=1, limit=2) == whole[1:3]
+    answer = owner.get("/atlas", kind="movie", lang="en")
+    assert (answer["total"], answer["titles"]) == (4, 4)
+    parts = [(item["skip"], item["listed"]) for item in answer["items"]]
+    assert parts == [(0, 1), (0, 2), (1, 2), (0, 1)]
+    seen = [item["id"] for item in answer["items"]]
+    assert len(set(seen)) == 4
+    simple.film(name="New", year=2024)
+    simple.refresh()
+    assert owner.get("/atlas", kind="movie", lang="en", at=seen[2])["skip"] == 3
 
 
 def test_atlas_without_a_language(owner: Owner, world: World) -> None:
@@ -386,12 +403,18 @@ def test_activity_by_local_day(owner: Owner, simple: World, monkeypatch: pytest.
         time.tzset()
 
 
-def test_activity_in_pages(owner: Owner, simple: World) -> None:
+def test_activity_in_parts(owner: Owner, simple: World) -> None:
+    row = {"at": NOW, "kind": "added", "actor": Actor.SCHEDULE, "detail": {"type": "video"}}
     with simple.sessions.begin() as db:
-        row = {"at": NOW, "kind": "added", "actor": Actor.SCHEDULE, "detail": {"type": "video"}}
         db.execute(insert(Event), [row] * 60)
-    pages = [owner.get("/activity", page=page) for page in (1, 2, 3, 9)]
-    ids = [item["id"] for page in pages[:3] for item in page["items"]]
+    parts = [owner.get("/activity", skip=skip) for skip in (0, 25, 50, 99)]
+    ids = [item["id"] for part in parts[:3] for item in part["items"]]
     assert ids == sorted(ids, reverse=True)
     assert len(ids) == 60
-    assert pages[3] == pages[2]
+    assert (parts[3]["skip"], parts[3]["items"]) == (35, parts[1]["items"][10:] + parts[2]["items"])
+    with simple.sessions.begin() as db:
+        db.execute(insert(Event), [row | {"kind": "gone"}, row])
+    moved = owner.get("/activity", at=ids[30], before=5, skip=25)
+    assert (moved["skip"], moved["items"]) == (27, parts[1]["items"])
+    assert owner.get("/activity", at=ids[30], before=5, kind="added")["skip"] == 26
+    assert owner.get("/activity", at=ids[30], kind="gone")["skip"] == 0

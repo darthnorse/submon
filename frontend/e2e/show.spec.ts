@@ -289,7 +289,7 @@ test("the review leads to the episode itself, also in a season of 800", async ({
       ...{ places: [{ ...place, episode_name: null, episode_id: 700 }], form: "full", reason: "mixed" },
     };
     const counts = { language: 1, disagree: 0, unmatched: 0, names: 0, unknown_videos: 0 };
-    const json = { items: [item], total: 1, page: 1, pages: 1, counts: { ...counts, unreadable_videos: 0 } };
+    const json = { items: [item], total: 1, skip: 0, counts: { ...counts, unreadable_videos: 0 } };
     return route.fulfill({ json });
   });
   for (const width of [1440, 390]) {

@@ -63,7 +63,6 @@ Tag = Annotated[str, StringConstraints(max_length=35), AfterValidator(_is_text)]
 """A language, with or without its region. The policy decides whether it knows it."""
 Id = Annotated[int, Field(ge=1, lt=2**63)]
 """SQLite cannot compare with a larger number."""
-PageNumber = Annotated[int, Field(ge=1)]
 
 
 def _is_known(language: str) -> str:
@@ -102,21 +101,17 @@ class ErrorBody(BaseModel):
 class Page[Item](BaseModel):
     items: list[Item]
     total: int
-    page: int
-    """From 1. One beyond the end gives the last."""
-    pages: int
 
     @classmethod
     def whole(cls, items: list[Item]) -> Self:
-        """For short lists, which take no `page`."""
-        return cls(items=items, total=len(items), page=1, pages=1)
+        return cls(items=items, total=len(items))
 
 
-def turn_to(page: int, total: int, per_page: int) -> tuple[int, int, int]:
-    """The page to show, how many there are, and how many items are on those before it."""
-    pages = max(1, -(-total // per_page))
-    page = min(page, pages)
-    return page, pages, (page - 1) * per_page
+class Part[Item](Page[Item]):
+    """Of a long list, whose `total` is that of all of it."""
+
+    skip: int
+    """How many items are before these."""
 
 
 class PasswordBody(BaseModel):
@@ -559,7 +554,7 @@ class KindCounts(BaseModel):
     series: KindCount
 
 
-class TitlePage(Page[ListedTitle]):
+class TitlePage(Part[ListedTitle]):
     videos: int
     """How many videos of all these titles fit the filters."""
     kinds: KindCounts
@@ -581,7 +576,7 @@ _Titles = Annotated[list[Id], Field(max_length=5000)]
 
 
 class AllMatching(BaseModel):
-    """The titles that `GET /titles` finds with the same filters, on all of its pages."""
+    """The titles that `GET /titles` finds with the same filters, all of them."""
 
     # A misspelt filter would otherwise find everything.
     model_config = ConfigDict(extra="forbid")
@@ -800,15 +795,22 @@ class MovieSquare(BaseModel):
 
 
 class AtlasDecade(Counts):
-    """The counts are those of the whole decade, also when only a part of it is on this page."""
+    """Of a decade with very many movies a part. The counts are those of all of it."""
 
     type: Literal["decade"]
+    id: int
+    """Of this part, for as long as the parts are as large as they are."""
     decade: int | None
+    skip: int
+    """How many of its movies are in the parts before."""
+    listed: int
+    """How many it has in all of its parts: only those with something missing when `gaps` asks for them."""
     movies: list[MovieSquare]
 
 
-class AtlasPage(Page[AtlasShow | AtlasDecade]):
-    """`total` counts shows, or movies."""
+class AtlasPage(Part[AtlasShow | AtlasDecade]):
+    titles: int
+    """How many shows or movies there are in all. `total` counts the rows."""
 
     language: str | None
     """The one that is shown. Null when no profile asks for any."""
@@ -914,7 +916,7 @@ class ReviewCounts(BaseModel):
     unreadable_videos: int
 
 
-class ReviewPage(Page[ReviewItem]):
+class ReviewPage(Part[ReviewItem]):
     counts: ReviewCounts
 
 

@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import {
   connect,
   expect,
+  expectFilled,
   expectNoSidewaysScrolling,
   heading,
   makeExample,
@@ -42,11 +43,11 @@ test.describe("with the example library", () => {
     for (const [name, address] of links) {
       const number = Number(name.split(": ")[1]?.split(" ")[0]?.replaceAll(",", ""));
       await page.goto(address);
-      const pages = page.getByRole("navigation", { name: "Pages" });
+      const total = page.locator(".total");
       const videos = name.includes(", movies: ")
         ? new RegExp(`^${number} titles?(?!\\d)`)
         : new RegExp(`with ${number} episodes?(?!\\d)`);
-      await expect(pages, name).toHaveText(videos);
+      await expect(total, name).toHaveText(videos);
     }
     return links.length;
   }
@@ -135,7 +136,7 @@ test.describe("with the example library", () => {
     await looks(page).getByRole("link", { name: "Films is not available" }).click();
     await expect(page.getByRole("region", { name: "Films" })).toContainText("stays as it was");
     await page.goto("/library");
-    await expect(page.getByRole("navigation", { name: "Pages" }).getByText("46 titles")).toBeVisible();
+    await expect(page.locator(".total").getByText("46 titles")).toBeVisible();
   });
 
   test("what happened to a file is in the history, with its reason", async ({ page, submon }) => {
@@ -203,21 +204,21 @@ test.describe("with the example library", () => {
         took.push([Math.round(request.timing().responseEnd), new URL(request.url()).search]);
     });
     await page.goto("/activity?tab=history");
-    const pages = page.getByRole("navigation", { name: "Pages" });
-    await expect(pages).toContainText(/10\d,\d{3} entries/);
-    for (const query of [
-      "page=4000",
-      "kind=gone&page=1300",
-      "type=subtitle",
-      "from=2026-01-01&to=2027-12-31",
-      "title=1",
-    ]) {
+    const total = page.locator(".total");
+    await expect(total).toContainText(/10\d,\d{3} entries/);
+    for (const query of ["kind=gone", "type=subtitle", "from=2026-01-01&to=2027-12-31", "title=1"]) {
       await page.goto(`/activity?tab=history&${query}`);
       await expect(events(page).first()).toBeVisible();
     }
     await page.goto("/activity?tab=history");
+    await expect(events(page).first()).toBeVisible();
+    for (const part of [0.5, 0.9, 1]) {
+      await page.evaluate((to) => scrollTo(0, to * document.documentElement.scrollHeight), part);
+      await expectFilled(page);
+    }
+    await expect(events(page).last()).toHaveAttribute("aria-posinset", /^10\d{4}$/);
     await page.getByRole("searchbox", { name: "Find" }).fill("die hard");
-    await expect(pages).toContainText(/^\d,\d{3} entries/);
+    await expect(total).toContainText(/^\d,\d{3} entries/);
     await page.goto("/library/1");
     await expect(region(page, "History").locator("li.event")).toHaveCount(5);
     const slowest = took.sort(([a], [b]) => b - a)[0];

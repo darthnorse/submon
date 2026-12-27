@@ -120,7 +120,7 @@ def test_list(owner: Owner, simple: World) -> None:
     simple.refresh()
 
     answer = owner.get("/profiles")
-    assert (answer["total"], answer["page"], answer["pages"]) == (3, 1, 1)
+    assert (answer["total"], len(answer["items"])) == (3, 3)
     default, first_made, other = answer["items"]
     assert (default["id"], default["is_default"]) == (simple.default, True)
     assert (default["movies"], default["series"], default["folders"]) == (2, 0, [])

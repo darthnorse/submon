@@ -4,8 +4,8 @@ import { useSearchParams } from "react-router";
 /** Filters that live in the address, so that a page can be shared, loaded again and gone back to. */
 export function useFilters<T extends Record<string, string>>(
   defaults: T,
-  /** What is chosen on a page, such as its row. It goes when the page or a filter changes. */
-  onPage: readonly (keyof T & string)[] = [],
+  /** What is chosen in the list, such as its row. It goes when a filter changes. */
+  inList: readonly (keyof T & string)[] = [],
 ): [T, (changes: Partial<T>) => void] {
   const [params, setParams] = useSearchParams();
   const values = Object.fromEntries(
@@ -14,13 +14,15 @@ export function useFilters<T extends Record<string, string>>(
 
   function change(changes: Partial<T>) {
     const next = new URLSearchParams(params);
-    if (!Object.keys(changes).every((name) => onPage.includes(name)))
-      for (const name of ["page", ...onPage]) next.delete(name);
+    // From when the lists had pages.
+    next.delete("page");
+    if (!Object.keys(changes).every((name) => inList.includes(name)))
+      for (const name of inList) next.delete(name);
     for (const [name, value] of Object.entries(changes)) {
       if (value === undefined || value === defaults[name]) next.delete(name);
       else next.set(name, value);
     }
-    setParams(next, { replace: !("page" in changes) });
+    setParams(next, { replace: true });
   }
 
   return [values, change];

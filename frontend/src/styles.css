@@ -202,13 +202,140 @@ h2:focus {
   color: var(--text);
   border-bottom-color: currentColor;
 }
-.bar .theme {
+.bar .icon {
   min-width: 44px;
   min-height: 44px;
-  margin-left: auto;
   justify-content: center;
   background: none;
   border-color: transparent;
+}
+.bar nav[aria-label="Main"],
+.brand:has(+ .icon) {
+  margin-right: auto;
+}
+.finder:not(dialog) {
+  position: relative;
+  flex: 1 1 11rem;
+  max-width: 20rem;
+}
+.finder-field > input {
+  width: 100%;
+  background: var(--ground);
+}
+.finder .keys {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  translate: 0 -50%;
+  color: var(--quiet);
+  font-size: 0.875rem;
+  pointer-events: none;
+}
+.finder:not(dialog) > .found {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 4;
+  width: 27rem;
+  max-width: calc(100vw - var(--left) - var(--right));
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
+  background: var(--ground);
+  border: 1px solid var(--quiet);
+  border-radius: 2px;
+}
+.found > :is(p, .failure) {
+  margin: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.found > .hidden {
+  margin: 0;
+}
+.found [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+.found [role="option"]:focus {
+  outline: none;
+}
+.found [role="option"] + [role="option"] {
+  border-top: 1px solid var(--line);
+}
+.found [role="option"]:hover {
+  background: color-mix(in srgb, var(--raised) 60%, transparent);
+}
+.found [aria-selected="true"],
+.found [aria-selected="true"]:hover {
+  background: var(--raised);
+  box-shadow: inset 3px 0 var(--text);
+}
+.found :is(img, .no-poster) {
+  flex: none;
+  width: 36px;
+  height: 54px;
+  object-fit: cover;
+  background: var(--line);
+}
+.found [role="option"] > span:last-child {
+  min-width: 0;
+}
+.found bdi {
+  margin-right: 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.found .tags {
+  display: flex;
+  margin-top: 4px;
+}
+.found .tag::after {
+  content: none;
+}
+.finder.over-screen {
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: var(--seen, 100dvh);
+  margin: 0;
+  padding: env(safe-area-inset-top) 0 0;
+  border: 0;
+  border-radius: 0;
+}
+.finder.over-screen[open] {
+  display: flex;
+  flex-direction: column;
+}
+.over-screen > .finder-field {
+  display: flex;
+  gap: 10px;
+  padding: 8px var(--right) 8px var(--left);
+  border-bottom: 1px solid var(--rule);
+}
+.over-screen > .finder-field > input {
+  flex: 1;
+  min-width: 0;
+}
+.over-screen > .found {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: var(--below);
+}
+.over-screen > .found > :is(p, .failure) {
+  margin-inline: var(--left) var(--right);
+}
+.over-screen [role="option"] {
+  padding-inline: var(--left) var(--right);
+}
+:root:has(.over-screen[open]) {
+  overflow: hidden;
 }
 main {
   max-width: 1440px;
@@ -799,18 +926,54 @@ tbody th {
     display: block;
   }
 }
-.pager {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 20px;
+/* What a long list says about itself stays above its rows, or at the edge behind which some are still to come. */
+.total {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 0;
+  background: var(--ground);
+  border-bottom: 1px solid var(--line);
   color: var(--quiet);
+  font-variant-numeric: tabular-nums;
 }
-.turn {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+:root:has(.long) {
+  scroll-padding-top: 3.5rem;
+  /* The list itself keeps its rows where they are. */
+  overflow-anchor: none;
+}
+.long thead th {
+  padding-top: 8px;
+}
+.long li[data-row]:first-child {
+  border-top: 0;
+}
+.gap,
+.gap > td {
+  padding: 0;
+  border: 0;
+}
+.awaited {
+  position: sticky;
+  z-index: 1;
+  height: 0;
+}
+.awaited.before {
+  top: 3.5rem;
+}
+.awaited.after {
+  bottom: calc(max(var(--under, 0px), var(--below)) + var(--covered) + 1rem);
+}
+.awaited > div {
+  position: absolute;
+  left: 0;
+  padding: 8px 12px;
+  background: var(--ground);
+  border: 1px solid var(--quiet);
+  border-radius: 2px;
+}
+.awaited.after > div {
+  bottom: 0;
 }
 .tabs {
   display: flex;
@@ -855,6 +1018,21 @@ tbody th {
 .controls input[type="search"] {
   width: 14rem;
 }
+.searched {
+  display: flex;
+  min-width: 0;
+}
+.searched > :first-child {
+  gap: 6px;
+  min-width: 0;
+  max-width: 24rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.searched > :last-child {
+  flex: none;
+  margin-left: -1px;
+}
 ::placeholder {
   color: var(--quiet);
   opacity: 1;
@@ -863,9 +1041,18 @@ tbody th {
   margin-bottom: 14px;
   overflow-wrap: anywhere;
 }
+/* Below the line with the number of titles, for who is far down in the list. */
+.said {
+  position: sticky;
+  top: 36px;
+  z-index: 1;
+  padding-block: 6px;
+  background: var(--ground);
+}
 /* What is still to be told keeps no room. */
 .notice:empty {
   margin: 0;
+  padding: 0;
 }
 .split {
   display: grid;
@@ -891,6 +1078,15 @@ details > .scrolls {
   display: flex;
   gap: 20px;
 }
+.titles {
+  table-layout: fixed;
+}
+.titles .language {
+  width: 8.5rem;
+}
+.titles .wide {
+  width: 10rem;
+}
 .titles tbody tr {
   cursor: pointer;
 }
@@ -915,11 +1111,8 @@ details > .scrolls {
 .titles tbody tr:focus-visible {
   outline-offset: -2px;
 }
-.old tbody {
-  opacity: 0.55;
-}
 .titles .tick-box {
-  width: 0;
+  width: 46px;
   padding-inline: 12px;
   cursor: default;
 }
@@ -995,9 +1188,12 @@ details > .scrolls {
 main:has(> .picks) {
   padding-bottom: 0;
 }
-.split .pager {
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+.inspector {
+  position: sticky;
+  top: 0;
+  max-height: 100dvh;
+  overflow-y: auto;
+  padding-block: 6px;
 }
 .inspector > * + * {
   margin-top: 14px;
@@ -1352,13 +1548,6 @@ button[aria-expanded="true"]::before {
 .review p:empty {
   display: none;
 }
-.review.old {
-  opacity: 0.55;
-}
-.reason > .pager {
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-}
 
 .split > aside > section + section {
   margin-top: 22px;
@@ -1612,15 +1801,8 @@ button[aria-expanded="true"]::before {
   padding-top: 20px;
   border-top: 1px solid var(--rule);
 }
-.listed > .pager {
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-}
-.old:not(table, .review) {
+.old {
   opacity: 0.55;
-}
-.scans {
-  margin-top: 10px;
 }
 .scans > li {
   display: grid;
@@ -1631,14 +1813,11 @@ button[aria-expanded="true"]::before {
   overflow-wrap: anywhere;
 }
 
-.day h3 {
+.event h3 {
   padding: 18px 0 6px;
   border-bottom: 1px solid var(--rule);
   color: var(--quiet);
   font-weight: 400;
-}
-.day:first-child h3 {
-  padding-top: 0;
 }
 .event + .event {
   border-top: 1px solid var(--line);
@@ -1692,7 +1871,6 @@ button[aria-expanded="true"]::before {
 
 /* The sizes of the squares and what is between them come with it. */
 .atlas {
-  margin-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }
 .band {
@@ -2355,6 +2533,9 @@ dialog > * + * {
   .bar {
     gap: 0 12px;
   }
+  .brand {
+    margin-right: auto;
+  }
   .bar nav[aria-label="Main"] {
     order: 1;
     justify-content: space-between;
@@ -2364,6 +2545,21 @@ dialog > * + * {
     min-width: 44px;
     justify-content: center;
     padding: 0;
+  }
+}
+
+@media (max-width: 22.5rem) {
+  .bar {
+    column-gap: 4px;
+  }
+  .bar nav a {
+    font-size: 0.9375rem;
+  }
+  .bar nav[aria-label="Settings"] a {
+    padding: 0 4px;
+  }
+  .bar nav[aria-label="Main"] {
+    gap: 2px;
   }
 }
 

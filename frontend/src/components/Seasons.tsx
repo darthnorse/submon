@@ -17,6 +17,7 @@ import { Legend } from "./Legend";
 import { Mark, STATUSES } from "./Mark";
 import { useIsNarrow } from "./narrow";
 import { seasonName, videoKey } from "./PlaceName";
+import { keepPlace, onScrolling, placeBefore, visitOf } from "./place";
 import { fileProblems, isAway, seasonGaps, whyNoLanguagesOf, withReason } from "./reasons";
 import { count, parted, plural } from "./text";
 import { VideoDetails } from "./VideoDetails";
@@ -129,29 +130,6 @@ function useDrawn(groups: Group[], opened: ReadonlySet<string>, to: string | und
   };
 }
 
-interface Place {
-  visit: string;
-  key: string;
-  /** From the top of the window. Null when the page was at its own top. */
-  top: number | null;
-}
-
-const PLACE = "place";
-/** The key is that of the router: whoever follows a link again is not on the same visit. */
-const visit = () => `${history.state?.key} ${location.href}`;
-/** Undefined when it is of another visit, or nothing may be stored. */
-function placeBefore(): Place | undefined {
-  try {
-    const place = JSON.parse(sessionStorage.getItem(PLACE) ?? "null");
-    return place?.visit === visit() ? place : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** What the owner scrolls with. The browser scrolls too, when something above grows. */
-const SCROLLING = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-
 /** Rows above this one that are still to be drawn, whose place is only guessed. */
 const hasGapAbove = (row: HTMLElement) =>
   [...(row.closest("table")?.querySelectorAll("tr.gap") ?? [])].some(
@@ -160,9 +138,14 @@ const hasGapAbove = (row: HTMLElement) =>
 
 /** Where to begin on the page: where it was before a reload, or at the episode of a link. */
 function useBeginning(isReady: boolean) {
-  const { hash } = useLocation();
+  const location = useLocation();
+  const { hash } = location;
+  const visit = useRef("");
+  useEffect(() => {
+    visit.current = visitOf(location);
+  }, [location]);
   const table = useRef<HTMLTableElement>(null);
-  const [before] = useState(placeBefore);
+  const [before] = useState(() => placeBefore(visitOf(location)));
   const linked = hash.slice(1) || undefined;
   const to = useRef(before?.key ?? linked);
   const top = useRef<number | null>(null);
@@ -177,7 +160,7 @@ function useBeginning(isReady: boolean) {
     if (top.current !== null) {
       keepAt(top.current);
     } else if (before) {
-      sessionStorage.removeItem(PLACE);
+      keepPlace(visit.current, undefined);
       top.current = before.top;
       if (before.top !== null) keepAt(before.top);
     } else if (row) {
@@ -191,10 +174,7 @@ function useBeginning(isReady: boolean) {
     const leaveIt = () => {
       if (top.current !== null) to.current = undefined;
     };
-    for (const each of SCROLLING) addEventListener(each, leaveIt, { passive: true });
-    return () => {
-      for (const each of SCROLLING) removeEventListener(each, leaveIt);
-    };
+    return onScrolling(leaveIt);
   }, []);
   // The browser gives up its own place before the episodes are there.
   useEffect(() => {
@@ -202,12 +182,7 @@ function useBeginning(isReady: boolean) {
       for (const row of table.current?.querySelectorAll<HTMLElement>("tr.episode") ?? []) {
         const { top, bottom } = row.getBoundingClientRect();
         if (bottom <= 0) continue;
-        const place: Place = { visit: visit(), key: row.dataset.key ?? "", top: scrollY > 0 ? top : null };
-        try {
-          sessionStorage.setItem(PLACE, JSON.stringify(place));
-        } catch {
-          // Then the page begins at its top.
-        }
+        keepPlace(visit.current, { key: row.dataset.key ?? "", top: scrollY > 0 ? top : null });
         return;
       }
     };

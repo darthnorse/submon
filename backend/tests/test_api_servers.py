@@ -1171,7 +1171,7 @@ def test_a_busy_root_gives_the_scan_it_has(home: Home) -> None:
     home.refused("POST", "/scans/99/stop", None, 404, "not_found")
 
 
-def test_scans_come_in_pages_with_the_newest_first(home: Home) -> None:
+def test_scans_come_in_parts_with_the_newest_first(home: Home) -> None:
     home.connect()
     root = home.add()
     with sessions_of(home.client).begin() as db:
@@ -1180,13 +1180,13 @@ def test_scans_come_in_pages_with_the_newest_first(home: Home) -> None:
             [{"root_id": root, "state": ScanState.DONE, "started_by": Actor.SCHEDULE} for _ in range(59)],
         )
     first = home.ask("GET", "/scans")
-    assert (first["total"], first["page"], first["pages"], len(first["items"])) == (60, 1, 3, 25)
+    assert (first["total"], first["skip"], len(first["items"])) == (60, 0, 25)
     assert [scan["id"] for scan in first["items"]] == list(range(60, 35, -1))
-    last = home.ask("GET", "/scans?page=9")
-    assert (last["page"], [scan["id"] for scan in last["items"]]) == (3, list(range(10, 0, -1)))
-    assert home.ask("GET", f"/scans?root_id={root}&page=2")["page"] == 2
+    last = home.ask("GET", "/scans?skip=99&limit=10")
+    assert (last["skip"], [scan["id"] for scan in last["items"]]) == (50, list(range(10, 0, -1)))
+    assert home.ask("GET", f"/scans?root_id={root}&at=20&before=2")["skip"] == 38
     none = home.ask("GET", "/scans?root_id=99")
-    assert none == {"items": [], "total": 0, "page": 1, "pages": 1}
+    assert none == {"items": [], "total": 0, "skip": 0}
 
 
 def test_names_that_are_not_text_do_not_break_the_answer(home: Home) -> None:
@@ -1410,9 +1410,9 @@ def test_ids_that_do_not_fit_are_refused(home: Home) -> None:
     for id in ("0", "x", str(2**63)):
         home.refused("DELETE", f"/roots/{id}", None, 422, "invalid_request")
         home.refused("GET", f"/scans?root_id={id}", None, 422, "invalid_request")
-    for page in ("0", "-1", "x"):
-        home.refused("GET", f"/scans?page={page}", None, 422, "invalid_request")
-    home.ask("GET", f"/scans?page={10**30}")
+    for skip in ("-1", "x"):
+        home.refused("GET", f"/scans?skip={skip}", None, 422, "invalid_request")
+    home.ask("GET", f"/scans?skip={10**30}")
 
 
 def test_text_that_cannot_be_stored_is_refused(home: Home) -> None:

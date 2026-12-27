@@ -6,6 +6,7 @@ import {
   activityQuery,
   type CoverageHistory,
   coverageHistoryQuery,
+  firstOf,
   forget,
   type Overview as Numbers,
   overviewQuery,
@@ -235,7 +236,7 @@ const LOOKS: Record<Attention["code"], (item: Attention) => { to: string; title:
   };
 
 function NeedsALook({ items }: { items: Numbers["attention"] }) {
-  const { data: review, error, refetch } = useQuery(reviewQuery("language", 1));
+  const { data: review, error, refetch } = useQuery(firstOf(reviewQuery("language")));
   // One file can be in several tabs, so that their numbers cannot be added up.
   const hasReview = review !== undefined && Object.values(review.counts).some((number) => number > 0);
   return (
@@ -269,7 +270,7 @@ function NeedsALook({ items }: { items: Numbers["attention"] }) {
 const MOST_RECENT = 5;
 
 function Recent() {
-  const { data, error, refetch } = useQuery(activityQuery({ page: 1 }));
+  const { data, error, refetch } = useQuery(firstOf(activityQuery({})));
   if (error && !data) return <Failure problem={error} onRetry={refetch} />;
   if (!data) return null;
   if (data.total === 0) return <p>Nothing has changed yet.</p>;

@@ -1,0 +1,17 @@
+# Only what is named here can get into the image, so a key or a library beside the code never does.
+*
+!LICENSE
+!docker/*.py
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/src
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/vite.config.ts
+!frontend/tsconfig.json
+!frontend/public
+!frontend/src
+**/__pycache__
+**/*.test.ts
+**/*.test.tsx

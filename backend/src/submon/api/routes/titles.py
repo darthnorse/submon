@@ -3,7 +3,7 @@ import json
 import mimetypes
 import os
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePath
@@ -15,6 +15,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.api.errors import ApiError, not_found
+from submon.api.parts import Asked
 from submon.api.routes.servers import FolderSessions, FreeSessions, Looking, look
 from submon.api.schemas import (
     AllMatching,
@@ -25,7 +26,7 @@ from submon.api.schemas import (
     LanePage,
     Language,
     ListedTitle,
-    PageNumber,
+    Page,
     Pick,
     PickBody,
     PickPreview,
@@ -38,7 +39,6 @@ from submon.api.schemas import (
     TitleDetail,
     TitlePage,
     WantedLanguage,
-    turn_to,
 )
 from submon.api.service import Background, Database, Snapshot
 from submon.api.title_page import files_of, pick_of, title_detail, title_items
@@ -74,7 +74,6 @@ from submon.profiles.coverage import COUNTS, Counts, Tally, Wanted, preview_pick
 from submon.worker.schedule import request_scan
 from submon.worker.supervisor import Worker
 
-_PER_PAGE = 25
 _MOST_LANES = 20
 _LANES_LIMIT = 15.0
 """Seconds for all of them together."""
@@ -94,32 +93,56 @@ Artwork = Annotated[Path, Depends(_artwork)]
 @router.get("/titles")
 def list_titles(
     db: Snapshot,
+    asked: Asked,
     kind: MediaKind | None = None,
     show: Show = "all",
     lang: Language | None = None,
     profile: Id | None = None,
     q: SearchText = "",
     sort: Sort = "name",
-    page: PageNumber = 1,
 ) -> TitlePage:
     filters = Filters(show, lang, profile, q)
     counts = count_titles(db, filters)
     total, videos = map(sum, zip(*(counts[each] for each in MediaKind if kind in (None, each)), strict=True))
-    page, pages, skipped = turn_to(page, total, _PER_PAGE)
-    found = find_titles(db, filters, kind=kind, sort=sort, skip=skipped, limit=_PER_PAGE)
+    skip = asked.start(total, lambda id: _places(find_titles(db, filters, kind=kind, sort=sort)).get(id))
+    found = find_titles(db, filters, kind=kind, sort=sort, skip=skip, limit=asked.limit)
     return TitlePage(
         items=[
             ListedTitle(**vars(item), matching=found[item.id])
             for item in title_items(db, list(found), profile)
         ],
         total=total,
-        page=page,
-        pages=pages,
+        skip=skip,
         videos=videos,
         kinds=KindCounts(
             **{each.value: KindCount(titles=counts[each][0], videos=counts[each][1]) for each in MediaKind}
         ),
     )
+
+
+def _places(titles: Iterable[int]) -> dict[int, int]:
+    return {id: place for place, id in enumerate(titles)}
+
+
+@router.get("/titles/between")
+def list_ids_between(
+    db: Snapshot,
+    first: Id,
+    last: Id,
+    kind: MediaKind | None = None,
+    show: Show = "all",
+    lang: Language | None = None,
+    profile: Id | None = None,
+    q: SearchText = "",
+    sort: Sort = "name",
+) -> Page[int]:
+    """Those of `GET /titles` from one title to another, with both. None when one of them is not listed."""
+    ids = list(find_titles(db, Filters(show, lang, profile, q), kind=kind, sort=sort))
+    places = _places(ids)
+    if first not in places or last not in places:
+        return Page.whole([])
+    begin, end = sorted((places[first], places[last]))
+    return Page.whole(ids[begin : end + 1])
 
 
 @router.get("/titles/{id}")
@@ -259,7 +282,7 @@ def get_lanes(id: Id, sessions: FolderSessions, looks: Looking, file: Id | None 
                 complete=lane.complete,
             )
         )
-    return LanePage(items=lanes, total=len(texts), page=1, pages=1)
+    return LanePage(items=lanes, total=len(texts))
 
 
 def _in_time(looks: Looks, read: Callable[[], Lane], within: float) -> Lane:

@@ -49,12 +49,14 @@ const scan = (values: Partial<Scan>): Scan => ({
   ...values,
 });
 
+const FIRST = { skip: "0", limit: "100" };
+
 function open(at: string, more: Answers = {}) {
   const asked: Asked["query"][] = [];
   serve({
     "GET /activity": ({ query }) => {
       asked.push(query);
-      return [200, { items: [event(2), event(1)], total: 30, page: Number(query.page), pages: 2 }];
+      return [200, { items: [event(2), event(1)], total: 2, skip: 0 }];
     },
     "GET /scans": () => page(scan({})),
     "GET /languages": () => page(),
@@ -78,14 +80,14 @@ afterEach(() => {
 test("the filters of the history are in the address and are asked for", async () => {
   const asked = open("?tab=history&kind=replaced&type=video&from=2026-12-20&title=4&page=2");
   expect(await screen.findAllByRole("listitem")).toHaveLength(2);
-  expect(asked).toEqual([{ kind: "replaced", type: "video", from: "2026-12-20", title: "4", page: "2" }]);
+  expect(asked).toEqual([{ kind: "replaced", type: "video", from: "2026-12-20", title: "4", ...FIRST }]);
   expect(screen.getByText(/^Only of/).textContent).toBe("Only of Alien. Show all titles");
   fireEvent.change(screen.getByLabelText("What"), { target: { value: "gone" } });
   await waitFor(() =>
     expect(address.query).toBe("?tab=history&kind=gone&type=video&from=2026-12-20&title=4"),
   );
   fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-12-24" } });
-  await waitFor(() => expect(asked.at(-1)).toMatchObject({ kind: "gone", to: "2026-12-24", page: "1" }));
+  await waitFor(() => expect(asked.at(-1)).toMatchObject({ kind: "gone", to: "2026-12-24" }));
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "alien" } });
   await waitFor(() => expect(asked.at(-1)).toMatchObject({ q: "alien" }));
 });
@@ -93,7 +95,7 @@ test("the filters of the history are in the address and are asked for", async ()
 test("what makes no sense in the address is not asked for", async () => {
   const asked = open("?tab=history&kind=toString&type=x&from=soon&to=0002-01-01&title=-1&page=0");
   await screen.findAllByRole("listitem");
-  expect(asked).toEqual([{ page: "1" }]);
+  expect(asked).toEqual([FIRST]);
 });
 
 test("a filter that nothing fits can be taken back", async () => {
@@ -127,17 +129,18 @@ test("each scan says who started it and what it came to", async () => {
   expect(tabs.getByRole("link", { name: "Scans" }).getAttribute("aria-current")).toBe("page");
 });
 
-test("the pages are those of the answer", async () => {
-  open("?tab=history&page=9", {
-    "GET /activity": () => [200, { items: [event(1)], total: 30, page: 2, pages: 2 }],
-  });
-  expect(await screen.findByText("2 of 2")).toBeTruthy();
+test("an address from when the history had pages opens it, and it says how many entries there are", async () => {
+  open("?tab=history&page=9");
+  expect(await screen.findByText("2 entries", { ignore: "[role=status]" })).toBeTruthy();
+  const [first, second] = await screen.findAllByRole("listitem");
+  expect(first?.getAttribute("aria-setsize")).toBe("2");
+  expect(second?.getAttribute("aria-posinset")).toBe("2");
 });
 
 test("a day that no calendar has is not asked for", async () => {
   const asked = open("?tab=history&from=2026-02-31&to=2024-02-29");
   await screen.findAllByRole("listitem");
-  expect(asked).toEqual([{ page: "1", to: "2024-02-29" }]);
+  expect(asked).toEqual([{ to: "2024-02-29", ...FIRST }]);
 });
 
 test("all titles are shown with the other filters as they are", async () => {

@@ -1,8 +1,9 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { type ComponentProps, lazy, type RefObject, useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { type ComponentProps, lazy, useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useSearchParams } from "react-router";
 import {
   forget,
+  idsBetween,
   isAtRest,
   type ListedTitle,
   type MediaKind,
@@ -23,20 +24,32 @@ import { Away } from "../components/Away";
 import { Empty } from "../components/Empty";
 import { Failure } from "../components/Failure";
 import { Folded } from "../components/Folded";
-import { useFilters } from "../components/filters";
+import { useFilters, useTyped } from "../components/filters";
+import { openFinder } from "../components/finding";
 import { Heading } from "../components/Heading";
 import { Inspector } from "../components/Inspector";
 import { type Names, useLanguageNames } from "../components/LanguageTag";
 import { Legend } from "../components/Legend";
+import { LongList } from "../components/LongList";
 import { STATUSES } from "../components/Mark";
 import { NothingAdded } from "../components/NoLanguages";
 import { useIsNarrow } from "../components/narrow";
-import { Pager } from "../components/Pager";
 import { PickBar } from "../components/PickBar";
 import { ProfileFilter } from "../components/ProfileFilter";
-import { countOf, filtersOf, isTicked, NO_PICKS, selectionOf, tick } from "../components/picks";
+import { type LongList as List, useLongList } from "../components/parts";
+import {
+  countOf,
+  type Found,
+  filtersOf,
+  isTicked,
+  NO_PICKS,
+  type Picks,
+  reachOf,
+  selectionOf,
+  tick,
+  tickAll,
+} from "../components/picks";
 import { whyNoLanguages } from "../components/reasons";
-import { Search } from "../components/Search";
 import { Select } from "../components/Select";
 import {
   KIND_NAMES,
@@ -49,7 +62,7 @@ import {
 } from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { TitleTable } from "../components/TitleTable";
-import { plural } from "../components/text";
+import { count, plural } from "../components/text";
 
 const Title = lazy(() => import("./Title"));
 
@@ -82,14 +95,13 @@ const FILTERS = {
   profile: "",
   q: "",
   sort: "name",
-  page: "1",
   selected: "",
 };
 type Filters = typeof FILTERS;
 
 /** An address can be typed, or come from an older SubMon. What makes no sense in it is not asked for. */
 function askedBy(
-  { show, lang, q, sort, page }: Filters,
+  { show, lang, q, sort }: Filters,
   kind: MediaKind,
   profile: number | undefined,
 ): TitleFilters {
@@ -100,7 +112,6 @@ function askedBy(
     kind,
     show: one(SHOW, show),
     sort: one(SORT, sort),
-    page: numberIn(page) ?? 1,
     ...(/^[a-z]{2,3}$/.test(lang) && { lang }),
     ...(profile && { profile }),
     ...(query && { q: query }),
@@ -124,12 +135,15 @@ function Library() {
   const asked = askedBy(filters, kind, chosen);
   const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
   const [openedAt] = useState(() => Date.now());
-  const { data, error, errorUpdatedAt, refetch, isFetching, isPlaceholderData } = useQuery({
-    ...titlesQuery(asked),
+  const isNarrow = useIsNarrow();
+  const list = useLongList(titlesQuery(asked), {
+    size: 120,
     enabled: !roots.isPending && isKnown,
-    placeholderData: keepPreviousData,
     refetchInterval: pacedBy(progress),
+    linked: numberIn(filters.selected),
+    stopIn: (row) => (isNarrow ? row.querySelector("a") : row),
   });
+  const { data, error, errorUpdatedAt, refetch, isFetching, isPlaceholderData } = list;
   useEffect(() => {
     if (changedAt) forget(profilesQuery, rootsQuery);
   }, [changedAt]);
@@ -149,17 +163,13 @@ function Library() {
     data !== undefined && data.askedAt >= Math.max(changedAt, openedAt) && roots.dataUpdatedAt >= changedAt;
 
   const offered = languagesOf(profilesFor(asked, profiles), { isRequired: true });
-  const top = useRef<HTMLDivElement>(null);
-  const table = useRef<HTMLTableElement>(null);
-  const focusedRow = useRef<number | null>(null);
   const canPick = profiles.length > 1;
-  const picking = usePicking(filtersOf(asked));
+  const picking = usePicking({ filters: filtersOf(asked), total: data?.total ?? 0 });
   const { picks, said } = picking;
+  const number = countOf(picks, data?.total ?? 0);
   // Only now is the dialog closed, which lets nothing behind it have the focus.
   useEffect(() => {
-    if (!said) return;
-    table.current?.focus({ preventScroll: true });
-    top.current?.scrollIntoView({ block: "nearest" });
+    if (said.isDone) focusList();
   }, [said]);
 
   return (
@@ -167,7 +177,15 @@ function Library() {
       <div className="head">
         <Heading>Library</Heading>
         <div className="controls">
-          <Search value={filters.q} onChange={(q) => change({ q })} hint="Name, path or IMDb id" />
+          {asked.q && (
+            <Searched
+              query={asked.q}
+              onEnd={() => {
+                change({ q: "" });
+                focusHeading();
+              }}
+            />
+          )}
           <Folded
             name="Filters and order"
             isSet={[asked.show !== "all", asked.lang, asked.profile, asked.sort !== "name"]}
@@ -205,12 +223,14 @@ function Library() {
       </div>
       <Waiting progress={progress} server={servers?.[0]} />
       <Away roots={roots.data} kind={kind} />
-      <div ref={top}>
-        <KindTabs kind={kind} titles={(each) => data?.kinds[each].titles} />
-        <p className="notice" role="status">
-          {said}
-        </p>
-      </div>
+      <KindTabs kind={kind} titles={(each) => data?.kinds[each].titles} />
+      <p className="notice said" role="status">
+        {said.text}
+      </p>
+      {/* Always there: a status that comes with its text may not be read. */}
+      <p className="hidden" role="status">
+        {number > 0 && `${count(number)} selected`}
+      </p>
       {profiles.length > 0 && languagesOf(profilesFor(asked, profiles)).length === 0 && (
         <p className="notice">
           No languages are wanted yet. <Link to="/profiles">Choose languages</Link>
@@ -229,45 +249,45 @@ function Library() {
               isCurrent={isCurrent}
               roots={roots.data}
               progress={progress}
-              focusedRow={focusedRow}
+              list={list}
             />
           ) : (
             <Titles
-              page={data}
+              list={list}
+              part={data}
               names={names}
               profiles={profiles}
-              table={table}
-              focusedRow={focusedRow}
-              isOld={isPlaceholderData}
+              isNarrow={isNarrow}
               selected={filters.selected}
+              onSelect={(selected) => change({ selected })}
               {...(canPick && {
-                ticks: { isOn: (id: number) => isTicked(picks, id), onTick: picking.tick },
+                ticks: {
+                  isOn: (id: number) => isTicked(picks, id),
+                  onTick: picking.tick,
+                  onTickRange: (first: number, last: number) =>
+                    idsBetween(asked, first, last).then(
+                      (ids) => picking.tick(ids, true),
+                      (problem) => picking.say(problem.message),
+                    ),
+                  reach: picking.reach,
+                  onTickAll: picking.tickAll,
+                },
+                ticked: number,
               })}
-              onSelect={(id) => change({ selected: `${id}` })}
-              onTurn={(page) => {
-                change({ page: `${page}` });
-                top.current?.scrollIntoView({ block: "nearest" });
-              }}
             />
           )}
         </>
       )}
       {canPick && names && (
         <PickBar
-          selected={countOf(picks, data?.total ?? 0)}
+          selected={number}
           titles={selectionOf(picks)}
           profiles={profiles}
           names={names}
-          offer={
-            data &&
-            !isPlaceholderData &&
-            picking.canTakeAll(data) &&
-            `Select all ${kind === "movie" ? plural(data.total, "movie") : plural(data.total, "series", "series")}${picking.isMixed ? " instead" : ""}`
-          }
-          onTakeAll={picking.takeAll}
+          others={picking.others}
           onClear={() => {
             picking.clear();
-            table.current?.focus({ preventScroll: true });
+            focusList();
           }}
           onSet={picking.finish}
         />
@@ -276,73 +296,150 @@ function Library() {
   );
 }
 
-/** Which titles are ticked. `filters` are those of the list that is asked for. */
-function usePicking(filters: string) {
+const focusHeading = () => document.querySelector<HTMLElement>("main h1")?.focus({ preventScroll: true });
+
+/** The list, or what stands in its place when it is empty. */
+function focusList() {
+  const [list] = ["table.titles", ".reason", "main h1"].flatMap(
+    (each) => document.querySelector<HTMLElement>(each) ?? [],
+  );
+  list?.focus({ preventScroll: true });
+}
+
+/** The search of the bar, among the filters. */
+function Searched({ query, onEnd }: { query: string; onEnd: () => void }) {
+  return (
+    <div className="searched">
+      <button type="button" onClick={openFinder}>
+        <span className="quiet">Search:</span> <bdi>{query}</bdi>
+      </button>
+      <button type="button" aria-label="End the search" title="End the search" onClick={onEnd}>
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+          <path d="M1 1l10 10M11 1L1 11" stroke="currentColor" strokeWidth="2" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
+const NOTHING = { text: "", isDone: false };
+
+/** Which titles are ticked. `found` is what the list that is asked for has. */
+function usePicking(found: Found) {
+  const { filters } = found;
   const [picks, setPicks] = useState(NO_PICKS);
-  const [said, setSaid] = useState("");
-  if (picks.all && picks.all.filters !== filters) setPicks({ ...picks, all: null });
-  const places = [...picks.ids.values()];
+  const [said, setSaid] = useState(NOTHING);
+  if (picks.all && picks.all.filters !== filters) {
+    setPicks({ ...picks, all: null });
+    setSaid({
+      text: "All that matched were selected. With other filters they no longer are.",
+      isDone: false,
+    });
+  }
+  function change(next: (now: Picks) => Picks) {
+    setPicks(next);
+    setSaid(NOTHING);
+  }
   return {
     picks,
-    /** What was done with the last ones that were ticked. */
+    /** What was done with the last ones that were ticked, or became of them. */
     said,
-    /** Whether some were ticked with other filters, and would not be among all that these find. */
-    isMixed: places.some((each) => each !== filters),
-    canTakeAll: ({ items, pages, total }: TitleList) =>
-      !picks.all &&
-      pages > 1 &&
-      items.every(({ id }) => picks.ids.has(id)) &&
-      places.filter((each) => each === filters).length < total,
-    clear: () => setPicks(NO_PICKS),
-    finish: (said: string) => {
+    say: (text: string) => setSaid({ text, isDone: false }),
+    reach: reachOf(picks, found),
+    others: picks.all ? [...picks.ids.values()].filter((each) => each !== filters).length : 0,
+    clear: () => change(() => NO_PICKS),
+    finish: (text: string) => {
       setPicks(NO_PICKS);
-      setSaid(said);
+      setSaid({ text, isDone: true });
     },
-    takeAll: () => setPicks((now) => ({ ...now, all: { filters, without: new Set() } })),
-    tick: (ids: number[], isOn: boolean) => {
-      setPicks((now) => tick(now, ids, isOn, filters));
-      setSaid("");
-    },
+    tick: (ids: number[], isOn: boolean) => change((now) => tick(now, ids, isOn, found)),
+    tickAll: (isOn: boolean) => change((now) => tickAll(now, isOn, filters)),
   };
 }
 
-/** The chosen title, or the first. It stays when a reload takes it off the page, with the place it had. */
-function useCurrent({ asked, items }: TitleList, selected: string) {
-  const [held, setHeld] = useState<{ page: string; title: ListedTitle; place: number } | null>(null);
-  const page = JSON.stringify(asked);
-  const before = held?.page === page ? held : null;
-  const fromAddress = items.find(({ id }) => `${id}` === selected);
-  const found = fromAddress ?? (before ? items.find(({ id }) => id === before.title.id) : items[0]);
-  const place = found ? items.indexOf(found) : Math.min(before?.place ?? 0, items.length - 1);
-  if (found && (before?.title !== found || before.place !== place)) setHeld({ page, title: found, place });
-  return {
-    title: found ?? before?.title,
-    isListed: found !== undefined,
-    place,
-    isFromAddress: fromAddress !== undefined,
-  };
+interface Held {
+  list: string;
+  title: ListedTitle;
+  /** In the whole list. */
+  place: number;
+  /** The ids of those beside it. */
+  beside: (number | undefined)[];
+}
+
+/** The chosen title, or the first. It stays when it is too far away to be loaded, or a reload no longer has it. */
+function useCurrent({ asked, items, skip, total }: TitleList, selected: string, start: number | undefined) {
+  const [held, setHeld] = useState<Held | null>(null);
+  const list = JSON.stringify(asked);
+  const before = held?.list === list ? held : null;
+  const chosen = items.find(({ id }) => `${id}` === selected);
+  const found =
+    chosen ?? items.find(({ id }) => id === (before?.title.id ?? start)) ?? (before ? undefined : items[0]);
+  const index = found ? items.indexOf(found) : -1;
+  const place = found ? skip + index : Math.min(before?.place ?? 0, total - 1);
+  const beside = found ? [items[index - 1]?.id, items[index + 1]?.id] : [];
+  if (
+    found &&
+    (before?.title !== found || before.place !== place || beside.some((id, at) => id !== before.beside[at]))
+  )
+    setHeld({ list, title: found, place, beside });
+  // It is gone when one that was beside it is loaded with a row where it was.
+  const [above, below] = before?.beside.map((id) => items.findIndex((each) => each.id === id)) ?? [];
+  const isGone =
+    !found &&
+    ((above !== undefined && above >= 0 && (above < items.length - 1 || skip + items.length === total)) ||
+      (below !== undefined && (below > 0 || (below === 0 && skip === 0))) ||
+      items.length === total);
+  return { title: found ?? before?.title, isListed: !isGone, place };
+}
+
+/** As long as an arrow key is held, the choice is not written into the address: Safari allows that only 100 times
+ * in 30 seconds. */
+const LEAST_BETWEEN = 350;
+
+function useChosen(selected: string, onSelect: (selected: string) => void) {
+  const { typed, setTyped, send } = useTyped(selected, onSelect);
+  const sentAt = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const latest = useRef(send);
+  useEffect(() => {
+    latest.current = send;
+  });
+  // Another choice, such as none after a filter was changed, is not undone.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: It is about the change alone.
+  useEffect(() => () => clearTimeout(timer.current), [selected]);
+  function choose(id: number) {
+    setTyped(`${id}`);
+    clearTimeout(timer.current);
+    const write = () => {
+      sentAt.current = Date.now();
+      latest.current(`${id}`);
+    };
+    const left = sentAt.current + LEAST_BETWEEN - Date.now();
+    if (left <= 0) write();
+    else timer.current = setTimeout(write, left);
+  }
+  return [typed, choose] as const;
 }
 
 interface TitlesProps {
-  page: TitleList;
+  list: List<TitleList>;
+  part: TitleList;
   names: Names;
   profiles: Profile[];
-  table: RefObject<HTMLTableElement | null>;
-  focusedRow: RefObject<number | null>;
-  isOld: boolean;
+  isNarrow: boolean;
   selected: string;
   ticks?: ComponentProps<typeof TitleTable>["ticks"];
-  onSelect: (id: number) => void;
-  onTurn: (page: number) => void;
+  ticked?: number;
+  onSelect: (id: string) => void;
 }
 
 function Titles(props: TitlesProps) {
-  const { page, names, profiles, table, focusedRow, isOld, selected, ticks, onSelect, onTurn } = props;
-  const isNarrow = useIsNarrow();
-  const { items, asked } = page;
+  const { list, part, names, profiles, isNarrow, ticks, ticked = 0 } = props;
+  const { items, asked } = part;
+  const [selected, onSelect] = useChosen(props.selected, props.onSelect);
   const shown = profilesFor(asked, profiles);
   const languages = languagesOf(shown);
-  const { title: current, isListed, ...where } = useCurrent(page, selected);
+  const { title: current, isListed, place } = useCurrent(part, selected, list.startsAt);
   const whyEmpty = (title: ListedTitle) =>
     whyNoLanguages(
       title.away > 0,
@@ -353,32 +450,44 @@ function Titles(props: TitlesProps) {
     shown.length === 1 &&
     items.every(({ profiles }) => profiles.every(({ id }) => id === shown[0]?.id)) &&
     languages.length <= MOST_COLUMNS;
-  const columns = isAlike && !isNarrow ? languages : null;
+  // Once one is different the columns stay away, or they would come and go while the list is scrolled.
+  const of = JSON.stringify([asked, shown]);
+  const [mixed, setMixed] = useState("");
+  if (!isAlike && mixed !== of) setMixed(of);
+  const columns = isAlike && mixed !== of && !isNarrow ? languages : null;
 
   return (
     <div className="split">
       <section>
         {!columns && <Legend statuses={STATUSES.filter((status) => status !== "not_needed")} />}
-        <div className="scrolls">
-          <TitleTable
-            table={table}
-            label={KIND_NAMES[asked.kind]}
-            titles={items}
-            names={names}
-            columns={columns}
-            showsProfile={profiles.length > 1}
-            focusedRow={focusedRow}
-            whyEmpty={whyEmpty}
-            isOld={isOld}
-            {...(ticks && { ticks })}
-            {...(!isNarrow && {
-              selection: { id: isListed ? current?.id : undefined, onSelect, ...where },
-            })}
-          />
-        </div>
-        <Pager page={page.page} pages={page.pages} total={page.total} of="title" onTurn={onTurn}>
-          {asked.kind === "series" && ` with ${plural(page.videos, "episode")}`}
-        </Pager>
+        {isNarrow && ticked > 0 && (
+          <a className="skip" href="#picks">
+            Skip to the {count(ticked)} selected
+          </a>
+        )}
+        <LongList
+          list={list}
+          total={
+            <>
+              {plural(part.total, "title")}
+              {asked.kind === "series" && ` with ${plural(part.videos, "episode")}`}
+            </>
+          }
+        >
+          <div className="scrolls">
+            <TitleTable
+              list={list}
+              part={part}
+              label={KIND_NAMES[asked.kind]}
+              names={names}
+              columns={columns}
+              showsProfile={profiles.length > 1}
+              whyEmpty={whyEmpty}
+              {...(ticks && { ticks })}
+              {...(!isNarrow && { selection: { id: isListed ? current?.id : undefined, onSelect, place } })}
+            />
+          </div>
+        </LongList>
       </section>
       {current && !isNarrow && (
         <Inspector title={current} names={names} whyEmpty={whyEmpty} isListed={isListed} />
@@ -417,24 +526,22 @@ interface NothingProps {
   isCurrent: boolean;
   roots: Root[] | undefined;
   progress: Progress | undefined;
-  focusedRow: RefObject<number | null>;
+  list: List<TitleList>;
 }
 
-function Nothing({ focusedRow, ...known }: NothingProps) {
-  const reason = useRef<HTMLDivElement>(null);
+function Nothing({ list, ...known }: NothingProps) {
   // The last row has just gone, and the focus with it.
   useEffect(() => {
-    if (focusedRow.current !== null && document.activeElement === document.body) reason.current?.focus();
-    focusedRow.current = null;
-  }, [focusedRow]);
+    if (list.hadFocus() && document.activeElement === document.body) focusList();
+  }, [list]);
   return (
-    <div ref={reason} className="reason" tabIndex={-1}>
+    <div className="reason" tabIndex={-1}>
       <WhyNothing {...known} />
     </div>
   );
 }
 
-function WhyNothing({ asked, isCurrent, roots, progress }: Omit<NothingProps, "focusedRow">) {
+function WhyNothing({ asked, isCurrent, roots, progress }: Omit<NothingProps, "list">) {
   const { kind } = asked;
   const of = kind === "movie" ? "movies" : "series";
   const its = roots?.filter((root) => root.kind === kind) ?? [];

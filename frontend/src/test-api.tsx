@@ -15,7 +15,7 @@ export interface Sent {
 export type Answer = [status: number, body: unknown];
 export type Answers = Record<string, (asked: Asked) => Answer | Promise<Answer>>;
 
-export const page = (...items: unknown[]): Answer => [200, { items, total: items.length, page: 1, pages: 1 }];
+export const page = (...items: unknown[]): Answer => [200, { items, total: items.length, skip: 0 }];
 export const refusal = (status: number, code: string, message: string): Answer => [
   status,
   { error: { code, message, retryable: false, correlation_id: "c" } },
@@ -67,6 +67,7 @@ export const address = {
   get all() {
     return this.path + this.query + this.hash;
   },
+  back: () => router?.navigate(-1),
 };
 
 export const show = (content: ReactNode, at = "/") => {

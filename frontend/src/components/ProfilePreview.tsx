@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useState } from "react";
 import {
+  firstOf,
   type ListedTitle,
   type Policy,
   type Preview,
@@ -112,7 +113,7 @@ function TryOn({
   const [text, setText] = useState("");
   const q = text.trim().slice(0, 200);
   const asked = (kind: TitleFilters["kind"]) => ({
-    ...titlesQuery({ kind, q }),
+    ...firstOf(titlesQuery({ kind, q })),
     enabled: q !== "" && title === null,
   });
   const movies = useQuery(asked("movie"));
