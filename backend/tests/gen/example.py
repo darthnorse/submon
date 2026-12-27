@@ -261,7 +261,6 @@ def _hills(scene: Scene) -> str:
 
 
 def make_picture(look: str | Scene, size: str) -> bytes:
-    """A color or a scene."""
     if isinstance(look, Scene):
         source = f"color=size={size},format=gbrp,{_hills(look)}"
     else:

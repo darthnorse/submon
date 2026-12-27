@@ -14,7 +14,6 @@ interface Props {
   onRemove: () => void;
 }
 
-/** What a profile wants of one language. */
 export function RuleEditor({ rule, language, isFirst, isLast, onChange, onMove, onRemove }: Props) {
   const name = language?.name ?? rule.language;
   const [showsVariants, setShowsVariants] = useState(false);

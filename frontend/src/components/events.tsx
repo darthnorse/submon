@@ -159,7 +159,6 @@ const folders = (value: unknown) =>
     )),
   );
 
-/** What was before and after. */
 function changes({ kind, detail }: HistoryEvent, names: Names): Row[] {
   const { from, to } = detail;
   switch (kind) {

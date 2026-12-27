@@ -11,7 +11,6 @@ interface Props {
   onClose: () => void;
 }
 
-/** Opens the dialog that gets this ref. */
 export function useModal() {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {

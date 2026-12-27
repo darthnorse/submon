@@ -3,7 +3,6 @@ import type { Status } from "./Mark";
 import { seasonName, toEpisode, videoKey } from "./PlaceName";
 import { count, isolated, plural } from "./text";
 
-/** One episode or movie. */
 export interface Square {
   is: "episode" | "video" | "movie";
   key: string;

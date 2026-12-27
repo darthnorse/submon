@@ -121,7 +121,6 @@ function Movie({ title, names, onAsked }: Props) {
 
 const MOST_EVENTS = 5;
 
-/** What happened to this title and its files lately. */
 function History({ id, names }: { id: number; names: Names }) {
   const { data: progress } = useQuery(progressQuery);
   const { data, error, refetch } = useQuery(activityQuery({ title: id, page: 1 }));
