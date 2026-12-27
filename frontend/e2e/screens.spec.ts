@@ -455,6 +455,7 @@ test.describe("with the example library", () => {
     await expect(page.getByText("What counts")).toBeVisible();
     await look(page, "115-profile-preferences", ALL);
     await page.getByRole("link", { name: "Name and use" }).click();
+    await page.getByLabel("Library folder").selectOption("Films");
     await page.getByLabel("Folder in it").fill("Classics");
     await page.getByRole("button", { name: "Save changes" }).click();
     await expect(page.getByText("No videos there")).toBeVisible();

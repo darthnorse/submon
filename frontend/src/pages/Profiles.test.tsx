@@ -360,6 +360,7 @@ test("a folder that is still being typed is saved too, and one that is taken is 
     "Kids has this folder already.",
   );
   expect(button("Add folder")).toHaveProperty("disabled", true);
+  await choose("Library folder", "1");
   type("Folder in it", "Classics/");
   await press("Save changes");
   await saved();
@@ -393,6 +394,7 @@ test("when only the folders are refused, the rest is saved and the folder stays"
   );
   await screen.findByRole("textbox", { name: "Name" });
   type("Name", "Everyone");
+  await choose("Library folder", "1");
   type("Folder in it", "Classics");
   await press("Add folder");
   await press("Save changes");
@@ -552,30 +554,88 @@ test("a whole library that is chosen is told and saved without a click more", as
   expect(saves().map(({ body }) => body)).toEqual([{ version: 3, folders: [{ root_id: 2, folder: "" }] }]);
 });
 
+const library = () => screen.getByRole("combobox", { name: "Library folder" });
+const told = () => screen.getByText("is saved too.", { exact: false }).textContent;
+
+test("a library that is selected is one that was chosen, also the first", async () => {
+  const { saves } = open({ "PUT /profiles/1/folders": keepsFolders(family) }, "/profiles/1?tab=use");
+  await screen.findByRole("textbox", { name: "Folder in it" });
+  expect(library()).toHaveProperty("value", "");
+  expect(button("Add folder")).toHaveProperty("disabled", true);
+  await choose("Library folder", "2");
+  await choose("Library folder", "1");
+  expect(told()).toBe("/media/movies is saved too.");
+  type("Name", "Everyone");
+  await press("Save changes");
+  await saved();
+  expect(saves().at(-1)?.body.folders).toEqual([{ root_id: 1, folder: "" }]);
+  expect(library()).toHaveProperty("value", "");
+  await choose("Library folder", "2");
+  await choose("Library folder", "");
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+});
+
+test("after a folder was added, the next one can be chosen from the keyboard", async () => {
+  open({}, "/profiles/1?tab=use");
+  await choose("Library folder", "2");
+  button("Add folder").focus();
+  await press("Add folder");
+  expect(screen.getByText("Not saved yet")).toBeTruthy();
+  expect(document.activeElement).toBe(library());
+});
+
+test("a folder without a library is not saved, and that is said on every part of the page", async () => {
+  const { saves } = open({ "PUT /profiles/1/folders": keepsFolders(family) }, "/profiles/1?tab=use");
+  await screen.findByRole("textbox", { name: "Folder in it" });
+  type("Folder in it", "Classics");
+  expect(screen.getByText("Choose the library that it is in.")).toBeTruthy();
+  expect(button("Save changes")).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("link", { name: "Preferences" }));
+  expect(await screen.findByText("The folder under Name and use is in no library yet.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Name and use" }));
+  await choose("Library folder", "2");
+  await press("Save changes");
+  await saved();
+  expect(saves().at(-1)?.body.folders).toEqual([{ root_id: 2, folder: "Classics" }]);
+});
+
 test("a pasted path finds its library, and one of no library is not made into a folder", async () => {
-  const outside = "Enter a folder as its path below the library folder.";
-  const { saves } = open(
-    {
-      "PUT /profiles/1/folders": (asked) =>
-        (asked.body.folders as Profile["folders"]).some(({ folder }) => folder.startsWith("/"))
-          ? refusal(422, "folder_outside", outside)
-          : keepsFolders(family)(asked),
-    },
-    "/profiles/1?tab=use",
-  );
+  const { saves } = open({ "PUT /profiles/1/folders": keepsFolders(family) }, "/profiles/1?tab=use");
   await screen.findByRole("textbox", { name: "Folder in it" });
   type("Folder in it", "/mnt/other/Kids");
-  await press("Save changes");
-  expect(await screen.findByText(outside, { exact: false })).toBeTruthy();
-  await press(/^Remove .*other/);
-  type("Folder in it", "/media/series/Kids/");
-  expect(screen.getByText("is saved too.", { exact: false }).textContent).toBe(
-    "/media/series/Kids is saved too.",
+  expect(screen.getByText("is in no library folder.", { exact: false }).textContent).toBe(
+    "/mnt/other/Kids is in no library folder.",
   );
+  expect(button("Save changes")).toHaveProperty("disabled", true);
+  await choose("Library folder", "1");
+  expect(button("Save changes")).toHaveProperty("disabled", true);
+  type("Folder in it", "/media/series/Kids/");
+  expect(told()).toBe("/media/series/Kids is saved too.");
+  expect(library()).toHaveProperty("value", "2");
   await press("Save changes");
   await saved();
   expect(saves().at(-1)?.body.folders).toEqual([{ root_id: 2, folder: "Kids" }]);
 });
+
+test("a library chosen after a path was pasted wins, and the folder in it stays", async () => {
+  open({}, "/profiles/1?tab=use");
+  await screen.findByRole("textbox", { name: "Folder in it" });
+  type("Folder in it", "/media/series/Drama/Old");
+  await choose("Library folder", "1");
+  expect(library()).toHaveProperty("value", "1");
+  expect(screen.getByRole("textbox", { name: "Folder in it" })).toHaveProperty("value", "Drama/Old");
+  expect(told()).toBe("/media/movies/Drama/Old is saved too.");
+});
+
+test.each(["/media//movies/A", "/media/./movies/A/", "//media/movies/./A"])(
+  "%s is a folder of the library",
+  async (path) => {
+    open({}, "/profiles/1?tab=use");
+    await screen.findByRole("textbox", { name: "Folder in it" });
+    type("Folder in it", path);
+    expect(told()).toBe("/media/movies/A is saved too.");
+  },
+);
 
 test("open variants follow an order that was changed elsewhere", async () => {
   const { save, saves } = open();
@@ -688,6 +748,7 @@ test("folders that were not saved because of a change elsewhere do not deny the 
   );
   await screen.findByRole("textbox", { name: "Name" });
   type("Name", "Everyone");
+  await choose("Library folder", "1");
   type("Folder in it", "Classics");
   await press("Save changes");
   expect(await screen.findByText(/^Everything but the folders was saved/)).toBeTruthy();
@@ -761,6 +822,26 @@ test("a change outlives a reload, until it is saved or discarded", async () => {
   await reload();
   expect(await screen.findByRole("combobox", { name: "English: when" })).toHaveProperty("value", "always");
   expect(sessionStorage.length).toBe(0);
+});
+
+test("signing out in another tab takes the drafts of this one too", async () => {
+  open();
+  await choose("English: when", "unless");
+  localStorage.setItem("signed-out", "1");
+  act(() => void dispatchEvent(new StorageEvent("storage", { key: "signed-out", newValue: "1" })));
+  expect(screen.getByRole("combobox", { name: "English: when" })).toHaveProperty("value", "always");
+  expect(sessionStorage.length).toBe(0);
+});
+
+test("a tab that was thrown away while another one signed out has no drafts either", async () => {
+  open();
+  await choose("English: when", "unless");
+  localStorage.setItem("signed-out", "1");
+  await reload();
+  expect(await screen.findByRole("combobox", { name: "English: when" })).toHaveProperty("value", "always");
+  await choose("English: when", "unless");
+  await reload();
+  expect(await screen.findByRole("combobox", { name: "English: when" })).toHaveProperty("value", "unless");
 });
 
 test.each([

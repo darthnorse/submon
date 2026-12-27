@@ -11,6 +11,8 @@ export interface Fresh {
 }
 
 const KEY = "drafts";
+/** For all tabs, another value whenever the owner signs out in one. A session that ran out leaves it as it is. */
+const SIGNED_OUT = "signed-out";
 
 type Check = (value: unknown) => boolean;
 const isText: Check = (value) => typeof value === "string";
@@ -46,7 +48,8 @@ const isDraft = has({
     series: isNumber,
   }),
   edited: has({ ...COMMON, makes_default: isTruth }),
-  typed: (value) => value === null || isFolder(value),
+  typed: (value) =>
+    value === null || has({ root_id: (id) => id === null || isNumber(id), folder: isText })(value),
 });
 const isFresh = has({ name: isText, from: isText });
 
@@ -59,6 +62,7 @@ const listeners = new Set<() => void>();
 function load() {
   try {
     const stored = JSON.parse(sessionStorage.getItem(KEY) ?? "null");
+    if (stored?.signedOut !== localStorage.getItem(SIGNED_OUT)) return;
     if (Array.isArray(stored?.profiles))
       for (const draft of stored.profiles) if (isDraft(draft)) drafts.set(draft.base.id, draft);
     if (isFresh(stored?.fresh)) fresh = stored.fresh;
@@ -71,7 +75,10 @@ load();
 function store() {
   try {
     if (drafts.size === 0 && !fresh) sessionStorage.removeItem(KEY);
-    else sessionStorage.setItem(KEY, JSON.stringify({ profiles: [...drafts.values()], fresh }));
+    else {
+      const signedOut = localStorage.getItem(SIGNED_OUT);
+      sessionStorage.setItem(KEY, JSON.stringify({ profiles: [...drafts.values()], fresh, signedOut }));
+    }
   } catch {
     // Then it lasts as long as the page.
   }
@@ -109,6 +116,20 @@ export function forgetDrafts() {
   drafts.clear();
   fresh = null;
   hasChanged();
+}
+
+addEventListener("storage", ({ key }) => {
+  if (key === SIGNED_OUT) forgetDrafts();
+});
+
+/** Because the owner signed out, here and in the other tabs. */
+export function forgetEverywhere() {
+  forgetDrafts();
+  try {
+    localStorage.setItem(SIGNED_OUT, `${Date.now()}`);
+  } catch {
+    // Then the other tabs keep theirs.
+  }
 }
 
 /** The draft of a deleted profile goes on with the one that was made in its place. */

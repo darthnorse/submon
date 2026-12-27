@@ -10,12 +10,18 @@ export interface Edited extends Policy {
   makes_default: boolean;
 }
 
+/** A folder that was chosen or typed and not added yet, as it was typed. Empty is the whole library. */
+export interface Typed {
+  /** Null until a library is chosen. A whole path needs none. */
+  root_id: number | null;
+  folder: string;
+}
+
 export interface Draft {
   /** The profile as the owner saw it when the first change was made, or as it was last saved. */
   base: Profile;
   edited: Edited;
-  /** A folder that was chosen or typed and not added yet, as it was typed. Empty is the whole library. */
-  typed: ProfileFolder | null;
+  typed: Typed | null;
 }
 
 export const policyOf = ({ rules, count_text, count_picture, hearing_impaired }: Policy): Policy => ({
@@ -67,29 +73,26 @@ export const afterSaving = (now: Draft, sent: Edited, saved: Profile): Draft => 
   },
 });
 
-/** The folder that is meant by what was typed, also when its whole path was pasted. */
-export function placeOf({ root_id, folder }: ProfileFolder, roots: readonly Root[]): ProfileFolder {
-  const path = folder.trim();
-  const tidy = (text: string) =>
-    text
-      .split("/")
-      .filter((part) => part && part !== ".")
-      .join("/");
-  if (!path.startsWith("/")) return { root_id, folder: tidy(path) };
+/** The folder that is meant by what was typed, also when its whole path was pasted. Null when it is in no library. */
+export function placeOf({ root_id, folder }: Typed, roots: readonly Root[]): ProfileFolder | null {
+  const tidy = folder
+    .trim()
+    .split("/")
+    .filter((part) => part && part !== ".")
+    .join("/");
+  if (!folder.trim().startsWith("/"))
+    return root_id !== null && roots.some(({ id }) => id === root_id) ? { root_id, folder: tidy } : null;
   const [root] = roots
-    .filter((each) => `${path}/`.startsWith(`${each.path}/`))
+    .filter(({ path }) => `/${tidy}/`.startsWith(`${path}/`))
     .sort((one, other) => other.path.length - one.path.length);
-  // The API refuses one that starts with a slash. Without it, another folder would be meant.
-  return root
-    ? { root_id: root.id, folder: tidy(path.slice(root.path.length)) }
-    : { root_id, folder: `/${tidy(path)}` };
+  return root ? { root_id: root.id, folder: `/${tidy}`.slice(root.path.length + 1) } : null;
 }
 
 /** With the folder that is being typed among the others. Whoever saves means it too. */
 export function withTyped(draft: Draft, roots: readonly Root[]): Draft {
   const { edited, typed } = draft;
-  if (!typed) return draft;
-  const place = placeOf(typed, roots);
+  const place = typed && placeOf(typed, roots);
+  if (!place) return draft;
   const folders = hasFolder(edited.folders, place) ? edited.folders : [...edited.folders, place];
   return { ...draft, edited: { ...edited, folders }, typed: null };
 }

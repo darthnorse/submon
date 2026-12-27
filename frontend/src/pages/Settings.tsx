@@ -28,7 +28,7 @@ import {
 import { Button } from "../components/Button";
 import { Choice } from "../components/Choice";
 import { ConnectServer } from "../components/ConnectServer";
-import { forgetDrafts } from "../components/drafts";
+import { forgetEverywhere } from "../components/drafts";
 import { Empty } from "../components/Empty";
 import { Failure } from "../components/Failure";
 import { Field } from "../components/Field";
@@ -456,7 +456,7 @@ function Account() {
   const navigate = useNavigate();
   const signOut = useAction(async () => {
     const session = await ok(api.POST("/api/v1/logout"));
-    forgetDrafts();
+    forgetEverywhere();
     navigate("/", { replace: true });
     queryClient.setQueryData(sessionQuery.queryKey, session);
   });

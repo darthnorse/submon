@@ -36,6 +36,7 @@ import {
   hasSameFolders,
   hasSameRest,
   isSame,
+  placeOf,
   policyOf,
   withTyped,
 } from "./profile";
@@ -156,6 +157,7 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
     draft && found && found.version !== base.version ? changesBetween(base, found, names) : [];
   const tab = TABS.find(([key]) => key === params.get("tab"))?.[0] ?? "";
   const policyIsSame = isSame({ ...edited, ...policyOf(stored) }, edited);
+  const isNowhere = typed !== null && !placeOf(typed, roots);
   const canCount = edited.count_text || edited.count_picture;
 
   return (
@@ -226,12 +228,15 @@ export function ProfileEditor({ id, profiles, languages, names, roots, children 
         <div className={isUnsaved ? "saving is-unsaved" : "saving"} ref={bar}>
           {saving.problem && <Failure problem={saving.problem} />}
           {!canCount && <p className="need">Let text or pictures count, or both.</p>}
+          {isNowhere && tab !== "use" && (
+            <p className="need">The folder under Name and use is in no library yet.</p>
+          )}
           <div className="buttons">
             <Button
               primary
               busy={saving.busy}
               waiting="Saving…"
-              disabled={!isUnsaved || !canCount || !edited.name.trim()}
+              disabled={!isUnsaved || !canCount || isNowhere || !edited.name.trim()}
               onClick={() => draft && saving.start(stored, draft, false)}
             >
               Save changes

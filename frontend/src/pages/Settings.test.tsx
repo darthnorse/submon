@@ -585,4 +585,6 @@ test("signing out forgets what was not saved", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /Sign out/ }));
   await waitFor(() => expect(sessionStorage.length).toBe(0));
   expect(keptFresh()).toBeNull();
+  // The other tabs see it by this.
+  expect(localStorage.getItem("signed-out")).toBeTruthy();
 });

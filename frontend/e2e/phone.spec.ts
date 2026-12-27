@@ -331,6 +331,7 @@ test.describe("with the example library", () => {
     await tap(page.getByRole("link", { name: "Preferences" }));
     await look(page, "40-profile-preferences");
     await tap(page.getByRole("link", { name: "Name and use" }));
+    await page.getByLabel("Library folder").selectOption("Films");
     await page.getByLabel("Folder in it").fill("Classics");
     await tap(page.getByRole("button", { name: "Add folder" }));
     await expect(page.getByText("Not saved yet")).toBeVisible();
