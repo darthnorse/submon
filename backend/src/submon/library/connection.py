@@ -13,13 +13,14 @@ from submon.servers.locate import locate, only_encrypts
 
 def locate_stored(row: MediaServerRow, *, within: float | None = None) -> str:
     """The address for the stored token: the one it was entered for, or https on the same host when the same
-    server now sends visitors there. Raises ServerError, `another_server` when another one is there."""
+    server now sends visitors there. Raises ServerError, `another_server` when another one is there, which
+    must not get the token."""
     if row.token is None:
         raise lost_token()
     address, info = locate(
         row.kind, row.address, within=within, may_follow=lambda here, to: only_encrypts(row.address, to)
     )
-    if address != row.address and info.id != row.server_id:
+    if info.id != row.server_id:
         raise another_server()
     return address
 

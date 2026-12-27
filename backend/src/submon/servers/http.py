@@ -350,7 +350,8 @@ def clean_address(address: str) -> str:
 def plain_forms(address: str) -> set[str]:
     """What an encrypted address could be without encryption: the same host and port, and port 80 for 443.
 
-    An untrusted certificate rules these out. Whoever shows it could otherwise get the token in the clear."""
+    An untrusted certificate rules these out, for the address that showed it and for the one that led there.
+    Whoever is in between could otherwise get the token in the clear."""
     parts = urlsplit(address)
     if parts.scheme != "https":
         return set()

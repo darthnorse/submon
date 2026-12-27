@@ -404,10 +404,17 @@ def _find(body: ServerBody, stored: Iterable[MediaServer]) -> Found:
             try:
                 address = locate_stored(row, within=ASK_LIMIT)
                 info = connect(row.kind, address, row.token, within=end - monotonic()).check()
+                if info.id != row.server_id:
+                    raise base.another_server()
             except UntrustedCertificate as error:
                 raise error.with_advice(encrypted_only=False) from None
             except ServerError as error:
                 if error.code == "another_server":
+                    # Not that code, which asks for a confirmation: confirmed or not, this needs a token.
+                    message = (
+                        "Another media server answers at this address. Enter its token, or change the "
+                        "address if yours has moved."
+                    )
                     raise ApiError(422, "token_needed", message) from None
                 raise
         return Found(row.kind, address, row.token, info)
@@ -427,7 +434,8 @@ def first_answer(
     """One after another, until one works or refuses `token`. Without one they only say who they are. Each
     may send SubMon on to another address, which is then the one given.
 
-    A certificate that cannot be verified rules out the plain forms of its address, which must come later."""
+    A certificate that cannot be verified rules out the plain forms of its address and of the one that led
+    there, which must come later."""
     problems: list[ServerError] = []
     ruled_out = set[str]()
     end = monotonic() + within
@@ -449,7 +457,7 @@ def first_answer(
         except ServerError as error:
             problems.append(error)
             if isinstance(error, UntrustedCertificate):
-                ruled_out |= plain_forms(error.address)
+                ruled_out |= plain_forms(address) | plain_forms(error.address)
             if error.code == "refused":
                 break
     raise base.most_telling(problems)

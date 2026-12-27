@@ -549,6 +549,29 @@ def test_another_server_at_the_stored_address_gives_no_libraries(home: Home) -> 
     home.refused("POST", "/roots", home.folder(), 409, "another_server")
 
 
+@pytest.mark.parametrize("kind", ["plex", "jellyfin", "emby"])
+def test_another_server_at_the_stored_address_does_not_get_the_token(tmp_path: Path, kind: str) -> None:
+    with at_home(tmp_path, kind) as home:
+        home.connect()
+        home.add()
+        home.fake.id = "server-2"
+        home.fake.asked.clear()
+        read_server(home)
+        home.refused("GET", "/servers/1/libraries", None, 409, "another_server")
+        body = home.server(token="")
+        for method, path, more in (
+            ("POST", "/servers/test", {}),
+            ("PUT", "/servers/1", {}),
+            ("PUT", "/servers/1", {"confirm": True}),
+        ):
+            message = home.refused(method, path, body | more, 422, "token_needed")
+            assert message.startswith("Another media server answers at this address. Enter its token")
+        assert home.fake.asked
+        assert TOKEN not in str(home.fake.asked)
+        saved = home.ask("PUT", "/servers/1", home.server(confirm=True))
+        assert (saved["id"], stored(home).server_id) == (1, "server-2")
+
+
 def test_a_sample_does_not_read_the_whole_list(home: Home) -> None:
     many = tuple(f"Film {n}/Film {n}.mkv" for n in range(20_000))
     home.fake.libraries = [films(many)]

@@ -473,13 +473,14 @@ test("the address typed for Plex is used after signing in", async () => {
   expect(sent.at(-1)?.body.address).toBe("http://10.0.0.9:32400");
 });
 
-test.each([null, 2])("a test tells when another server answers (%s)", async (same_as) => {
+test("a test tells when another server answers", async () => {
   open("server", {
-    "POST /servers/test": () => [200, { address: server.address, name: "Other", same_as }],
+    "POST /servers/test": () => refusal(422, "token_needed", "Another media server answers at this address."),
   });
   await press("Test");
   const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toMatch(/Another media server.*Change the address.*switch/);
+  expect(alert.textContent).toContain("Another media server");
+  expect(screen.getByRole("link", { name: "Sign in again" }).className).toContain("primary");
   expect(document.body.textContent).not.toContain("answered.");
 });
 

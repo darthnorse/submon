@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -28,6 +28,7 @@ from submon.servers.base import ServerError, ServerInfo, UntrustedCertificate
 from submon.servers.plex_account import PlexAccount, PlexChoice, SignIn, SignInExpired, reach
 
 DEAD = connection("http://127.0.0.1:1")
+LOCAL, LOCAL_2, PLAIN, FAR = "https://a.test", "https://b.test", "http://a.test", "https://far.test"
 SECRETS = (TOKEN, OTHER_TOKEN, USER_TOKEN, ACCOUNT_TOKEN, str(FIRST_PIN)[:-1])
 
 
@@ -588,6 +589,45 @@ def test_a_certificate_behind_a_redirect_rules_out_its_plain_form(tmp_path: Path
         assert TOKEN not in str((first.asked, between.asked))
 
 
+def test_a_certificate_behind_a_redirect_rules_out_the_plain_form_of_what_was_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def locate(kind: Any, address: str, **_: Any) -> tuple[str, ServerInfo]:
+        if address in (LOCAL, LOCAL_2):
+            raise UntrustedCertificate(FAR)
+        return address, ServerInfo("", "server-1")
+
+    given: list[str] = []
+    monkeypatch.setattr(plex_account, "locate", locate)
+    monkeypatch.setattr(plex_account, "connect", lambda _, address, *__, **___: given.append(address))
+    listed = replace(
+        choice(LOCAL, LOCAL_2, PLAIN, "http://10.0.0.9"), plain_forms={LOCAL_2: "http://10.0.0.9"}
+    )
+    for typed in ((), (LOCAL, PLAIN)):
+        with pytest.raises(ServerError):
+            reach(listed, typed, within=2)
+    assert given == []
+
+
+@pytest.mark.parametrize("first", [LOCAL, PLAIN])
+def test_a_plain_address_that_is_ruled_out_leads_nowhere_else(
+    first: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def locate(kind: Any, address: str, **_: Any) -> tuple[str, ServerInfo]:
+        if address != first:
+            time.sleep(0.2)
+        if address == LOCAL:
+            raise UntrustedCertificate(LOCAL)
+        return FAR, ServerInfo("", "server-1")
+
+    given: list[str] = []
+    monkeypatch.setattr(plex_account, "locate", locate)
+    monkeypatch.setattr(plex_account, "connect", lambda _, address, *__, **___: given.append(address))
+    with pytest.raises(ServerError, match="certificate"):
+        reach(choice(), (LOCAL, PLAIN), within=2)
+    assert given == []
+
+
 def test_a_second_server_is_refused_before_it_is_asked(home: PlexHome) -> None:
     home.connect()
     id = home.signed_in()
@@ -856,9 +896,6 @@ def test_reaching_a_server_ends_in_time() -> None:
         with pytest.raises(ServerError):
             reach(choice(), within=0.5)
         assert time.monotonic() - began < 2
-
-
-LOCAL, LOCAL_2, PLAIN, FAR = "https://a.test", "https://b.test", "http://a.test", "https://far.test"
 
 
 @pytest.fixture

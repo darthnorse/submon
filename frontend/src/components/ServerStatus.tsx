@@ -1,15 +1,12 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { ApiProblem, api, askAgain, ok, queryClient, type Server, serversQuery, useAction } from "../api";
+import { api, askAgain, ok, queryClient, type Server, serversQuery, useAction } from "../api";
 import { Button } from "./Button";
 import { inWordsOf, KINDS } from "./ConnectServer";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
 import { plural, when } from "./text";
-
-const OTHER =
-  "Another media server answers at this address. Change the address if yours has moved, or switch to the other one.";
 
 /** The connected media server: how it is, and the ways to change it. */
 export function ServerStatus({ server }: { server: Server }) {
@@ -23,15 +20,12 @@ export function ServerStatus({ server }: { server: Server }) {
     const body = { kind: now.kind, address: now.address };
     if (!now.problem) {
       const found = await ok(api.POST("/api/v1/servers/test", { body }));
-      if (found.same_as !== now.id) throw new ApiProblem("another_server", OTHER);
       setAnswered({ name: found.name, hasStartedReading: false });
       return;
     }
     // A test stores nothing. This does, so that SubMon reads the server again right away.
     const path = { id: now.id };
-    const connected = await ok(api.PUT("/api/v1/servers/{id}", { params: { path }, body })).catch((error) => {
-      throw error.code === "another_server" ? new ApiProblem(error.code, OTHER) : error;
-    });
+    const connected = await ok(api.PUT("/api/v1/servers/{id}", { params: { path }, body }));
     queryClient.setQueryData(serversQuery.queryKey, [connected]);
     setAnswered({ name: connected.name, hasStartedReading: true });
   });

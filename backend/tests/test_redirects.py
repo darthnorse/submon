@@ -11,9 +11,10 @@ import requests.adapters
 from api import sessions_of
 from fake_media_server import TOKEN, FakeMediaServer, FakeUser, Reply, own_certificate, serving
 from home import Home, at_home, read_server, stored
+from submon.api.routes import servers as server_routes
 from submon.db.models import MediaServer
 from submon.kinds import ServerKind
-from submon.servers.base import ServerError
+from submon.servers.base import ServerError, ServerInfo
 from submon.servers.locate import locate
 
 QUESTION = {"plex": "/identity", "jellyfin": "/System/Info/Public", "emby": "/System/Info/Public"}
@@ -202,6 +203,28 @@ def test_a_certificate_that_fails_after_a_hop(home: Home, tmp_path: Path) -> Non
         assert "http://" not in message
         assert other.asked == []
         assert got_no_secret(home.fake)
+
+
+def test_a_certificate_that_fails_after_a_hop_rules_out_the_plain_form_of_what_was_asked(
+    home: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One address answers with and without encryption, as from somebody in between who shows a redirect."""
+    context = own_certificate(tmp_path)
+    with serving(like(home), context) as bad:
+        asked = ["https://nas.test", "http://nas.test"]
+        tried = []
+
+        def answer(kind: ServerKind, address: str, **options: Any) -> tuple[str, ServerInfo]:
+            tried.append(address)
+            if address == asked[0]:
+                return locate(kind, named(bad, "https"), **options)
+            return address, ServerInfo("", "server-1")
+
+        monkeypatch.setattr(server_routes, "locate", answer)
+        monkeypatch.setattr(server_routes, "meant_addresses", lambda kind, typed: asked)
+        message = home.refused("POST", "/servers/test", home.server(address="nas.test"), 424, "unreachable")
+        assert "certificate" in message
+        assert tried == asked[:1]
 
 
 def test_another_server_after_a_hop_must_be_confirmed(home: Home) -> None:

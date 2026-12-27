@@ -20,6 +20,9 @@ import {
   want,
 } from "./submon";
 
+const ANOTHER =
+  "Another media server answers at this address. Enter its token, or change the address if yours has moved.";
+
 /** One screen in every size and theme: no serious finding, and nothing beyond the edge. */
 async function look(page: Page, name: string, widths = [1440, 390]) {
   await expect(page.locator("main h1")).toBeVisible();
@@ -190,7 +193,10 @@ test("the screens of the settings", async ({ page, submon }) => {
   await expect(page.getByText("answered.")).toBeVisible();
   await look(page, "36-media-server");
   await page.route("**/api/v1/servers/test", (route) =>
-    route.fulfill({ json: { address: submon.jellyfin, name: "Other", same_as: null } }),
+    route.fulfill({
+      status: 422,
+      json: { error: { code: "token_needed", message: ANOTHER, retryable: false, correlation_id: "c" } },
+    }),
   );
   await page.getByRole("button", { name: "Test" }).click();
   await expect(page.getByRole("alert")).toContainText("Another media server");

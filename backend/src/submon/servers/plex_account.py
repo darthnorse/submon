@@ -186,9 +186,10 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     answer. Each may send SubMon on to another address. The token then goes to one after another, until one
     works or refuses it. The encrypted ones of `typed` must come first.
 
-    A certificate that cannot be verified rules out the plain forms of its address. Where a server requires
-    encryption, a plain address is believed only when it leads to https on its own host or to one that Plex
-    lists: anybody in between could name another, and a server's id is no secret."""
+    A certificate that cannot be verified rules out the plain forms of its address and of the one that led
+    there. Where a server requires encryption, a plain address is believed only when it leads to https on its
+    own host or to one that Plex lists: anybody in between could name another, and a server's id is no
+    secret."""
     if not choice.owned:
         raise ServerError(
             "not_administrator",
@@ -231,16 +232,17 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
     failed: list[ServerError] = []
     others: list[ServerError] = []
 
-    def rule_out(error: ServerError) -> None:
+    def rule_out(rank: int, error: ServerError) -> None:
         if not isinstance(error, UntrustedCertificate):
             return
         if typed:
             failed.append(error)
-        ruled_out.update(plain_forms(error.address))
-        if listed := choice.plain_forms.get(error.address):
-            ruled_out.add(listed)
+        for address in (addresses[rank], error.address):
+            ruled_out.update(plain_forms(address))
+            if listed := choice.plain_forms.get(address):
+                ruled_out.add(listed)
         asked.difference_update([rank for rank in asked if addresses[rank] in ruled_out])
-        right.difference_update([rank for rank in right if located[rank] in ruled_out])
+        right.difference_update([rank for rank in right if ruled_out & {addresses[rank], located[rank]}])
 
     while asked or right:
         best = min(right, default=None)
@@ -263,7 +265,7 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
             asked.remove(rank)
             if isinstance(answer, ServerError):
                 others.append(answer)
-                rule_out(answer)
+                rule_out(rank, answer)
             elif answer not in ruled_out:
                 located[rank] = answer
                 if not right:
@@ -276,7 +278,7 @@ def reach(choice: PlexChoice, typed: Sequence[str] = (), *, within: float) -> tu
             server = connect(ServerKind.PLEX, located[best], choice.token, within=share)
             return located[best], _must_be(choice, located[best], server.check())
         except ServerError as error:
-            rule_out(error)
+            rule_out(best, error)
             failed.append(error)
             if error.code == "refused":
                 break

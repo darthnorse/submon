@@ -47,6 +47,7 @@ jobs:
       - run: uv sync --locked
         working-directory: backend
       - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
       - run: npm run types && git diff --exit-code -- src/api-types.ts
       - run: npm run check
       - run: npm test
