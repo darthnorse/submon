@@ -49,6 +49,7 @@ def list_activity(
         EventItem.model_validate(
             {
                 **{name: getattr(event, name) for name in ("id", "at", "kind", "reason", "actor", "detail")},
+                "day": event.at.astimezone().date(),
                 "file_id": event.media_file_id,
                 "place": places.get(event.id),
             }

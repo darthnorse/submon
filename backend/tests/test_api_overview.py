@@ -338,6 +338,7 @@ def test_activity(owner: Owner, simple: World) -> None:
     assert items[replaced] == {
         "id": replaced,
         "at": NOW.isoformat().replace("+00:00", "Z"),
+        "day": NOW.astimezone().date().isoformat(),
         "kind": "replaced",
         "reason": "size_or_time_changed",
         "actor": "schedule",
@@ -377,6 +378,9 @@ def test_activity_by_local_day(owner: Owner, simple: World, monkeypatch: pytest.
         assert ids(to="2026-06-10") == ids(**{"from": "2026-06-10", "to": "2026-06-10"}) == [before]
         assert ids(**{"from": "2026-06-10", "to": "2026-06-11"}) == [after, before]
         assert ids(**{"from": "2026-06-12", "to": "2026-06-10"}) == []
+        # Each says the day that finds it.
+        days = {item["id"]: item["day"] for item in owner.get("/activity")["items"]}
+        assert days == {before: "2026-06-10", after: "2026-06-11"}
     finally:
         monkeypatch.undo()
         time.tzset()

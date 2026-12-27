@@ -814,6 +814,8 @@ class HistoryItem(BaseModel):
 class EventItem(BaseModel):
     id: int
     at: datetime
+    day: date
+    """In the time zone of this machine, as `from` and `to` are."""
     kind: EventKind
     reason: str | None
     actor: Actor

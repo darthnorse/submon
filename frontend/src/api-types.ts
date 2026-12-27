@@ -871,6 +871,11 @@ export interface components {
              * Format: date-time
              */
             at: string;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
             kind: components["schemas"]["EventKind"];
             /** Reason */
             reason: string | null;
