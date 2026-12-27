@@ -140,7 +140,7 @@ test.describe("with the example library", () => {
 
   test("what happened to a file is in the history, with its reason", async ({ page, submon }) => {
     await makeExample(page, submon);
-    const films = `${submon.media}/films`;
+    const films = `${submon.files}/films`;
     appendFileSync(`${films}/Die Hard (1988)/Die Hard (1988).mkv`, "more");
     copyFileSync(
       `${films}/Die Hard (1988)/Die Hard (1988).sv.srt`,
@@ -228,7 +228,7 @@ test.describe("with the example library", () => {
   test("reading is paused and goes on", async ({ page, submon }) => {
     await makeExample(page, submon);
     await send(page, "PATCH", "/settings", { paused: true });
-    const films = `${submon.media}/films`;
+    const films = `${submon.files}/films`;
     appendFileSync(`${films}/Die Hard (1988)/Die Hard (1988).mkv`, "more");
     await page.goto("/overview");
     const working = region(page, "Working now");

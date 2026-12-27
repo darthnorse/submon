@@ -6,9 +6,9 @@ const root = (page: Page, name: string) => page.getByRole("region", { name, exac
 
 /** Takes films away from the folder, without deleting them. */
 function takeAway(submon: SubMon, from: number, to: number) {
-  mkdirSync(`${submon.media}/away`, { recursive: true });
+  mkdirSync(`${submon.files}/away`, { recursive: true });
   for (let n = from; n < to; n += 1)
-    renameSync(`${submon.media}/films/Film ${n} (2001)`, `${submon.media}/away/${n}`);
+    renameSync(`${submon.files}/films/Film ${n} (2001)`, `${submon.files}/away/${n}`);
 }
 
 const roots = async (page: Page) => (await (await page.request.get("/api/v1/roots")).json()).items;
@@ -51,7 +51,7 @@ test("files that are gone are accepted only with the numbers of the last scan", 
 test("a folder that moved keeps what is known, and gets its new path", async ({ page, submon }) => {
   await makeLibrary(page, submon);
   const films = root(page, "Films");
-  renameSync(`${submon.media}/films`, `${submon.media}/moved`);
+  renameSync(`${submon.files}/films`, `${submon.files}/moved`);
   await films.getByRole("button", { name: "Scan now" }).click();
   await expect(films).toContainText("The folder is not there. Is its disk or share mounted?", {
     timeout: 20_000,
@@ -72,8 +72,8 @@ test("a folder that moved keeps what is known, and gets its new path", async ({ 
   await save.click();
   await expect(page.getByRole("alert")).toContainText("added already");
   await expect(anyway).toBeHidden();
-  mkdirSync(`${submon.media}/other`);
-  writeFileSync(`${submon.media}/other/a.mkv`, "a");
+  mkdirSync(`${submon.files}/other`);
+  writeFileSync(`${submon.files}/other/a.mkv`, "a");
   await path.fill(`${submon.media}/other`);
   await save.click();
   await expect(page.getByRole("alert")).toContainText("Too few of the known videos");
@@ -104,7 +104,7 @@ test("folders and then the server are removed, and no file is", async ({ page, s
     await expect(page.getByText(`${name} was removed.`)).toBeFocused();
   }
   await expect(page.getByText("No folder was added yet.")).toBeVisible();
-  renameSync(`${submon.media}/films/Film 1 (2001)/Film 1 (2001).mkv`, `${submon.media}/still-there.mkv`);
+  renameSync(`${submon.files}/films/Film 1 (2001)/Film 1 (2001).mkv`, `${submon.files}/still-there.mkv`);
 
   await page.getByRole("link", { name: "Media server" }).click();
   await page.getByRole("button", { name: "Remove" }).click();
@@ -239,7 +239,7 @@ test("a folder that was renamed gets its library with what is known of it", asyn
   const films = root(page, "Films");
   await films.getByRole("button", { name: "Scan now" }).click();
   await expect(films).toContainText("no longer has the library", { timeout: 40_000 });
-  renameSync(`${submon.media}/films`, `${submon.media}/renamed`);
+  renameSync(`${submon.files}/films`, `${submon.files}/renamed`);
   await films.getByRole("link", { name: "Choose its library" }).click();
   const folder = page.getByRole("group", { name: "/data/films" });
   await expect(folder.getByLabel("In SubMon")).toHaveValue(`${submon.media}/renamed`);

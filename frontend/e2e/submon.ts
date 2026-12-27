@@ -8,7 +8,10 @@ export const PASSWORD = "correct horse battery";
 
 interface Addresses {
   submon: string;
+  /** Where the libraries are, as SubMon sees it. */
   media: string;
+  /** The same for a test that changes a file. */
+  files: string;
   plex: string;
   jellyfin: string;
   emby: string;
@@ -25,6 +28,8 @@ interface Options {
   plex_listed?: boolean;
   /** With the library of backend/tests/gen/example.py. It is made once for a run, and copied for each test. */
   hasExample?: boolean;
+  /** The same with that of backend/tests/gen/household.py, which looks like the one of a home. */
+  hasHousehold?: boolean;
 }
 
 export interface SubMon extends Addresses {
@@ -40,12 +45,27 @@ export interface SubMon extends Addresses {
   writeManyEvents: () => Promise<unknown>;
 }
 
+/** Where to put a picture of every screen. Without it, they are only checked. */
+export const PICTURES = process.env.SUBMON_PICTURES;
+
 class Server {
   private readonly process: ChildProcess;
   private readonly lines: AsyncIterator<string>;
 
-  constructor(options: Omit<Options, "hasExample"> & { example?: string; folder: string; web: string }) {
-    this.process = spawn("uv", ["run", "python", "tests/web_server.py", JSON.stringify(options)], {
+  constructor(options: Record<string, unknown> & { folder: string }) {
+    const serve = (more = {}) => [
+      "uv",
+      "run",
+      "python",
+      "tests/web_server.py",
+      JSON.stringify({ ...options, ...more }),
+    ];
+    // In a picture, a path is as short as at home.
+    const mount = ["-c", 'mount --bind "$0" /media && exec "$@"', `${options.folder}/media`];
+    const [command = "", ...rest] = PICTURES
+      ? ["unshare", "--map-root-user", "--mount", "sh", ...mount, ...serve({ mounted_at: "/media" })]
+      : serve();
+    this.process = spawn(command, rest, {
       cwd: "../backend",
       stdio: ["pipe", "pipe", "inherit"],
     });
@@ -89,12 +109,13 @@ export async function photograph(page: Page, path: string) {
 export const test = base.extend<Fixtures>({
   options: [{}, { option: true }],
 
-  submon: async ({ options: { hasExample, ...options } }, use, info) => {
+  submon: async ({ options: { hasExample, hasHousehold, ...options } }, use, info) => {
     const folder = info.outputPath("submon");
-    mkdirSync(folder, { recursive: true });
+    mkdirSync(`${folder}/media`, { recursive: true });
     const web = `${import.meta.dirname}/../dist`;
-    const example = `${info.project.outputDir}/example`;
-    const server = new Server({ ...options, folder, web, ...(hasExample && { example }) });
+    const example = `${info.project.outputDir}/${hasHousehold ? "household" : "example"}`;
+    const made = { ...((hasExample || hasHousehold) && { example }), is_household: Boolean(hasHousehold) };
+    const server = new Server({ ...options, ...made, folder, web });
     const addresses: Addresses = await server.answer();
     await use({
       ...addresses,
@@ -189,6 +210,25 @@ export async function makeLongSeason(page: Page, length: number, seasons = 1) {
   );
 }
 
+/** Answers for the map with a show of so many episodes, which is the title 1. */
+export async function makeLongShow(page: Page, seasons: number, length: number) {
+  const statuses = ["embedded", "external", "missing", "both", "unknown", "embedded", "missing"];
+  const show = {
+    ...{ type: "show", id: 1, name: "Long", year: 2001, unnumbered: [] },
+    ...{ embedded: 300, external: 100, missing: 200, unknown: 0, not_needed: 0, percent: 66 },
+    seasons: Array.from({ length: seasons }, (_, at) => ({
+      season: at + 1,
+      episodes: Array.from({ length }, (_, place) => {
+        const id = at * length + place + 1;
+        const name = `The one with number ${id}`;
+        return { id, number: place + 1, name, file_id: id, status: statuses[(id * 5) % 7] };
+      }),
+    })),
+  };
+  const answer = { items: [show], total: 1, page: 1, pages: 1, language: "es" };
+  await page.route("**/api/v1/atlas?*", (route) => route.fulfill({ json: answer }));
+}
+
 export const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
 
 export async function setPassword(page: Page) {
@@ -238,10 +278,15 @@ export async function send(page: Page, method: string, path: string, body: objec
   return answer.body;
 }
 
-/** The rules of the default profile. Spanish counts in every variant. */
+/** The rules of the default profile. Spanish counts in every variant, Portuguese and Chinese in one. */
 export async function want(page: Page, codes: readonly string[], more: Rule = {}) {
   const [profile] = (await (await page.request.get("/api/v1/profiles")).json()).items;
-  const choices = (code: string) => (code === "es" ? ["es", "es-ES", "es-419"] : [code]);
+  const variants: Record<string, string[]> = {
+    es: ["es", "es-ES", "es-419"],
+    pt: ["pt-BR"],
+    zh: ["zh-Hans"],
+  };
+  const choices = (code: string) => variants[code] ?? [code];
   const rules = codes.map((language) => ({
     language,
     choices: choices(language),
@@ -252,12 +297,32 @@ export async function want(page: Page, codes: readonly string[], more: Rule = {}
   await send(page, "PUT", `/profiles/${profile.id}`, { ...profile, rules });
 }
 
-export async function untilIdle(page: Page) {
+export async function untilIdle(page: Page, timeout = 40_000) {
   const left = async () => {
     const progress = await (await page.request.get("/api/v1/progress")).json();
     return progress.scans + progress.waiting + progress.probes + progress.checks + progress.evaluations;
   };
-  await expect.poll(left, { timeout: 40_000 }).toBe(0);
+  await expect.poll(left, { timeout }).toBe(0);
+}
+
+/** The library of a home, with a profile of its own for the children and thirty days of history. */
+export async function makeHousehold(page: Page, submon: SubMon) {
+  await setPassword(page);
+  await send(page, "PATCH", "/settings", { probe_workers: 3, language_workers: 2 });
+  await connect(page, submon);
+  await want(page, ["en", "es", "sv"]);
+  await page.getByRole("button", { name: "Add 2 folders" }).click();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
+  const { items: roots } = await (await page.request.get("/api/v1/roots")).json();
+  const swedish = { language: "sv", choices: ["sv"], required: true, unless_audio: true };
+  const counted = { count_text: true, count_picture: true, hearing_impaired: "accept" };
+  const kids = await send(page, "POST", "/profiles", { name: "Kids", rules: [swedish], ...counted });
+  await send(page, "PUT", `/profiles/${kids.id}/folders`, {
+    version: kids.version,
+    folders: roots.map(({ id }: { id: number }) => ({ root_id: id, folder: "Kids" })),
+  });
+  await untilIdle(page, 240_000);
+  await submon.writeThirtyDays();
 }
 
 /** The example library on Jellyfin, read and checked, with its pictures. */
@@ -275,9 +340,19 @@ export async function makeExample(page: Page, submon: SubMon, languages = ["en",
   await expect.poll(white, { timeout: 20_000 }).toBeTruthy();
 }
 
+/** The map draws a show when it is near the window, and a picture shows the whole page. */
+export async function drawAll(page: Page) {
+  const bands = page.locator(".band");
+  for (let place = 0; place < (await bands.count()); place += 1) {
+    await bands.nth(place).scrollIntoViewIfNeeded();
+    await expect(bands.nth(place).locator(".squares").first()).toBeVisible();
+  }
+  await page.evaluate(() => scrollTo(0, 0));
+}
+
 /** The folder of the films or the series is gone, as when its disk is not mounted, and SubMon knows. */
 export async function takeAway(page: Page, submon: SubMon, kind: "movie" | "series" = "movie") {
-  const folder = `${submon.media}/${kind === "movie" ? "films" : "tv"}`;
+  const folder = `${submon.files}/${kind === "movie" ? "films" : "tv"}`;
   renameSync(folder, `${folder}-away`);
   const root = async () =>
     (await (await page.request.get("/api/v1/roots")).json()).items.find(
@@ -298,12 +373,14 @@ export async function expectAccessible(page: Page) {
 }
 
 export async function expectNoSidewaysScrolling(page: Page) {
-  const beyond = await page.evaluate(() =>
-    document.documentElement.scrollWidth <= innerWidth
-      ? []
-      : [...document.querySelectorAll("main *, header *")]
-          .filter((element) => element.getBoundingClientRect().right > innerWidth)
-          .map((element) => element.outerHTML.slice(0, 200)),
-  );
-  expect(beyond).toEqual([]);
+  const beyond = () =>
+    page.evaluate(() =>
+      document.documentElement.scrollWidth <= innerWidth
+        ? []
+        : [...document.querySelectorAll("main *, header *")]
+            .filter((element) => element.getBoundingClientRect().right > innerWidth)
+            .map((element) => element.outerHTML.slice(0, 200)),
+    );
+  // A chart follows the width of the screen a moment later.
+  await expect.poll(beyond).toEqual([]);
 }

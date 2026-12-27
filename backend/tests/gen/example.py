@@ -22,6 +22,29 @@ class Example:
     """As Plex and as the other two address them."""
 
 
+@dataclass(frozen=True)
+class Picture:
+    poster: bytes
+    background: bytes
+
+
+PICTURE_SIZES = ("300x450", "1280x720")
+
+
+def images_of(titles: list[FakeTitle], looks: dict[str, Picture]) -> dict[str, bytes]:
+    """The pictures of each title whose `poster` names a look."""
+    images = {}
+    for title in titles:
+        if look := title.poster:
+            for name, kind, picture in (
+                ("Primary", "thumb", looks[look].poster),
+                ("Backdrop", "art", looks[look].background),
+            ):
+                images[f"{title.id}/{name}/{look}"] = picture
+                images[f"/library/metadata/{title.id}/{kind}/{look}"] = picture
+    return images
+
+
 def make_example(folder: Path) -> None:
     """Below `folder`, `films` and `tv`. Takes FFmpeg a few seconds, so make it once and copy it."""
     films, shows = folder / "films", folder / "tv"
@@ -122,20 +145,16 @@ def example() -> Example:
     episodes.append(FakeEpisode("e99", None, None, ("",), ("/data/shows/Łódź/Behind the scenes.mkv",)))
     show = _pictured("s1", "Łódź", 2015, "white", ())
     show.episodes = episodes
-    images = {}
-    for title in (*films, show):
-        if title.poster and title.background:
-            for name, size in (("Primary", "300x450"), ("Backdrop", "1280x720")):
-                picture = _picture(title.poster, size)
-                kind = "thumb" if name == "Primary" else "art"
-                images[f"{title.id}/{name}/{title.poster}"] = picture
-                images[f"/library/metadata/{title.id}/{kind}/{title.poster}"] = picture
+    looks = {
+        look: Picture(*(make_picture(EVENING if look == "hills" else look, size) for size in PICTURE_SIZES))
+        for look in {title.poster for title in (*films, show) if title.poster}
+    }
     return Example(
         [
             FakeLibrary("1", "Films", "movie", ("/data/films",), films),
             FakeLibrary("2", "סדרות", "series", ("/data/shows",), [show]),
         ],
-        images,
+        images_of([*films, show], looks),
     )
 
 
@@ -203,28 +222,48 @@ _HILLS = ("0.42+0.06*sin(9*X/W)+0.02*sin(41*X/W)", "0.60+0.05*sin(6*X/W+2)+0.015
 """How far down each row of hills begins."""
 
 
-def _hills() -> str:
-    """An evening with a low sun, hills, and a town with lights: bright, dark and full of edges."""
-    far, near = (f"gt(Y/H,{top})" for top in _HILLS)
-    town = "gt(Y/H,0.80-0.10*abs(sin(floor(X/W*34)*7)))"
+@dataclass(frozen=True)
+class Scene:
+    """The colors of a picture, each as red, green and blue."""
+
+    sky: tuple[str, str, str]
+    sun: tuple[int, int, int]
+    far: tuple[int, int, int]
+    near: tuple[int, int, int]
+    town: tuple[int, int, int]
+    light: tuple[int, int, int]
+    turned: float = 0
+    """Moves the hills and the town."""
+
+
+EVENING = Scene(
+    sky=("90+190*Y/H", "70+110*Y/H", "120+10*Y/H"),
+    sun=(255, 236, 190),
+    far=(120, 84, 110),
+    near=(52, 44, 70),
+    town=(16, 18, 30),
+    light=(255, 214, 130),
+)
+
+
+def _hills(scene: Scene) -> str:
+    """A low sun, hills, and a town with lights: bright, dark and full of edges."""
+    far, near = (f"gt(Y/H,{top.replace('X/W', f'(X/W+{scene.turned})')})" for top in _HILLS)
+    town = f"gt(Y/H,0.80-0.10*abs(sin(floor(X/W*34+{scene.turned}*50)*7)))"
     light = "lt(mod(X,W/136),W/300)*lt(mod(Y,H/60),H/130)*gt(sin(floor(X/W*136)*3+floor(Y/H*60)*5),0.2)"
-    sun = "lt(hypot(X/W-0.7,(Y/H-0.36)*H/W),0.05)"
-    layers = {
-        "r": ("90+190*Y/H", 255, 120, 52, 16, 255),
-        "g": ("70+110*Y/H", 236, 84, 44, 18, 214),
-        "b": ("120+10*Y/H", 190, 110, 70, 30, 130),
-    }
+    sun = f"lt(hypot(X/W-0.7+{scene.turned}/3,(Y/H-0.36)*H/W),0.05)"
+    layers = zip("rgb", scene.sky, scene.sun, scene.far, scene.near, scene.town, scene.light, strict=True)
     channels = (
         f"{name}='if({town},if({light},{lit},{dark}),if({near},{hill},if({far},{haze},if({sun},{disc},{sky}))))'"
-        for name, (sky, disc, haze, hill, dark, lit) in layers.items()
+        for name, sky, disc, haze, hill, dark, lit in layers
     )
     return "geq=" + ":".join(channels)
 
 
-def _picture(look: str, size: str) -> bytes:
-    """A color, or `hills`."""
-    if look == "hills":
-        source = f"color=size={size},format=gbrp,{_hills()}"
+def make_picture(look: str | Scene, size: str) -> bytes:
+    """A color or a scene."""
+    if isinstance(look, Scene):
+        source = f"color=size={size},format=gbrp,{_hills(look)}"
     else:
         source = f"color=color={look}:size={size}"
     command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source]

@@ -29,6 +29,7 @@ from fake_media_server import (
 )
 from fake_plex_tv import FakePlexTv, connection, resource
 from gen.example import Example, example, make_example
+from gen.household import MOVIES, SERIES, household, make_household
 from gen.library import die_hard, make_library
 from gen.past import write_many_events, write_past
 from submon.api.app import create_app
@@ -54,13 +55,19 @@ class Options:
     example: str | None = None
     """The folder with the files of `gen.example`, which are made when it is not there. Then `films` and
     `mounted` mean nothing."""
+    is_household: bool = False
+    """`example` is for the files of `gen.household` instead."""
+    mounted_at: str | None = None
+    """Where SubMon sees `folder/media`, when that was mounted somewhere for it."""
 
 
 @dataclass(frozen=True)
 class Addresses:
     submon: str
     media: str
-    """The folder that the libraries are mounted below."""
+    """The folder that the libraries are mounted below, as SubMon sees it."""
+    files: str
+    """The same as the tests see it."""
     plex: str
     jellyfin: str
     emby: str
@@ -78,7 +85,7 @@ def libraries(options: Options, media: Path) -> list[FakeLibrary]:
         make_library(media / "films", {name: name.encode() for name in films})
         make_library(media / "tv", {name: name.encode() for name in episodes})
     else:
-        media.mkdir()
+        media.mkdir(exist_ok=True)
     listed = ["Die Hard (1988)/Die Hard (1988).mkv", *films, *lost]
     movies = [
         FakeTitle(f"f{n}", Path(name).stem, files=(f"/data/films/{name}",)) for n, name in enumerate(listed)
@@ -98,14 +105,14 @@ def libraries(options: Options, media: Path) -> list[FakeLibrary]:
     ]
 
 
-def copy_example(folder: Path, media: Path) -> Example:
+def copy_example(folder: Path, media: Path, *, is_household: bool) -> Example:
     if not folder.exists():
         unfinished = folder.with_name(f"{folder.name}-unfinished")
-        make_example(unfinished)
+        (make_household if is_household else make_example)(unfinished)
         unfinished.rename(folder)
-    for name in ("films", "tv"):
-        shutil.copytree(folder / name, media / name)
-    return example()
+    for name in (MOVIES, SERIES) if is_household else ("films", "tv"):
+        shutil.copytree(folder / name, media / name, dirs_exist_ok=True)
+    return household(folder) if is_household else example()
 
 
 def is_ready(service: Service) -> bool:
@@ -123,8 +130,11 @@ def main() -> None:
     folder = Path(options.folder)
     media = folder / "media"
     made = (
-        copy_example(Path(options.example), media) if options.example else Example(libraries(options, media))
+        copy_example(Path(options.example), media, is_household=options.is_household)
+        if options.example
+        else Example(libraries(options, media))
     )
+    seen = Path(options.mounted_at) if options.mounted_at else media
     found = made.libraries
     users = {USER: FakeUser(USER_PASSWORD)}
     with (
@@ -138,14 +148,19 @@ def main() -> None:
             resource(connection("http://127.0.0.1:1"), id="server-9", name="Server of a friend", owned=False),
             resource(connection(own)),
         ]
-        config = Config(folder=folder / "config", port=0, web=Path(options.web), media=media)
+        config = Config(folder=folder / "config", port=0, web=Path(options.web), media=seen)
         app = create_app(config, plex=plex_tv.hosts)
         with socket.create_server(("127.0.0.1", 0)) as listener:
             port = listener.getsockname()[1]
             settings = uvicorn.Config(app, ws="none", log_level="warning", access_log=False)
             server = uvicorn.Server(settings)
             addresses = Addresses(
-                f"http://127.0.0.1:{port}", str(media), plex.address, jellyfin.address, emby.address
+                f"http://127.0.0.1:{port}",
+                str(seen),
+                str(media),
+                plex.address,
+                jellyfin.address,
+                emby.address,
             )
 
             def follow() -> None:

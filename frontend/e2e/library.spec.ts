@@ -328,8 +328,8 @@ test("a folder that is away is named, and nothing is said about what is in it", 
 test("without the media server the library opens, and says what waits for it", async ({ page, submon }) => {
   await makeExample(page, submon);
   await submon.switchJellyfinOff();
-  mkdirSync(`${submon.media}/films/New (2026)`);
-  writeFileSync(`${submon.media}/films/New (2026)/New (2026).mkv`, "new");
+  mkdirSync(`${submon.files}/films/New (2026)`);
+  writeFileSync(`${submon.files}/films/New (2026)/New (2026).mkv`, "new");
   const [root] = (await (await page.request.get("/api/v1/roots")).json()).items;
   await send(page, "POST", "/scans", { root_id: root.id });
   await page.goto("/library");
@@ -350,7 +350,7 @@ test("a video that could not be read is read again", async ({ page, submon }) =>
     timeout: 20_000,
   });
   await expect(page.getByRole("button", { name: "Read again" })).toBeFocused();
-  writeFileSync(`${submon.media}/films/Broken (1999)/Broken (1999).mkv`, "Another text.");
+  writeFileSync(`${submon.files}/films/Broken (1999)/Broken (1999).mkv`, "Another text.");
   await page.getByRole("button", { name: "Read again" }).click();
   await expect(page.getByText(/was changed. SubMon scans the folder first/)).toBeVisible();
 });
