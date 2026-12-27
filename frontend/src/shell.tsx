@@ -34,6 +34,7 @@ export const HOME = "/library";
 
 const Start = lazy(() => import("./pages/Start"));
 const Setup = lazy(() => import("./pages/Setup"));
+const Review = lazy(() => import("./pages/Review"));
 const SignIn = lazy(() => import("./pages/SignIn"));
 
 export function App() {
@@ -74,6 +75,7 @@ function Shell() {
       <Routes>
         <Route path="/" element={<Start />} />
         <Route path="/setup/:step?" element={<Setup />} />
+        <Route path="/review" element={<Review />} />
         {PAGES.map(({ path, Content }) => (
           <Route key={path} path={`${path}/*`} element={<Content />} />
         ))}

@@ -140,5 +140,27 @@ test.describe("with the example library", () => {
     await tap(page.getByRole("link", { name: "Versions" }));
     await expect(page.locator(".video")).toHaveCount(2);
     await look(page, "22-versions");
+
+    await page.goto("/library?kind=series");
+    await tap(page.getByRole("link", { name: "Łódź" }));
+    await tap(page.getByRole("button", { name: "Season 2" }));
+    await expect(page.getByRole("button", { name: "Season 2" })).toHaveAttribute("aria-expanded", "true");
+    const fourth = page
+      .getByRole("row")
+      .filter({ has: page.getByRole("button", { name: "Episode 4", exact: true }) })
+      .first();
+    await tap(fourth.getByRole("img", { name: "Danish: unknown" }));
+    const file = page.getByRole("region", { name: "Łódź S03E04.mkv" });
+    await expect(file.getByRole("listitem").filter({ hasText: "Danish" })).toContainText(
+      "There is a subtitle whose language is not known.",
+    );
+    await look(page, "23-show");
+    await page.goto("/library");
+    await tap(page.getByRole("link", { name: /^To review/ }));
+    await expect(heading(page, "To review")).toBeVisible();
+    await look(page, "24-review");
+    await tap(page.getByRole("link", { name: "Videos not fully read" }));
+    await expect(page.getByRole("button", { name: "Read again" })).toHaveCount(2);
+    await look(page, "25-review-videos");
   });
 });

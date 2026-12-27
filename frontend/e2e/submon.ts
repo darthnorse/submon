@@ -219,15 +219,16 @@ export async function makeExample(page: Page, submon: SubMon, languages = ["en",
   await expect.poll(white, { timeout: 20_000 }).toBeTruthy();
 }
 
-/** The folder of the films is gone, as when its disk is not mounted, and SubMon knows. */
-export async function takeAway(page: Page, submon: SubMon) {
-  renameSync(`${submon.media}/films`, `${submon.media}/films-away`);
-  const films = async () =>
+/** The folder of the films or the series is gone, as when its disk is not mounted, and SubMon knows. */
+export async function takeAway(page: Page, submon: SubMon, kind: "movie" | "series" = "movie") {
+  const folder = `${submon.media}/${kind === "movie" ? "films" : "tv"}`;
+  renameSync(folder, `${folder}-away`);
+  const root = async () =>
     (await (await page.request.get("/api/v1/roots")).json()).items.find(
-      ({ kind }: { kind: string }) => kind === "movie",
+      (each: { kind: string }) => each.kind === kind,
     );
-  await send(page, "POST", "/scans", { root_id: (await films()).id });
-  await expect.poll(async () => (await films()).health, { timeout: 40_000 }).not.toBe("ok");
+  await send(page, "POST", "/scans", { root_id: (await root()).id });
+  await expect.poll(async () => (await root()).health, { timeout: 40_000 }).not.toBe("ok");
   await untilIdle(page);
 }
 

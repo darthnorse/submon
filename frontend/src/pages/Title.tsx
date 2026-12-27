@@ -1,17 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Link, useParams } from "react-router";
-import { ApiProblem, askAgain, lanesQuery, profilesQuery, type Title, titleQuery } from "../api";
+import { ApiProblem, askAgain, type Title, titleQuery } from "../api";
 import { Failure } from "../components/Failure";
-import { FileState } from "../components/FileState";
 import { Heading } from "../components/Heading";
-import { LanguageTags, type Names, useLanguageNames } from "../components/LanguageTag";
-import { Legend } from "../components/Legend";
-import { STATUSES } from "../components/Mark";
-import { Path } from "../components/Path";
-import { whyNoLanguages } from "../components/reasons";
+import { useLanes } from "../components/Lanes";
+import { type Names, useLanguageNames } from "../components/LanguageTag";
+import { Seasons } from "../components/Seasons";
 import { TitleHeader } from "../components/TitleHeader";
-import { size } from "../components/text";
 import { VideoDetails } from "../components/VideoDetails";
 
 /** How long the page goes on asking after a video was read, and at least once, until its coverage is worked
@@ -75,7 +71,7 @@ function Known({ id }: { id: number }) {
       {title.kind === "movie" ? (
         <Movie title={title} names={names} onAsked={followOn} />
       ) : (
-        <Files title={title} names={names} onAsked={followOn} />
+        <Seasons title={title} names={names} onAsked={followOn} />
       )}
     </>
   );
@@ -100,13 +96,7 @@ interface Props {
 
 function Movie({ title, names, onAsked }: Props) {
   const { id, files } = title;
-  const texts = files
-    .filter(({ missing_since, root_health }) => !missing_since && root_health === "ok")
-    .flatMap(({ subtitles }) => subtitles.filter(({ is_text, match }) => is_text && match === "exact"));
-  const lanes = useQuery({
-    ...lanesQuery(id, texts.map((each) => `${each.id} ${each.state}`).join()),
-    enabled: texts.length > 0,
-  });
+  const lanes = useLanes(id, files);
   return files.map((file) => (
     <VideoDetails
       key={file.id}
@@ -117,47 +107,4 @@ function Movie({ title, names, onAsked }: Props) {
       onAsked={onAsked}
     />
   ));
-}
-
-function Files({ title, names, onAsked }: Props) {
-  const { data: profiles = [] } = useQuery(profilesQuery);
-  return (
-    <section className="video">
-      <Legend statuses={STATUSES.filter((status) => status !== "not_needed")} />
-      <table aria-label="Files">
-        <thead>
-          <tr>
-            <th scope="col">File</th>
-            <th scope="col">Subtitles</th>
-            <th scope="col" className="num">
-              Size
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {title.files.map((file) => (
-            <tr key={file.id}>
-              <th scope="row">
-                <Path>{file.path}</Path>
-                <FileState file={file} onAsked={onAsked} />
-              </th>
-              <td>
-                <LanguageTags
-                  languages={file.languages}
-                  names={names}
-                  empty={whyNoLanguages(
-                    file.root_health !== "ok",
-                    file.profile ? [file.profile.id] : [],
-                    profiles,
-                  )}
-                  focusable
-                />
-              </td>
-              <td className="num">{size(file.size)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
-  );
 }

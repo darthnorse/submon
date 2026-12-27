@@ -354,7 +354,7 @@ test("a title that is not there leads back to the library", async () => {
   expect(screen.getByRole("link", { name: "Open the library" }).getAttribute("href")).toBe("/library");
 });
 
-test("a show has its numbers and its files", async () => {
+test("a show has its numbers", async () => {
   const none = { embedded: 0, external: 0, missing: 0, unknown: 0, not_needed: 0, percent: 50, status: null };
   open(() => ({
     ...title,
@@ -374,9 +374,6 @@ test("a show has its numbers and its files", async () => {
   expect(screen.getByText("5 Swedish")).toBeTruthy();
   expect(screen.getByText("1 Swedish")).toBeTruthy();
   expect(screen.getByRole("link", { name: /TMDB/ }).getAttribute("href")).toContain("/tv/562");
-  const files = within(screen.getByRole("table", { name: "Files" }));
-  expect(files.getByText("Die Hard (1988).mkv")).toBeTruthy();
-  expect(files.getByRole("img", { name: "Danish: missing" })).toBeTruthy();
   expect(queryClient.getQueryCache().find({ queryKey: ["lanes"], exact: false })).toBeUndefined();
 });
 

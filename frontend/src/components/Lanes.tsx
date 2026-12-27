@@ -1,16 +1,27 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { FileLanguage, Lane, SubtitleFile, VideoFile } from "../api";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { type FileLanguage, type Lane, lanesQuery, type SubtitleFile, type VideoFile } from "../api";
 import { Button } from "./Button";
 import { Failure } from "./Failure";
 import type { Names } from "./LanguageTag";
 import { Mark, type Status } from "./Mark";
-import { FORMS, LANE_PROBLEMS, whyNot } from "./reasons";
+import { FORMS, isAway, LANE_PROBLEMS, whyNot } from "./reasons";
 import { clock, count, plural } from "./text";
 
 export type LaneAnswer = Pick<
   UseQueryResult<{ items: Lane[]; total: number }>,
   "data" | "error" | "isFetching" | "refetch"
 >;
+
+/** The lines of the text subtitles of these files of a title, or of only one of its files. */
+export function useLanes(title: number, files: readonly VideoFile[], file?: number): LaneAnswer {
+  const texts = files
+    .filter((each) => !isAway(each))
+    .flatMap(({ subtitles }) => subtitles.filter(({ is_text, match }) => is_text && match === "exact"));
+  return useQuery({
+    ...lanesQuery(title, texts.map((each) => `${each.id} ${each.state}`).join(), file),
+    enabled: texts.length > 0,
+  });
+}
 
 interface Row {
   key: string;

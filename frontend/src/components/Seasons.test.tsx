@@ -1,0 +1,330 @@
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Route, Routes, useLocation } from "react-router";
+import { expect, test } from "vitest";
+import type { Episode, FileLanguage, Season, SubtitleFile, Title, VideoFile } from "../api";
+import TitlePage from "../pages/Title";
+import { type Answers, page, serve, show } from "../test-api";
+import { device } from "../test-setup";
+
+type Status = FileLanguage["status"];
+const NAMES: Record<string, string> = { en: "English", sv: "Swedish", da: "Danish", fr: "French" };
+const WANTED = ["en", "sv", "da"];
+const languages = Object.entries(NAMES).map(([code, name]) => ({ code, name, variants: [], files: 1 }));
+const profile = (id: number, codes: string[]) => ({
+  id,
+  name: `Profile ${id}`,
+  version: 2,
+  is_default: id === 1,
+  rules: codes.map((language) => ({ language, choices: [language], required: true, unless_audio: false })),
+  movies: 0,
+  series: 1,
+});
+
+const file = (id: number, statuses: Status[], values: Partial<VideoFile> = {}): VideoFile => ({
+  id,
+  root_id: 2,
+  root_name: "Series",
+  root_path: "/media/tv",
+  root_health: "ok",
+  path: `Show/Episode ${id}.mkv`,
+  size: 1000,
+  modified: "2026-12-01T00:00:00Z",
+  missing_since: null,
+  duration: 2400,
+  state: "ok",
+  read_before: false,
+  message: null,
+  profile: { id: 1, name: "Profile 1" },
+  profile_source: "default",
+  languages: statuses.map((status, place) => ({
+    language: WANTED[place] ?? "",
+    required: true,
+    status,
+    reason: status === "missing" ? "none" : status === "unknown" ? "language_unknown" : "present",
+    choice: null,
+    tracks: [],
+    subtitles: [],
+  })),
+  tracks: [],
+  subtitles: [],
+  ...values,
+});
+const episode = (number: number, files: VideoFile[], values: Partial<Episode> = {}): Episode => ({
+  id: 100 + (files[0]?.id ?? 0) * 10 + number,
+  number,
+  name: `Part ${number}`,
+  file_ids: files.map(({ id }) => id),
+  audio: ["en"],
+  languages: (files[0]?.languages ?? []).map(({ language, required, status }) => ({
+    language,
+    required,
+    status,
+  })),
+  other_languages: [],
+  ...values,
+});
+function season(number: number, episodes: Episode[]): Season {
+  const counts = WANTED.map((language) => {
+    const its = episodes.flatMap((each) => each.languages.filter((one) => one.language === language));
+    const of = (status: Status) => its.filter((each) => each.status === status).length;
+    return {
+      language,
+      required: true,
+      status: null,
+      embedded: of("embedded") + of("both"),
+      external: of("external"),
+      missing: of("missing"),
+      unknown: of("unknown"),
+      not_needed: of("not_needed"),
+      percent: null,
+    };
+  });
+  return { season: number, episodes, languages: counts };
+}
+const FULL: Status[] = ["embedded", "external", "both"];
+const full = (id: number) => file(id, FULL);
+const lacking = file(31, ["embedded", "missing", "missing"]);
+const unclear = file(32, ["embedded", "unknown", "not_needed"]);
+const third = [
+  episode(1, [lacking]),
+  episode(2, [unclear], { name: null, other_languages: ["fr"] }),
+  episode(3, [full(33)]),
+];
+
+function shown(seasons: Season[], files: VideoFile[], values: Partial<Title> = {}): Title {
+  return {
+    id: 1,
+    kind: "series",
+    name: "Show",
+    year: 2015,
+    poster: null,
+    videos: files.length,
+    unread: 0,
+    away: 0,
+    file_count: files.length,
+    duration: null,
+    folders: ["/media/tv/Show"],
+    audio: ["en"],
+    profiles: [{ id: 1, name: "Profile 1" }],
+    languages: [],
+    summary: null,
+    imdb_id: null,
+    tmdb_id: null,
+    tvdb_id: null,
+    background: null,
+    pick: { profile_id: null, differs: false },
+    other_languages: [],
+    files,
+    seasons,
+    unnumbered: [],
+    ...values,
+  };
+}
+const SHOW = shown(
+  [
+    season(0, [episode(1, [full(1)])]),
+    season(1, [episode(1, [full(11)])]),
+    season(2, [episode(1, [file(21, ["missing", "external", "embedded"])])]),
+    season(3, third),
+  ],
+  [full(1), full(11), file(21, ["missing", "external", "embedded"]), lacking, unclear, full(33), full(40)],
+  { unnumbered: [episode(0, [full(40)], { id: null, number: null, name: null })] },
+);
+
+let address = "";
+function Address() {
+  address = useLocation().search;
+  return null;
+}
+function open(title: Title, at = "", more: Answers = {}) {
+  serve({
+    "GET /titles/1": () => [200, title],
+    "GET /titles/1/lanes": () => page(),
+    "GET /languages": () => page(...languages),
+    "GET /profiles": () => page(profile(1, WANTED)),
+    "GET /progress": () => [
+      200,
+      { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null },
+    ],
+    ...more,
+  });
+  show(
+    <>
+      <Address />
+      <Routes>
+        <Route path="/library/:id" element={<TitlePage />} />
+      </Routes>
+    </>,
+    `/library/1${at}`,
+  );
+  return screen.findByRole("table", { name: "Episodes" });
+}
+const season_ = (name: string) => screen.getByRole("button", { name });
+const heading = (name: string) => season_(name).closest("tr") as HTMLElement;
+const row = (name: string) =>
+  screen.getAllByRole("button", { name }).map((each) => each.closest("tr") as HTMLElement)[0] as HTMLElement;
+const isOpen = (name: string) => season_(name).getAttribute("aria-expanded") === "true";
+const tags = (of: HTMLElement) =>
+  within(of)
+    .queryAllByRole("img")
+    .map((tag) => tag.getAttribute("aria-label"));
+
+test("the newest season comes first and is open, the specials and other videos are last", async () => {
+  await open(SHOW);
+  const names = screen.getAllByRole("heading", { level: 2 }).map(({ textContent }) => textContent);
+  expect(names).toEqual(["Season 3", "Season 2", "Season 1", "Specials", "Other videos"]);
+  expect(names.map((name) => isOpen(name ?? ""))).toEqual([true, false, false, false, false]);
+  expect(screen.getAllByRole("button", { name: /^Episode/ }).map((each) => each.textContent)).toEqual([
+    "1",
+    "2",
+    "3",
+  ]);
+});
+
+test("a heading says what its season lacks, also when it is closed", async () => {
+  await open(SHOW);
+  expect(heading("Season 3").textContent).toContain("Missing 1 Swedish, 1 Danish");
+  expect(heading("Season 3").textContent).toContain("Unknown 1 Swedish");
+  expect(heading("Season 2").textContent).toContain("Missing 1 English");
+  expect(heading("Season 1").textContent).toContain("Complete");
+  expect(heading("Other videos").textContent).toContain("1 videoComplete");
+});
+
+test("an episode has its tags in the order of the profile, and what else was found", async () => {
+  await open(SHOW);
+  expect(tags(row("Episode 1"))).toEqual(["English: embedded", "Swedish: missing", "Danish: missing"]);
+  const second = row("Episode 2");
+  expect(tags(second)).toEqual(["English: embedded", "Swedish: unknown"]);
+  expect(within(second).getByText("French")).toBeTruthy();
+  expect(second.querySelectorAll("td")[0]?.textContent).toBe("");
+  const tag = within(second).getByRole("img", { name: "Swedish: unknown" });
+  expect(tag.tabIndex).toBe(0);
+  expect(tag.dataset.tip).toBe("Swedish: unknown. There is a subtitle whose language is not known.");
+});
+
+test("what is open is in the address, and a reload opens the same", async () => {
+  await open(SHOW);
+  fireEvent.click(season_("Specials"));
+  fireEvent.click(season_("Season 3"));
+  await waitFor(() => expect(isOpen("Season 3")).toBe(false));
+  expect(isOpen("Specials")).toBe(true);
+  expect(address).toBe("?open=0");
+  const at = address;
+  cleanup();
+  await open(SHOW, at);
+  expect([isOpen("Specials"), isOpen("Season 3")]).toEqual([true, false]);
+  fireEvent.click(season_("Specials"));
+  await waitFor(() => expect(address).toBe("?open=none"));
+  expect(isOpen("Specials")).toBe(false);
+});
+
+test("all are opened and closed at once", async () => {
+  await open(SHOW);
+  fireEvent.click(screen.getByRole("button", { name: "Open all" }));
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "Episode 1" })).toHaveLength(4));
+  expect(screen.getByRole("button", { name: "Episode 40.mkv" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close all" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /^Episode/ })).toBeNull());
+});
+
+test("a row opens to its file, and only the lanes of that file are asked for", async () => {
+  const asked: string[] = [];
+  const beside = { id: 8, path: "Show/a.srt", is_text: true, match: "exact", state: "done", form: "full" };
+  const subtitles = [{ ...beside, format: "srt", language: "sv", language_from: "text" } as SubtitleFile];
+  const own = file(31, FULL, { subtitles });
+  await open(shown([season(1, [episode(1, [own]), episode(2, [own])])], [own]), "", {
+    "GET /titles/1/lanes": ({ query }) => {
+      asked.push(query.file ?? "");
+      return page();
+    },
+  });
+  expect(asked).toEqual([]);
+  fireEvent.click(row("Episode 2"));
+  const details = await screen.findByRole("region", { name: "Episode 31.mkv" });
+  expect(within(details).getByText("Subtitles in and beside the video")).toBeTruthy();
+  await waitFor(() => expect(asked).toEqual(["31"]));
+  fireEvent.click(details);
+  expect(screen.getByRole("region", { name: "Episode 31.mkv" })).toBeTruthy();
+  fireEvent.click(within(row("Episode 2")).getByRole("button"));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Episode 31.mkv" })).toBeNull());
+});
+
+test("a file that is gone or whose folder is away says so, and is not said to wait", async () => {
+  const away = file(1, [], { root_health: "unavailable" });
+  const waiting = file(2, []);
+  await open(
+    shown(
+      [season(1, [episode(1, [away], { other_languages: ["fr"] }), episode(2, [waiting])])],
+      [away, waiting],
+    ),
+  );
+  expect(row("Episode 1").textContent).toContain("Folder not available");
+  expect(row("Episode 1").textContent).not.toMatch(/Not checked yet|French/);
+  expect(row("Episode 2").textContent).toContain("Not checked yet");
+  expect(heading("Season 1").textContent).toContain("1 in a folder that is not available");
+  expect(heading("Season 1").textContent).toContain("1 not checked yet");
+  expect(heading("Season 1").textContent).not.toContain("Complete");
+  cleanup();
+  const gone = file(1, ["missing"], { missing_since: "2026-12-01T00:00:00Z" });
+  await open(shown([season(1, [episode(1, [gone])])], [gone]));
+  expect(row("Episode 1").textContent).toContain("The file is gone");
+  expect(tags(row("Episode 1"))).toEqual([]);
+  expect(heading("Season 1").textContent).toContain("The file is gone");
+});
+
+test("one of two versions that is away or broken is named beside the tags of the other", async () => {
+  const fine = full(1);
+  const away = file(2, [], { root_health: "empty" });
+  const broken = file(3, ["embedded", "unknown", "unknown"], { state: "failed" });
+  await open(shown([season(1, [episode(1, [fine, away]), episode(2, [broken])])], [fine, away, broken]));
+  expect(row("Episode 1").textContent).toContain("1 of 2 files is in a folder that is not available");
+  expect(tags(row("Episode 1"))).toHaveLength(3);
+  expect(row("Episode 2").textContent).toContain("Could not be read");
+});
+
+test("a season that was not read yet is not said to lack anything", async () => {
+  const pending = file(1, ["unknown", "unknown", "unknown"], { state: "pending" });
+  for (const each of pending.languages) each.reason = "not_read";
+  await open(shown([season(1, [episode(1, [pending])])], [pending]));
+  expect(heading("Season 1").textContent).toContain("1 not read yet");
+  expect(heading("Season 1").textContent).not.toContain("Missing");
+  expect(tags(row("Episode 1"))[0]).toBe("English: not read yet");
+});
+
+test("a show whose profile wants nothing is not said to wait", async () => {
+  const plain = file(1, []);
+  await open(shown([season(1, [episode(1, [plain])])], [plain]), "", {
+    "GET /profiles": () => page(profile(1, [])),
+  });
+  await waitFor(() => expect(heading("Season 1").textContent).toContain("No languages wanted"));
+  expect(row("Episode 1").textContent).toContain("No languages wanted");
+});
+
+test("a long season is drawn in parts, until all of it is there", async () => {
+  const files = Array.from({ length: 300 }, (_, n) => full(n + 1));
+  const table = await open(
+    shown(
+      [
+        season(
+          1,
+          files.map((each, n) => episode(n + 1, [each])),
+        ),
+      ],
+      files,
+    ),
+  );
+  const rows = () => screen.getAllByRole("button", { name: /^Episode/ }).length;
+  expect(rows()).toBeLessThan(100);
+  expect(table.getAttribute("aria-busy")).toBe("true");
+  await waitFor(() => expect(rows()).toBe(300), { timeout: 5_000 });
+  expect(table.getAttribute("aria-busy")).toBe("false");
+}, 15_000);
+
+test("on a phone the languages stand below the name", async () => {
+  device.dark = true;
+  await open(SHOW);
+  const cells = row("Episode 1").querySelectorAll("td");
+  expect(cells).toHaveLength(1);
+  expect(cells[0]?.textContent).toMatch(/^Part 1/);
+  expect(tags(row("Episode 1"))).toHaveLength(3);
+});

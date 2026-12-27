@@ -243,7 +243,7 @@ test.describe("with the example library", () => {
   async function open(page: Page, address: string, query: string) {
     await page.goto(address);
     await page.getByRole("link", { name: query, exact: true }).first().click();
-    await expect(page.locator(".video").first()).toBeVisible();
+    await expect(page.locator(".video, .seasons").first()).toBeVisible();
     await page.waitForLoadState("networkidle");
   }
 
@@ -307,6 +307,10 @@ test.describe("with the example library", () => {
     await look(page, "76-movie-right-to-left", ALL);
     await open(page, "/library?kind=series", "Łódź");
     await look(page, "77-show", ALL);
+    await page.getByRole("button", { name: "Open all" }).click();
+    await page.getByRole("button", { name: "Episode 4" }).first().click();
+    await expect(page.getByRole("region", { name: "Łódź S03E04.mkv" })).toBeVisible();
+    await look(page, "84-show-all-open", ALL);
     await page.goto("/library/999");
     await look(page, "78-title-not-there", ALL);
     await open(page, "/library?q=amelie", "Amélie");
@@ -319,6 +323,36 @@ test.describe("with the example library", () => {
     await page.goto("/library");
     await expect(page.getByText("1 new video waits for")).toBeVisible({ timeout: 40_000 });
     await look(page, "79-library-server-away", ALL);
+  });
+
+  test("the screens of the review", async ({ page, submon }) => {
+    test.setTimeout(400_000);
+    await makeExample(page, submon);
+    for (const [n, tab] of [
+      [85, "language"],
+      [86, "disagree"],
+      [87, "unmatched"],
+      [88, "names"],
+      [89, "unknown_videos"],
+      [90, "unreadable_videos"],
+    ] as const) {
+      await page.goto(`/review?tab=${tab}`);
+      await expect(page.getByRole("navigation", { name: "Pages" })).toBeVisible();
+      await look(page, `${n}-review-${tab}`, ALL);
+    }
+    await page.route("**/api/v1/review?*", async (route) => {
+      const answer = await route.fetch();
+      await route.fulfill({ json: { ...(await answer.json()), items: [], total: 0 } });
+    });
+    await page.goto("/review?tab=names");
+    await expect(page.getByText("Nothing to review here.")).toBeVisible();
+    await look(page, "91-review-nothing", ALL);
+    await page.unrouteAll();
+    await takeAway(page, submon, "series");
+    await open(page, "/library?kind=series", "Łódź");
+    await page.getByRole("button", { name: "Episode 1" }).click();
+    await expect(page.locator(".video")).toBeVisible();
+    await look(page, "92-show-folder-away", ALL);
   });
 
   test("the screens of a folder that is away", async ({ page, submon }) => {

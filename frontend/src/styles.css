@@ -755,24 +755,29 @@ tbody th {
   border-width: 1px;
 }
 /* At the start of all tags, never beyond the edge of the page. */
-.tip {
+.tag::after {
+  content: attr(data-tip);
   position: absolute;
   top: calc(100% + 4px);
   left: 0;
   z-index: 2;
   display: none;
+  width: max-content;
+  max-width: min(20rem, 80vw);
   padding: 3px 9px;
+  text-align: left;
+  white-space: normal;
   background: var(--text);
   color: var(--ground);
   border-radius: 2px;
   font-size: 0.9375rem;
   font-weight: 400;
 }
-.tag:focus .tip {
+.tag:focus-visible::after {
   display: block;
 }
 @media (hover: hover) {
-  .tag:hover .tip {
+  .tag:hover::after {
     display: block;
   }
 }
@@ -791,10 +796,10 @@ tbody th {
 }
 .tabs {
   display: flex;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 0 24px;
   margin-bottom: 20px;
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
 }
 .tabs a {
   padding: 8px 0 9px;
@@ -1110,6 +1115,139 @@ summary {
   font-weight: 400;
 }
 
+.seasons {
+  padding-top: 20px;
+}
+.above {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin-bottom: 14px;
+}
+.seasons > table {
+  table-layout: fixed;
+}
+.seasons col.number {
+  width: 6rem;
+}
+.seasons col.audio {
+  width: 20%;
+}
+.seasons col.languages-of {
+  width: 36%;
+}
+.season,
+.episode {
+  cursor: pointer;
+}
+.seasons .season {
+  border-top: 1px solid var(--rule);
+}
+.season th {
+  padding: 12px 0;
+  font-weight: 400;
+}
+.season th > * {
+  margin-right: 16px;
+}
+.season h2 {
+  display: inline-block;
+  font-size: 1.1875rem;
+}
+.lacks > * + * {
+  margin-left: 16px;
+}
+.lacks .mark {
+  margin-right: 2px;
+}
+.season button,
+.episode button {
+  min-height: 0;
+  padding: 0;
+  gap: 10px;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.season button::before,
+.episode button::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid var(--quiet);
+  border-width: 0 2px 2px 0;
+  rotate: -45deg;
+}
+.season [aria-expanded="true"]::before,
+.episode [aria-expanded="true"]::before {
+  translate: 0 -2px;
+  rotate: 45deg;
+}
+.season:hover,
+.episode:hover {
+  background: color-mix(in srgb, var(--raised) 60%, transparent);
+}
+.episode th {
+  padding-left: 1px;
+}
+.episode bdi {
+  overflow-wrap: anywhere;
+}
+.details {
+  border-top: 0;
+}
+.details > td {
+  padding: 0 0 8px 24px;
+}
+.details thead tr {
+  border-top: 0;
+}
+.details thead th {
+  font-weight: 400;
+}
+.details .video {
+  padding-top: 12px;
+}
+
+.named-page {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+}
+.review > li {
+  padding: 16px 0;
+}
+.review > li + li {
+  border-top: 1px solid var(--line);
+}
+.review > li > * + * {
+  margin-top: 8px;
+}
+.review h2 {
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+.review h2 + p {
+  margin-top: 2px;
+}
+.review p {
+  max-width: 60rem;
+  overflow-wrap: anywhere;
+}
+.review p:empty {
+  display: none;
+}
+.review.old {
+  opacity: 0.55;
+}
+.reason > .pager {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
 dialog {
   width: min(480px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px - env(safe-area-inset-top) - var(--below));
@@ -1260,6 +1398,24 @@ dialog > * + * {
   .about .facts dd {
     margin-bottom: 8px;
   }
+  .seasons col.number {
+    width: 3.6rem;
+  }
+  .season .lacks,
+  .lacks > * {
+    display: block;
+    margin: 0 0 6px;
+  }
+  .lacks > * + * {
+    margin-left: 0;
+  }
+  .episode .tags {
+    display: flex;
+    margin-block: 5px;
+  }
+  .details > td {
+    padding-left: 0;
+  }
   .lane-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
@@ -1326,5 +1482,14 @@ dialog > * + * {
   }
   .titles tbody th {
     padding-block: 12px;
+  }
+  .season button {
+    min-height: 44px;
+  }
+  .season th {
+    padding-block: 0;
+  }
+  .episode > * {
+    padding-block: 11px;
   }
 }

@@ -12,6 +12,7 @@ import {
   profilesQuery,
   progressQuery,
   type Root,
+  reviewQuery,
   rootsQuery,
   type Server,
   serversQuery,
@@ -33,7 +34,7 @@ import { ROOT_PROBLEMS, whyNoLanguages } from "../components/reasons";
 import { Select } from "../components/Select";
 import { Tabs } from "../components/Tabs";
 import { TitleTable } from "../components/TitleTable";
-import { plural } from "../components/text";
+import { count, plural } from "../components/text";
 
 const Title = lazy(() => import("./Title"));
 
@@ -161,7 +162,10 @@ function Library() {
   return (
     <>
       <div className="head">
-        <Heading>Library</Heading>
+        <div className="named-page">
+          <Heading>Library</Heading>
+          <ToReview changedAt={changedAt} isBusy={isBusy} />
+        </div>
         <div className="controls">
           <Search value={filters.q} onChange={(q) => change({ q })} />
           <Select
@@ -245,6 +249,17 @@ function Library() {
       )}
     </>
   );
+}
+
+/** Until the overview says it. */
+function ToReview({ changedAt, isBusy }: { changedAt: number; isBusy: boolean }) {
+  const query = reviewQuery("language", 1);
+  const { data } = useQuery({ ...query, refetchInterval: isBusy ? 10_000 : false });
+  useEffect(() => {
+    if (changedAt) forget({ queryKey: ["review"] });
+  }, [changedAt]);
+  const total = data ? Object.values(data.counts).reduce((sum, number) => sum + number, 0) : 0;
+  return <Link to="/review">To review{total > 0 && <span className="count"> {count(total)}</span>}</Link>;
 }
 
 /** The profiles that the titles can follow. */

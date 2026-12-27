@@ -1,5 +1,6 @@
-import type { FileLanguage, Lane, Profile, SubtitleFile, VideoFile } from "../api";
+import type { FileLanguage, Lane, Profile, ReviewItem, ReviewTab, SubtitleFile, VideoFile } from "../api";
 import type { components } from "../api-types";
+import { count, parted } from "./text";
 
 /** What codes of the API mean, in sentences for the owner. A new code without a sentence does not compile. */
 
@@ -32,12 +33,69 @@ export function whyNot({ status, reason }: FileLanguage, { state, subtitles }: V
 }
 
 export const WANTS_NONE = "No languages wanted";
+type NoLanguages =
+  "Folder not available" | "Not checked yet" | "The file is gone" | "The files are gone" | typeof WANTS_NONE;
+
+export const isGone = ({ missing_since }: VideoFile) => missing_since !== null;
+/** SubMon keeps no coverage for such a file. */
+export const isAway = (file: VideoFile) => isGone(file) || file.root_health !== "ok";
 
 /** Why nothing is known of the languages of a title or a file, or none is asked for. */
-export function whyNoLanguages(isAway: boolean, ids: readonly number[], profiles: readonly Profile[]) {
+export function whyNoLanguages(
+  isAway: boolean,
+  ids: readonly number[],
+  profiles: readonly Profile[],
+): NoLanguages {
   if (isAway) return "Folder not available";
   const its = profiles.filter(({ id }) => ids.includes(id));
   return its.length > 0 && its.every(({ rules }) => rules.length === 0) ? WANTS_NONE : "Not checked yet";
+}
+
+/** The same for the files of one video. */
+export function whyNoLanguagesOf(files: readonly VideoFile[], profiles: readonly Profile[]): NoLanguages {
+  if (files.length > 0 && files.every(isGone))
+    return files.length === 1 ? "The file is gone" : "The files are gone";
+  const its = files.filter((file) => !isAway(file));
+  const ids = its.flatMap(({ profile }) => (profile ? [profile.id] : []));
+  return whyNoLanguages(files.length > 0 && its.length === 0, ids, profiles);
+}
+
+const FOR_SOME: Record<NoLanguages, string | null> = {
+  "Folder not available": "in a folder that is not available",
+  "Not checked yet": "not checked yet",
+  "The file is gone": "whose file is gone",
+  "The files are gone": "whose files are gone",
+  // It lacks nothing.
+  [WANTS_NONE]: null,
+};
+/** The same where it is about so many videos of several. */
+export const forSome = (reason: NoLanguages, number: string) =>
+  FOR_SOME[reason] && `${number} ${FOR_SOME[reason]}`;
+
+/** What is wrong with the files of one video, as far as its languages do not say it. */
+export function fileProblems(files: readonly VideoFile[]): string[] {
+  const all = files.length;
+  const problems: [one: string, ones: string, many: string, fits: (file: VideoFile) => boolean][] = [
+    ["", "is gone", "are gone", isGone],
+    ["", "is in a folder that is not available", "are in a folder that is not available", isAway],
+    ["Could not be read", "could not be read", "could not be read", ({ state }) => state === "failed"],
+    [
+      "Only read in part",
+      "was only read in part",
+      "were only read in part",
+      ({ state }) => state === "partial",
+    ],
+  ];
+  const left = new Set(files);
+  return problems.flatMap(([one, ones, many, fits]) => {
+    const its = [...left].filter(fits);
+    for (const file of its) left.delete(file);
+    const number = its.length;
+    // When it is so for all of them, that stands in place of the languages.
+    if (number === 0 || (one === "" && number === all)) return [];
+    if (all === 1) return [one];
+    return [`${count(number)} of ${count(all)} files ${number === 1 ? ones : many}`];
+  });
 }
 
 const UNKNOWN_LANGUAGE: Record<NonNullable<SubtitleFile["reason"]>, string> = {
@@ -117,3 +175,88 @@ export const FORMS: Record<SubtitleFile["form"], string | null> = {
   sdh: "For the hearing impaired",
   forced: "Forced",
 };
+
+interface ReviewContext {
+  nameOf: (code: string | null) => string;
+  server: string | undefined;
+  /** Of a language that the owner wants. */
+  code: string | undefined;
+}
+
+const NAME_IT = "If you know the language, put its code into the name";
+const REVIEW_LANGUAGE: Record<NonNullable<ReviewItem["reason"]>, [wrong: string, advice: string]> = {
+  pending: ["SubMon has not checked it yet.", ""],
+  too_short: ["Its text is too short to tell the language.", NAME_IT],
+  low_confidence: ["Its text fits no language clearly.", NAME_IT],
+  close_languages: ["Its text fits several related languages.", NAME_IT],
+  not_text: ["It holds pictures, which SubMon cannot read, and its name says no language.", NAME_IT],
+  mixed: [
+    "Its text has more than one language, so it counts for none.",
+    "Replace it with one file for each language.",
+  ],
+  unreadable: [
+    "It could not be read.",
+    "Open it in a text editor to see whether it is damaged, or replace it.",
+  ],
+  name_disagrees: ["The file name and the text disagree.", ""],
+};
+
+/** What is wrong with something to review, and what the owner can do about it. SubMon changes no file. */
+export function reviewed(
+  tab: ReviewTab,
+  item: ReviewItem,
+  { nameOf, server, code }: ReviewContext,
+): { wrong: string; advice: string } {
+  const { path, places, reason, detected, name_language, language, suggestion, state } = item;
+  const found = detected?.language ?? detected?.runner_up ?? null;
+  switch (tab) {
+    case "language": {
+      const [wrong, advice] = reason ? REVIEW_LANGUAGE[reason] : ["Its language is not known.", NAME_IT];
+      const [, name] = parted(path);
+      const dot = name.lastIndexOf(".");
+      const example = `${name.slice(0, dot)}.${found ?? code ?? "en"}${name.slice(dot)}`;
+      return { wrong, advice: advice === NAME_IT ? `${NAME_IT}, such as ${example}` : advice };
+    }
+    case "disagree":
+      return {
+        wrong: `The name says ${nameOf(name_language ?? null)}, but the text ${
+          found ? `is ${nameOf(found)}` : "is in another language"
+        }.`,
+        advice:
+          "If the text is right, change the language in the name. If the name is right, replace the file.",
+      };
+    case "unmatched":
+      return places.length > 0
+        ? {
+            wrong: "It may belong to this video, but its name is another.",
+            advice: "If it does, give it the name of the video, with the language after it.",
+          }
+        : {
+            wrong: "No video beside it has this name.",
+            advice: "If you know its video, put it beside it and give it the same name.",
+          };
+    case "names":
+      return {
+        wrong: `Its text is ${nameOf(language ?? null)}, and the name does not say so.`,
+        advice:
+          suggestion?.conflict === "taken"
+            ? "Another subtitle has the suggested name already. Decide which of the two you keep."
+            : suggestion?.conflict === "twice"
+              ? "The same name is suggested for another subtitle too. Decide which of them gets it."
+              : "If you rename it, other programs know its language too.",
+      };
+    case "unknown_videos":
+      return {
+        wrong: `${server ?? "The media server"} does not know this video.`,
+        advice: "Look for it there. It may need a new scan, or a name that the media server understands.",
+      };
+    case "unreadable_videos":
+      return {
+        wrong:
+          state === "partial"
+            ? "Only a part of this video could be read. It may hold more than SubMon knows."
+            : "This video could not be read.",
+        advice: "Play it to see whether it is damaged. If it is not, let SubMon read it again.",
+      };
+  }
+}

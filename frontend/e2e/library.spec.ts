@@ -2,7 +2,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import {
   expect,
-  expectAccessible,
   expectNoSidewaysScrolling,
   heading,
   makeExample,
@@ -367,18 +366,4 @@ test("a movie with two versions, and one with subtitles of every kind", async ({
   await expect(page.getByText("The text has more than one language")).toBeVisible();
   await expect(page.getByText("The track has no label")).toBeVisible();
   await expect(page.getByText("English, AAC, commentary")).toBeVisible();
-});
-
-test("a show has its header and its files", async ({ page, submon }) => {
-  await makeExample(page, submon);
-  await page.goto("/library?kind=series");
-  await page.getByRole("link", { name: "Łódź" }).first().click();
-  await expect(page.getByText("2015, 3 seasons and specials, 16 episodes")).toBeVisible();
-  const files = page.getByRole("table", { name: "Files" });
-  await expect(files.getByRole("row")).toHaveCount(16);
-  const tag = files.getByRole("img", { name: "Danish: missing" }).first();
-  await expect(tag.getByText("Danish: missing")).toBeHidden();
-  await tag.focus();
-  await expect(tag.getByText("Danish: missing")).toBeVisible();
-  await expectAccessible(page);
 });

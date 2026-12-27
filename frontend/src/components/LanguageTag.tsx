@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ListedTitle, languagesQuery } from "../api";
+import { useMemo } from "react";
+import { type Language, type ListedTitle, languagesQuery } from "../api";
 import { Mark, STATUS_TEXTS, type Status } from "./Mark";
 import { count } from "./text";
 
@@ -12,6 +13,8 @@ export type LanguageState = {
   status: Status | null;
   /** The video waits to be read, which is why a language is unknown. */
   isUnread?: boolean;
+  /** Why it is not there, in a sentence. */
+  why?: string;
 } & Partial<Counts>;
 
 export interface Names {
@@ -24,7 +27,11 @@ export interface Names {
 /** Undefined until they are loaded. When they cannot be, the codes stand for them. */
 export function useLanguageNames(): Names | undefined {
   const { data, error } = useQuery({ ...languagesQuery, staleTime: Number.POSITIVE_INFINITY });
-  if (!data && !error) return;
+  const hasEnded = data !== undefined || error !== null;
+  return useMemo(() => (hasEnded ? namesFrom(data) : undefined), [data, hasEnded]);
+}
+
+function namesFrom(data: Language[] | undefined): Names {
   const languages = new Map(data?.map(({ code, name }) => [code, name]));
   const variants = new Map(data?.flatMap((each) => each.variants.map(({ code, name }) => [code, name])));
   const first =
@@ -98,12 +105,12 @@ export function LanguageTag({ state, names, focusable = false }: TagProps) {
       className={`tag shape-${look}${state.required ? "" : " optional"}`}
       role="img"
       aria-label={meaning}
+      data-tip={state.why ? `${meaning}. ${state.why}` : meaning}
       tabIndex={focusable ? 0 : undefined}
     >
       {state.language}
       {hasGap && ` ${text.replace(" of ", "/").replace(", optional", "")}`}
       {look === "unknown" && " ?"}
-      <span className="tip">{meaning}</span>
     </span>
   );
 }

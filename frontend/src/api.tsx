@@ -24,6 +24,11 @@ export type Track = Schemas["TrackItem"];
 export type SubtitleFile = Schemas["SubtitleItem"];
 export type FileLanguage = Schemas["FileLanguage"];
 export type Lane = Schemas["LaneItem"];
+export type Season = Schemas["SeasonItem"];
+export type Episode = Schemas["EpisodeItem"];
+export type ReviewItem = Schemas["ReviewItem"];
+export type ReviewTab = keyof Schemas["ReviewCounts"];
+export type Place = Schemas["Place"];
 export type MediaKind = Schemas["MediaKind"];
 export type TitleFilters = NonNullable<paths["/api/v1/titles"]["get"]["parameters"]["query"]> & {
   kind: MediaKind;
@@ -172,16 +177,27 @@ export const titleQuery = (id: number) =>
     queryFn: () => ok(api.GET("/api/v1/titles/{id}", { params: { path: { id } } })),
   });
 
-/** Slow: every subtitle is read. `files` only tells one state of the title from another. */
-export const lanesQuery = (id: number, files: string) =>
+/** Slow: every subtitle is read, of the title or of one file. `files` only tells one state from another. */
+export const lanesQuery = (id: number, files: string, file?: number) =>
   queryOptions({
-    queryKey: ["lanes", id, files],
+    queryKey: ["lanes", id, file, files],
     queryFn: async ({ signal }) => {
-      const page = await ok(api.GET("/api/v1/titles/{id}/lanes", { params: { path: { id } }, signal }));
+      const params = { path: { id }, query: file === undefined ? {} : { file } };
+      const page = await ok(api.GET("/api/v1/titles/{id}/lanes", { params, signal }));
       // The client makes lists of any length of the pairs.
       return { ...page, items: page.items as Lane[] };
     },
     retry: false,
+  });
+
+export const reviewQuery = (tab: ReviewTab, page: number) =>
+  queryOptions({
+    queryKey: ["review", tab, page],
+    // As with the titles: it says what it answers.
+    queryFn: async ({ signal }) => {
+      const params = { query: { tab, page } };
+      return { ...(await ok(api.GET("/api/v1/review", { params, signal }))), tab };
+    },
   });
 
 export const isWorking = (progress: Progress | undefined): boolean =>
