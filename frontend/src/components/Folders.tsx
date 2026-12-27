@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { Link } from "react-router";
 import {
   type ApiProblem,
   api,
@@ -76,7 +77,7 @@ interface Entry {
 /** `declined` alone is what stays of an entry when its folder is looked for again. */
 type Kept = Entry | "declined";
 
-type ToLink = Pick<Root, "id" | "path"> & { server_folder?: string };
+type ToLink = Pick<Root, "id" | "name" | "kind" | "path"> & { server_folder?: string };
 
 export const isConfirmable = (code: string | null | undefined) => CONFIRMABLE.some((each) => each === code);
 const checked = (check: FolderCheck, typed: boolean): Entry => ({
@@ -105,11 +106,15 @@ const entryOf = (folder: LibraryFolder, kept: Kept | undefined, toLink: ToLink[]
     : (kept ?? suggested(folder, toLink));
 const canAdd = ({ check }: Entry) =>
   check !== null && (check.problem === null || isConfirmable(check.problem));
-/** Those that are here already and only need a library: the server is another one, or no longer has theirs. */
-const rootsToLink = ({ roots_to_link }: Server, roots: Root[] = []): ToLink[] => [
-  ...roots_to_link,
-  ...roots.filter(({ library_state }) => library_state === "gone"),
-];
+/** Those that are here already and only need a library: the server is another one, or no longer has theirs.
+ * It may list one again before SubMon has read it anew. */
+const rootsToLink = ({ roots_to_link }: Server, roots: Root[] = [], libraries: Library[] = []): ToLink[] => {
+  const listed = new Set(libraries.flatMap(({ folders }) => folders.map(({ root_id }) => root_id)));
+  return [
+    ...roots_to_link,
+    ...roots.filter(({ id, library_state }) => library_state === "gone" && !listed.has(id)),
+  ];
+};
 const rootAt = (toLink: ToLink[], path: string) => {
   const plain = path
     .trim()
@@ -117,6 +122,16 @@ const rootAt = (toLink: ToLink[], path: string) => {
     .replace(/(.)\/$/, "$1");
   return toLink.find((root) => root.path === plain);
 };
+/** Whether a new folder of this library may be the one that is not where it was. After a switch the names of
+ * the libraries can be others, and then any of the same kind may be meant. */
+function mayBe(library: Library, folder: LibraryFolder, root: ToLink, libraries: Library[]) {
+  const alike = (other: Library) =>
+    other.name === root.name || other.folders.some((each) => each.server_folder === root.server_folder);
+  if (library.kind !== root.kind) return false;
+  if (libraries.some((other) => other.kind === root.kind && alike(other)))
+    return library.name === root.name || folder.server_folder === root.server_folder;
+  return true;
+}
 const keyOf = (library: Library, folder: LibraryFolder) => JSON.stringify([library.id, folder.server_folder]);
 
 interface Props {
@@ -127,21 +142,36 @@ interface Props {
 
 /** The libraries of the server, and which folder here each of theirs is. */
 export function Folders({ server, children }: Props) {
-  const { data: libraries, error, refetch, isFetching } = useQuery(librariesQuery(server.id));
-  const { data: roots } = useQuery(rootsQuery);
-  const toLink = rootsToLink(server, roots);
+  const {
+    data: libraries,
+    dataUpdatedAt: librariesAt,
+    error,
+    refetch,
+    isFetching,
+  } = useQuery(librariesQuery(server.id));
+  const { data: roots, dataUpdatedAt: rootsAt } = useQuery(rootsQuery);
+  const toLink = rootsToLink(server, roots, libraries);
   const [entries, setEntries] = useState<Record<string, Kept>>({});
 
-  const all = (libraries ?? []).flatMap((library) =>
+  const listed = (libraries ?? []).flatMap((library) =>
     library.folders.map((folder) => {
       const key = keyOf(library, folder);
       return { key, library, folder, entry: entryOf(folder, entries[key], toLink) };
     }),
   );
-  /** The list may be older than the roots, one of which can be gone since. */
+  const notOffered = toLink.filter((root) =>
+    listed.every(({ entry }) => rootAt([root], entry.path) === undefined),
+  );
+  const all = listed.map((each) => {
+    const { key, library, folder, entry } = each;
+    const hasMoved = notOffered.some((root) => mayBe(library, folder, root, libraries ?? []));
+    const isNew = !entries[key] && !rootAt(toLink, entry.path);
+    return hasMoved && isNew ? { ...each, entry: { ...entry, wanted: false } } : each;
+  });
   const rootOf = ({ root_id }: LibraryFolder) => roots?.find(({ id }) => id === root_id);
+  /** The later of the two answers is right: a root can be new since, or gone. */
   const isAdded = (folder: LibraryFolder) =>
-    folder.root_id !== null && (!roots || rootOf(folder) !== undefined);
+    folder.root_id !== null && (!roots || rootsAt < librariesAt || rootOf(folder) !== undefined);
   const waiting = all.filter(({ folder, entry }) => !isAdded(folder) && entry.wanted && canAdd(entry));
   const links = waiting.filter(({ entry }) => rootAt(toLink, entry.path)).length;
 
@@ -191,6 +221,7 @@ export function Folders({ server, children }: Props) {
       return kept;
     });
     refetch();
+    forget(rootsQuery, serversQuery);
   }
 
   if (error && !libraries) return <Failure problem={error} onRetry={refetch} />;
@@ -210,6 +241,28 @@ export function Folders({ server, children }: Props) {
 
   return (
     <>
+      {toLink.length > 0 && (
+        <div>
+          <p className="need">
+            {plural(toLink.length, "folder needs its", "folders need their")} library on{" "}
+            <bdi>{server.name}</bdi>.
+          </p>
+          <ul className="lines">
+            {toLink.map((root) => (
+              <li key={root.id}>
+                <Path>{root.path}</Path>
+                {notOffered.includes(root) && (
+                  <p>
+                    SubMon did not find it by itself. If it was moved or renamed,{" "}
+                    <Link to={`/settings/libraries/${root.id}`}>change its path</Link> instead of adding it
+                    again.
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {nothingFound && (
         <p className="advice">
           None of these folders were found. They have to be mounted into SubMon before it can read them, such
@@ -243,8 +296,8 @@ export function Folders({ server, children }: Props) {
                 <fieldset className="folder" key={key} aria-label={folder.server_folder}>
                   <OnServer folder={folder} />
                   <div>
-                    <span className="label">Added to SubMon{roots && " as"}</span>
-                    {roots && <Path>{rootOf(folder)?.path ?? ""}</Path>}
+                    <span className="label">Added to SubMon{rootOf(folder) && " as"}</span>
+                    {rootOf(folder) && <Path>{rootOf(folder)?.path ?? ""}</Path>}
                   </div>
                 </fieldset>
               ),

@@ -244,7 +244,7 @@ const TOKEN_HINTS: Record<ServerKind, string> = {
 
 const tokenName = (kind: ServerKind) => (kind === "plex" ? "Token" : "API key");
 /** SubMon calls it a token, whatever its field is called. */
-const inWordsOf = (kind: ServerKind, problem: ApiProblem) =>
+export const inWordsOf = (kind: ServerKind, problem: ApiProblem) =>
   problem.code === "token_needed" && kind !== "plex"
     ? new ApiProblem(problem.code, problem.message.replace(/\btoken\b/g, tokenName(kind)))
     : problem;

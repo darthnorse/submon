@@ -233,6 +233,28 @@ test("a library that was made anew on the server is chosen again", async ({ page
   await expect(films).not.toContainText("no longer has the library");
 });
 
+test("a folder that was renamed gets its library with what is known of it", async ({ page, submon }) => {
+  await makeLibrary(page, submon);
+  await submon.makeLibraryAnew();
+  const films = root(page, "Films");
+  await films.getByRole("button", { name: "Scan now" }).click();
+  await expect(films).toContainText("no longer has the library", { timeout: 40_000 });
+  renameSync(`${submon.media}/films`, `${submon.media}/renamed`);
+  await films.getByRole("link", { name: "Choose its library" }).click();
+  const folder = page.getByRole("group", { name: "/data/films" });
+  await expect(folder.getByLabel("In SubMon")).toHaveValue(`${submon.media}/renamed`);
+  await expect(folder.getByRole("checkbox", { name: "Add" })).not.toBeChecked();
+  await page.getByRole("link", { name: "change its path" }).click();
+  await page.getByLabel("Path").fill(`${submon.media}/renamed`);
+  await page.getByRole("button", { name: "Save" }).click();
+  await films.getByRole("link", { name: "Choose its library" }).click();
+  await expect(folder.getByRole("checkbox", { name: "Link" })).toBeChecked();
+  await page.getByRole("button", { name: "Link 1 folder" }).click();
+  await page.getByRole("link", { name: "Done" }).click();
+  await expect(films).toContainText("Videos61");
+  expect(await roots(page)).toHaveLength(2);
+});
+
 test("the settings for reading stay, and a pause can be ended", async ({ page }) => {
   await setPassword(page);
   await page.goto("/settings/reading");

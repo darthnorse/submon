@@ -33,11 +33,10 @@ import { Failure } from "../components/Failure";
 import { Field } from "../components/Field";
 import { Folders, isConfirmable } from "../components/Folders";
 import { Heading } from "../components/Heading";
-import { Path } from "../components/Path";
 import { isScanning, RootFolder } from "../components/RootFolder";
 import { Select } from "../components/Select";
 import { ServerStatus } from "../components/ServerStatus";
-import { isolated, plural } from "../components/text";
+import { isolated } from "../components/text";
 import { useTheme } from "../components/theme";
 
 const SECTIONS = [
@@ -238,21 +237,6 @@ function AddFolders() {
     <>
       <Title>Folders of the media server</Title>
       {error && !data && <Failure problem={error} onRetry={refetch} />}
-      {server && server.roots_to_link.length > 0 && (
-        <div>
-          <p className="need">
-            {plural(server.roots_to_link.length, "folder needs its", "folders need their")} library on{" "}
-            <bdi>{server.name}</bdi>.
-          </p>
-          <ul>
-            {server.roots_to_link.map(({ id, path }) => (
-              <li key={id}>
-                <Path>{path}</Path>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
       {server && (
         <Folders server={server}>
           <Link className="button primary" to="/settings/libraries">

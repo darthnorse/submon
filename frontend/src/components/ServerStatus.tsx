@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ApiProblem, api, askAgain, ok, queryClient, type Server, serversQuery, useAction } from "../api";
 import { Button } from "./Button";
-import { KINDS } from "./ConnectServer";
+import { inWordsOf, KINDS } from "./ConnectServer";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
@@ -14,7 +14,8 @@ const OTHER =
 /** The connected media server: how it is, and the ways to change it. */
 export function ServerStatus({ server }: { server: Server }) {
   const { name, kind, problem, problem_message, token_stored, last_read, roots, roots_to_link } = server;
-  const [answered, setAnswered] = useState<string | null>(null);
+  /** The name it gave, and the problem that only the reading started by the test can take away. */
+  const [answered, setAnswered] = useState<{ name: string; reading?: Server } | null>(null);
   const testing = useAction(async () => {
     setAnswered(null);
     // Its address may have changed by itself, and the stored token only goes to the one that is stored.
@@ -24,7 +25,7 @@ export function ServerStatus({ server }: { server: Server }) {
     if (!now.problem) {
       const found = await ok(api.POST("/api/v1/servers/test", { body }));
       if (found.same_as !== now.id) throw new ApiProblem("another_server", OTHER);
-      setAnswered(found.name);
+      setAnswered({ name: found.name });
       return;
     }
     // A test stores nothing. This does, so that SubMon reads the server again right away.
@@ -33,8 +34,14 @@ export function ServerStatus({ server }: { server: Server }) {
       throw error.code === "another_server" ? new ApiProblem(error.code, OTHER) : error;
     });
     queryClient.setQueryData(serversQuery.queryKey, [connected]);
-    setAnswered(connected.name);
+    const isRead = connected.problem === "bad_answer";
+    setAnswered({ name: connected.name, ...(isRead && { reading: connected }) });
   });
+  const { reading } = answered ?? {};
+  const isUnchanged =
+    reading?.problem === problem &&
+    reading?.problem_message === problem_message &&
+    reading?.last_read === last_read;
   const needsSignIn = !token_stored || problem === "refused" || testing.problem?.code === "token_needed";
 
   return (
@@ -65,11 +72,11 @@ export function ServerStatus({ server }: { server: Server }) {
       )}
       {answered && (
         <p role="status">
-          <bdi>{answered}</bdi> answered.
-          {problem === "bad_answer" && " SubMon is reading its lists again."}
+          <bdi>{answered.name}</bdi> answered.
+          {reading && isUnchanged && " SubMon has started to read its lists again."}
         </p>
       )}
-      {testing.problem && <Failure problem={testing.problem} />}
+      {testing.problem && <Failure problem={inWordsOf(kind, testing.problem)} />}
       <div className="buttons">
         <Button busy={testing.busy} waiting="Testing…" onClick={testing.start}>
           Test

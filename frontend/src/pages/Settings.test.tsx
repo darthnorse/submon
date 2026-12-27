@@ -481,12 +481,44 @@ test.each([null, 2])("a test tells when another server answers (%s)", async (sam
   expect(document.body.textContent).not.toContain("answered.");
 });
 
-test("a test does not say that all is well while the lists are read again", async () => {
+test("a test says that the lists are read again until that has ended", async () => {
   const ill: Server = { ...server, problem: "bad_answer", problem_message: "It sent a strange list." };
-  open("server", { "GET /servers": () => page(ill), "PUT /servers/1": () => [200, ill] });
+  let now = ill;
+  open("server", { "GET /servers": () => page(now), "PUT /servers/1": () => [200, ill] });
   await press("Test");
-  expect((await screen.findByText(/answered/)).textContent).toMatch(/reading its lists again/);
+  expect((await screen.findByText(/answered/)).textContent).toMatch(/started to read its lists again/);
   expect(screen.getByText("It sent a strange list.")).toBeTruthy();
+  now = { ...ill, problem_message: "It sent another strange list." };
+  await act(() => queryClient.refetchQueries({ queryKey: ["servers"] }));
+  expect(await screen.findByText("It sent another strange list.")).toBeTruthy();
+  expect(screen.getByText(/answered/).textContent).toBe("Living room answered.");
+});
+
+test("a test that started no reading does not speak of one", async () => {
+  let now = server;
+  open("server", {
+    "GET /servers": () => page(now),
+    "POST /servers/test": () => [200, { address: server.address, name: "Living room", same_as: 1 }],
+  });
+  await press("Test");
+  await screen.findByText(/answered/);
+  now = { ...server, problem: "bad_answer", problem_message: "It sent a strange list." };
+  await act(() => queryClient.refetchQueries({ queryKey: ["servers"] }));
+  expect(await screen.findByText("It sent a strange list.")).toBeTruthy();
+  expect(screen.getByText(/answered/).textContent).toBe("Living room answered.");
+});
+
+test.each([
+  ["jellyfin", "API key"],
+  ["plex", "token"],
+] as const)("a test asks for what the server calls it (%s)", async (kind, word) => {
+  open("server", {
+    "GET /servers": () => page({ ...server, kind }),
+    "POST /servers/test": () =>
+      refusal(422, "token_needed", "SubMon can no longer read the stored token. Enter it again."),
+  });
+  await press("Test");
+  expect((await screen.findByRole("alert")).textContent).toContain(`the stored ${word}.`);
 });
 
 const unknown = (state: string) =>

@@ -321,3 +321,68 @@ test("a folder that was removed since the libraries were read is not shown as ad
   expect(row("a").queryByText(/^Added/)).toBeNull();
   expect(row("b").getByText("Added to SubMon as")).toBeTruthy();
 });
+
+test("looking again shows a folder that was added in another tab", async () => {
+  let elsewhere: Root[] = [];
+  const now = library("Films", [folder("a", { root_id: 8, suggestion: null })]);
+  show([library("Films", [folder("a")])], added, server, {
+    "GET /servers/1/libraries": () => page(now),
+    "GET /roots": () => page(...elsewhere),
+  });
+  expect(row("a").getByLabelText("In SubMon")).toBeTruthy();
+  elsewhere = [{ ...gone, id: 8, path: "/media/a", library_state: "ok" }];
+  fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+  await waitFor(() => expect(row("a").getByText("Added to SubMon as")).toBeTruthy());
+  expect(row("a").queryByLabelText("In SubMon")).toBeNull();
+});
+
+const moved = () => screen.queryByRole("link", { name: "change its path" });
+
+test("a folder that moved is not taken for a new one", async () => {
+  const sent = show(
+    [
+      library("Films", [folder("a", { suggestion: check("/media/renamed") })]),
+      library("Anime", [folder("anime")]),
+    ],
+    added,
+  );
+  knowing({ ...gone, name: "Films", kind: "movie" });
+  await waitFor(() => expect(moved()).toBeTruthy());
+  expect(moved()?.getAttribute("href")).toBe("/settings/libraries/7");
+  expect(moved()?.closest("li")?.textContent).toContain("/media/own");
+  expect(boxOf("a").checked).toBe(false);
+  expect(boxOf("anime").checked).toBe(true);
+  expect(screen.getByRole("button", { name: "Add 1 folder" })).toBeTruthy();
+  fireEvent.click(boxOf("a"));
+  fireEvent.click(screen.getByRole("button", { name: "Add 2 folders" }));
+  await waitFor(() => expect(sent.map(({ body }) => body.path)).toEqual(["/media/renamed", "/media/anime"]));
+});
+
+test("after a switch, a folder that moved may be any new one of its kind", () => {
+  const roots_to_link = [{ id: 7, name: "Films", path: "/media/own", kind: "movie" as const }];
+  const connected = { ...server, roots_to_link };
+  show(
+    [library("Movies", [folder("a")]), library("Shows", [folder("tv")], { kind: "series" })],
+    added,
+    connected,
+  );
+  expect(moved()).toBeTruthy();
+  expect(boxOf("a").checked).toBe(false);
+  expect(boxOf("tv").checked).toBe(true);
+});
+
+test("a folder that is among the suggestions has not moved", () => {
+  const roots_to_link = [{ id: 7, name: "Films", path: "/media/a", kind: "movie" as const }];
+  show([library("Films", [folder("a"), folder("b")])], added, { ...server, roots_to_link });
+  expect(screen.getByText(/1 folder needs its library/)).toBeTruthy();
+  expect(moved()).toBeNull();
+  expect(boxOf("a").checked).toBe(true);
+  expect(boxOf("b").checked).toBe(true);
+});
+
+test("a library that the server lists again needs no choice", async () => {
+  show([library("Films", [folder("a", { root_id: 7, suggestion: null })])], added);
+  knowing(gone);
+  await waitFor(() => expect(row("a").getByText("Added to SubMon as")).toBeTruthy());
+  expect(screen.queryByText(/needs its library/)).toBeNull();
+});
