@@ -1,9 +1,10 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { lazy, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { lazy, type RefObject, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { Link, Route, Routes, useSearchParams } from "react-router";
 import {
   forget,
   isReading,
+  type ListedTitle,
   type MediaKind,
   type Profile,
   type Progress,
@@ -27,6 +28,7 @@ import { Legend } from "../components/Legend";
 import { STATUSES } from "../components/Mark";
 import { useIsNarrow } from "../components/narrow";
 import { Pager } from "../components/Pager";
+import { ROOT_PROBLEMS, whyNoLanguages } from "../components/reasons";
 import { Select } from "../components/Select";
 import { Tabs } from "../components/Tabs";
 import { TitleTable } from "../components/TitleTable";
@@ -103,6 +105,25 @@ const usedFor = (kind: MediaKind, profile: Profile) => profile[kind === "movie" 
 /** As many languages as have room for a column with words beside the inspector. */
 const MOST_COLUMNS = 4;
 
+const LEAST_WAIT = 10_000;
+
+/** When something changed that the list may show: work has ended, or the server named videos. */
+function useChangedAt(progress: Progress | undefined, isBusy: boolean) {
+  const [changedAt, setChangedAt] = useState(0);
+  const before = useRef({ waiting: 0, isBusy: false });
+  const waiting = progress?.waiting;
+  useEffect(() => {
+    if (waiting === undefined) return;
+    const hasEnded = before.current.isBusy && !isBusy;
+    if (hasEnded || waiting < before.current.waiting) {
+      setChangedAt(Date.now());
+      forget(profilesQuery, rootsQuery);
+    }
+    before.current = { waiting, isBusy };
+  }, [waiting, isBusy]);
+  return changedAt;
+}
+
 function Library() {
   const [filters, change] = useFilters(FILTERS, ["selected"]);
   const roots = useQuery(rootsQuery);
@@ -116,23 +137,24 @@ function Library() {
   const kind = kindOf(filters.kind, roots.data);
   const asked = askedBy(filters, kind);
   const isBusy = progress !== undefined && (isReading(progress) || progress.evaluations > 0);
+  const changedAt = useChangedAt(progress, isBusy);
   const { data, error, refetch, isPlaceholderData } = useQuery({
     ...titlesQuery(asked),
     enabled: !roots.isPending,
     placeholderData: keepPreviousData,
-    refetchInterval: isBusy ? 10_000 : false,
+    refetchInterval: ({ state: { data, dataUpdatedAt, errorUpdatedAt } }) => {
+      if (!data || !(isBusy || changedAt > data.askedAt)) return false;
+      // Every answer adds up the whole library, which can take a small machine seconds.
+      const wait = Math.max(LEAST_WAIT, 10 * (dataUpdatedAt - data.askedAt));
+      return Math.max(1_000, Math.max(dataUpdatedAt, errorUpdatedAt) + wait - Date.now());
+    },
   });
-  const wasBusy = useRef(false);
-  useEffect(() => {
-    if (wasBusy.current && !isBusy) forget({ queryKey: ["titles"] }, profilesQuery);
-    wasBusy.current = isBusy;
-  }, [isBusy]);
 
   const chosen = profiles.filter(({ id }) => id === asked.profile);
-  const inUse = profiles.filter((profile) => usedFor(kind, profile));
-  const shown = chosen.length > 0 ? chosen : inUse.length > 0 ? inUse : profiles.slice(0, 1);
-  const languages = [...new Set(shown.flatMap(({ rules }) => rules.map(({ language }) => language)))];
+  const offered = languagesOf(profilesFor(asked, profiles), { isRequired: true });
   const table = useRef<HTMLDivElement>(null);
+  const focusedRow = useRef<number | null>(null);
+  const away = roots.data?.filter((root) => root.kind === kind && root.health !== "ok") ?? [];
 
   return (
     <>
@@ -151,7 +173,7 @@ function Library() {
             value={asked.lang ?? ""}
             options={[
               ["", "Any"],
-              ...[...new Set([...languages, ...(asked.lang ? [asked.lang] : [])])].map(
+              ...[...new Set([...offered, ...(asked.lang ? [asked.lang] : [])])].map(
                 (code) => [code, names?.of(code) ?? code] as const,
               ),
             ]}
@@ -174,10 +196,16 @@ function Library() {
         </div>
       </div>
       <Waiting progress={progress} server={servers?.[0]} />
+      {away.map((root) => (
+        <p className="notice" key={root.id}>
+          <bdi>{root.name}</bdi> {root.health !== "ok" && ROOT_PROBLEMS[root.health]}, so SubMon cannot say
+          which subtitles its videos have. <Link to={`/settings/libraries/${root.id}`}>Its settings</Link>
+        </p>
+      ))}
       <div ref={table}>
         <KindTabs kind={kind} titles={(each) => data?.kinds[each].titles} />
       </div>
-      {!awaitsProfiles && profiles.length > 0 && languages.length === 0 && (
+      {profiles.length > 0 && languagesOf(profilesFor(asked, profiles)).length === 0 && (
         <p className="notice">
           No languages are wanted yet. <Link to="/setup/languages">Choose languages</Link>
         </p>
@@ -189,15 +217,13 @@ function Library() {
             {!isPlaceholderData && plural(data.total, "title")}
           </p>
           {data.total === 0 ? (
-            <Nothing kind={kind} asked={asked} roots={roots.data} progress={progress} />
+            <Nothing asked={data.asked} roots={roots.data} progress={progress} focusedRow={focusedRow} />
           ) : (
             <Titles
-              kind={kind}
               page={data}
               names={names}
-              shown={shown}
-              languages={languages}
-              showsProfile={profiles.length > 1}
+              profiles={profiles}
+              focusedRow={focusedRow}
               isOld={isPlaceholderData}
               selected={filters.selected}
               onSelect={(id) => change({ selected: `${id}` })}
@@ -213,14 +239,42 @@ function Library() {
   );
 }
 
+/** The profiles that the titles can follow. */
+function profilesFor({ kind, profile }: TitleFilters, profiles: Profile[]) {
+  const chosen = profiles.filter(({ id }) => id === profile);
+  if (chosen.length > 0) return chosen;
+  const inUse = profiles.filter((each) => usedFor(kind, each));
+  return inUse.length > 0 ? inUse : profiles.slice(0, 1);
+}
+
+/** The filters of the API know only required ones. */
+function languagesOf(profiles: Profile[], { isRequired = false } = {}) {
+  const rules = profiles.flatMap((profile) => profile.rules);
+  return [...new Set(rules.filter((rule) => rule.required || !isRequired).map(({ language }) => language))];
+}
+
+/** The chosen title, or the first. It stays when a reload takes it off the page, with the place it had. */
+function useCurrent({ asked, items }: TitleList, selected: string) {
+  const [held, setHeld] = useState<{ page: string; title: ListedTitle; place: number } | null>(null);
+  const page = JSON.stringify(asked);
+  const before = held?.page === page ? held : null;
+  const fromAddress = items.find(({ id }) => `${id}` === selected);
+  const found = fromAddress ?? (before ? items.find(({ id }) => id === before.title.id) : items[0]);
+  const place = found ? items.indexOf(found) : Math.min(before?.place ?? 0, items.length - 1);
+  if (found && (before?.title !== found || before.place !== place)) setHeld({ page, title: found, place });
+  return {
+    title: found ?? before?.title,
+    isListed: found !== undefined,
+    place,
+    isFromAddress: fromAddress !== undefined,
+  };
+}
+
 interface TitlesProps {
-  kind: MediaKind;
   page: TitleList;
   names: Names;
-  /** The profiles that these titles can follow. */
-  shown: Profile[];
-  languages: string[];
-  showsProfile: boolean;
+  profiles: Profile[];
+  focusedRow: RefObject<number | null>;
   isOld: boolean;
   selected: string;
   onSelect: (id: number) => void;
@@ -228,11 +282,18 @@ interface TitlesProps {
 }
 
 function Titles(props: TitlesProps) {
-  const { kind, page, names, shown, languages, showsProfile, isOld, selected, onSelect, onTurn } = props;
+  const { page, names, profiles, focusedRow, isOld, selected, onSelect, onTurn } = props;
   const isNarrow = useIsNarrow();
-  const { items } = page;
-  const fromAddress = items.find(({ id }) => `${id}` === selected);
-  const current = fromAddress ?? items[0];
+  const { items, asked } = page;
+  const shown = profilesFor(asked, profiles);
+  const languages = languagesOf(shown);
+  const { title: current, isListed, ...where } = useCurrent(page, selected);
+  const whyEmpty = (title: ListedTitle) =>
+    whyNoLanguages(
+      title.away > 0,
+      title.profiles.map(({ id }) => id),
+      profiles,
+    );
   const isAlike =
     shown.length === 1 &&
     items.every(({ profiles }) => profiles.every(({ id }) => id === shown[0]?.id)) &&
@@ -245,22 +306,26 @@ function Titles(props: TitlesProps) {
         {!columns && <Legend statuses={STATUSES.filter((status) => status !== "not_needed")} />}
         <div className="scrolls">
           <TitleTable
-            label={kind === "movie" ? "Movies" : "Series"}
+            label={asked.kind === "movie" ? "Movies" : "Series"}
             titles={items}
             names={names}
             columns={columns}
-            showsProfile={showsProfile}
+            showsProfile={profiles.length > 1}
+            focusedRow={focusedRow}
+            whyEmpty={whyEmpty}
             isOld={isOld}
             {...(!isNarrow && {
-              selection: { id: current?.id, isFromAddress: fromAddress !== undefined, onSelect },
+              selection: { id: isListed ? current?.id : undefined, onSelect, ...where },
             })}
           />
         </div>
         <Pager page={page.page} pages={page.pages} total={page.total} of="title" onTurn={onTurn}>
-          {kind === "series" && ` with ${plural(page.videos, "episode")}`}
+          {asked.kind === "series" && ` with ${plural(page.videos, "episode")}`}
         </Pager>
       </section>
-      {current && !isNarrow && <Inspector title={current} names={names} />}
+      {current && !isNarrow && (
+        <Inspector title={current} names={names} whyEmpty={whyEmpty} isListed={isListed} />
+      )}
     </div>
   );
 }
@@ -330,22 +395,49 @@ function Waiting({ progress, server }: { progress: Progress | undefined; server:
 }
 
 interface NothingProps {
-  kind: MediaKind;
+  /** What the empty answer was given to. */
   asked: TitleFilters;
   roots: Root[] | undefined;
   progress: Progress | undefined;
+  focusedRow: RefObject<number | null>;
 }
 
-function Nothing({ kind, asked, roots, progress }: NothingProps) {
+function Nothing({ focusedRow, ...known }: NothingProps) {
+  const reason = useRef<HTMLDivElement>(null);
+  // The last row has just gone, and the focus with it.
+  useEffect(() => {
+    if (focusedRow.current !== null && document.activeElement === document.body) reason.current?.focus();
+    focusedRow.current = null;
+  }, [focusedRow]);
+  return (
+    <div ref={reason} className="reason" tabIndex={-1}>
+      <WhyNothing {...known} />
+    </div>
+  );
+}
+
+function WhyNothing({ asked, roots, progress }: Omit<NothingProps, "focusedRow">) {
+  const { kind } = asked;
   const of = kind === "movie" ? "movies" : "series";
-  const isKnown =
+  const its = roots?.filter((root) => root.kind === kind) ?? [];
+  const isAway = its.some(({ health }) => health !== "ok");
+  const isRead =
     progress !== undefined &&
     !isReading(progress) &&
     progress.scans + progress.waiting + progress.evaluations === 0 &&
     roots?.every((root) => root.last_complete_scan);
+  const isKnown = isRead && !isAway;
   if (asked.q || asked.lang || asked.profile || asked.show !== "all")
     return (
-      <Empty title={isKnown ? "Nothing here matches." : "Nothing here matches yet."}>
+      <Empty
+        title={
+          isKnown
+            ? "Nothing here matches."
+            : isRead
+              ? "Nothing matches in the folders that are available."
+              : "Nothing here matches yet."
+        }
+      >
         <p>
           <Link to={`?kind=${kind}`}>Show everything</Link>
         </p>
@@ -359,7 +451,7 @@ function Nothing({ kind, asked, roots, progress }: NothingProps) {
         </p>
       </Empty>
     );
-  if (roots && !roots.some((root) => root.kind === kind))
+  if (roots && its.length === 0)
     return (
       <Empty title={`No library of ${of} was added yet.`}>
         <p>
@@ -367,6 +459,8 @@ function Nothing({ kind, asked, roots, progress }: NothingProps) {
         </p>
       </Empty>
     );
+  if (isKnown && its.some(({ videos }) => videos > 0))
+    return <Empty title={`The media server names no ${of} in your folders.`} />;
   if (isKnown) return <Empty title={`There are no ${of} in your folders.`} />;
   return (
     <Empty title={`SubMon has not found any ${of} yet.`}>

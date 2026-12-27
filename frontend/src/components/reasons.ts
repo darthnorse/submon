@@ -1,4 +1,4 @@
-import type { FileLanguage, Lane, SubtitleFile, VideoFile } from "../api";
+import type { FileLanguage, Lane, Profile, SubtitleFile, VideoFile } from "../api";
 import type { components } from "../api-types";
 
 /** What codes of the API mean, in sentences for the owner. A new code without a sentence does not compile. */
@@ -10,7 +10,7 @@ const GAPS: Record<Exclude<FileLanguage["reason"], "audio" | "present">, string>
   not_read: "The video was not read yet, so it may be inside.",
   format_unknown: "There is one, but SubMon does not know whether it is text or pictures.",
   language_unknown: "There is a subtitle whose language is not known.",
-  region_unknown: "There is one, but not for which region.",
+  region_unknown: "There is one, but it does not say for which region.",
   other_variant: "Only another variant is there.",
   picture_only: "Only pictures are there, and the profile asks for text.",
   text_only: "Only text is there, and the profile asks for pictures.",
@@ -21,12 +21,23 @@ const GAPS: Record<Exclude<FileLanguage["reason"], "audio" | "present">, string>
 };
 
 /** Why a language is not there. Null when it is, or is not needed. */
-export function whyNot({ status, reason }: FileLanguage, { state }: VideoFile): string | null {
+export function whyNot({ status, reason }: FileLanguage, { state, subtitles }: VideoFile): string | null {
   if (status !== "missing" && status !== "unknown") return null;
   if (reason === "not_read" && state === "failed") return "The video could not be read, so it may be inside.";
   if (reason === "not_read" && state === "partial")
     return "The video could only be read in part, so it may be inside.";
+  const waits = subtitles.some((each) => each.match === "exact" && each.state === "pending");
+  if (reason === "language_unknown" && waits) return "There is a subtitle that was not checked yet.";
   return reason === "audio" || reason === "present" ? null : GAPS[reason];
+}
+
+export const WANTS_NONE = "No languages wanted";
+
+/** Why nothing is known of the languages of a title or a file, or none is asked for. */
+export function whyNoLanguages(isAway: boolean, ids: readonly number[], profiles: readonly Profile[]) {
+  if (isAway) return "Folder not available";
+  const its = profiles.filter(({ id }) => ids.includes(id));
+  return its.length > 0 && its.every(({ rules }) => rules.length === 0) ? WANTS_NONE : "Not checked yet";
 }
 
 const UNKNOWN_LANGUAGE: Record<NonNullable<SubtitleFile["reason"]>, string> = {
@@ -86,6 +97,13 @@ export const FOLDER_PROBLEMS: Record<Exclude<VideoFile["root_health"], "ok">, st
   unavailable: "The folder of this video is not available now.",
   unrecognized: "The folder of this video does not hold what it did before.",
   empty: "The folder of this video is empty now.",
+};
+
+/** After the name of the folder. */
+export const ROOT_PROBLEMS: typeof FOLDER_PROBLEMS = {
+  unavailable: "is not available now",
+  unrecognized: "does not hold what it did before",
+  empty: "is empty now",
 };
 
 export const PROFILE_FROM: Record<NonNullable<VideoFile["profile_source"]>, string> = {

@@ -90,7 +90,7 @@ def example() -> Example:
         FakeTitle(
             "f0", "Die Hard", 1988, {"imdb": "tt0095016", "tmdb": "562"}, files=_file("Die Hard (1988)")
         ),
-        FakeTitle("f1", "Amélie", 2001, files=_file("Amélie (2001)")),
+        _pictured("f1", "Amélie", 2001, "hills", _file("Amélie (2001)")),
         FakeTitle("f2", INJECTION, 2010, summary=INJECTION, files=_file("Markup (2010)")),
         _pictured("f3", "White", 1994, "white", _file("White (1994)")),
         _pictured("f4", "Black", 1970, "black", _file("Black (1970)")),
@@ -199,7 +199,34 @@ def _put(clip: Path, path: Path) -> None:
     shutil.copyfile(clip, path)
 
 
-def _picture(color: str, size: str) -> bytes:
-    command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=color={color}:size={size}"]
+_HILLS = ("0.42+0.06*sin(9*X/W)+0.02*sin(41*X/W)", "0.60+0.05*sin(6*X/W+2)+0.015*sin(57*X/W)")
+"""How far down each row of hills begins."""
+
+
+def _hills() -> str:
+    """An evening with a low sun, hills, and a town with lights: bright, dark and full of edges."""
+    far, near = (f"gt(Y/H,{top})" for top in _HILLS)
+    town = "gt(Y/H,0.80-0.10*abs(sin(floor(X/W*34)*7)))"
+    light = "lt(mod(X,W/136),W/300)*lt(mod(Y,H/60),H/130)*gt(sin(floor(X/W*136)*3+floor(Y/H*60)*5),0.2)"
+    sun = "lt(hypot(X/W-0.7,(Y/H-0.36)*H/W),0.05)"
+    layers = {
+        "r": ("90+190*Y/H", 255, 120, 52, 16, 255),
+        "g": ("70+110*Y/H", 236, 84, 44, 18, 214),
+        "b": ("120+10*Y/H", 190, 110, 70, 30, 130),
+    }
+    channels = (
+        f"{name}='if({town},if({light},{lit},{dark}),if({near},{hill},if({far},{haze},if({sun},{disc},{sky}))))'"
+        for name, (sky, disc, haze, hill, dark, lit) in layers.items()
+    )
+    return "geq=" + ":".join(channels)
+
+
+def _picture(look: str, size: str) -> bytes:
+    """A color, or `hills`."""
+    if look == "hills":
+        source = f"color=size={size},format=gbrp,{_hills()}"
+    else:
+        source = f"color=color={look}:size={size}"
+    command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source]
     command += ["-frames:v", "1", "-f", "mjpeg", "-"]
     return subprocess.run(command, check=True, capture_output=True, timeout=60).stdout

@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import {
   type FileLanguage,
   type Lane,
@@ -10,7 +10,7 @@ import {
   type Track,
   type VideoFile,
 } from "../api";
-import { type Answers, later, page, refusal, serve, show } from "../test-api";
+import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
 import TitlePage from "./Title";
 
 const languages = [
@@ -163,6 +163,9 @@ function open(now: () => Title, more: Answers = {}) {
   );
   return sent;
 }
+afterEach(() => {
+  vi.useRealTimers();
+});
 const having = (values: Partial<VideoFile>): Title => ({ ...title, files: [{ ...file, ...values }] });
 const rows = () => screen.getAllByRole("listitem").filter((item) => item.className.includes("lane-row"));
 const row = (name: string) => rows().find((each) => within(each).queryByText(name)) as HTMLElement;
@@ -219,6 +222,9 @@ test("a slow lane holds nothing up, and one that fails can be tried again", asyn
   expect((await screen.findByRole("alert")).textContent).toContain("SubMon is busy.");
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText("The disk did not answer in time.")).toBeTruthy();
+  answer = () => lanes(lane(8));
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("img", { name: /^Swedish: 2 lines/ })).toBeTruthy();
 });
 
 test("a subtitle that waits for its check is not called missing", async () => {
@@ -230,7 +236,7 @@ test("a subtitle that waits for its check is not called missing", async () => {
       ],
     }),
   );
-  expect(await screen.findByText("There is a subtitle whose language is not known.")).toBeTruthy();
+  expect(await screen.findByText("There is a subtitle that was not checked yet.")).toBeTruthy();
   expect(screen.getByText("Not checked yet")).toBeTruthy();
   expect(screen.queryByText("Missing")).toBeNull();
 });
@@ -372,4 +378,156 @@ test("a show has its numbers and its files", async () => {
   expect(files.getByText("Die Hard (1988).mkv")).toBeTruthy();
   expect(files.getByRole("img", { name: "Danish: missing" })).toBeTruthy();
   expect(queryClient.getQueryCache().find({ queryKey: ["lanes"], exact: false })).toBeUndefined();
+});
+
+test("while its folder is away a movie keeps what is known, and nothing is made of it", async () => {
+  let asked = 0;
+  open(() => ({ ...having({ root_health: "unavailable", languages: [] }), away: 1 }), {
+    "GET /titles/1/lanes": () => {
+      asked += 1;
+      return lanes(lane(8, { problem: "gone", cues: [], lines: 0 }));
+    },
+  });
+  expect(await screen.findByText(/The folder of this video is not available now./)).toBeTruthy();
+  const table = within(screen.getByRole("table"));
+  expect(table.getByText("Swedish")).toBeTruthy();
+  expect(table.queryByText("Counts for")).toBeNull();
+  expect(table.queryByText("Nothing")).toBeNull();
+  expect(screen.queryByText(/went away/)).toBeNull();
+  expect(screen.queryByRole("list", { name: "Subtitles along the running time" })).toBeNull();
+  expect(asked).toBe(0);
+});
+
+test("a profile without languages is said to want none", async () => {
+  const wantsNone = { ...profile(1, "Family"), rules: [] };
+  open(() => having({ languages: [] }), { "GET /profiles": () => page(wantsNone) });
+  expect(await screen.findByText("Its profile asks for no languages.")).toBeTruthy();
+});
+
+test("what a subtitle counts for is not said before it is worked out", async () => {
+  open(() => having({ languages: [] }));
+  const table = within(await screen.findByRole("table"));
+  expect(table.queryByText("Nothing")).toBeNull();
+  expect(table.getAllByText("Not checked yet")).toHaveLength(3);
+});
+
+test("a region that only the title of a track gives is said to come from it", async () => {
+  const beside = [
+    track(1, { language: "es-419", tag: "spa", title: "Spanish (Latin America)" }),
+    track(2, { language: "es-419", tag: "es-419", title: "Latino" }),
+    track(3, { language: "en", tag: "eng", title: "SDH" }),
+  ];
+  open(() => having({ tracks: beside, subtitles: [] }));
+  await screen.findByRole("table");
+  const from = screen.getAllByRole("row").slice(1);
+  expect(from.map((each) => within(each).getAllByRole("cell")[3]?.textContent)).toEqual([
+    "Track label and title",
+    "Track label",
+    "Track label",
+  ]);
+});
+
+test("a title without any file says so", async () => {
+  open(() => ({
+    ...having({ missing_since: "2026-12-20T10:00:00Z" }),
+    kind: "series",
+    videos: 0,
+    file_count: 0,
+    profiles: [],
+  }));
+  expect(await screen.findByText("Its file is gone.")).toBeTruthy();
+  expect(screen.queryByText("Not worked out yet")).toBeNull();
+  expect(screen.queryByText(/0 episodes/)).toBeNull();
+});
+
+test("a region that is not known is said in plain words", async () => {
+  open(() => having({ languages: [language("es", { reason: "region_unknown" })] }));
+  expect(await screen.findByText("There is one, but it does not say for which region.")).toBeTruthy();
+});
+
+test("of several profiles picked in a row the last one wins", async () => {
+  const slow = later();
+  let pick = title.pick;
+  const sent = open(() => ({ ...title, pick }), {
+    "PATCH /titles/1": ({ body }) => {
+      const now: Title["pick"] = { profile_id: body.profile_id as number | null, differs: false };
+      if (sent.length === 1) return slow.answer;
+      pick = now;
+      return [200, now];
+    },
+  });
+  const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Profile" });
+  fireEvent.change(select, { target: { value: "2" } });
+  await waitFor(() => expect(sent).toHaveLength(1));
+  fireEvent.change(select, { target: { value: "1" } });
+  expect(select.value).toBe("1");
+  await act(async () => slow.give([200, { profile_id: 2, differs: false }]));
+  await waitFor(() => expect(sent.map(({ body }) => body.profile_id)).toEqual([2, 1]));
+  await waitFor(() => expect(select.value).toBe("1"));
+});
+
+test.each([
+  ["moov atom not found", "SubMon tried again. The result is the same."],
+  ["Invalid data", "SubMon tried again."],
+])("another result of reading again is not called the same: %s", async (message, words) => {
+  let now = having({ state: "failed", message: "moov atom not found", tracks: [] });
+  open(() => now, {
+    "POST /files/5/retry": () => {
+      now = having({ state: "failed", message, tracks: [], read_before: true });
+      return [200, { state: "queued", reason: null }];
+    },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Read again" }));
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe(words));
+});
+
+test("a video that waits is not said to have changed", async () => {
+  open(() => having({ state: "pending", read_before: true, tracks: [] }));
+  expect(await screen.findByText("This video is read again as soon as its turn comes.")).toBeTruthy();
+  expect(screen.queryByText(/was changed/)).toBeNull();
+});
+
+test("a video whose folder is away waits for it", async () => {
+  let now = {
+    ...having({ state: "failed", root_health: "unavailable", tracks: [], languages: [] }),
+    away: 1,
+  };
+  open(() => now, {
+    "POST /files/5/retry": () => {
+      now = {
+        ...having({ state: "pending", root_health: "unavailable", tracks: [], languages: [] }),
+        away: 1,
+      };
+      return [200, { state: "after_scan", reason: "folder_unavailable" }];
+    },
+  });
+  const button = await screen.findByRole("button", { name: "Read again" });
+  button.focus();
+  fireEvent.click(button);
+  expect(await screen.findByText("SubMon reads this video once its folder is available.")).toBeTruthy();
+  expect(screen.queryByText("Reading…")).toBeNull();
+  await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("status"));
+});
+
+test.each([
+  ["movie", 2, 1],
+  ["movie", 45, 1],
+  ["series", 5, 1],
+] as const)("a %s read for %i s is asked about until its coverage is there", async (kind, seconds, more) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let asked = 0;
+  let state: VideoFile["state"] = "pending";
+  open(() => {
+    asked += 1;
+    return { ...having({ state }), kind };
+  });
+  await pass(0.1);
+  await pass(seconds);
+  const before = asked;
+  state = "ok";
+  await pass(60);
+  expect(asked).toBeGreaterThanOrEqual(before + 1 + more);
+  const settled = asked;
+  await pass(60);
+  expect(asked).toBe(settled);
 });

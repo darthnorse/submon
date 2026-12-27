@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, renameSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { AxeBuilder } from "@axe-core/playwright";
 import { test as base, expect, type Page } from "@playwright/test";
@@ -205,6 +205,18 @@ export async function makeExample(page: Page, submon: SubMon, languages = ["en",
     return (await found.json()).items[0]?.poster;
   };
   await expect.poll(white, { timeout: 20_000 }).toBeTruthy();
+}
+
+/** The folder of the films is gone, as when its disk is not mounted, and SubMon knows. */
+export async function takeAway(page: Page, submon: SubMon) {
+  renameSync(`${submon.media}/films`, `${submon.media}/films-away`);
+  const films = async () =>
+    (await (await page.request.get("/api/v1/roots")).json()).items.find(
+      ({ kind }: { kind: string }) => kind === "movie",
+    );
+  await send(page, "POST", "/scans", { root_id: (await films()).id });
+  await expect.poll(async () => (await films()).health, { timeout: 40_000 }).not.toBe("ok");
+  await untilIdle(page);
 }
 
 /** What a person with other needs would stumble over, in the colors that are shown now. */

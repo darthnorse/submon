@@ -1,5 +1,6 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { FileLanguage, Lane, SubtitleFile, VideoFile } from "../api";
+import { Button } from "./Button";
 import { Failure } from "./Failure";
 import type { Names } from "./LanguageTag";
 import { Mark, type Status } from "./Mark";
@@ -129,7 +130,17 @@ function Drawn({ lane, name, status, end, lanes }: DrawnProps) {
       return <div className="hole">Not shown: SubMon draws the first {lanes.data.items.length}</div>;
     return <div className="hole">{lanes.isFetching ? "Reading…" : "Not read"}</div>;
   }
-  if (lane.problem) return <div className="hole">{LANE_PROBLEMS[lane.problem]}</div>;
+  if (lane.problem)
+    return (
+      <div className="hole">
+        {LANE_PROBLEMS[lane.problem]}
+        {lane.problem === "too_slow" && (
+          <Button busy={lanes.isFetching} waiting="Reading…" onClick={() => lanes.refetch()}>
+            Try again
+          </Button>
+        )}
+      </div>
+    );
   const first = lane.cues[0];
   const last = lane.cues.at(-1);
   if (!first || !last) return <div className="hole">There are no lines in this file.</div>;

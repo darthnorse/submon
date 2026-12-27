@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useRef } from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { Link, useNavigate } from "react-router";
 import type { ListedTitle } from "../api";
 import { LanguageMark, LanguageTags, type Names } from "./LanguageTag";
@@ -11,14 +11,28 @@ interface Props {
   columns: readonly string[] | null;
   showsProfile: boolean;
   /** Without it, as on a phone, a row opens its page and none is chosen. */
-  selection?: { id: number | undefined; isFromAddress: boolean; onSelect: (id: number) => void };
+  selection?: {
+    id: number | undefined;
+    /** The row that the tab key goes to, also when the chosen title is on it no longer. */
+    place: number;
+    isFromAddress: boolean;
+    onSelect: (id: number) => void;
+  };
+  /** Which row has the focus. The page keeps it, as the table can go with its last row. */
+  focusedRow: RefObject<number | null>;
+  whyEmpty: (title: ListedTitle) => string;
   /** These are not yet the ones that were asked for. */
   isOld: boolean;
 }
 
 export const pageOf = ({ id }: { id: number }) => `/library/${id}`;
 
-export function TitleTable({ label, titles, names, columns, showsProfile, selection, isOld }: Props) {
+/** The languages of a title, with what the list knows of why one is unknown. */
+export const statesOf = ({ languages, unread }: ListedTitle) =>
+  languages.map((state) => ({ ...state, isUnread: unread > 0 }));
+
+export function TitleTable(props: Props) {
+  const { label, titles, names, columns, showsProfile, selection, focusedRow, whyEmpty, isOld } = props;
   const navigate = useNavigate();
   const body = useRef<HTMLTableSectionElement>(null);
   const comesBack = useRef(selection?.isFromAddress);
@@ -26,6 +40,18 @@ export function TitleTable({ label, titles, names, columns, showsProfile, select
     if (comesBack.current)
       body.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest" });
   }, []);
+
+  // A row that goes takes the focus with it. The one that is now in its place gets it.
+  useLayoutEffect(() => {
+    const rows = [...(body.current?.rows ?? [])];
+    if (focusedRow.current === null) return;
+    const at = rows.findIndex((row) => row.contains(document.activeElement));
+    if (at >= 0) focusedRow.current = at;
+    else if (document.activeElement === document.body) {
+      const row = rows[Math.min(focusedRow.current, rows.length - 1)];
+      (selection ? row : row?.querySelector("a"))?.focus();
+    }
+  });
 
   function onKeyDown(event: KeyboardEvent<HTMLTableRowElement>, title: ListedTitle) {
     const row = event.currentTarget;
@@ -69,15 +95,24 @@ export function TitleTable({ label, titles, names, columns, showsProfile, select
           )}
         </tr>
       </thead>
-      <tbody ref={body}>
-        {titles.map((title) => {
+      <tbody
+        ref={body}
+        onFocus={({ target }) => {
+          focusedRow.current = target.closest("tr")?.sectionRowIndex ?? null;
+        }}
+        onBlur={({ currentTarget }) => {
+          // Another window can take the focus, and gives it back to the same row.
+          if (!currentTarget.contains(document.activeElement)) focusedRow.current = null;
+        }}
+      >
+        {titles.map((title, place) => {
           const isSelected = title.id === selection?.id;
           return (
             <tr
               key={title.id}
               {...(selection && {
                 "aria-selected": isSelected,
-                tabIndex: isSelected ? 0 : -1,
+                tabIndex: place === selection.place ? 0 : -1,
                 onKeyDown: (event) => onKeyDown(event, title),
               })}
               onClick={(event) => {
@@ -91,16 +126,25 @@ export function TitleTable({ label, titles, names, columns, showsProfile, select
                   <bdi>{title.name}</bdi>
                 </Link>{" "}
                 {title.year && <span className="quiet">{title.year}</span>}
-                {!selection && <LanguageTags languages={title.languages} names={names} />}
+                {!selection && (
+                  <LanguageTags languages={statesOf(title)} names={names} empty={whyEmpty(title)} />
+                )}
               </th>
-              {columns?.map((language) => (
-                <td key={language}>
-                  <Cell title={title} language={language} />
-                </td>
-              ))}
+              {title.languages.length > 0
+                ? columns?.map((language) => (
+                    <td key={language}>
+                      <Cell title={title} language={language} />
+                    </td>
+                  ))
+                : columns &&
+                  columns.length > 0 && (
+                    <td colSpan={columns.length} className="quiet">
+                      {whyEmpty(title)}
+                    </td>
+                  )}
               {selection && !columns && (
                 <td>
-                  <LanguageTags languages={title.languages} names={names} />
+                  <LanguageTags languages={statesOf(title)} names={names} empty={whyEmpty(title)} />
                 </td>
               )}
               {selection && showsProfile && (
@@ -117,6 +161,6 @@ export function TitleTable({ label, titles, names, columns, showsProfile, select
 }
 
 function Cell({ title, language }: { title: ListedTitle; language: string }) {
-  const state = title.languages.find((each) => each.language === language);
+  const state = statesOf(title).find((each) => each.language === language);
   return state ? <LanguageMark state={state} /> : <span className="quiet">Not checked yet</span>;
 }

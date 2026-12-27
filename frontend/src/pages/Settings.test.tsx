@@ -485,14 +485,23 @@ test.each([null, 2])("a test tells when another server answers (%s)", async (sam
 test("a test says that the lists are read again until that has ended", async () => {
   const ill: Server = { ...server, problem: "bad_answer", problem_message: "It sent a strange list." };
   let now = ill;
-  open("server", { "GET /servers": () => page(now), "PUT /servers/1": () => [200, ill] });
+  const reading = { ...ill, reading: true };
+  open("server", {
+    "GET /servers": () => page(now),
+    "PUT /servers/1": () => {
+      now = reading;
+      return [200, reading];
+    },
+  });
   await press("Test");
-  expect((await screen.findByText(/answered/)).textContent).toMatch(/started to read its lists again/);
+  expect((await screen.findByText(/answered/)).textContent).toMatch(/is reading its lists again/);
   expect(screen.getByText("It sent a strange list.")).toBeTruthy();
-  now = { ...ill, problem_message: "It sent another strange list." };
-  await act(() => queryClient.refetchQueries({ queryKey: ["servers"] }));
-  expect(await screen.findByText("It sent another strange list.")).toBeTruthy();
-  expect(screen.getByText(/answered/).textContent).toBe("Living room answered.");
+  // It ends with the same problem, and the page notices by itself.
+  now = ill;
+  await waitFor(() => expect(screen.getByText(/answered/).textContent).toBe("Living room answered."), {
+    timeout: 4_000,
+  });
+  expect(screen.getByText("It sent a strange list.")).toBeTruthy();
 });
 
 test("a test that started no reading does not speak of one", async () => {
@@ -503,7 +512,7 @@ test("a test that started no reading does not speak of one", async () => {
   });
   await press("Test");
   await screen.findByText(/answered/);
-  now = { ...server, problem: "bad_answer", problem_message: "It sent a strange list." };
+  now = { ...server, problem: "bad_answer", problem_message: "It sent a strange list.", reading: true };
   await act(() => queryClient.refetchQueries({ queryKey: ["servers"] }));
   expect(await screen.findByText("It sent a strange list.")).toBeTruthy();
   expect(screen.getByText(/answered/).textContent).toBe("Living room answered.");

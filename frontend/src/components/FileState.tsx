@@ -16,19 +16,24 @@ interface Props {
 export function FileState({ file, onAsked }: Props) {
   const { state, missing_since, root_health, read_before, message } = file;
   const [told, setTold] = useState<string | null>(null);
+  const [before, setBefore] = useState({ state, message });
   const result = useRef<HTMLParagraphElement>(null);
   const reading = useAction(async () => {
     setTold(null);
+    setBefore({ state, message });
     const answer = await ok(api.POST("/api/v1/files/{id}/retry", { params: { path: { id: file.id } } }));
     setTold(retried(answer));
     await onAsked();
   });
   const isPending = state === "pending";
+  const isAway = root_health !== "ok";
   const isOver = told !== null && !reading.busy && !isPending;
-  // The button is gone when the video was read, and the focus with it.
+  const isSame = state === before.state && message === before.message;
+  const isWaiting = isPending && isAway;
+  // The button is gone when the video was read or waits for its folder, and the focus with it.
   useEffect(() => {
-    if (isOver && document.activeElement === document.body) result.current?.focus();
-  }, [isOver]);
+    if (told && (isOver || isWaiting) && document.activeElement === document.body) result.current?.focus();
+  }, [told, isOver, isWaiting]);
 
   if (missing_since)
     return (
@@ -38,6 +43,11 @@ export function FileState({ file, onAsked }: Props) {
         {root_health !== "ok" && <FolderProblem health={root_health} />}
       </div>
     );
+  const waits = isAway
+    ? "SubMon reads this video once its folder is available."
+    : read_before
+      ? "This video is read again as soon as its turn comes."
+      : "This video was not read yet. SubMon does it as soon as its turn comes.";
   if (root_health === "ok" && state === "ok" && !told) return null;
 
   return (
@@ -53,22 +63,18 @@ export function FileState({ file, onAsked }: Props) {
           <p className="path">{message}</p>
         </details>
       )}
-      {isPending && !told && (
-        <p>
-          {read_before
-            ? "This video was changed and is read again as soon as its turn comes."
-            : "This video was not read yet. SubMon does it as soon as its turn comes."}
-        </p>
-      )}
+      {isPending && !told && <p>{waits}</p>}
       <p role="status" ref={result} tabIndex={-1}>
         {isOver
           ? state === "ok"
             ? "The video was read."
-            : "SubMon tried again. The result is the same."
-          : told}
+            : `SubMon tried again.${isSame ? " The result is the same." : ""}`
+          : isWaiting
+            ? told && waits
+            : told}
       </p>
       {reading.problem && <Failure problem={reading.problem} />}
-      {(state === "failed" || state === "partial" || (isPending && told)) && (
+      {(state === "failed" || state === "partial" || (isPending && told && !isAway)) && (
         <Button busy={reading.busy || isPending} waiting="Reading…" onClick={reading.start}>
           Read again
         </Button>

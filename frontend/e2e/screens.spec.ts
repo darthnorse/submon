@@ -11,6 +11,7 @@ import {
   PASSWORD,
   send,
   setPassword,
+  takeAway,
   test,
   untilIdle,
   want,
@@ -308,6 +309,8 @@ test.describe("with the example library", () => {
     await look(page, "77-show", ALL);
     await page.goto("/library/999");
     await look(page, "78-title-not-there", ALL);
+    await open(page, "/library?q=amelie", "Amélie");
+    await look(page, "80-movie-with-picture", ALL);
     await submon.switchJellyfinOff();
     mkdirSync(`${submon.media}/films/New (2026)`);
     writeFileSync(`${submon.media}/films/New (2026)/New (2026).mkv`, "new");
@@ -316,5 +319,19 @@ test.describe("with the example library", () => {
     await page.goto("/library");
     await expect(page.getByText("1 new video waits for")).toBeVisible({ timeout: 40_000 });
     await look(page, "79-library-server-away", ALL);
+  });
+
+  test("the screens of a folder that is away", async ({ page, submon }) => {
+    test.setTimeout(400_000);
+    await makeExample(page, submon);
+    await takeAway(page, submon);
+    await page.goto("/library");
+    await expect(page.getByRole("grid")).toBeVisible();
+    await look(page, "81-library-folder-away", ALL);
+    await page.goto("/library?show=missing");
+    await expect(page.getByText("Nothing matches in the folders")).toBeVisible();
+    await look(page, "82-nothing-matches-folder-away", ALL);
+    await open(page, "/library?q=die+hard", "Die Hard");
+    await look(page, "83-movie-folder-away", ALL);
   });
 });

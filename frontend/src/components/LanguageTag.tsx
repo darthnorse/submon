@@ -10,6 +10,8 @@ export type LanguageState = {
   required: boolean;
   /** Null when it is about several videos. */
   status: Status | null;
+  /** The video waits to be read, which is why a language is unknown. */
+  isUnread?: boolean;
 } & Partial<Counts>;
 
 export interface Names {
@@ -56,6 +58,7 @@ export function stateOf(state: LanguageState): Look {
     const more = !required && (look === "missing" || look === "unknown") ? ", optional" : "";
     return { look, text: text + more, spoken: (name) => `${name}: ${spoken}${more}` };
   };
+  if (status === "unknown" && state.isUnread) return say(status, "Not read yet", "not read yet");
   if (status) return say(status, STATUS_TEXTS[status], SPOKEN[status]);
   const present = embedded + external;
   const needed = present + missing + unknown;
@@ -111,10 +114,13 @@ interface TagsProps {
   names: Names;
   /** Found although nobody asks for them. */
   others?: readonly string[];
+  /** What to say when there are none, from `whyNoLanguages`. */
+  empty?: string;
   focusable?: boolean;
 }
 
-export function LanguageTags({ languages, names, others = [], focusable = false }: TagsProps) {
+export function LanguageTags(props: TagsProps) {
+  const { languages, names, others = [], empty = "Not checked yet", focusable = false } = props;
   const needed = languages.filter((state) => stateOf(state).look !== "not_needed");
   return (
     <span className="tags">
@@ -127,7 +133,7 @@ export function LanguageTags({ languages, names, others = [], focusable = false 
         />
       ))}
       {needed.length === 0 && (
-        <span className="quiet">{languages.length === 0 ? "Not checked yet" : "Nothing needed"}</span>
+        <span className="quiet">{languages.length === 0 ? empty : "Nothing needed"}</span>
       )}
       {others.map((code) => (
         <bdi className="quiet" key={code}>

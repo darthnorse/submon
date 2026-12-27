@@ -18,7 +18,6 @@ export type Profile = Schemas["ProfileItem"];
 export type Rule = Schemas["RuleItem"];
 export type Language = Schemas["LanguageItem"];
 export type ListedTitle = Schemas["ListedTitle"];
-export type TitleList = Schemas["TitlePage"];
 export type Title = Schemas["TitleDetail"];
 export type VideoFile = Schemas["FileItem"];
 export type Track = Schemas["TrackItem"];
@@ -26,7 +25,10 @@ export type SubtitleFile = Schemas["SubtitleItem"];
 export type FileLanguage = Schemas["FileLanguage"];
 export type Lane = Schemas["LaneItem"];
 export type MediaKind = Schemas["MediaKind"];
-export type TitleFilters = NonNullable<paths["/api/v1/titles"]["get"]["parameters"]["query"]>;
+export type TitleFilters = NonNullable<paths["/api/v1/titles"]["get"]["parameters"]["query"]> & {
+  kind: MediaKind;
+};
+export type TitleList = Schemas["TitlePage"] & { asked: TitleFilters; askedAt: number };
 export type PlexSignInState = Schemas["PlexSignInState"];
 
 /** What went wrong, in words for the owner. */
@@ -153,7 +155,15 @@ export const languagesQuery = queryOptions({
 export const titlesQuery = (query: TitleFilters) =>
   queryOptions({
     queryKey: ["titles", query],
-    queryFn: ({ signal }) => ok(api.GET("/api/v1/titles", { params: { query }, signal })),
+    // An old answer stays on the page while a new one is awaited, so it says what it answers.
+    queryFn: async ({ signal }) => {
+      const askedAt = Date.now();
+      return {
+        ...(await ok(api.GET("/api/v1/titles", { params: { query }, signal }))),
+        asked: query,
+        askedAt,
+      };
+    },
   });
 
 export const titleQuery = (id: number) =>

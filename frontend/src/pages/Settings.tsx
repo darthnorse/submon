@@ -112,7 +112,7 @@ function MediaServer() {
   const { data, error, refetch } = useQuery({
     ...serversQuery,
     refetchOnMount: "always",
-    refetchInterval: 5_000,
+    refetchInterval: ({ state }) => (state.data?.some(({ reading }) => reading) ? 2_000 : 5_000),
   });
   const navigate = useNavigate();
   if (!data) return error && <Failure problem={error} onRetry={refetch} />;

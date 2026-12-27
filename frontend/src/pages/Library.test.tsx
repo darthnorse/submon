@@ -1,8 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation } from "react-router";
-import { beforeEach, expect, test } from "vitest";
-import type { ListedTitle, Profile, Progress } from "../api";
-import { type Answers, type Asked, later, page, refusal, serve, show } from "../test-api";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { type ListedTitle, type Profile, type Progress, queryClient } from "../api";
+import { type Answers, type Asked, later, page, pass, refusal, serve, show } from "../test-api";
 import { device } from "../test-setup";
 import Library from "./Library";
 
@@ -73,7 +73,15 @@ const idle: Progress = {
   paused: false,
   running: null,
 };
-const root = { id: 1, kind: "movie", last_complete_scan: "2026-12-01T00:00:00Z", scan: null };
+const root = {
+  id: 1,
+  kind: "movie",
+  name: "Films",
+  health: "ok",
+  videos: 0,
+  last_complete_scan: "2026-12-01T00:00:00Z",
+  scan: null,
+};
 const server = { id: 1, name: "Living room", problem: null };
 
 let address = "";
@@ -113,6 +121,9 @@ const headers = () => screen.getAllByRole("columnheader").map((header) => header
 
 beforeEach(() => {
   address = "";
+});
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 test("the languages of the profile are the columns, in its order", async () => {
@@ -276,6 +287,192 @@ test("a list that cannot be loaded says why, and can be tried again", async () =
 test("a title whose languages are not known yet says so", async () => {
   open(() => listed([title(1, "Alien", { languages: [], profiles: [] })]));
   await screen.findByRole("grid");
-  expect(within(screen.getByRole("grid")).getAllByText("Not checked yet")).toHaveLength(2);
+  expect(within(screen.getByRole("grid")).getAllByText("Not checked yet")).toHaveLength(1);
   expect(within(screen.getByRole("grid")).queryByText("Missing")).toBeNull();
+});
+
+const away = { ...root, health: "unavailable", videos: 3 };
+
+test("a folder that is away is named, and its titles are not said to wait for a check", async () => {
+  open(() => listed([title(1, "Alien", { languages: [], away: 1 }), title(2, "Brazil")]), {
+    "GET /roots": () => page(away, { ...root, id: 2, name: "More films" }),
+  });
+  const line = await screen.findByText(/is not available/);
+  expect(line.textContent).toContain("Films is not available");
+  expect(within(line).getByRole("link").getAttribute("href")).toBe("/settings/libraries/1");
+  const row = await screen.findByRole("row", { name: /Alien/ });
+  expect(within(row).getAllByText("Folder not available")).toHaveLength(1);
+  expect(screen.queryByText("Not checked yet")).toBeNull();
+  expect(within(screen.getByRole("complementary")).getByText("Folder not available")).toBeTruthy();
+});
+
+test("nothing is not said to match for certain while a folder is away", async () => {
+  open(() => listed([]), { "GET /roots": () => page(away) }, "?show=missing");
+  expect(await screen.findByText("Nothing matches in the folders that are available.")).toBeTruthy();
+  expect(screen.queryByText("Nothing here matches.")).toBeNull();
+});
+
+test("a profile without languages is not taken for a check that waits", async () => {
+  open(() => listed([title(1, "Alien", { languages: [] })]), {
+    "GET /profiles": () => page(profile(1, []), profile(2, ["en"])),
+  });
+  await screen.findByRole("grid");
+  expect(screen.getAllByText("No languages wanted")).toHaveLength(2);
+  expect(screen.queryByText("Not checked yet")).toBeNull();
+});
+
+test("a video that was not read yet is told from one whose language is unknown", async () => {
+  const unknown = { ...none, language: "en", required: true, unknown: 1, status: "unknown" as const };
+  open(() =>
+    listed([
+      title(1, "Alien", { languages: [unknown], unread: 1 }),
+      title(2, "Brazil", { languages: [unknown] }),
+    ]),
+  );
+  await screen.findByRole("grid");
+  const row = (name: RegExp) => within(screen.getByRole("row", { name }));
+  expect(row(/Alien/).getByText("Not read yet")).toBeTruthy();
+  expect(row(/Brazil/).getByText("Unknown")).toBeTruthy();
+  expect(within(screen.getByRole("complementary")).getByText("Not read yet")).toBeTruthy();
+});
+
+test("the inspector counts what of a series is not read or not there", async () => {
+  open(
+    () => listed([title(1, "Łódź", { kind: "series", videos: 16, matching: 16, unread: 4, away: 1 })]),
+    {},
+    "?kind=series",
+  );
+  const inspector = within(await screen.findByRole("complementary"));
+  expect(inspector.getByText("4 of its 16 episodes were not read yet")).toBeTruthy();
+  expect(inspector.getByText("1 of its 16 episodes is in a folder that is not available")).toBeTruthy();
+});
+
+const again = () => act(() => queryClient.refetchQueries({ queryKey: ["titles"] }));
+const inspected = () =>
+  within(screen.getByRole("complementary")).getByRole("heading", { level: 2 }).textContent;
+
+test("a reload by itself keeps the title in the inspector", async () => {
+  let items = THREE;
+  open(() => listed(items));
+  await screen.findByRole("grid");
+  items = [title(9, "Aaron"), ...THREE];
+  await again();
+  expect(await screen.findByText("Aaron")).toBeTruthy();
+  expect(inspected()).toBe("Alien");
+  expect(chosen()[0]?.textContent).toContain("Alien");
+});
+
+test.each(["", "?selected=2"])(
+  "a title that leaves the page stays inspected, and the focus stays in its place (%s)",
+  async (at) => {
+    let items = THREE;
+    open(() => listed(items), {}, at);
+    await screen.findByRole("grid");
+    const [row] = chosen();
+    const name = inspected();
+    act(() => row?.focus());
+    const place = screen.getAllByRole("row").indexOf(row as HTMLElement);
+    items = THREE.filter((each) => each.name !== name);
+    await again();
+    await waitFor(() => expect(within(screen.getByRole("grid")).queryByText(name as string)).toBeNull());
+    expect(inspected()).toBe(name);
+    expect(within(screen.getByRole("complementary")).getByText("It is no longer on this page.")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getAllByRole("row")[place]);
+    expect(chosen()).toHaveLength(0);
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Home" });
+    await waitFor(() => expect(inspected()).toBe(items[0]?.name));
+  },
+);
+
+test("the last row leaves the focus where the reason stands", async () => {
+  let items = [title(1, "Alien")];
+  open(() => listed(items), {}, "?show=missing");
+  await screen.findByRole("grid");
+  act(() => chosen()[0]?.focus());
+  items = [];
+  await again();
+  const reason = await screen.findByText("Nothing here matches.");
+  expect(document.activeElement?.contains(reason)).toBe(true);
+  expect(document.activeElement).not.toBe(document.body);
+});
+
+test("an old answer is not judged by new filters", async () => {
+  const slow = later();
+  open(({ query }) =>
+    query.kind === "series" ? (slow.answer as Promise<never>) : listed(query.show === "missing" ? [] : THREE),
+  );
+  await screen.findByRole("grid", { name: "Movies" });
+  fireEvent.click(screen.getByRole("link", { name: /Series/ }));
+  await waitFor(() => expect(screen.getByRole("grid").getAttribute("aria-busy")).toBe("true"));
+  expect(screen.getByRole("grid", { name: "Movies" })).toBeTruthy();
+  expect(screen.queryByText(/episodes/)).toBeNull();
+});
+
+test("an empty old answer says nothing of the filters that were just taken away", async () => {
+  const slow = later();
+  open(
+    ({ query }) => (query.show === "missing" ? listed([]) : (slow.answer as Promise<never>)),
+    {},
+    "?show=missing",
+  );
+  await screen.findByText("Nothing here matches.");
+  fireEvent.click(screen.getByRole("link", { name: "Show everything" }));
+  await waitFor(() => expect(address).toBe("/library?kind=movie"));
+  expect(screen.queryByText("There are no movies in your folders.")).toBeNull();
+  await act(async () => slow.give(listed(THREE)));
+  expect(await screen.findByRole("grid")).toBeTruthy();
+});
+
+test("videos that the server does not know are in the folders too", async () => {
+  open(() => listed([]), { "GET /roots": () => page({ ...root, videos: 5 }) });
+  expect(await screen.findByText("The media server names no movies in your folders.")).toBeTruthy();
+});
+
+test("only languages that a profile requires can be chosen", async () => {
+  const wanted = profile(1, ["en", "sv"]);
+  wanted.rules[1] = { ...(wanted.rules[1] as Profile["rules"][number]), required: false };
+  open(() => listed(THREE), { "GET /profiles": () => page(wanted) });
+  await screen.findByRole("grid");
+  const field = screen.getByLabelText<HTMLSelectElement>("Language");
+  expect([...field.options].map(({ text }) => text)).toEqual(["Any", "English"]);
+  expect(headers()).toEqual(["Title", "English", "Swedish"]);
+});
+
+/** How often the list was asked for, with a clock that the test turns. */
+function counted(progress: () => Partial<Progress>, answers: () => Promise<void> = async () => {}) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let times = 0;
+  open(
+    (async () => {
+      times += 1;
+      await answers();
+      return listed(THREE);
+    }) as never,
+    { "GET /progress": () => [200, { ...idle, ...progress() }] },
+  );
+  return () => times;
+}
+test("the list is loaded again when fewer videos wait for the server", async () => {
+  let waiting = 3;
+  const times = counted(() => ({ waiting }));
+  await screen.findByRole("grid");
+  await pass(30);
+  expect(times()).toBe(1);
+  waiting = 2;
+  await pass(30);
+  expect(times()).toBe(2);
+  await pass(60);
+  expect(times()).toBe(2);
+});
+
+test("a list that takes long is loaded less often", async () => {
+  const slowly = () => new Promise<void>((resolve) => setTimeout(resolve, 3_000));
+  const times = counted(() => ({ probes: 5 }), slowly);
+  await pass(4);
+  await screen.findByRole("grid");
+  expect(times()).toBe(1);
+  await pass(25);
+  expect(times()).toBe(1);
+  await pass(10);
+  expect(times()).toBe(2);
 });

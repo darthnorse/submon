@@ -1,12 +1,13 @@
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import type { Lane, SubtitleFile, Track, VideoFile } from "../api";
+import { type Lane, profilesQuery, type SubtitleFile, type Track, type VideoFile } from "../api";
 import { FileState } from "./FileState";
 import { type LaneAnswer, Lanes } from "./Lanes";
 import type { Names } from "./LanguageTag";
 import { Mark } from "./Mark";
 import { useIsNarrow } from "./narrow";
 import { Path } from "./Path";
-import { FORMS, languageFrom } from "./reasons";
+import { FORMS, languageFrom, WANTS_NONE, whyNoLanguages } from "./reasons";
 import { count, parted, runningTime, size } from "./text";
 
 interface Props {
@@ -22,6 +23,11 @@ interface Props {
 export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
   const [folder, name] = parted(file.path);
   const audio = file.tracks.filter(({ kind }) => kind === "audio");
+  const { data: profiles = [] } = useQuery(profilesQuery);
+  // Its coverage is not kept while its folder is away, and nor is that of a file that is gone.
+  const isThere = !file.missing_since && file.root_health === "ok";
+  const whyEmpty = whyNoLanguages(!isThere, file.profile ? [file.profile.id] : [], profiles);
+  const wantsNone = whyEmpty === WANTS_NONE && file.languages.length === 0;
   return (
     <section className="video" aria-label={name}>
       {isNamed && (
@@ -30,11 +36,18 @@ export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
         </h2>
       )}
       <FileState file={file} onAsked={onAsked} />
-      {!file.missing_since && <Lanes file={file} names={names} lanes={lanes} />}
+      {wantsNone && <p className="state">Its profile asks for no languages.</p>}
+      {isThere && <Lanes file={file} names={names} lanes={lanes} />}
       <div className="split">
         <section>
           <h3>Subtitles in and beside the video</h3>
-          <Subtitles file={file} names={names} lanes={lanes.data?.items ?? []} />
+          <Subtitles
+            file={file}
+            names={names}
+            lanes={lanes.data?.items ?? []}
+            hasCounts={isThere}
+            isWorkedOut={file.languages.length > 0 || wantsNone}
+          />
         </section>
         <aside>
           <h3>File</h3>
@@ -114,6 +127,7 @@ interface Subtitle {
 function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
   const { index, language, tag, title, form, codec, is_text } = track;
   const label = tag ? `The track is labelled “${tag}”` : "The track has no label";
+  const isTold = language?.includes("-") && title && !/[-_]/.test(tag ?? "");
   return {
     key: `track ${index}`,
     language: names.exact(language),
@@ -122,7 +136,7 @@ function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
     isInside: true,
     format: formatOf(codec, is_text),
     lines: undefined,
-    knownFrom: language === null ? label : tag ? "Track label" : "Track title",
+    knownFrom: language === null ? label : isTold ? "Track label and title" : "Track label",
     countsFor: file.languages
       .filter(({ tracks }) => tracks.includes(index))
       .map((each) => names.of(each.language)),
@@ -149,7 +163,15 @@ function ofFile(subtitle: SubtitleFile, file: VideoFile, names: Names, lanes: La
   };
 }
 
-function Subtitles({ file, names, lanes }: { file: VideoFile; names: Names; lanes: Lane[] }) {
+interface SubtitlesProps {
+  file: VideoFile;
+  names: Names;
+  lanes: Lane[];
+  hasCounts: boolean;
+  isWorkedOut: boolean;
+}
+
+function Subtitles({ file, names, lanes, hasCounts, isWorkedOut }: SubtitlesProps) {
   const isNarrow = useIsNarrow();
   const found = [
     ...file.tracks.filter(({ kind }) => kind === "subtitle").map((track) => ofTrack(track, file, names)),
@@ -174,7 +196,7 @@ function Subtitles({ file, names, lanes }: { file: VideoFile; names: Names; lane
               <th scope="col">Language known from</th>
             </>
           )}
-          <th scope="col">Counts for</th>
+          {hasCounts && <th scope="col">Counts for</th>}
         </tr>
       </thead>
       <tbody>
@@ -207,11 +229,13 @@ function Subtitles({ file, names, lanes }: { file: VideoFile; names: Names; lane
                   <td className="quiet">{each.knownFrom}</td>
                 </>
               )}
-              <td className="quiet">
-                {each.mayBeOfAnother
-                  ? "Nothing: it may belong to another video"
-                  : each.countsFor.join(", ") || "Nothing"}
-              </td>
+              {hasCounts && (
+                <td className="quiet">
+                  {each.mayBeOfAnother
+                    ? "Nothing: it may belong to another video"
+                    : each.countsFor.join(", ") || (isWorkedOut ? "Nothing" : "Not checked yet")}
+                </td>
+              )}
             </tr>
           );
         })}

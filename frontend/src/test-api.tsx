@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { vi } from "vitest";
@@ -55,4 +55,10 @@ export function later() {
     give = resolve;
   });
   return { answer, give };
+}
+
+/** In steps, because React only draws at the end of each. */
+export async function pass(seconds: number) {
+  for (let left = seconds; left > 0; left -= 1)
+    await act(() => vi.advanceTimersByTimeAsync(Math.min(left, 1) * 1000));
 }

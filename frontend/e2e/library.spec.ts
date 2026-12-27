@@ -7,6 +7,7 @@ import {
   heading,
   makeExample,
   send,
+  takeAway,
   test,
   untilIdle,
   want,
@@ -249,9 +250,11 @@ test("a header can be read on any picture, and nothing moves when one comes", as
     await expect(about.getByLabel("Profile").or(about.getByText("used where none is set"))).toBeVisible();
     const places = () =>
       page.evaluate(() =>
-        [...document.querySelectorAll("header.title-head, .poster, .about > *, .video, .title-head + *")].map(
-          (each) => JSON.stringify(each.getBoundingClientRect()),
-        ),
+        [
+          ...document.querySelectorAll(
+            "header.title-head, .poster, .named > *, .about > *, .video, .title-head + *",
+          ),
+        ].map((each) => JSON.stringify(each.getBoundingClientRect())),
       );
     const before = await places();
     show();
@@ -266,9 +269,11 @@ test("a header can be read on any picture, and nothing moves when one comes", as
       await page.setViewportSize({ width, height: 900 });
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
-        expect(await leastContrast(page, about), `${query} ${width} ${colorScheme}`).toBeGreaterThanOrEqual(
-          4.5,
-        );
+        for (const part of [page.locator(".named"), about]) {
+          expect(await leastContrast(page, part), `${query} ${width} ${colorScheme}`).toBeGreaterThanOrEqual(
+            4.5,
+          );
+        }
       }
     }
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -286,6 +291,27 @@ test("a title is only text, whatever is in it, and names keep their direction", 
   const name = await row.getByRole("link").boundingBox();
   const year = await row.getByText("2008").boundingBox();
   expect(name && year && name.x + name.width <= year.x).toBe(true);
+});
+
+test("a folder that is away is named, and nothing is said about what is in it", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await takeAway(page, submon);
+  await page.goto("/library");
+  const away = page.getByRole("main").getByText("Films is not available", { exact: false }).first();
+  await expect(away).toBeVisible();
+  await expect(page.getByRole("grid")).toContainText("Folder not available");
+  await expect(page.getByRole("grid").getByText("Missing")).toHaveCount(0);
+  await page.goto("/library?show=missing");
+  await expect(page.getByText("Nothing matches in the folders that are available.")).toBeVisible();
+  await expect(page.getByText("Nothing here matches.")).toHaveCount(0);
+  await page.getByRole("link", { name: "Its settings" }).click();
+  await expect(page.getByLabel("Left out")).toBeVisible();
+
+  await openTitle(page, "Partial");
+  await expect(page.getByText("went away after the last scan")).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Subtitles along the running time" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Read again" }).click();
+  await expect(page.getByText("SubMon reads this video once its folder is available.")).toBeVisible();
 });
 
 test("without the media server the library opens, and says what waits for it", async ({ page, submon }) => {

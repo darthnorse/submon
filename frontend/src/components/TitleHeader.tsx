@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useRef, useState } from "react";
 import { api, ok, type Profile, profilesQuery, queryClient, type Title, titleQuery, useAction } from "../api";
 import { Failure } from "./Failure";
 import { Heading } from "./Heading";
 import { NameList } from "./Inspector";
 import type { Names } from "./LanguageTag";
+import { Mark } from "./Mark";
 import { Path } from "./Path";
 import { PROFILE_FROM } from "./reasons";
 import { count, isolated, plural, runningTime } from "./text";
@@ -19,15 +20,19 @@ interface Props {
 /** What a movie or show is, over its pictures. */
 export function TitleHeader({ title, names, onAsked }: Props) {
   const { name, year, poster, background, summary, folders, audio, languages, kind } = title;
+  const isGone = title.files.length > 0 && title.files.every(({ missing_since }) => missing_since);
   const gaps = (what: "missing" | "unknown") => languages.filter((each) => each.required && each[what] > 0);
   return (
     <header className={background ? "title-head pictured" : "title-head"}>
       {background && <img className="background" src={background} alt="" />}
       <div className="over">
         {poster && <img className="poster" src={poster} alt="" width="180" height="270" />}
-        <div className="about">
+        <div className="named">
           <Heading title={year ? `${name} (${year})` : name}>{isolated(name)}</Heading>
-          <p className="quiet">{lengthOf(title)}</p>
+          <p>{isGone ? year : lengthOf(title)}</p>
+        </div>
+        <div className="about">
+          {isGone && <p>{title.files.length === 1 ? "Its file is gone." : "All its files are gone."}</p>}
           {summary && <p className="summary">{summary}</p>}
           <dl className="facts">
             {kind === "series" &&
@@ -35,8 +40,10 @@ export function TitleHeader({ title, names, onAsked }: Props) {
                 (what) =>
                   gaps(what).length > 0 && (
                     <Fragment key={what}>
-                      <dt>{what === "missing" ? "Missing" : "Unknown"}</dt>
-                      <dd className={what === "missing" ? "need" : undefined}>
+                      <dt>
+                        <Mark status={what} />
+                      </dt>
+                      <dd>
                         <Listed>
                           {gaps(what).map((each) => (
                             <bdi key={each.language}>{`${count(each[what])} ${names.of(each.language)}`}</bdi>
@@ -66,7 +73,7 @@ export function TitleHeader({ title, names, onAsked }: Props) {
                 </dd>
               </>
             )}
-            <PickedProfile title={title} names={names} onAsked={onAsked} />
+            {!isGone && <PickedProfile title={title} names={names} onAsked={onAsked} />}
             <Ids title={title} />
           </dl>
         </div>
@@ -144,24 +151,38 @@ function Ids({ title }: { title: Title }) {
 const DIFFERS = "differs";
 
 function PickedProfile({ title, names, onAsked }: Props) {
-  const { id, pick, files } = title;
+  const { id, pick: stored, files } = title;
   const { data: profiles } = useQuery(profilesQuery);
   const [chosen, setChosen] = useState<string | null>(null);
-  const picking = useAction(async (value: string) => {
-    setChosen(value);
-    const body = { profile_id: value ? Number(value) : null };
+  /** Chosen while the one before is still being saved. */
+  const next = useRef<string | null>(null);
+  const picking = useAction(async () => {
     try {
-      const now = await ok(api.PATCH("/api/v1/titles/{id}", { params: { path: { id } }, body }));
-      queryClient.setQueryData(titleQuery(id).queryKey, (before) => before && { ...before, pick: now });
+      while (next.current !== null) {
+        const value = next.current;
+        next.current = null;
+        const body = { profile_id: value ? Number(value) : null };
+        try {
+          const now = await ok(api.PATCH("/api/v1/titles/{id}", { params: { path: { id } }, body }));
+          queryClient.setQueryData(titleQuery(id).queryKey, (before) => before && { ...before, pick: now });
+          if (next.current === null) await onAsked();
+        } catch (error) {
+          if (next.current === null) throw error;
+        }
+      }
     } finally {
       setChosen(null);
     }
-    await onAsked();
   });
+  function pick(value: string) {
+    next.current = value;
+    setChosen(value);
+    picking.start();
+  }
   if (!profiles) return null;
-  const picked = pick.differs ? DIFFERS : `${pick.profile_id ?? ""}`;
+  const picked = stored.differs ? DIFFERS : `${stored.profile_id ?? ""}`;
   const options = [
-    ...(pick.differs ? [[DIFFERS, "Not the same for all files"] as const] : []),
+    ...(stored.differs ? [[DIFFERS, "Not the same for all files"] as const] : []),
     ["", "As set for its folder"] as const,
     ...profiles.map((profile) => [`${profile.id}`, profile.name] as const),
   ];
@@ -176,7 +197,7 @@ function PickedProfile({ title, names, onAsked }: Props) {
           <select
             aria-label="Profile"
             value={chosen ?? picked}
-            onChange={({ target }) => target.value !== DIFFERS && picking.start(target.value)}
+            onChange={({ target }) => target.value !== DIFFERS && pick(target.value)}
           >
             {options.map(([value, text]) => (
               <option key={value} value={value}>
