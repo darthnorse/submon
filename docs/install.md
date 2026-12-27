@@ -6,8 +6,9 @@ videos read-only. You need Docker and a Plex, Jellyfin or Emby server.
 There is no finished image to download yet, so Docker builds it on your machine. That takes a few minutes and about
 2 GB of disk space, of which the image keeps about 700 MB. It runs on 64-bit Intel and AMD machines.
 
-The examples expect your videos in a share named `media`. It has to be **the same share your media server uses**:
-SubMon finds each video by the place your media server gives for it.
+The examples expect your videos in a share named `media`. If you have several shares, such as `Movies` and `TVShows`,
+each section shows how to give SubMon all of them. They have to be **the same shares your media server uses**: SubMon
+finds each video by the place your media server gives for it.
 
 ## unRAID
 
@@ -33,6 +34,13 @@ docker run --detach --name submon --restart unless-stopped --stop-timeout 30 \
   submon
 ```
 
+**Several shares:** replace the line with `/mnt/user/media` by one line for each share, all below `/media`:
+
+```sh
+  --mount type=bind,src=/mnt/user/Movies,dst=/media/Movies,readonly \
+  --mount type=bind,src=/mnt/user/TVShows,dst=/media/TVShows,readonly \
+```
+
 SubMon is now on the Docker page, where you can start and stop it. Keep `appdata` on a disk or pool of the server
 itself, never on a network share.
 
@@ -52,6 +60,20 @@ TZ=$(timedatectl show --property=Timezone --value)
 END
 docker compose up --detach --build
 ```
+
+**Several folders:** if your videos are in different places, write them into a file `compose.override.yaml` beside
+`compose.yaml`, each below `/media`. They then replace `MEDIA`, but its line has to stay in `.env`:
+
+```yaml
+services:
+  submon:
+    volumes: !override
+      - config:/config
+      - {type: bind, source: /mnt/movies, target: /media/movies, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: /srv/series, target: /media/series, read_only: true, bind: {create_host_path: false}}
+```
+
+Then run `docker compose up --detach`.
 
 **Update:** in the same folder, `git pull && docker compose up --detach --build`. Your settings stay, as they are in
 a Docker volume.
@@ -77,8 +99,9 @@ These lines can be added to `.env`. Run `docker compose up --detach` after a cha
      address. It must be the account that owns the server.
    - **Jellyfin:** sign in as an administrator, or open the *Dashboard*, then *API Keys*, and make a key.
    - **Emby:** sign in as an administrator, or open the settings of the server, then *API Keys*, and make a key.
-4. SubMon suggests where it sees the folders of your libraries. Everything in your share is below `/media`: the
-   folder `movies` of the share is `/media/movies`.
+4. SubMon suggests where it sees the folders of your libraries. You can add as many as you have. Everything you gave
+   it is below `/media`: the folder `movies` of a share `media` is `/media/movies`, and one of several shares has its
+   own name there, such as `/media/TVShows`.
 5. Choose the languages you want.
 
 ## Good to know
@@ -134,6 +157,9 @@ services:
 END
 docker compose up --detach
 ```
+
+If you already have a `compose.override.yaml` for several folders, this would replace it. Add the lines with
+`submon.key` and `SUBMON_KEY_FILE` to that file yourself instead.
 
 On unRAID, make the file the same way in a folder that is not in `appdata`, and add
 `--env SUBMON_KEY_FILE=/run/submon.key` and a `--mount` for the file to the command that starts SubMon.
