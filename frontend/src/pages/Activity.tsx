@@ -23,6 +23,7 @@ import { Progress, ScanNow } from "../components/Progress";
 import { EVENT_KINDS } from "../components/reasons";
 import { Search } from "../components/Search";
 import { optionsOf, Select } from "../components/Select";
+import { numberIn } from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { plural, runningTime, when } from "../components/text";
 
@@ -39,13 +40,12 @@ export default function Activity() {
   const [filters, change] = useFilters(FILTERS);
   const isHistory = filters.tab === "history";
   const { data: progress } = useQuery(progressQuery);
-  const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: What was listed before the work ended is out of date.
+  const changedAt = progress?.changedAt ?? 0;
   useEffect(() => {
     if (changedAt) forget({ queryKey: ["activity"] }, { queryKey: ["scans"] });
-  }, [changedAt, endedAt]);
+  }, [changedAt]);
   const isBusy = progress !== undefined && isChanging(progress);
-  const page = /^[1-9]\d{0,8}$/.test(filters.page) ? Number(filters.page) : 1;
+  const page = numberIn(filters.page) ?? 1;
   const onTurn = (to: number) => change({ page: `${to}` });
   return (
     <>
@@ -87,13 +87,14 @@ function isDay(day: string) {
 /** An address can be typed, or come from an older SubMon. What makes no sense in it is not asked for. */
 function askedBy({ kind, type, from, to, title, q }: Filters, page: number): EventFilters {
   const query = q.trim().slice(0, 200);
+  const titleId = numberIn(title);
   return {
     page,
     ...(Object.hasOwn(EVENT_KINDS, kind) && { kind: kind as EventKind }),
     ...(Object.hasOwn(TYPES, type) && { type: type as keyof typeof TYPES }),
     ...(isDay(from) && { from }),
     ...(isDay(to) && { to }),
-    ...(/^[1-9]\d{0,14}$/.test(title) && { title: Number(title) }),
+    ...(titleId && { title: titleId }),
     ...(query && { q: query }),
   };
 }

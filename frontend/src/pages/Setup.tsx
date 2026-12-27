@@ -27,7 +27,7 @@ import { Folders } from "../components/Folders";
 import { Heading } from "../components/Heading";
 import { Languages } from "../components/Languages";
 import { Path } from "../components/Path";
-import { stateOf } from "../components/RootFolder";
+import { isScanning, stateOf } from "../components/RootFolder";
 import { count, plural } from "../components/text";
 import { HOME } from "../shell";
 
@@ -368,8 +368,8 @@ export function readingState(progress: Progress, roots: Root[]): string {
   const { scans, probes, checks, paused, running, waiting } = progress;
   if (paused && !running && scans + probes + checks > 0)
     return "SubMon is paused. It reads the rest when it goes on.";
-  const isScanning = roots.some(({ scan }) => scan?.state === "queued" || scan?.state === "running");
-  if (isReading(progress) || isScanning) return "SubMon is reading your files. You can use it meanwhile.";
+  if (isReading(progress) || roots.some(isScanning))
+    return "SubMon is reading your files. You can use it meanwhile.";
   if (roots.some((root) => root.scan?.state !== "done" || stateOf(root).isProblem))
     return "Not every folder could be read. The list says why.";
   if (waiting > 0) return "The files are read. SubMon still has to ask the media server about some of them.";

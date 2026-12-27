@@ -19,6 +19,7 @@ import {
 import { Button } from "./Button";
 import { Failure } from "./Failure";
 import { Field } from "./Field";
+import { policyOf } from "./profile";
 import { folded, plural } from "./text";
 
 const SHOWN_AT_FIRST = 12;
@@ -109,9 +110,9 @@ function Chooser({ languages, profile: current, onSaved }: ChooserProps) {
   const byCode = new Map(languages.map((language) => [language.code, language]));
 
   const save = useAction(async () => {
-    const { id, version, name, count_text, count_picture, hearing_impaired } = profile;
+    const { id, version, name } = profile;
     const rules = rulesFor(wanted, profile, languages);
-    const body = { version, name, count_text, count_picture, hearing_impaired, rules };
+    const body = { version, name, ...policyOf({ ...profile, rules }) };
     try {
       const saved = await ok(api.PUT("/api/v1/profiles/{id}", { params: { path: { id } }, body }));
       setProfile(saved);

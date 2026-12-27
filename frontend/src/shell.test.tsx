@@ -1,16 +1,8 @@
 import { expect, test } from "vitest";
 import type { Progress } from "./api";
 import { workingOn } from "./shell";
+import { idle } from "./test-api";
 
-const idle: Progress = {
-  scans: 0,
-  waiting: 0,
-  probes: 0,
-  checks: 0,
-  evaluations: 0,
-  paused: false,
-  running: null,
-};
 const running = { id: 1, root_id: 1, root_name: "Films", files_seen: 3420 };
 
 test.each<[Partial<Progress>, string | undefined]>([

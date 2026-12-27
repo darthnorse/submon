@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { EventKind, HistoryEvent, Settings } from "../api";
 import type { Names } from "./LanguageTag";
 import { Path } from "./Path";
-import { EVENT_REASONS, HEARING_IMPAIRED, PROFILE_OPTIONS, SCHEDULES } from "./reasons";
+import { EVENT_REASONS, type HEARING_IMPAIRED, optionSaid, PROFILE_OPTIONS, SCHEDULES } from "./reasons";
 import { isolated } from "./text";
 
 /** What the backend stores with an event, by its kind. Any of it can be missing in an older one. */
@@ -138,13 +138,9 @@ function profileRows(change: ProfileChange, names: Names): Row[] {
   return [
     ...(change.name_before ? [["Name before", <bdi key="name">{change.name_before}</bdi>] as Row] : []),
     ...listed.flatMap(([label, codes]) => (codes?.length ? [[label, languages(codes)] as Row] : [])),
-    ...(Object.keys(options) as (keyof typeof options)[]).map((name): Row => {
-      const value = options[name];
-      return [
-        PROFILE_OPTIONS[name],
-        typeof value === "string" ? HEARING_IMPAIRED[value] : value ? "count" : "do not count",
-      ];
-    }),
+    ...(Object.keys(options) as (keyof typeof options)[]).map(
+      (name): Row => [PROFILE_OPTIONS[name], optionSaid(options[name])],
+    ),
     ...("default_before" in change
       ? [
           [

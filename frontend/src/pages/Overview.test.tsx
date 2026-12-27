@@ -1,9 +1,9 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { Route, Routes, useLocation } from "react-router";
+import { Route, Routes } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { type Overview as Numbers, progressQuery, queryClient, rootsQuery } from "../api";
 import { Progress } from "../components/Progress";
-import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
+import { type Answers, address, idle, later, page, pass, refusal, serve, show } from "../test-api";
 import Overview from "./Overview";
 
 const NAMES: Record<string, string> = { en: "English", sv: "Swedish" };
@@ -13,7 +13,6 @@ const languages = Object.entries(NAMES).map(([code, name]) => ({
   variants: [],
   files: 1,
 }));
-const idle = { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null };
 const root = {
   id: 1,
   name: "Films",
@@ -47,12 +46,6 @@ const review = (counts: object) => ({
   counts: { language: 0, names: 0, ...counts },
 });
 
-let address = "";
-function Address() {
-  const { pathname, search } = useLocation();
-  address = pathname + search;
-  return null;
-}
 function open(numbers: () => Numbers, more: Answers = {}, at = "") {
   const sent = serve({
     "GET /overview": () => [200, numbers()],
@@ -67,13 +60,10 @@ function open(numbers: () => Numbers, more: Answers = {}, at = "") {
     ...more,
   });
   show(
-    <>
-      <Address />
-      <Routes>
-        <Route path="/overview" element={<Overview />} />
-        <Route path="*" element={null} />
-      </Routes>
-    </>,
+    <Routes>
+      <Route path="/overview" element={<Overview />} />
+      <Route path="*" element={null} />
+    </Routes>,
     `/overview${at}`,
   );
   return sent;
@@ -132,7 +122,7 @@ test("the filters are asked for, are in the address, and go on to the lists", as
   });
   fireEvent.change(await screen.findByLabelText("Show"), { target: { value: "movie" } });
   fireEvent.change(await screen.findByLabelText("Profile"), { target: { value: "2" } });
-  await waitFor(() => expect(address).toBe("/overview?kind=movie&profile=2"));
+  await waitFor(() => expect(address.all).toBe("/overview?kind=movie&profile=2"));
   await waitFor(() => expect(asked.at(-1)).toEqual({ kind: "movie", profile: "2" }));
   const link = await screen.findByRole("link", { name: "Swedish, movies: 100 missing" });
   await waitFor(() => expect(href(link)).toBe("/library?kind=movie&show=missing&lang=sv&profile=2"));
@@ -147,7 +137,7 @@ test("until another profile has its numbers, the old ones keep their own lists",
   });
   const link = await screen.findByRole("link", { name: "Swedish, movies: 100 missing" });
   fireEvent.change(await screen.findByLabelText("Profile"), { target: { value: "2" } });
-  await waitFor(() => expect(address).toBe("/overview?profile=2"));
+  await waitFor(() => expect(address.all).toBe("/overview?profile=2"));
   expect(href(link)).toBe("/library?kind=movie&show=missing&lang=sv");
   await act(async () => late.give([200, overview()]));
   await waitFor(() => expect(href(link)).toBe("/library?kind=movie&show=missing&lang=sv&profile=2"));

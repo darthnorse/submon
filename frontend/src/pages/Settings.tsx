@@ -32,6 +32,7 @@ import { Failure } from "../components/Failure";
 import { Field } from "../components/Field";
 import { Folders, isConfirmable } from "../components/Folders";
 import { Heading } from "../components/Heading";
+import { PAUSED_TEXT, PauseButton } from "../components/Progress";
 import { isScanning, RootFolder } from "../components/RootFolder";
 import { SCHEDULES } from "../components/reasons";
 import { optionsOf, Select } from "../components/Select";
@@ -357,19 +358,15 @@ const upTo = (most: number) => Array.from({ length: most }, (_, n) => [`${n + 1}
 
 type Changes = Partial<Pick<Values, "probe_workers" | "language_workers" | "schedule">>;
 
-const save = async (body: Changes | { paused: boolean }) => {
-  const answer = await ok(api.PATCH("/api/v1/settings", { body }));
-  queryClient.setQueryData(settingsQuery.queryKey, answer);
-  forget(progressQuery);
-};
-
 function ReadingForm({ stored }: { stored: Values }) {
   const [changes, setChanges] = useState<Changes>({});
   const [saved, setSaved] = useState(false);
   const values = { ...stored, ...changes };
   const hasChanges = Object.keys(changes).length > 0;
   const saving = useAction(async () => {
-    await save(changes);
+    const answer = await ok(api.PATCH("/api/v1/settings", { body: changes }));
+    queryClient.setQueryData(settingsQuery.queryKey, answer);
+    forget(progressQuery);
     // What was changed while this was on its way still has to be saved.
     setChanges((now) => {
       const open = Object.entries(now).filter(([name, value]) => changes[name as keyof Changes] !== value);
@@ -377,7 +374,6 @@ function ReadingForm({ stored }: { stored: Values }) {
     });
     setSaved(true);
   });
-  const pausing = useAction(() => save({ paused: !stored.paused }));
 
   function change(more: Changes) {
     setSaved(false);
@@ -421,13 +417,8 @@ function ReadingForm({ stored }: { stored: Values }) {
         </div>
       </form>
       <div className="apart pause">
-        {stored.paused && (
-          <p>SubMon is paused. It still scans a folder when you ask, and reads the rest later.</p>
-        )}
-        {pausing.problem && <Failure problem={pausing.problem} />}
-        <Button busy={pausing.busy} waiting="Wait…" onClick={pausing.start}>
-          {stored.paused ? "Resume reading" : "Pause reading"}
-        </Button>
+        {stored.paused && <p>{PAUSED_TEXT}</p>}
+        <PauseButton paused={stored.paused} />
       </div>
     </>
   );

@@ -1,8 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { Route, Routes, useLocation } from "react-router";
+import { Route, Routes } from "react-router";
 import { expect, test } from "vitest";
-import type { Progress, ReviewItem, ReviewTab } from "../api";
-import { type Answers, type Asked, later, page, serve, show } from "../test-api";
+import type { ReviewItem, ReviewTab } from "../api";
+import { type Answers, type Asked, address, idle, later, page, serve, show } from "../test-api";
 import Review from "./Review";
 
 const NAMES: Record<string, string> = { en: "English", sv: "Swedish", es: "Spanish" };
@@ -18,15 +18,6 @@ const languages = Object.entries(NAMES).map(([code, name]) => ({
       : [],
   files: 1,
 }));
-const idle: Progress = {
-  scans: 0,
-  waiting: 0,
-  probes: 0,
-  checks: 0,
-  evaluations: 0,
-  paused: false,
-  running: null,
-};
 const place = {
   title_id: 4,
   kind: "movie",
@@ -57,12 +48,6 @@ const video = (values: Partial<ReviewItem>): ReviewItem => ({
   ...values,
 });
 
-let address = "";
-function Address() {
-  const { pathname, search } = useLocation();
-  address = pathname + search;
-  return null;
-}
 type Items = Partial<Record<ReviewTab, ReviewItem[]>>;
 function open(items: () => Items, at = "", more: Answers = {}) {
   const sent = serve({
@@ -87,12 +72,9 @@ function open(items: () => Items, at = "", more: Answers = {}) {
     ...more,
   });
   show(
-    <>
-      <Address />
-      <Routes>
-        <Route path="/review" element={<Review />} />
-      </Routes>
-    </>,
+    <Routes>
+      <Route path="/review" element={<Review />} />
+    </Routes>,
     `/review${at}`,
   );
   return sent;
@@ -103,7 +85,7 @@ const item = () =>
 test("it opens at the first tab with something in it, and each tab has its number", async () => {
   open(() => ({ names: [subtitle({ language: "es" })], unknown_videos: [video({}), video({ id: 10 })] }));
   await item();
-  expect(address).toBe("/review?tab=names");
+  expect(address.all).toBe("/review?tab=names");
   const tabs = within(screen.getByRole("navigation", { name: "To review" })).getAllByRole("link");
   expect(tabs.map(({ textContent }) => textContent)).toEqual([
     "Unknown language 0",

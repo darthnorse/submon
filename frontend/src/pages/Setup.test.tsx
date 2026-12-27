@@ -1,8 +1,8 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 import { Route, Routes } from "react-router";
 import { expect, test } from "vitest";
-import { type Profile, type Progress, queryClient, type Root, type Server, sessionQuery } from "../api";
-import { type Answers, later, page, refusal, serve, show } from "../test-api";
+import { type Profile, queryClient, type Root, type Server, sessionQuery } from "../api";
+import { type Answers, idle, later, page, refusal, serve, show } from "../test-api";
 import Setup, { missingStep, nextStep, readingState } from "./Setup";
 
 const server = { id: 1 } as Server;
@@ -26,15 +26,6 @@ test("only a missing server or library keeps SubMon from opening", () => {
   expect(missingStep([server], [root])).toBeNull();
 });
 
-const idle: Progress = {
-  scans: 0,
-  waiting: 0,
-  probes: 0,
-  checks: 0,
-  evaluations: 0,
-  paused: false,
-  running: null,
-};
 const running = { id: 1, root_id: 1, root_name: "Films", files_seen: 5 };
 const scanned = (state: string) => ({ ...root, scan: { state } }) as Root;
 const read = scanned("done");

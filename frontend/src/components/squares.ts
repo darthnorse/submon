@@ -1,6 +1,6 @@
 import type { AtlasItem } from "../api";
 import type { Status } from "./Mark";
-import { toEpisode } from "./PlaceName";
+import { seasonName, toEpisode, videoKey } from "./PlaceName";
 import { count, isolated, plural } from "./text";
 
 /** One episode or movie. */
@@ -46,7 +46,7 @@ type Decade = Extract<AtlasItem, { type: "decade" }>;
 function showBand({ id, name, year, seasons, unnumbered, percent, missing }: Show): Band {
   const page = `/library/${id}`;
   const runs = seasons.map(({ season, episodes }): Run => {
-    const its = season === 0 ? "Specials" : `Season ${season}`;
+    const its = seasonName(season);
     return {
       key: `${season}`,
       name: its,
@@ -69,16 +69,16 @@ function showBand({ id, name, year, seasons, unnumbered, percent, missing }: Sho
   if (unnumbered.length > 0)
     runs.push({
       key: "other",
-      name: "Other videos",
+      name: seasonName(null),
       squares: unnumbered.map(({ file_id, status }) => ({
         is: "video",
-        key: `v${file_id}`,
+        key: videoKey(file_id),
         title: id,
         place: "Not a known episode",
         number: "",
         name: "",
         status,
-        to: `${page}${toEpisode(null, `v${file_id}`)}`,
+        to: `${page}${toEpisode(null, videoKey(file_id))}`,
         episode: null,
         file: file_id,
       })),
@@ -120,13 +120,17 @@ function decadeBand(item: Decade): Band {
 
 export const bandOf = (item: AtlasItem): Band => (item.type === "show" ? showBand(item) : decadeBand(item));
 
+/** Its name on its own, where the place is said beside it. */
+export const headingOf = (square: Square) =>
+  square.is === "movie" ? calledBy(square) : square.name || square.place;
+
 /** "Season 2, episode 6: The name", or "The name (1994)" of a movie. */
 export function calledBy({ is, place, name }: Square): string {
   if (is === "movie") return place ? `${isolated(name)} (${place})` : isolated(name);
   return name ? `${place}: ${isolated(name)}` : place;
 }
 
-/** How a square and the room beside it are measured, in pixels. As in styles.css. */
+/** How a square and the room beside it are measured, in pixels. */
 export interface Measures {
   square: number;
   gap: number;

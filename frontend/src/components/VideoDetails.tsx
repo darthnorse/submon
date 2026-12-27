@@ -7,7 +7,7 @@ import type { Names } from "./LanguageTag";
 import { Mark } from "./Mark";
 import { useIsNarrow } from "./narrow";
 import { Path } from "./Path";
-import { FORMS, languageFrom, WANTS_NONE, whyNoLanguages } from "./reasons";
+import { FORMS, isAway, languageFrom, WANTS_NONE, whyNoLanguages } from "./reasons";
 import { count, parted, runningTime, size } from "./text";
 
 interface Props {
@@ -25,7 +25,7 @@ export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
   const audio = file.tracks.filter(({ kind }) => kind === "audio");
   const { data: profiles = [] } = useQuery(profilesQuery);
   // Its coverage is not kept while its folder is away, and nor is that of a file that is gone.
-  const isThere = !file.missing_since && file.root_health === "ok";
+  const isThere = !isAway(file);
   const whyEmpty = whyNoLanguages(!isThere, file.profile ? [file.profile.id] : [], profiles);
   const wantsNone = whyEmpty === WANTS_NONE && file.languages.length === 0;
   return (

@@ -3,16 +3,12 @@ import { Link } from "react-router";
 import type { CoveredLanguage, MediaKind, Scope } from "../api";
 import type { Names } from "./LanguageTag";
 import { STATUS_TEXTS } from "./Mark";
+import { KINDS } from "./scope";
 import { useSize } from "./size";
 import { count } from "./text";
 
 export const SEGMENTS = ["embedded", "external", "missing", "unknown"] as const;
 type Segment = (typeof SEGMENTS)[number];
-
-const KINDS: readonly (readonly [MediaKind, string])[] = [
-  ["movie", "Movies"],
-  ["series", "Series"],
-];
 
 const neededIn = (counts: Record<Segment, number>) =>
   SEGMENTS.reduce((sum, segment) => sum + counts[segment], 0);

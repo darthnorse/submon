@@ -1611,6 +1611,7 @@ button[aria-expanded="true"]::before {
   font-size: 1.1875rem;
 }
 
+/* The sizes of the squares and what is between them come with it. */
 .atlas {
   margin-bottom: 14px;
   border-bottom: 1px solid var(--line);
@@ -1646,7 +1647,7 @@ button[aria-expanded="true"]::before {
   position: relative;
   display: flex;
   flex-wrap: wrap;
-  gap: 11px 22px;
+  gap: calc(var(--apart) / 2) var(--apart);
 }
 .run > span:first-child:not(:only-child) {
   display: block;
@@ -1657,14 +1658,14 @@ button[aria-expanded="true"]::before {
 .squares {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--between);
 }
 .square,
 .square:hover {
   display: block;
-  width: 20px;
+  width: var(--square);
   min-width: 0;
-  height: 20px;
+  height: var(--square);
   min-height: 0;
   padding: 0;
   border: 0;
@@ -1721,8 +1722,8 @@ button.run {
   text-align: left;
 }
 .squares i {
-  width: 12px;
-  height: 12px;
+  width: var(--square);
+  height: var(--square);
 }
 .sheet {
   width: 100%;

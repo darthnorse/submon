@@ -1,6 +1,6 @@
 import type { Policy, Profile, ProfileFolder, Root } from "../api";
 import type { Names } from "./LanguageTag";
-import { HEARING_IMPAIRED, PROFILE_OPTIONS } from "./reasons";
+import { optionSaid, PROFILE_OPTIONS } from "./reasons";
 import { isolated } from "./text";
 
 /** What the owner can change of a profile. */
@@ -106,8 +106,6 @@ export function changesBetween(before: Profile, now: Profile, names: Names): str
   const old = new Map(before.rules.map((rule) => [rule.language, rule]));
   const current = new Map(now.rules.map((rule) => [rule.language, rule]));
   const kept = [...old.keys()].filter((code) => current.has(code));
-  const said = (value: boolean | Profile["hearing_impaired"]) =>
-    typeof value === "string" ? HEARING_IMPAIRED[value] : value ? "count" : "do not count";
   return [
     now.name !== before.name && `It is called ${isolated(now.name)}.`,
     ...[...current.keys()].filter((code) => !old.has(code)).map((code) => `${nameOf(code)} was added.`),
@@ -121,7 +119,7 @@ export function changesBetween(before: Profile, now: Profile, names: Names): str
     ) && "The languages have another order.",
     ...(Object.keys(PROFILE_OPTIONS) as (keyof typeof PROFILE_OPTIONS)[])
       .filter((option) => before[option] !== now[option])
-      .map((option) => `${PROFILE_OPTIONS[option]} ${said(now[option])}.`),
+      .map((option) => `${PROFILE_OPTIONS[option]} ${optionSaid(now[option])}.`),
     !hasSameFolders(before, now) && "It has other folders.",
     now.is_default !== before.is_default &&
       (now.is_default ? "It is used where none is set." : "Another profile is used where none is set."),

@@ -3,7 +3,7 @@ import { Link, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type Profile, profilesQuery, queryClient, type Rule, rootsQuery } from "../api";
 import { forgetDrafts } from "../components/drafts";
-import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
+import { type Answers, idle, later, page, pass, refusal, serve, show } from "../test-api";
 import Profiles from "./Profiles";
 
 const variants = [
@@ -34,7 +34,6 @@ const roots = [
   { id: 1, name: "Films", path: "/media/movies", kind: "movie" },
   { id: 2, name: "Shows", path: "/media/series", kind: "series" },
 ];
-const idle = { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null };
 const counted = (language: string, missing: number) => ({
   ...{ language, embedded: 0, external: 0, missing, unknown: 0, not_needed: 0 },
 });

@@ -1,6 +1,13 @@
 import { Link } from "react-router";
 import type { Place } from "../api";
 
+/** Of the videos that are no known episode, it is null. */
+export const seasonName = (season: number | null) =>
+  season === null ? "Other videos" : season === 0 ? "Specials" : `Season ${season}`;
+
+/** What stands in the address for the id of an episode, for a video that is none. */
+export const videoKey = (file: number | null | undefined) => `v${file}`;
+
 /** What follows the address of a show, so that it opens at this episode. */
 export const toEpisode = (season: number | null, id: number | string | null) =>
   `?open=${season ?? "other"}${id === null ? "" : `&episodes=${id}#${id}`}`;

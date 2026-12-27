@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
-import type { Profile } from "../api";
-import { afterSaving, type Draft, type Edited, editedOf, isSame } from "./profile";
+import type { Profile, ProfileFolder, Rule } from "../api";
+import { afterSaving, type Draft, type Edited, editedOf, isSame, type Typed } from "./profile";
 import { HEARING_IMPAIRED } from "./reasons";
 import { lastSignOut, onSignOut } from "./signOut";
 
@@ -17,28 +17,30 @@ type Check = (value: unknown) => boolean;
 const isText: Check = (value) => typeof value === "string";
 const isNumber: Check = (value) => typeof value === "number";
 const isTruth: Check = (value) => typeof value === "boolean";
+/** A part of `T` without a check does not compile. */
 const has =
-  (parts: Record<string, Check>): Check =>
+  <T>(parts: Record<keyof T, Check>): Check =>
   (value) =>
     typeof value === "object" &&
     value !== null &&
-    Object.entries(parts).every(([name, check]) => check((value as Record<string, unknown>)[name]));
+    Object.entries<Check>(parts).every(([name, check]) => check((value as Record<string, unknown>)[name]));
 const listOf =
   (check: Check): Check =>
   (value) =>
     Array.isArray(value) && value.every(check);
 
-const isFolder = has({ root_id: isNumber, folder: isText });
-const COMMON: Record<string, Check> = {
+const COMMON: Record<Exclude<keyof Edited, "makes_default">, Check> = {
   name: isText,
-  rules: listOf(has({ language: isText, choices: listOf(isText), required: isTruth, unless_audio: isTruth })),
+  rules: listOf(
+    has<Rule>({ language: isText, choices: listOf(isText), required: isTruth, unless_audio: isTruth }),
+  ),
   count_text: isTruth,
   count_picture: isTruth,
   hearing_impaired: (value) => isText(value) && Object.hasOwn(HEARING_IMPAIRED, value as string),
-  folders: listOf(isFolder),
+  folders: listOf(has<ProfileFolder>({ root_id: isNumber, folder: isText })),
 };
-const isDraft = has({
-  base: has({
+const isDraft = has<Draft>({
+  base: has<Profile>({
     ...COMMON,
     id: isNumber,
     version: isNumber,
@@ -46,11 +48,11 @@ const isDraft = has({
     movies: isNumber,
     series: isNumber,
   }),
-  edited: has({ ...COMMON, makes_default: isTruth }),
+  edited: has<Edited>({ ...COMMON, makes_default: isTruth }),
   typed: (value) =>
-    value === null || has({ root_id: (id) => id === null || isNumber(id), folder: isText })(value),
+    value === null || has<Typed>({ root_id: (id) => id === null || isNumber(id), folder: isText })(value),
 });
-const isFresh = has({ name: isText, from: isText });
+const isFresh = has<Fresh>({ name: isText, from: isText });
 
 /** What was not saved yet, by the id of its profile. It outlives the page, which goes when the owner has to sign in
  * again, and also a reload: a phone throws away a page that was not looked at for a while. */

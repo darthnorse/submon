@@ -11,13 +11,19 @@ interface Props {
   onClose: () => void;
 }
 
-/** A question that must be answered first. The browser keeps the focus inside and gives it back. */
-export function Dialog({ title, children, action, busy, onClose }: Props) {
+/** Opens the dialog that gets this ref. */
+export function useModal() {
   const dialog = useRef<HTMLDialogElement>(null);
-  const heading = useId();
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
+  return dialog;
+}
+
+/** A question that must be answered first. The browser keeps the focus inside and gives it back. */
+export function Dialog({ title, children, action, busy, onClose }: Props) {
+  const dialog = useModal();
+  const heading = useId();
   return (
     <dialog
       ref={dialog}

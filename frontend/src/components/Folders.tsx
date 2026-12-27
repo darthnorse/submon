@@ -22,6 +22,7 @@ import { Button } from "./Button";
 import { Empty } from "./Empty";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
+import { KIND_NAMES } from "./scope";
 import { count, plural } from "./text";
 
 type Problem = NonNullable<FolderCheck["problem"]>;
@@ -275,7 +276,7 @@ export function Folders({ server, children }: Props) {
         <section className="library" key={library.id}>
           <h3>
             <bdi>{library.name}</bdi>{" "}
-            <span className="quiet">{library.kind === "movie" ? "Movies" : "Series"}</span>
+            <span className="quiet">{library.kind && KIND_NAMES[library.kind]}</span>
           </h3>
           {library.problem && <p className="need">{LIBRARY_PROBLEM}</p>}
           {all

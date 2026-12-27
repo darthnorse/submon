@@ -1,8 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { Route, Routes, useLocation } from "react-router";
+import { Route, Routes } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { type AtlasItem, queryClient } from "../api";
-import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
+import { type Answers, address, idle, later, page, pass, refusal, serve, show } from "../test-api";
 import { device } from "../test-setup";
 import Coverage from "./Coverage";
 
@@ -16,7 +16,6 @@ const languages = [
   ["es", "Spanish"],
   ["sv", "Swedish"],
 ].map(([code, name]) => ({ code, name, variants: [], files: 1 }));
-const idle = { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null };
 const root = (kind: string, more = {}) => ({
   id: kind === "movie" ? 1 : 2,
   name: kind === "movie" ? "Films" : "Shows",
@@ -80,12 +79,6 @@ const title = {
   ],
 };
 
-let address = "";
-function Address() {
-  const { pathname, search } = useLocation();
-  address = pathname + search;
-  return null;
-}
 function open(more: Answers = {}, at = "") {
   const asked: Record<string, string>[] = [];
   serve({
@@ -102,13 +95,10 @@ function open(more: Answers = {}, at = "") {
     ...more,
   });
   show(
-    <>
-      <Address />
-      <Routes>
-        <Route path="/coverage" element={<Coverage />} />
-        <Route path="*" element={null} />
-      </Routes>
-    </>,
+    <Routes>
+      <Route path="/coverage" element={<Coverage />} />
+      <Route path="*" element={null} />
+    </Routes>,
     `/coverage${at}`,
   );
   return asked;
@@ -220,7 +210,7 @@ test("the filters are in the address, and what makes no sense in it is not asked
   fireEvent.change(screen.getByLabelText("Language"), { target: { value: "sv" } });
   await waitFor(() => expect(asked.at(-1)).toEqual({ kind: "series", page: "1", lang: "sv" }));
   fireEvent.change(screen.getByLabelText("Show"), { target: { value: "1" } });
-  await waitFor(() => expect(address).toMatch(/lang=sv.*&gaps=1$/));
+  await waitFor(() => expect(address.all).toMatch(/lang=sv.*&gaps=1$/));
   expect(screen.getByRole("link", { name: "Movies" }).getAttribute("href")).toContain("kind=movie&lang=sv");
 });
 

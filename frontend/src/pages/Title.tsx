@@ -8,6 +8,7 @@ import { Heading } from "../components/Heading";
 import { useLanes } from "../components/Lanes";
 import { type Names, useLanguageNames } from "../components/LanguageTag";
 import { Seasons } from "../components/Seasons";
+import { numberIn } from "../components/scope";
 import { TitleHeader } from "../components/TitleHeader";
 import { count } from "../components/text";
 import { VideoDetails } from "../components/VideoDetails";
@@ -58,8 +59,8 @@ function useTitle(id: number) {
 }
 
 export default function TitlePage() {
-  const { id = "" } = useParams();
-  return /^[1-9]\d{0,14}$/.test(id) ? <Known id={Number(id)} /> : <NotThere />;
+  const id = numberIn(useParams().id ?? "");
+  return id ? <Known id={id} /> : <NotThere />;
 }
 
 function Known({ id }: { id: number }) {
@@ -124,11 +125,10 @@ const MOST_EVENTS = 5;
 function History({ id, names }: { id: number; names: Names }) {
   const { data: progress } = useQuery(progressQuery);
   const { data, error, refetch } = useQuery(activityQuery({ title: id, page: 1 }));
-  const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: What was listed before the work ended is out of date.
+  const changedAt = progress?.changedAt ?? 0;
   useEffect(() => {
     if (changedAt) forget({ queryKey: ["activity"] });
-  }, [changedAt, endedAt]);
+  }, [changedAt]);
   return (
     <section className="past" aria-labelledby="history">
       <h2 id="history">History</h2>

@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -15,13 +16,12 @@ import { useIsTouched } from "./narrow";
 import { RunSheet } from "./RunSheet";
 import { SquareDetails } from "./SquareDetails";
 import { useSize } from "./size";
-import { type Band, calledBy, heightOf, type Measures, type Run, type Square } from "./squares";
+import { type Band, calledBy, headingOf, heightOf, type Measures, type Run, type Square } from "./squares";
 import { count, isolated } from "./text";
 
-/** As in styles.css. */
 const MEASURES: Record<"mouse" | "finger", Measures> = {
   mouse: { square: 20, gap: 4, apart: 22, label: 24 },
-  finger: { square: 12, gap: 4, apart: 18, label: 38 },
+  finger: { square: 12, gap: 4, apart: 22, label: 38 },
 };
 /** So many are drawn at once, about as many as any screen shows. */
 const FIRST = 3;
@@ -35,8 +35,14 @@ interface Props {
 /** A square for each video, beside the name of its show or decade. */
 export function Atlas({ bands, language, names }: Props) {
   const isTouched = useIsTouched();
+  const measures = MEASURES[isTouched ? "finger" : "mouse"];
+  const style = {
+    "--square": `${measures.square}px`,
+    "--between": `${measures.gap}px`,
+    "--apart": `${measures.apart}px`,
+  } as CSSProperties;
   return (
-    <ul className="atlas">
+    <ul className="atlas" style={style}>
       {bands.map((band, place) => (
         <Row
           key={band.key}
@@ -44,6 +50,7 @@ export function Atlas({ bands, language, names }: Props) {
           language={language}
           names={names}
           isTouched={isTouched}
+          measures={measures}
           isFirst={place < FIRST}
         />
       ))}
@@ -73,10 +80,11 @@ interface RowProps {
   language: string;
   names: Names;
   isTouched: boolean;
+  measures: Measures;
   isFirst: boolean;
 }
 
-const Row = memo(function Row({ band, language, names, isTouched, isFirst }: RowProps) {
+const Row = memo(function Row({ band, language, names, isTouched, measures, isFirst }: RowProps) {
   const { name, to, note, percent, missing, runs } = band;
   const place = useRef<HTMLDivElement>(null);
   const isDrawn = useWasNear(place, isFirst);
@@ -97,7 +105,7 @@ const Row = memo(function Row({ band, language, names, isTouched, isFirst }: Row
       </div>
       <div className="band-squares" ref={place}>
         {!isDrawn ? (
-          <div style={{ height: heightOf(runs, width, MEASURES[isTouched ? "finger" : "mouse"]) }} />
+          <div style={{ height: heightOf(runs, width, measures) }} />
         ) : isTouched ? (
           <Seasons band={band} language={language} names={names} />
         ) : (
@@ -315,7 +323,7 @@ function Popover({ square, language, names, box, at, onClose }: PopoverProps) {
     >
       <p>
         <b>
-          <bdi>{square.is === "movie" ? calledBy(square) : square.name || square.place}</bdi>
+          <bdi>{headingOf(square)}</bdi>
         </b>
         {square.is !== "movie" && square.name && <span className="quiet block">{square.place}</span>}
       </p>

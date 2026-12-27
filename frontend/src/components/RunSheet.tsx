@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { useModal } from "./Dialog";
 import type { Names } from "./LanguageTag";
 import { Mark } from "./Mark";
 import { SquareDetails } from "./SquareDetails";
-import { calledBy, type Run } from "./squares";
+import { headingOf, type Run } from "./squares";
 
 /** So many rows are drawn at once, more than a phone shows. The rest follows while the list can be used. */
 const FIRST = 30;
@@ -28,13 +29,10 @@ interface Props {
 
 /** The videos of a season or decade as rows, from the bottom of a phone. */
 export function RunSheet({ title, run, language, names, onClose }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModal();
   const heading = useId();
   const [open, setOpen] = useState<string | null>(null);
   const drawn = useGrowing(run.squares.length);
-  useEffect(() => {
-    if (!dialog.current?.open) dialog.current?.showModal();
-  }, []);
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: This is a tap beside it. Escape and the button close it too.
     <dialog
@@ -62,7 +60,7 @@ export function RunSheet({ title, run, language, names, onClose }: Props) {
               >
                 <span>
                   {square.number && square.name && <span className="quiet">{square.number}</span>}{" "}
-                  <bdi>{square.is === "movie" ? calledBy(square) : square.name || square.place}</bdi>
+                  <bdi>{headingOf(square)}</bdi>
                 </span>{" "}
                 <Mark status={square.status} />
               </button>

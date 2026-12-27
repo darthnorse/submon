@@ -10,7 +10,6 @@ import {
   progressQuery,
   type ReviewItem,
   type ReviewTab,
-  type Root,
   reviewQuery,
   rootsQuery,
   serversQuery,
@@ -26,6 +25,7 @@ import { Pager } from "../components/Pager";
 import { Path } from "../components/Path";
 import { PlaceName } from "../components/PlaceName";
 import { ROOT_PROBLEMS, retried, reviewed } from "../components/reasons";
+import { numberIn } from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { parted, plural } from "../components/text";
 
@@ -43,7 +43,7 @@ export default function Review() {
   const [filters, change] = useFilters({ tab: "", page: "1" });
   const asked = KEYS.find((key) => key === filters.tab);
   const tab = asked ?? "language";
-  const page = /^[1-9]\d{0,5}$/.test(filters.page) ? Number(filters.page) : 1;
+  const page = numberIn(filters.page) ?? 1;
   const { data: progress } = useQuery(progressQuery);
   const isBusy = progress !== undefined && !isAtRest(progress);
   const { data, error, refetch, isPlaceholderData } = useQuery({
@@ -51,11 +51,10 @@ export default function Review() {
     placeholderData: keepPreviousData,
     refetchInterval: isBusy ? 10_000 : false,
   });
-  const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: What was listed before the work ended is out of date.
+  const changedAt = progress?.changedAt ?? 0;
   useEffect(() => {
     if (changedAt) forget({ queryKey: ["review"] }, rootsQuery);
-  }, [changedAt, endedAt]);
+  }, [changedAt]);
   const names = useLanguageNames();
   const { data: roots = [] } = useQuery(rootsQuery);
   const { data: servers } = useQuery(serversQuery);
@@ -138,7 +137,6 @@ export default function Review() {
                     item={item}
                     tab={tab}
                     names={names}
-                    root={roots.find(({ id }) => id === item.root_id)}
                     server={servers?.[0]?.name}
                     onAnswer={setAnswer}
                   />
@@ -172,7 +170,6 @@ interface ItemProps {
   item: ReviewItem;
   tab: ReviewTab;
   names: Names;
-  root: Root | undefined;
   server: string | undefined;
   onAnswer: (answer: Answer | null) => void;
 }

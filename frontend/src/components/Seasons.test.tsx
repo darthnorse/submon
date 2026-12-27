@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { Route, Routes, useLocation } from "react-router";
+import { Route, Routes } from "react-router";
 import { expect, test } from "vitest";
 import {
   type Episode,
@@ -11,7 +11,7 @@ import {
   type VideoFile,
 } from "../api";
 import TitlePage from "../pages/Title";
-import { type Answers, page, serve, show } from "../test-api";
+import { type Answers, address, page, serve, show } from "../test-api";
 import { device } from "../test-setup";
 
 type Status = FileLanguage["status"];
@@ -141,11 +141,6 @@ const SHOW = shown(
   { unnumbered: [other], unnumbered_languages: season(0, [other]).languages },
 );
 
-let address = "";
-function Address() {
-  address = useLocation().search;
-  return null;
-}
 function open(title: Title, at = "", more: Answers = {}) {
   serve({
     "GET /titles/1": () => [200, title],
@@ -159,12 +154,9 @@ function open(title: Title, at = "", more: Answers = {}) {
     ...more,
   });
   show(
-    <>
-      <Address />
-      <Routes>
-        <Route path="/library/:id" element={<TitlePage />} />
-      </Routes>
-    </>,
+    <Routes>
+      <Route path="/library/:id" element={<TitlePage />} />
+    </Routes>,
     `/library/1${at}`,
   );
   return screen.findByRole("table", { name: "Episodes" });
@@ -217,13 +209,13 @@ test("what is open is in the address, and a reload opens the same", async () => 
   fireEvent.click(season_("Season 3"));
   await waitFor(() => expect(isOpen("Season 3")).toBe(false));
   expect(isOpen("Specials")).toBe(true);
-  expect(address).toBe("?open=0");
-  const at = address;
+  expect(address.query).toBe("?open=0");
+  const at = address.query;
   cleanup();
   await open(SHOW, at);
   expect([isOpen("Specials"), isOpen("Season 3")]).toEqual([true, false]);
   fireEvent.click(season_("Specials"));
-  await waitFor(() => expect(address).toBe("?open=none"));
+  await waitFor(() => expect(address.query).toBe("?open=none"));
   expect(isOpen("Specials")).toBe(false);
 });
 

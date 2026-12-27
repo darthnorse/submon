@@ -1,11 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { Route, Routes, useLocation } from "react-router";
+import { Route, Routes } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import type { HistoryEvent, Scan } from "../api";
-import { type Answers, type Asked, page, pass, serve, show } from "../test-api";
+import { type Answers, type Asked, address, idle, page, pass, serve, show } from "../test-api";
 import Activity from "./Activity";
 
-const idle = { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null };
 const alien = {
   title_id: 4,
   kind: "movie",
@@ -50,12 +49,6 @@ const scan = (values: Partial<Scan>): Scan => ({
   ...values,
 });
 
-let address = "";
-function Address() {
-  const { search } = useLocation();
-  address = search;
-  return null;
-}
 function open(at: string, more: Answers = {}) {
   const asked: Asked["query"][] = [];
   serve({
@@ -71,12 +64,9 @@ function open(at: string, more: Answers = {}) {
     ...more,
   });
   show(
-    <>
-      <Address />
-      <Routes>
-        <Route path="/activity" element={<Activity />} />
-      </Routes>
-    </>,
+    <Routes>
+      <Route path="/activity" element={<Activity />} />
+    </Routes>,
     `/activity${at}`,
   );
   return asked;
@@ -91,7 +81,9 @@ test("the filters of the history are in the address and are asked for", async ()
   expect(asked).toEqual([{ kind: "replaced", type: "video", from: "2026-12-20", title: "4", page: "2" }]);
   expect(screen.getByText(/^Only of/).textContent).toBe("Only of Alien. Show all titles");
   fireEvent.change(screen.getByLabelText("What"), { target: { value: "gone" } });
-  await waitFor(() => expect(address).toBe("?tab=history&kind=gone&type=video&from=2026-12-20&title=4"));
+  await waitFor(() =>
+    expect(address.query).toBe("?tab=history&kind=gone&type=video&from=2026-12-20&title=4"),
+  );
   fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-12-24" } });
   await waitFor(() => expect(asked.at(-1)).toMatchObject({ kind: "gone", to: "2026-12-24", page: "1" }));
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "alien" } });
@@ -109,7 +101,7 @@ test("a filter that nothing fits can be taken back", async () => {
   await screen.findByText("Nothing here matches.");
   fireEvent.click(screen.getByRole("link", { name: "Show everything" }));
   await screen.findByText("Nothing has changed yet.");
-  expect(address).toBe("?tab=history");
+  expect(address.query).toBe("?tab=history");
 });
 
 test("each scan says who started it and what it came to", async () => {
@@ -151,7 +143,7 @@ test("a day that no calendar has is not asked for", async () => {
 test("all titles are shown with the other filters as they are", async () => {
   open("?tab=history&kind=replaced&from=2026-12-20&q=alien&title=4&page=2");
   fireEvent.click(await screen.findByRole("link", { name: "Show all titles" }));
-  await waitFor(() => expect(address).toBe("?tab=history&kind=replaced&from=2026-12-20&q=alien"));
+  await waitFor(() => expect(address.query).toBe("?tab=history&kind=replaced&from=2026-12-20&q=alien"));
 });
 
 test.each(["", "?tab=history"])("under the name of the page, no heading of %o skips a level", async (at) => {
@@ -207,7 +199,7 @@ test("a year that is being typed stays in its field, and is asked for once it is
     fireEvent.change(from, { target: { value: day } });
     expect(from.value).toBe(day);
   }
-  expect(address).toContain("from=2026-12-20");
+  expect(address.query).toContain("from=2026-12-20");
   fireEvent.change(from, { target: { value: "2025-12-20" } });
   await waitFor(() => expect(asked.at(-1)).toMatchObject({ from: "2025-12-20" }));
   expect(asked).toHaveLength(2);

@@ -4,9 +4,9 @@ import { Link } from "react-router";
 import {
   type Attention,
   activityQuery,
+  type CoverageHistory,
   coverageHistoryQuery,
   forget,
-  type MediaKind,
   type Overview as Numbers,
   overviewQuery,
   pacedBy,
@@ -20,7 +20,7 @@ import { happened } from "../components/events";
 import { Failure } from "../components/Failure";
 import { useFilters } from "../components/filters";
 import { Heading } from "../components/Heading";
-import { History, hasLines } from "../components/HistoryChart";
+import { History, hasLines, linesOf } from "../components/HistoryChart";
 import { Incomplete } from "../components/Incomplete";
 import { LanguageBar, SEGMENTS } from "../components/LanguageBar";
 import { useLanguageNames } from "../components/LanguageTag";
@@ -30,14 +30,10 @@ import { useIsNarrow } from "../components/narrow";
 import { Progress, ScanNow } from "../components/Progress";
 import { SERVER_PROBLEMS } from "../components/reasons";
 import { Select } from "../components/Select";
-import { useChosenProfile } from "../components/scope";
+import { KINDS, useChosenProfile } from "../components/scope";
 import { plural, when } from "../components/text";
 
-const SHOW = [
-  ["", "Movies and series"],
-  ["movie", "Movies"],
-  ["series", "Series"],
-] as const satisfies readonly (readonly ["" | MediaKind, string])[];
+const SHOW = [["", "Movies and series"], ...KINDS] as const;
 const DAYS = [
   ["7", "7 days"],
   ["30", "30 days"],
@@ -84,7 +80,8 @@ export default function Overview() {
   const isAway = roots?.some(({ health }) => health !== "ok") ?? false;
   const isRead = roots !== undefined && roots.length > 0 && roots.every((root) => root.last_complete_scan);
   const wanted = data?.languages.map(({ language }) => language) ?? [];
-  const isShort = history.data !== undefined && wanted.length > 0 && !hasLines(history.data, wanted);
+  const isEnough = (its: CoverageHistory) => hasLines(linesOf(its, wanted, (code) => code));
+  const isShort = history.data !== undefined && wanted.length > 0 && !isEnough(history.data);
   const mayBeLonger = isShort && days !== `${LONGEST}`;
   const longest = useQuery({
     ...coverageHistoryQuery({ ...scope, days: LONGEST }),
@@ -172,7 +169,7 @@ export default function Overview() {
                 names={names}
                 isAway={isAway}
                 isRead={isRead}
-                hasOlder={longest.data !== undefined && hasLines(longest.data, wanted)}
+                hasOlder={longest.data !== undefined && isEnough(longest.data)}
               />
             </div>
           )}

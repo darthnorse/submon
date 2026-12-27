@@ -16,6 +16,7 @@ import { LanguageTags, type Names, tagged } from "./LanguageTag";
 import { Legend } from "./Legend";
 import { Mark, STATUSES } from "./Mark";
 import { useIsNarrow } from "./narrow";
+import { seasonName, videoKey } from "./PlaceName";
 import { fileProblems, isAway, seasonGaps, whyNoLanguagesOf, withReason } from "./reasons";
 import { count, parted, plural } from "./text";
 import { VideoDetails } from "./VideoDetails";
@@ -40,21 +41,21 @@ function groupsOf({ seasons, unnumbered, unnumbered_languages }: Title): Group[]
   const specials = seasons.filter(({ season }) => season === 0);
   const groups: Group[] = [...numbered, ...specials].map(({ season, episodes, languages }) => ({
     key: `${season}`,
-    name: season === 0 ? "Specials" : `Season ${season}`,
+    name: seasonName(season),
     episodes,
     languages,
   }));
   if (unnumbered.length > 0)
     groups.push({
       key: "other",
-      name: "Other videos",
+      name: seasonName(null),
       episodes: unnumbered,
       languages: unnumbered_languages,
     });
   return groups;
 }
 
-const keyOf = ({ id, file_ids }: Episode) => (id === null ? `v${file_ids[0]}` : `${id}`);
+const keyOf = ({ id, file_ids }: Episode) => (id === null ? videoKey(file_ids[0]) : `${id}`);
 
 /** What is open is in the address: it survives a reload and the way back also where nothing may be stored. */
 const NONE = "none";

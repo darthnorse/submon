@@ -3,9 +3,10 @@ import { type MediaKind, type Profile, profilesQuery, type Root } from "../api";
 
 /** What the library and the coverage map show, by the filters in their addresses. */
 
+export const KIND_NAMES: Record<MediaKind, string> = { movie: "Movies", series: "Series" };
 export const KINDS = [
-  ["movie", "Movies"],
-  ["series", "Series"],
+  ["movie", KIND_NAMES.movie],
+  ["series", KIND_NAMES.series],
 ] as const;
 
 /** Undefined when it makes no sense, as an address can be typed. */

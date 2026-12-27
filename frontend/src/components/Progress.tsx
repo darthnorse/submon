@@ -29,6 +29,25 @@ interface Stopped {
   name: string;
 }
 
+export const PAUSED_TEXT =
+  "SubMon is paused. It still scans a folder when you ask, and reads the rest later.";
+
+export function PauseButton({ paused }: { paused: boolean }) {
+  const pausing = useAction(async () => {
+    const answer = await ok(api.PATCH("/api/v1/settings", { body: { paused: !paused } }));
+    queryClient.setQueryData(settingsQuery.queryKey, answer);
+    lookAgain();
+  });
+  return (
+    <>
+      {pausing.problem && <Failure problem={pausing.problem} />}
+      <Button busy={pausing.busy} waiting="Wait…" onClick={pausing.start}>
+        {paused ? "Resume reading" : "Pause reading"}
+      </Button>
+    </>
+  );
+}
+
 /** Everything that SubMon does or still has to do, with the ways to hold it back. */
 export function Progress() {
   const { data: progress, error, refetch } = useQuery(progressQuery);
@@ -50,13 +69,6 @@ export function Progress() {
   }, [scans]);
   const { data: servers } = useQuery(serversQuery);
   const [stopped, setStopped] = useState<Stopped | null>(null);
-  const pausing = useAction(async (paused: boolean) => {
-    queryClient.setQueryData(
-      settingsQuery.queryKey,
-      await ok(api.PATCH("/api/v1/settings", { body: { paused } })),
-    );
-    lookAgain();
-  });
   if (error && !progress) return <Failure problem={error} onRetry={refetch} />;
   if (!progress) return null;
   const { probes, checks, waiting, evaluations, paused, running } = progress;
@@ -72,7 +84,7 @@ export function Progress() {
 
   return (
     <div className="progress">
-      {paused && <p>SubMon is paused. It still scans a folder when you ask, and reads the rest later.</p>}
+      {paused && <p>{PAUSED_TEXT}</p>}
       {!paused && !isWorking(progress) && <p>Nothing to do right now.</p>}
       <ul className="lines">
         {scanning.map((root) => (
@@ -105,12 +117,7 @@ export function Progress() {
           </>
         )}
       </p>
-      {pausing.problem && <Failure problem={pausing.problem} />}
-      {(paused || isWorking(progress)) && (
-        <Button busy={pausing.busy} waiting="Wait…" onClick={() => pausing.start(!paused)}>
-          {paused ? "Resume reading" : "Pause reading"}
-        </Button>
-      )}
+      {(paused || isWorking(progress)) && <PauseButton paused={paused} />}
     </div>
   );
 }

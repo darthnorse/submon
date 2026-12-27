@@ -35,7 +35,15 @@ import { Pager } from "../components/Pager";
 import { whyNoLanguages } from "../components/reasons";
 import { Search } from "../components/Search";
 import { Select } from "../components/Select";
-import { KINDS, kindOf, languagesOf, numberIn, profilesFor, useChosenProfile } from "../components/scope";
+import {
+  KIND_NAMES,
+  KINDS,
+  kindOf,
+  languagesOf,
+  numberIn,
+  profilesFor,
+  useChosenProfile,
+} from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { TitleTable } from "../components/TitleTable";
 import { plural } from "../components/text";
@@ -283,7 +291,7 @@ function Titles(props: TitlesProps) {
         {!columns && <Legend statuses={STATUSES.filter((status) => status !== "not_needed")} />}
         <div className="scrolls">
           <TitleTable
-            label={asked.kind === "movie" ? "Movies" : "Series"}
+            label={KIND_NAMES[asked.kind]}
             titles={items}
             names={names}
             columns={columns}

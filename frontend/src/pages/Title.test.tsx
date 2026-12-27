@@ -10,7 +10,7 @@ import {
   type Track,
   type VideoFile,
 } from "../api";
-import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
+import { type Answers, idle, later, page, pass, refusal, serve, show } from "../test-api";
 import TitlePage from "./Title";
 
 const languages = [
@@ -142,7 +142,6 @@ const lane = (subtitle_id: number, values: Partial<Lane> = {}): Lane => ({
   complete: true,
   ...values,
 });
-const idle = { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null };
 const lanes = (...items: Lane[]) => page(...items);
 
 function open(now: () => Title, more: Answers = {}) {

@@ -3,7 +3,7 @@ import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { vi } from "vitest";
-import { queryClient } from "./api";
+import { type Progress, queryClient } from "./api";
 
 /** `query` is only for the one who answers. */
 export type Asked = Sent & { query: Record<string, string> };
@@ -20,6 +20,17 @@ export const refusal = (status: number, code: string, message: string): Answer =
   status,
   { error: { code, message, retryable: false, correlation_id: "c" } },
 ];
+
+/** Nothing to do. */
+export const idle: Progress = {
+  scans: 0,
+  waiting: 0,
+  probes: 0,
+  checks: 0,
+  evaluations: 0,
+  paused: false,
+  running: null,
+};
 
 /** An API that answers by "GET /servers" and the like. What was sent to change something is returned. */
 export function serve(answers: Answers): Sent[] {
@@ -41,8 +52,25 @@ export function serve(answers: Answers): Sent[] {
   return changes;
 }
 
-export const show = (content: ReactNode, address = "/") => {
-  const router = createMemoryRouter([{ path: "*", element: content }], { initialEntries: [address] });
+let router: ReturnType<typeof createMemoryRouter> | undefined;
+/** Where the page that is shown is now. */
+export const address = {
+  get path() {
+    return router?.state.location.pathname ?? "";
+  },
+  get query() {
+    return router?.state.location.search ?? "";
+  },
+  get hash() {
+    return router?.state.location.hash ?? "";
+  },
+  get all() {
+    return this.path + this.query + this.hash;
+  },
+};
+
+export const show = (content: ReactNode, at = "/") => {
+  router = createMemoryRouter([{ path: "*", element: content }], { initialEntries: [at] });
   return render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />

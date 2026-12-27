@@ -15,6 +15,7 @@ import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
+import { KIND_NAMES } from "./scope";
 import { count, plural, when } from "./text";
 
 export function stateOf({ scan, health_message }: Root): { text: string; isProblem: boolean } {
@@ -73,7 +74,7 @@ export function RootFolder({ root, onRemoved }: Props) {
   return (
     <section className="library root" aria-label={name}>
       <h3>
-        <bdi>{name}</bdi> <span className="quiet">{kind === "movie" ? "Movies" : "Series"}</span>
+        <bdi>{name}</bdi> <span className="quiet">{KIND_NAMES[kind]}</span>
       </h3>
       <p>
         <Path>{path}</Path>

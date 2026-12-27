@@ -1,8 +1,19 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { Route, Routes, useLocation } from "react-router";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Route, Routes } from "react-router";
+import { afterEach, expect, test, vi } from "vitest";
 import { type ListedTitle, type Profile, type Progress, queryClient } from "../api";
-import { type Answers, type Asked, later, page, pass, refusal, serve, show } from "../test-api";
+import {
+  type Answers,
+  type Asked,
+  address,
+  idle,
+  later,
+  page,
+  pass,
+  refusal,
+  serve,
+  show,
+} from "../test-api";
 import { device } from "../test-setup";
 import Library from "./Library";
 
@@ -64,15 +75,6 @@ const listed = (items: ListedTitle[], more = {}) =>
       ...more,
     },
   ] as [number, unknown];
-const idle: Progress = {
-  scans: 0,
-  waiting: 0,
-  probes: 0,
-  checks: 0,
-  evaluations: 0,
-  paused: false,
-  running: null,
-};
 const root = {
   id: 1,
   kind: "movie",
@@ -83,13 +85,6 @@ const root = {
   scan: null,
 };
 const server = { id: 1, name: "Living room", problem: null };
-
-let address = "";
-function Address() {
-  const { pathname, search } = useLocation();
-  address = pathname + search;
-  return null;
-}
 
 function open(
   titles: (asked: Asked) => ReturnType<typeof listed> | Promise<never>,
@@ -106,12 +101,9 @@ function open(
     ...more,
   });
   show(
-    <>
-      <Address />
-      <Routes>
-        <Route path="/library/*" element={<Library />} />
-      </Routes>
-    </>,
+    <Routes>
+      <Route path="/library/*" element={<Library />} />
+    </Routes>,
     `/library${at}`,
   );
 }
@@ -119,9 +111,6 @@ const THREE = [title(1, "Alien"), title(2, "Brazil"), title(3, "Casablanca")];
 const chosen = () => screen.getAllByRole("row").filter((row) => row.getAttribute("aria-selected") === "true");
 const headers = () => screen.getAllByRole("columnheader").map((header) => header.textContent);
 
-beforeEach(() => {
-  address = "";
-});
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -160,14 +149,14 @@ test("the arrow keys choose a row, and Enter opens it", async () => {
   fireEvent.keyDown(first as HTMLElement, { key: "ArrowDown" });
   await waitFor(() => expect(chosen()[0]?.textContent).toContain("Brazil"));
   expect(document.activeElement).toBe(chosen()[0]);
-  expect(address).toBe("/library?selected=2");
+  expect(address.all).toBe("/library?selected=2");
   expect(within(screen.getByRole("complementary")).getByRole("heading", { level: 2 }).textContent).toBe(
     "Brazil",
   );
   fireEvent.keyDown(document.activeElement as HTMLElement, { key: "End" });
   await waitFor(() => expect(chosen()[0]?.textContent).toContain("Casablanca"));
   fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
-  await waitFor(() => expect(address).toBe("/library/3"));
+  await waitFor(() => expect(address.all).toBe("/library/3"));
 });
 
 test("on a phone a row opens its page, and nothing is selected", async () => {
@@ -177,7 +166,7 @@ test("on a phone a row opens its page, and nothing is selected", async () => {
   expect(screen.queryByRole("complementary")).toBeNull();
   expect(screen.getAllByRole("img", { name: "Swedish: missing" })).toHaveLength(3);
   fireEvent.click(screen.getAllByRole("img", { name: "Swedish: missing" })[1] as HTMLElement);
-  await waitFor(() => expect(address).toBe("/library/2"));
+  await waitFor(() => expect(address.all).toBe("/library/2"));
 });
 
 test("the search waits for the owner, and a late answer replaces no newer one", async () => {
@@ -200,7 +189,7 @@ test("the search waits for the owner, and a late answer replaces no newer one", 
   await waitFor(() => expect(screen.queryByText("Brazil")).toBeNull());
   await act(async () => first.give(listed([title(9, "Alarm")])));
   expect(screen.queryByText("Alarm")).toBeNull();
-  expect(address).toBe("/library?q=alien");
+  expect(address.all).toBe("/library?q=alien");
   expect((field as HTMLInputElement).value).toBe("alien");
 });
 
@@ -210,7 +199,7 @@ test("what is typed goes when everything is shown again", async () => {
   fireEvent.click(screen.getByRole("link", { name: "Show everything" }));
   await screen.findByRole("grid");
   expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("");
-  expect(address).toBe("/library?kind=movie");
+  expect(address.all).toBe("/library?kind=movie");
 });
 
 test("an address that makes no sense shows the library", async () => {
@@ -417,7 +406,7 @@ test("an empty old answer says nothing of the filters that were just taken away"
   );
   await screen.findByText("Nothing here matches.");
   fireEvent.click(screen.getByRole("link", { name: "Show everything" }));
-  await waitFor(() => expect(address).toBe("/library?kind=movie"));
+  await waitFor(() => expect(address.all).toBe("/library?kind=movie"));
   expect(screen.queryByText("There are no movies in your folders.")).toBeNull();
   await act(async () => slow.give(listed(THREE)));
   expect(await screen.findByRole("grid")).toBeTruthy();

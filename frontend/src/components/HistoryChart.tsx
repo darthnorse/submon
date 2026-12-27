@@ -355,10 +355,8 @@ function AsTable({ days, lines }: Props) {
 }
 
 /** Whether there is enough for a chart. A single day is no history. */
-export function hasLines(history: CoverageHistory, wanted: readonly string[]) {
-  const { recorded, lines } = linesOf(history, wanted, (code) => code);
-  return recorded.length >= 2 && lines.length > 0;
-}
+export const hasLines = ({ recorded, lines }: ReturnType<typeof linesOf>) =>
+  recorded.length >= 2 && lines.length > 0;
 
 interface HistoryProps {
   history: CoverageHistory;
@@ -375,8 +373,9 @@ interface HistoryProps {
 
 /** The chart, or why there is none. */
 export function History({ history, wanted, names, isAway, isRead, hasOlder }: HistoryProps) {
-  const { days, recorded, lines } = linesOf(history, wanted, names.of);
-  if (hasLines(history, wanted)) return <HistoryChart days={days} lines={lines} />;
+  const its = linesOf(history, wanted, names.of);
+  const { days, recorded, lines } = its;
+  if (hasLines(its)) return <HistoryChart days={days} lines={lines} />;
   if (hasOlder) return <p>Fewer than two days were recorded in this period. A longer one has more.</p>;
   if (isAway) return <p>Nothing is recorded while a folder is not available.</p>;
   if (wanted.length === 0) return <p>Starts once a language is wanted.</p>;

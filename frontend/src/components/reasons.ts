@@ -34,26 +34,27 @@ const GAPS: Record<Exclude<FileLanguage["reason"], "audio" | "present">, string>
   none: "None was found.",
 };
 
-/** Why a language is not there. Null when it is, or is not needed. */
-export function whyNot({ status, reason }: FileLanguage, { state, subtitles }: VideoFile): string | null {
-  if (status !== "missing" && status !== "unknown") return null;
-  if (reason === "not_read" && state === "failed") return "The video could not be read, so it may be inside.";
-  if (reason === "not_read" && state === "partial")
-    return "The video could only be read in part, so it may be inside.";
-  const waits = subtitles.some((each) => each.match === "exact" && each.state === "pending");
-  if (reason === "language_unknown" && waits) return "There is a subtitle that was not checked yet.";
-  return reason === "audio" || reason === "present" ? null : GAPS[reason];
-}
-
-export const WANTS_NONE = "No languages wanted";
-type NoLanguages =
-  "Folder not available" | "Not checked yet" | "The file is gone" | "The files are gone" | typeof WANTS_NONE;
-
 /** Why a language of a title would not be there, when it is about one video. */
 export const whyGap = ({ status, reason }: Pick<TitlePreview, "status" | "reason">): string | null =>
   (status === "missing" || status === "unknown") && reason && reason !== "present" && reason !== "audio"
     ? GAPS[reason]
     : null;
+
+/** Why a language is not there. Null when it is, or is not needed. */
+export function whyNot({ status, reason }: FileLanguage, { state, subtitles }: VideoFile): string | null {
+  const gap = whyGap({ status, reason });
+  if (gap === null) return null;
+  if (reason === "not_read" && state === "failed") return "The video could not be read, so it may be inside.";
+  if (reason === "not_read" && state === "partial")
+    return "The video could only be read in part, so it may be inside.";
+  const waits = subtitles.some((each) => each.match === "exact" && each.state === "pending");
+  if (reason === "language_unknown" && waits) return "There is a subtitle that was not checked yet.";
+  return gap;
+}
+
+export const WANTS_NONE = "No languages wanted";
+type NoLanguages =
+  "Folder not available" | "Not checked yet" | "The file is gone" | "The files are gone" | typeof WANTS_NONE;
 
 /** With why it is not there, from the first file that says so. */
 export function withReason(state: LanguageState, files: readonly VideoFile[]): LanguageState {
@@ -357,6 +358,10 @@ export const HEARING_IMPAIRED: Record<Profile["hearing_impaired"], string> = {
   require: "are the only ones that count",
   reject: "do not count",
 };
+
+/** What an option of a profile is set to, after its name in PROFILE_OPTIONS. */
+export const optionSaid = (value: boolean | Profile["hearing_impaired"] | undefined) =>
+  typeof value === "string" ? HEARING_IMPAIRED[value] : value ? "count" : "do not count";
 
 /** The same where each stands alone. */
 export const HEARING_IMPAIRED_CHOICES: typeof HEARING_IMPAIRED = {
