@@ -17,7 +17,15 @@ import responses
 
 from provider_contract import contract_checks
 from submon.providers import subliminal_adapter
-from submon.providers.base import FailureKind, MediaKind, ProviderAdapter, ProviderFailure, Quota, VideoQuery
+from submon.providers.base import (
+    FailureKind,
+    MediaKind,
+    ProviderAdapter,
+    ProviderFailure,
+    Quota,
+    VideoQuery,
+    Work,
+)
 from submon.providers.subliminal_adapter import opensubtitles_com, subtis, subvault
 
 SRT = b"1\n00:00:01,000 --> 00:00:02,000\nHola\n"
@@ -338,12 +346,85 @@ def test_expired_token_logs_in_again(mock: responses.RequestsMock) -> None:
     adapter = opensubtitles()
     found = adapter.search(FILM, SPANISH, timeout=5)
     adapter.fetch(found[0], timeout=5)
-    mock.replace("POST", f"{OPENSUBTITLES}/download", status=401)
-    assert failure(lambda: adapter.fetch(found[0], timeout=5)).kind is FailureKind.AUTH
+    mock.remove("POST", f"{OPENSUBTITLES}/download")
+    mock.post(f"{OPENSUBTITLES}/download", status=401)
     link = "https://files.opensubtitles.example/1.srt"
-    mock.replace("POST", f"{OPENSUBTITLES}/download", json={"link": link, "remaining": 5})
+    mock.post(f"{OPENSUBTITLES}/download", json={"link": link, "remaining": 5})
     assert adapter.fetch(found[0], timeout=5) == SRT
-    assert sum(call.request.url.endswith("/login") for call in mock.calls) == 2
+    assert logins(mock) == 2
+
+
+def test_a_refused_new_token_is_not_tried_again(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    adapter = opensubtitles()
+    adapter.search(FILM, SPANISH, timeout=5)
+    mock.replace("GET", f"{OPENSUBTITLES}/subtitles", status=401)
+    assert failure(lambda: adapter.search(FILM, SPANISH, timeout=5)).kind is FailureKind.AUTH
+    assert logins(mock) == 2
+
+
+def logins(mock: responses.RequestsMock) -> int:
+    return sum(call.request.url.endswith("/login") for call in mock.calls)
+
+
+def searched(mock: responses.RequestsMock) -> list[dict[str, str]]:
+    asked = [call.request.params for call in mock.calls if "/subtitles?" in call.request.url]
+    return [
+        {name: value for name, value in each.items() if name not in ("languages", "page")} for each in asked
+    ]
+
+
+@pytest.mark.parametrize(
+    ("video", "expected"),
+    [
+        (
+            replace(FILM, imdb_id="tt0133093", tmdb_id="603"),
+            [{"imdb_id": "133093"}, {"query": "the matrix", "year": "1999"}],
+        ),
+        (replace(FILM, tmdb_id="603"), [{"tmdb_id": "603"}, {"query": "the matrix", "year": "1999"}]),
+        (
+            replace(EPISODE, imdb_id="tt0903747", year=2008, season=0),
+            [
+                {"parent_imdb_id": "903747", "season_number": "0", "episode_number": "1"},
+                {"query": "breaking bad", "season_number": "0", "episode_number": "1"},
+            ],
+        ),
+    ],
+)
+def test_opensubtitles_is_asked_by_id_and_by_title(
+    mock: responses.RequestsMock, video: VideoQuery, expected: list[dict[str, str]]
+) -> None:
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": [], "total_pages": 0})
+    opensubtitles().search(video, SPANISH, timeout=5)
+    assert searched(mock) == expected
+
+
+def test_opensubtitles_says_what_a_result_is_for(mock: responses.RequestsMock) -> None:
+    details = {
+        "feature_type": "Episode",
+        "title": "Pilot",
+        "movie_name": "Breaking Bad - S00E01 Pilot",
+        "parent_title": "Breaking Bad",
+        "imdb_id": 959621,
+        "parent_imdb_id": 903747,
+        "parent_tmdb_id": 1396,
+        "season_number": 0,
+        "episode_number": 1,
+    }
+    parts = [{"file_id": n, "file_name": f"cd{n}.srt"} for n in (1, 2)]
+    items = [
+        os_item(1, "es", feature_details=details, ai_translated=True),
+        os_item(2, "es", machine_translated=True),
+        os_item(3, "es", files=parts),
+    ]
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": items, "total_pages": 1})
+    first, second = opensubtitles().search(EPISODE, SPANISH, timeout=5)
+    assert first.work == Work(
+        MediaKind.EPISODE, "Breaking Bad", None, 0, 1, imdb_id="tt0903747", tmdb_id="1396"
+    )
+    assert second.work == Work(MediaKind.MOVIE, "The Matrix", 1999)
+    assert (first.machine_translated, second.machine_translated) == (True, True)
+    assert first.file_name == "matrix.srt"
 
 
 @every_provider

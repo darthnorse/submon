@@ -3,6 +3,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
+QUOTA_TIMEOUT = 20.0
+
 
 class MediaKind(StrEnum):
     MOVIE = "movie"
@@ -18,9 +20,23 @@ class VideoQuery:
     season: int | None = None
     episode: int | None = None
     size: int | None = None
-    # For an episode, both ids are the show's.
+    # For an episode, the ids are the show's.
     imdb_id: str | None = None
     tvdb_id: str | None = None
+    tmdb_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Work:
+    """The film or episode a result is for, as far as the provider says. Title and ids are the show's."""
+
+    kind: MediaKind | None = None
+    title: str | None = None
+    year: int | None = None
+    season: int | None = None
+    episode: int | None = None
+    imdb_id: str | None = None
+    tmdb_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -33,6 +49,9 @@ class Candidate:
     forced: bool | None
     matches: frozenset[str]
     handle: object = field(repr=False, compare=False)
+    file_name: str | None = None
+    machine_translated: bool | None = None
+    work: Work = Work()
 
 
 @dataclass(frozen=True)
@@ -74,7 +93,7 @@ class ProviderAdapter(Protocol):
 
     def fetch(self, candidate: Candidate, *, timeout: float) -> bytes: ...
 
-    def quota(self) -> Quota | None: ...
+    def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None: ...
 
 
 def base_language(tag: str) -> str:

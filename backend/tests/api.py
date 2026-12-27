@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from submon.api.app import create_app
 from submon.api.service import Service
 from submon.config import Config
+from submon.downloads.accounts import Connect
 from submon.downloads.permission import LibraryFiles
 from submon.servers.plex_account import PlexHosts
 
@@ -34,16 +35,21 @@ def browser(app: FastAPI, *, origin: str = ORIGIN, address: str = "192.0.2.1") -
 
 
 @contextmanager
-def running(config: Config, plex: PlexHosts = NO_PLEX) -> Iterator[TestClient]:
+def running(
+    config: Config, plex: PlexHosts = NO_PLEX, connect: Connect | None = None
+) -> Iterator[TestClient]:
     """Before a password is set."""
-    with browser(create_app(config, files=LibraryFiles(config.journals), worker=False, plex=plex)) as client:
+    files = LibraryFiles(config.journals)
+    with browser(create_app(config, files=files, worker=False, plex=plex, connect=connect)) as client:
         wait_until_ready(client)
         yield client
 
 
 @contextmanager
-def signed_in(config: Config, plex: PlexHosts = NO_PLEX) -> Iterator[TestClient]:
-    with running(config, plex) as client:
+def signed_in(
+    config: Config, plex: PlexHosts = NO_PLEX, connect: Connect | None = None
+) -> Iterator[TestClient]:
+    with running(config, plex, connect) as client:
         assert client.post("/api/v1/setup", json={"password": PASSWORD}).status_code == 200
         yield client
 

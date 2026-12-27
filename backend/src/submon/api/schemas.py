@@ -25,6 +25,8 @@ from submon.db.models import (
     ScanState,
     TrackKind,
 )
+from submon.downloads.accounts import AccountProblem
+from submon.downloads.search import Apart, Fit
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
 from submon.language import DetectionReason
 from submon.library.review import Suggestion
@@ -86,6 +88,8 @@ class ErrorDetail(BaseModel):
     message: str
     retryable: bool
     correlation_id: str
+    retry_at: datetime | None = None
+    """Left out unless a provider has a limit: before that time, it is not asked again."""
 
 
 class ErrorBody(BaseModel):
@@ -909,3 +913,51 @@ class ReviewCounts(BaseModel):
 
 class ReviewPage(Page[ReviewItem]):
     counts: ReviewCounts
+
+
+class ProviderBody(BaseModel):
+    user_name: Name
+    password: Annotated[Secret, Field(min_length=1, max_length=1000)]
+    vip: bool = False
+    """VIP accounts have an address of their own."""
+
+
+class ProviderItem(BaseModel):
+    problem: Literal["no_app_key"] | AccountProblem | None
+    """`no_app_key`: this SubMon cannot use the provider, so there is nothing to fill in. `auth`: it refused
+    the account. `password_lost`: the stored password can no longer be read."""
+    user_name: str | None
+    """None without a stored account."""
+    vip: bool
+
+
+class SearchBody(BaseModel):
+    language: Language
+
+
+class FoundItem(BaseModel):
+    id: str
+    release: str | None
+    fit: Fit
+    """Why it stands where it does: it was made for this very file, for the same release, for the same source,
+    or nothing of that is known."""
+    title_only: bool
+    """The provider gives no id for it, so only the title says that it is the right film or show."""
+    language: str
+    """With its region only when the provider states that."""
+    language_name: str
+    apart: Apart | None
+    """Why it does not give the profile what it wants. These come after all others."""
+    hearing_impaired: bool | None
+    forced: bool | None
+    machine_translated: bool | None
+
+
+class SearchItem(BaseModel):
+    id: str
+    expires_at: datetime
+    """From then on a result can no longer be used."""
+    downloads_left: int | None
+    """As the provider counts them, also for other apps."""
+    items: list[FoundItem]
+    """The best first."""

@@ -15,6 +15,8 @@ from submon.config import Config
 from submon.db.engine import one_moment, open_database
 from submon.db.migrate import MigrationFailed, migrate
 from submon.db.models import MediaServer, Root
+from submon.downloads.accounts import Accounts, Connect
+from submon.downloads.search import Results
 from submon.library.roots import WriteProblem
 from submon.profiles.assign import make_first_profile
 from submon.secrets_store import KeyUnusable, Vault, read_key
@@ -60,9 +62,14 @@ class Service:
 
     sessions: sessionmaker[Session]
     worker: Worker
+    accounts: Accounts
+    results: Results
 
-    def __init__(self, config: Config, *, worker: bool, files: Files | None = None) -> None:
+    def __init__(
+        self, config: Config, *, worker: bool, files: Files | None = None, connect: Connect | None = None
+    ) -> None:
         self._config = config
+        self._connect = connect
         self._files = files
         self._with_worker = worker
         self._working = False
@@ -107,6 +114,8 @@ class Service:
                 make_first_profile(db)
                 _note_lost_tokens(db)
                 roots = db.scalars(select(Root.id)).all()
+            self.accounts = Accounts(self.sessions, self._config.opensubtitles_key, self._connect)
+            self.results = Results(self.sessions, self.accounts)
             if self._files:
                 self._files.start(roots)
                 self.worker = Worker(self.sessions, self._config, on_healthy=self._files.recover_soon)

@@ -18,9 +18,11 @@ from submon.api import auth
 from submon.api.errors import ApiError, error_response, handle_error
 from submon.api.routes import (
     activity,
+    downloads,
     overview,
     profiles,
     progress,
+    providers,
     review,
     roots,
     scans,
@@ -32,6 +34,7 @@ from submon.api.routes import (
 from submon.api.schemas import ErrorBody
 from submon.api.service import API, Files, Service
 from submon.config import Config, ConfigError
+from submon.downloads.accounts import Connect
 from submon.library.folders import Looks
 from submon.servers.plex_account import PlexHosts
 
@@ -56,13 +59,19 @@ _HEADERS = {
 
 
 def create_app(
-    config: Config, *, files: Files | None = None, worker: bool = True, plex: PlexHosts = _PLEX
+    config: Config,
+    *,
+    files: Files | None = None,
+    worker: bool = True,
+    plex: PlexHosts = _PLEX,
+    connect: Connect | None = None,
 ) -> FastAPI:
     """Without `files`, no folder can be opened for writing.
 
-    `worker=False` is for tests: the worker is there, but does nothing by itself. So is another `plex`.
+    `worker=False` is for tests: the worker is there, but does nothing by itself. So are another `plex`
+    and `connect`, which stands for OpenSubtitles.com.
     """
-    service = Service(config, worker=worker, files=files)
+    service = Service(config, worker=worker, files=files, connect=connect)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -99,7 +108,7 @@ def create_app(
 
     for routes in (
         *(auth, servers, sign_in, roots, scans, progress, settings),
-        *(titles, profiles, overview, activity, review),
+        *(titles, profiles, overview, activity, review, providers, downloads),
     ):
         app.include_router(routes.router, prefix=API)
     _add_web(app, config)
