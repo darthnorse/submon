@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import {
   type FolderCheck,
@@ -280,4 +280,24 @@ test("a suggestion that the owner unticked stays so, however often SubMon looks 
   }
   fireEvent.click(boxOf("a"));
   expect(screen.getByRole("button", { name: "Add 2 folders" })).toBeTruthy();
+});
+
+test.each([
+  ["nothing", null],
+  ["the folder itself", check("/media/own", { confirmed: false, problem: "already_added" })],
+])("a folder whose library was made anew gets it when SubMon suggests %s", async (_, suggestion) => {
+  const gone = { id: 7, path: "/media/own", library_state: "gone", server_folder: "/data/a" } as Root;
+  const anew = library("Films", [folder("a", { problem: suggestion ? null : "not_found", suggestion })]);
+  const answer: Answer = ({ path }) => [200, path === "/roots/check" ? check("/media/own") : gone];
+  const sent = show([anew], answer);
+  act(() => {
+    queryClient.setQueryData(rootsQuery.queryKey, [gone]);
+  });
+  await waitFor(() =>
+    expect(row("a").getByLabelText<HTMLInputElement>("In SubMon").value).toBe("/media/own"),
+  );
+  fireEvent.click(row("a").getByRole("button", { name: "Check" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add 1 folder" }));
+  await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["/roots/check", "/roots/7"]));
+  expect(sent[0]?.body.root_id).toBe(7);
 });

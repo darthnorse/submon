@@ -1,4 +1,4 @@
-import { QueryClient, queryOptions } from "@tanstack/react-query";
+import { type DataTag, QueryClient, queryOptions } from "@tanstack/react-query";
 import createClient, { type Middleware } from "openapi-fetch";
 import { useEffect, useRef, useState } from "react";
 import type { components, paths } from "./api-types";
@@ -12,6 +12,7 @@ export type Library = Schemas["LibraryItem"];
 export type LibraryFolder = Schemas["LibraryFolder"];
 export type FolderCheck = Schemas["FolderCheck"];
 export type Root = Schemas["RootItem"];
+export type Settings = Schemas["SettingsItem"];
 export type Progress = Schemas["ProgressItem"];
 export type Profile = Schemas["ProfileItem"];
 export type Rule = Schemas["RuleItem"];
@@ -123,6 +124,11 @@ export const rootsQuery = queryOptions({
   queryFn: async () => (await ok(api.GET("/api/v1/roots"))).items,
 });
 
+export const settingsQuery = queryOptions({
+  queryKey: ["settings"],
+  queryFn: () => ok(api.GET("/api/v1/settings")),
+});
+
 /** The default one first. */
 export const profilesQuery = queryOptions({
   queryKey: ["profiles"],
@@ -160,6 +166,14 @@ export const progressQuery = queryOptions({
 
 export function forget(...queries: { queryKey: readonly unknown[] }[]) {
   for (const { queryKey } of queries) queryClient.invalidateQueries({ queryKey });
+}
+
+/** Asks for something that is on the page once more, whatever was asked before. */
+export async function askAgain<Data>(query: {
+  queryKey: DataTag<readonly unknown[], Data, Error>;
+}): Promise<Data> {
+  await queryClient.refetchQueries({ queryKey: query.queryKey }, { throwOnError: true });
+  return queryClient.getQueryData(query.queryKey) as Data;
 }
 
 /** For what comes after an answer: whether the owner is still where it was asked for. */

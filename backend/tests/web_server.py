@@ -9,6 +9,7 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -125,8 +126,13 @@ def main() -> None:
                     # The machine that tests may be small.
                     change_settings(db, {"probe_workers": 1, "language_workers": 1})
                 print(json.dumps(asdict(addresses)), flush=True)
+                does: dict[str, Callable[[], None]] = {
+                    "allow at Plex": plex_tv.allow,
+                    "end the sign-ins at Jellyfin": jellyfin.issued.clear,
+                    "make the first library anew": lambda: setattr(found[0], "id", "7"),
+                }
                 for line in sys.stdin:
-                    {"allow at Plex": plex_tv.allow}[line.strip()]()
+                    does[line.strip()]()
                     print("{}", flush=True)
                 server.should_exit = True
 

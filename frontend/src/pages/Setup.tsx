@@ -27,6 +27,7 @@ import { Folders } from "../components/Folders";
 import { Heading } from "../components/Heading";
 import { Languages } from "../components/Languages";
 import { Path } from "../components/Path";
+import { stateOf } from "../components/RootFolder";
 import { count, plural } from "../components/text";
 import { HOME } from "../shell";
 
@@ -243,7 +244,7 @@ function ServerStep({ server }: { server: Server | undefined }) {
               goOn();
             }}
           />
-          <p className="skip-step">
+          <p className="apart">
             {changes ? (
               <button type="button" onClick={() => setChanges(false)}>
                 Cancel
@@ -272,7 +273,7 @@ function LibrariesStep({ server, hasRoots }: { server: Server; hasRoots: boolean
         )}
       </Folders>
       {!hasRoots && (
-        <p className="skip-step">
+        <p className="apart">
           <Link to="/setup/languages">Do this later in Settings</Link>
         </p>
       )}
@@ -286,7 +287,7 @@ function LanguagesStep() {
     <>
       <Heading level={2}>{NAMES.languages}</Heading>
       <Languages onSaved={() => navigate("/setup/done")} />
-      <p className="skip-step">
+      <p className="apart">
         <Link to="/setup/done">Do this later</Link>
       </p>
     </>
@@ -373,19 +374,4 @@ export function readingState(progress: Progress, roots: Root[]): string {
     return "Not every folder could be read. The list says why.";
   if (waiting > 0) return "The files are read. SubMon still has to ask the media server about some of them.";
   return "Everything is read.";
-}
-
-function stateOf({ scan, health_message }: Root): { text: string; isProblem: boolean } {
-  switch (scan?.state) {
-    case "queued":
-      return { text: "Waiting", isProblem: false };
-    case "running":
-      return { text: `Scanning, ${plural(scan.files_seen, "file")} so far`, isProblem: false };
-    case "done":
-      return { text: health_message ?? "Scanned", isProblem: health_message != null };
-    case undefined:
-      return { text: "Not scanned yet", isProblem: false };
-    default:
-      return { text: scan?.error ?? health_message ?? "The scan did not finish.", isProblem: true };
-  }
 }

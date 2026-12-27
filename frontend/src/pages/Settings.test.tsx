@@ -1,0 +1,394 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Route, Routes } from "react-router";
+import { expect, test } from "vitest";
+import type { Root, Server } from "../api";
+import { queryClient, rootsQuery } from "../api";
+import { type Answers, later, page, refusal, type Sent, serve, show } from "../test-api";
+import Settings from "./Settings";
+
+const server = {
+  id: 1,
+  kind: "jellyfin",
+  name: "Living room",
+  address: "http://nas:8096",
+  token_stored: true,
+  last_read: null,
+  problem: null,
+  problem_message: null,
+  roots: 0,
+  roots_to_link: [],
+} as Server;
+const scan = {
+  id: 5,
+  root_id: 1,
+  state: "done",
+  files_seen: 40,
+  unreadable: [],
+  unreadable_total: 0,
+  vanished: [],
+  vanished_total: 0,
+  links_skipped: 0,
+  error: null,
+} as unknown as NonNullable<Root["scan"]>;
+const films = {
+  id: 1,
+  server_id: 1,
+  library_id: "1",
+  library_state: "ok",
+  server_folder: "/data/films",
+  name: "Films",
+  kind: "movie",
+  path: "/media/films",
+  exclusions: ["Extras"],
+  health: "ok",
+  health_message: null,
+  last_complete_scan: null,
+  videos: 40,
+  needs_accept: false,
+  scan,
+} as Root;
+const dropped = (id: number, error: string): Root => ({
+  ...films,
+  needs_accept: true,
+  scan: { ...scan, id, state: "needs_confirmation", error },
+});
+
+function open(address: string, answers: Answers): Sent[] {
+  const sent = serve({ "GET /servers": () => page(server), "GET /roots": () => page(films), ...answers });
+  show(
+    <Routes>
+      <Route path="/settings/*" element={<Settings />} />
+    </Routes>,
+    `/settings/${address}`,
+  );
+  return sent;
+}
+
+const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+const type = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const dialog = async () => within(await screen.findByRole("dialog"));
+
+test("what a scan did not find is accepted only as it was shown", async () => {
+  let now = dropped(5, "12 of 40 known files were not found.");
+  const sent = open("libraries", {
+    "GET /roots": () => page(now),
+    "POST /roots/1/accept": ({ body }) => {
+      if (body.scan_id === 5) {
+        now = dropped(6, "30 of 40 known files were not found.");
+        return refusal(409, "newer_scan", "This folder was scanned again.");
+      }
+      now = { ...films, scan: { ...scan, id: 7, state: "queued" } };
+      return [200, now];
+    },
+  });
+  await press("Accept the missing files");
+  const question = await dialog();
+  expect(question.getByText(/12 of 40 known files/)).toBeTruthy();
+  expect(question.getByText(/No file is touched/)).toBeTruthy();
+  fireEvent.click(question.getByRole("button", { name: "Accept and scan again" }));
+  expect(await question.findByText(/30 of 40 known files/)).toBeTruthy();
+  expect(question.queryByText(/12 of 40/)).toBeNull();
+  expect(question.getByRole("alert").textContent).toContain("scanned again");
+  fireEvent.click(question.getByRole("button", { name: "Accept and scan again" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sent.map(({ body }) => body)).toEqual([{ scan_id: 5 }, { scan_id: 6 }]);
+});
+
+test("the numbers in the question stay while the folder is scanned behind it", async () => {
+  let now = dropped(5, "12 of 40 known files were not found.");
+  const sent = open("libraries", {
+    "GET /roots": () => page(now),
+    "POST /scans": () => [200, scan],
+    "POST /roots/1/accept": () => refusal(409, "newer_scan", "This folder was scanned again."),
+  });
+  await press("Accept the missing files");
+  const question = await dialog();
+  now = dropped(6, "30 of 40 known files were not found.");
+  // What the page does by itself every few seconds.
+  fireEvent.click(screen.getByRole("button", { name: "Scan now", hidden: true }));
+  await screen.findByText(/30 of 40/, { ignore: "dialog *" });
+  expect(question.getByText(/12 of 40/)).toBeTruthy();
+  fireEvent.click(question.getByRole("button", { name: "Accept and scan again" }));
+  await waitFor(() => expect(sent.at(-1)?.body).toEqual({ scan_id: 5 }));
+});
+
+test("the question goes away when a newer scan found the files again", async () => {
+  let now = dropped(5, "12 of 40 known files were not found.");
+  open("libraries", {
+    "GET /roots": () => page(now),
+    "POST /roots/1/accept": () => {
+      now = films;
+      return refusal(409, "newer_scan", "This folder was scanned again.");
+    },
+  });
+  await press("Accept the missing files");
+  fireEvent.click((await dialog()).getByRole("button", { name: "Accept and scan again" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByRole("alert").textContent).toContain("scanned again");
+  expect(screen.queryByRole("button", { name: "Accept the missing files" })).toBeNull();
+});
+
+test("a removed folder is forgotten, and the page says so", async () => {
+  let roots = [films];
+  const sent = open("libraries", {
+    "GET /roots": () => page(...roots),
+    "DELETE /roots/1": () => {
+      roots = [];
+      return [200, null];
+    },
+  });
+  await press("Remove");
+  const question = await dialog();
+  expect(question.getByText(/forgets/).textContent).toMatch(/40 videos.*No file is touched/);
+  fireEvent.click(question.getByRole("button", { name: "Remove from SubMon" }));
+  const removed = await screen.findByText(/was removed/);
+  await waitFor(() => expect(document.activeElement).toBe(removed));
+  expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual(["DELETE /roots/1"]);
+  expect(await screen.findByText("No folder was added yet.")).toBeTruthy();
+});
+
+test("a folder says what a scan could not read", async () => {
+  const seen = {
+    ...scan,
+    unreadable: ["Heat"],
+    unreadable_total: 1,
+    vanished: ["Alien", "Dune"],
+    vanished_total: 22,
+    links_skipped: 3,
+  };
+  open("libraries", { "GET /roots": () => page({ ...films, scan: seen }) });
+  expect((await screen.findByText(/could not be read/)).textContent).toContain("1 folder");
+  expect(screen.getByText(/went away/).textContent).toContain("22 folders");
+  expect(screen.getByText("and 20 more")).toBeTruthy();
+  expect(screen.getByText(/3 links/)).toBeTruthy();
+});
+
+test("a scan is started, and stopped by its own number", async () => {
+  let now: Root = films;
+  const sent = open("libraries", {
+    "GET /roots": () => page(now),
+    "POST /scans": () => {
+      now = { ...films, scan: { ...scan, id: 9, state: "running", files_seen: 3 } };
+      return [200, now.scan];
+    },
+    "POST /scans/9/stop": () => {
+      now = { ...films, scan: { ...scan, id: 9, state: "stopped" } };
+      return [200, now.scan];
+    },
+  });
+  await press("Scan now");
+  expect(await screen.findByText("Scanning, 3 files so far")).toBeTruthy();
+  await press("Stop");
+  expect(await screen.findByText("The scan was stopped.")).toBeTruthy();
+  expect(sent.map(({ path, body }) => [path, body])).toEqual([
+    ["/scans", { root_id: 1 }],
+    ["/scans/9/stop", {}],
+  ]);
+});
+
+test("only what was changed is sent, and an unsure path needs a yes of its own", async () => {
+  const sent = open("libraries/1", {
+    "PATCH /roots/1": ({ body }) =>
+      body.confirm
+        ? [200, { ...films, path: "/media/new" }]
+        : refusal(409, "few_files_found", "Too few of the known videos are in this folder."),
+  });
+  await screen.findByLabelText("Path");
+  type("Path", "/media/new");
+  await press("Save");
+  expect((await screen.findByRole("alert")).textContent).toContain("Too few");
+  expect(screen.getByRole("button", { name: "Use this folder anyway" })).toBeTruthy();
+  type("Path", "/media/newer");
+  expect(screen.queryByRole("button", { name: "Use this folder anyway" })).toBeNull();
+  type("Path", "/media/new");
+  await press("Use this folder anyway");
+  await screen.findByRole("button", { name: "Scan now" });
+  expect(sent.map(({ body }) => body)).toEqual([
+    { path: "/media/new", confirm: false },
+    { path: "/media/new", confirm: true },
+  ]);
+});
+
+test("what is typed stays when SubMon cannot be asked meanwhile", async () => {
+  let works = true;
+  open("libraries/1", {
+    "GET /roots": () => (works ? page(films) : refusal(500, "internal_error", "Something went wrong.")),
+  });
+  await screen.findByLabelText("Path");
+  type("Path", "/media/new");
+  works = false;
+  await act(() => queryClient.refetchQueries(rootsQuery));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(screen.getByLabelText<HTMLInputElement>("Path").value).toBe("/media/new");
+});
+
+test("a form does not open with an old address when the new one cannot be loaded", async () => {
+  let works = true;
+  open("server", {
+    "GET /servers": () => (works ? page(server) : refusal(500, "internal_error", "Something went wrong.")),
+  });
+  const link = await screen.findByRole("link", { name: "Change address" });
+  works = false;
+  fireEvent.click(link);
+  expect((await screen.findByRole("alert")).textContent).toContain("Something went wrong.");
+  expect(screen.queryByLabelText("Address")).toBeNull();
+});
+
+test("exclusions are one on each line", async () => {
+  const sent = open("libraries/1", { "PATCH /roots/1": () => [200, films] });
+  expect((await screen.findByLabelText<HTMLTextAreaElement>("Left out")).value).toBe("Extras");
+  type("Left out", "Extras\n\n Kids/Old \n");
+  await press("Save");
+  await waitFor(() =>
+    expect(sent.map(({ body }) => body)).toEqual([{ exclusions: ["Extras", "Kids/Old"], confirm: false }]),
+  );
+});
+
+test("a changed address asks for the key when it is needed, and never for another yes", async () => {
+  const sent = open("server/address", {
+    "PUT /servers/1": ({ body }) => {
+      if (!body.token) return refusal(422, "token_needed", "Enter the token.");
+      return body.confirm
+        ? refusal(422, "token_needed", "Enter the token again.")
+        : refusal(409, "another_server", "This is another server.");
+    },
+  });
+  expect((await screen.findByLabelText<HTMLInputElement>("Address")).value).toBe("http://nas:8096");
+  expect(screen.queryByLabelText("API key")).toBeNull();
+  type("Address", "http://other:8096");
+  await press("Save");
+  expect((await screen.findByRole("alert")).textContent).toContain("Enter the token.");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  type("API key", "secret");
+  await press("Save");
+  await press("Use this server instead");
+  expect((await screen.findByRole("alert")).textContent).toContain("Enter the token again.");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByLabelText("API key")).toBeTruthy();
+  expect(sent.map(({ body }) => [body.address, body.token, body.confirm])).toEqual([
+    ["http://other:8096", "", false],
+    ["http://other:8096", "secret", false],
+    ["http://other:8096", "secret", true],
+  ]);
+});
+
+test("whoever has no key signs in at the address that was typed", async () => {
+  open("server/address", { "PUT /servers/1": () => refusal(422, "token_needed", "Enter the token.") });
+  await screen.findByLabelText("Address");
+  type("Address", "http://other:8096");
+  await press("Save");
+  await press("Sign in instead");
+  expect(screen.getByLabelText<HTMLInputElement>("Address").value).toBe("http://other:8096");
+  expect(screen.getByLabelText("User name")).toBeTruthy();
+  expect(screen.queryByRole("group", { name: "Kind" })).toBeNull();
+});
+
+test("a form opens with the address that the server has now", async () => {
+  let address = "http://nas:8096";
+  open("server", { "GET /servers": () => page({ ...server, address }) });
+  const link = await screen.findByRole("link", { name: "Change address" });
+  address = "https://nas:8096";
+  fireEvent.click(link);
+  expect((await screen.findByLabelText<HTMLInputElement>("Address")).value).toBe("https://nas:8096");
+});
+
+test("a server that refuses SubMon leads to signing in again", async () => {
+  open("server", {
+    "GET /servers": () => page({ ...server, problem: "refused", problem_message: "It did not accept it." }),
+  });
+  expect(await screen.findByText("It did not accept it.")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Sign in again" }).className).toContain("primary");
+});
+
+test("a test tells whether the server answers", async () => {
+  let works = true;
+  const sent = open("server", {
+    "POST /servers/test": () =>
+      works ? [200, { address: server.address, name: "Living room", same_as: 1 }] : gone,
+  });
+  const gone = refusal(424, "unreachable", "The media server could not be reached.");
+  await press("Test");
+  expect((await screen.findByText(/answered/)).textContent).toBe("Living room answered.");
+  works = false;
+  await press("Test");
+  expect((await screen.findByRole("alert")).textContent).toContain("could not be reached");
+  expect(screen.queryByText(/answered/)).toBeNull();
+  expect(sent[0]?.body).toEqual({ kind: "jellyfin", address: "http://nas:8096" });
+});
+
+test("a test that works takes a stored problem away", async () => {
+  let now: Server = { ...server, problem: "unreachable", problem_message: "It could not be reached." };
+  open("server", {
+    "GET /servers": () => page(now),
+    "PUT /servers/1": () => {
+      now = server;
+      return [200, now];
+    },
+  });
+  await screen.findByText("It could not be reached.");
+  await press("Test");
+  expect(await screen.findByText(/answered/)).toBeTruthy();
+  expect(screen.queryByText("It could not be reached.")).toBeNull();
+});
+
+test("a server with folders is not removed", async () => {
+  open("server", { "GET /servers": () => page({ ...server, roots: 2 }) });
+  await screen.findByText("Living room");
+  expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+  expect(screen.getByText(/To remove this server/).textContent).toMatch(/2 folders first/);
+});
+
+test("a server that has folders meanwhile stays, and the question says why", async () => {
+  open("server", {
+    "DELETE /servers/1": () =>
+      refusal(409, "has_libraries", "Remove the folders of this media server first."),
+  });
+  await press("Remove");
+  const question = await dialog();
+  fireEvent.click(question.getByRole("button", { name: "Remove from SubMon" }));
+  expect((await question.findByRole("alert")).textContent).toContain("Remove the folders");
+});
+
+const settings = {
+  probe_workers: 4,
+  language_workers: 2,
+  schedule: "nightly",
+  paused: false,
+  most_probe_workers: 16,
+  most_language_workers: 8,
+};
+
+test("only changed settings are saved, and a change made meanwhile is kept", async () => {
+  const { answer, give } = later();
+  const sent = open("reading", {
+    "GET /settings": () => [200, settings],
+    "PATCH /settings": () => answer,
+  });
+  const videos = await screen.findByLabelText<HTMLSelectElement>("Videos read at once");
+  expect(videos.options).toHaveLength(16);
+  expect(screen.getByLabelText<HTMLSelectElement>("Subtitles checked at once").options).toHaveLength(8);
+  type("Videos read at once", "6");
+  await press("Save");
+  type("Look for changes", "manual");
+  give([200, { ...settings, probe_workers: 6 }]);
+  expect(await screen.findByText("Saved")).toBeTruthy();
+  expect(sent.map(({ body }) => body)).toEqual([{ probe_workers: 6 }]);
+  expect(videos.value).toBe("6");
+  expect(screen.getByLabelText<HTMLSelectElement>("Look for changes").value).toBe("manual");
+});
+
+test("reading is paused and goes on", async () => {
+  let paused = false;
+  const sent = open("reading", {
+    "GET /settings": () => [200, settings],
+    "PATCH /settings": ({ body }) => {
+      paused = body.paused as boolean;
+      return [200, { ...settings, paused }];
+    },
+  });
+  await press("Pause reading");
+  await press("Go on");
+  await screen.findByRole("button", { name: "Pause reading" });
+  expect(sent.map(({ body }) => body)).toEqual([{ paused: true }, { paused: false }]);
+});

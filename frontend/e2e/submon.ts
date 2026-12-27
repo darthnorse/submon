@@ -27,6 +27,10 @@ interface Options {
 
 export interface SubMon extends Addresses {
   allowAtPlex: () => Promise<unknown>;
+  /** Every token that a user got by signing in stops working. */
+  endSignIns: () => Promise<unknown>;
+  /** The library of the films gets another id at every server. */
+  makeLibraryAnew: () => Promise<unknown>;
 }
 
 class Server {
@@ -74,7 +78,12 @@ export const test = base.extend<Fixtures>({
     mkdirSync(folder, { recursive: true });
     const server = new Server({ ...options, folder, web: `${import.meta.dirname}/../dist` });
     const addresses: Addresses = await server.answer();
-    await use({ ...addresses, allowAtPlex: () => server.ask("allow at Plex") });
+    await use({
+      ...addresses,
+      allowAtPlex: () => server.ask("allow at Plex"),
+      endSignIns: () => server.ask("end the sign-ins at Jellyfin"),
+      makeLibraryAnew: () => server.ask("make the first library anew"),
+    });
     await server.stop();
   },
 
@@ -124,6 +133,19 @@ export async function connect(page: Page, submon: SubMon) {
   await page.getByLabel("API key", { exact: true }).last().fill(submon.token);
   await page.getByRole("button", { name: "Connect" }).click();
   await expect(heading(page, "Libraries")).toBeFocused();
+}
+
+/** Films with 61 videos, and series with 12, on Jellyfin. All of them were scanned. */
+export async function makeLibrary(page: Page, submon: SubMon) {
+  await setPassword(page);
+  await connect(page, submon);
+  await page.getByRole("button", { name: "Add 2 folders" }).click();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
+  await page.goto("/settings/libraries");
+  for (const videos of ["61", "12"]) {
+    const folder = page.locator(".root", { has: page.getByText(videos, { exact: true }) });
+    await expect(folder).toContainText("Last whole scan", { timeout: 20_000 });
+  }
 }
 
 /** What a person with other needs would stumble over, in the colors that are shown now. */

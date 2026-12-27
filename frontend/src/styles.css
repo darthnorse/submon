@@ -112,6 +112,7 @@ h2:focus {
 }
 .num,
 .num-facts,
+.root .facts,
 .pager,
 .working {
   font-variant-numeric: tabular-nums;
@@ -214,6 +215,7 @@ main {
 button,
 .button,
 select,
+textarea,
 input:not([type="checkbox"], [type="radio"]) {
   min-height: 36px;
   padding: 4px 11px;
@@ -224,8 +226,13 @@ input:not([type="checkbox"], [type="radio"]) {
   border-radius: 2px;
 }
 select,
+textarea,
 input:not([type="checkbox"], [type="radio"]) {
   border-color: var(--edge);
+}
+textarea {
+  width: 100%;
+  resize: vertical;
 }
 input.path {
   font:
@@ -342,6 +349,7 @@ input[type="radio"] {
 .buttons {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
 }
 .failure {
@@ -391,7 +399,7 @@ input[type="radio"] {
 .field > span {
   color: var(--quiet);
 }
-.skip-step {
+.apart {
   padding-top: 16px;
   border-top: 1px solid var(--line);
 }
@@ -517,6 +525,37 @@ input[type="radio"] {
 .check input {
   flex: 1;
   min-width: 0;
+}
+.root .facts {
+  grid-template-columns: min(8.2rem, 40%) minmax(0, 1fr);
+}
+.sided > section > * + .library {
+  margin-top: 26px;
+}
+.library.root > * + :not(dialog) {
+  margin-top: 10px;
+}
+.library.root > .buttons {
+  margin-top: 16px;
+}
+.rows-of-fields {
+  margin-bottom: 20px;
+  border-top: 1px solid var(--line);
+}
+.rows-of-fields .field {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  justify-items: start;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.rows-of-fields .field > span {
+  color: inherit;
+}
+.pause {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
 }
 .lines li {
   padding: 10px 0;
@@ -748,6 +787,9 @@ dialog > * + * {
     grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
     border-bottom: 1px solid var(--rule);
   }
+  .side > li {
+    margin-bottom: -1px;
+  }
   .sided > section {
     padding: 18px 0;
     border-left: 0;
@@ -767,5 +809,9 @@ dialog > * + * {
   }
   .folder > .add {
     padding-top: 0;
+  }
+  .rows-of-fields .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
   }
 }

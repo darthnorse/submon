@@ -1,0 +1,255 @@
+import { type ReactNode, useState } from "react";
+import { Link } from "react-router";
+import {
+  type ApiProblem,
+  api,
+  askAgain,
+  forget,
+  ok,
+  progressQuery,
+  type Root,
+  rootsQuery,
+  useAction,
+} from "../api";
+import { Button } from "./Button";
+import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
+import { Path } from "./Path";
+import { count, plural, when } from "./text";
+
+export function stateOf({ scan, health_message }: Root): { text: string; isProblem: boolean } {
+  switch (scan?.state) {
+    case "queued":
+      return { text: "Waiting", isProblem: false };
+    case "running":
+      return { text: `Scanning, ${plural(scan.files_seen, "file")} so far`, isProblem: false };
+    case "done":
+      return { text: health_message ?? "Scanned", isProblem: health_message != null };
+    case "stopped":
+      return { text: "The scan was stopped.", isProblem: false };
+    case undefined:
+      return { text: "Not scanned yet", isProblem: false };
+    default:
+      return { text: scan?.error ?? health_message ?? "The scan did not finish.", isProblem: true };
+  }
+}
+
+export const isScanning = ({ scan }: Root) => scan?.state === "queued" || scan?.state === "running";
+
+/** What the scan or the look at the folder came to, which the owner is asked to accept. */
+const missingIn = ({ scan, health_message }: Root) =>
+  scan?.state === "needs_confirmation" ? scan.error : health_message;
+
+/** Loads what the page shows, and starts the line about the work again. */
+const lookAgain = () => {
+  forget(progressQuery);
+  return askAgain(rootsQuery);
+};
+
+interface Props {
+  root: Root;
+  onRemoved: () => void;
+}
+
+/** A folder that was added: how it is, and what can be done with it. */
+export function RootFolder({ root, onRemoved }: Props) {
+  const { id, name, kind, path, scan, health, library_state } = root;
+  const [isAsked, setIsAsked] = useState(false);
+  const scanning = useAction(async () => {
+    if (scan && isScanning(root)) {
+      await ok(api.POST("/api/v1/scans/{id}/stop", { params: { path: { id: scan.id } } }));
+    } else {
+      await ok(api.POST("/api/v1/scans", { body: { root_id: id } }));
+    }
+    await lookAgain();
+  });
+  const removing = useAction(async () => {
+    await ok(api.DELETE("/api/v1/roots/{id}", { params: { path: { id } } }));
+    onRemoved();
+  });
+  const accepting = useAccepting();
+  const state = stateOf(root);
+
+  return (
+    <section className="library root" aria-label={name}>
+      <h3>
+        <bdi>{name}</bdi> <span className="quiet">{kind === "movie" ? "Movies" : "Series"}</span>
+      </h3>
+      <p>
+        <Path>{path}</Path>
+      </p>
+      {(state.isProblem || scan?.state !== "done") && (
+        <p className={state.isProblem ? "need" : undefined}>{state.text}</p>
+      )}
+      {(health === "unavailable" || health === "empty") && !isScanning(root) && (
+        <p>Is its disk or share mounted? What SubMon knows of this folder stays as it was.</p>
+      )}
+      {library_state !== "ok" && (
+        <p className="need">
+          {library_state === "gone"
+            ? "The media server no longer has the library of this folder."
+            : "This folder needs its library."}{" "}
+          <Link to="/settings/libraries/add">Choose its library</Link>
+        </p>
+      )}
+      {scan && <NotRead scan={scan} />}
+      <dl className="facts">
+        <dt>Videos</dt>
+        <dd>{count(root.videos)}</dd>
+        {root.last_complete_scan && (
+          <>
+            <dt>Last whole scan</dt>
+            <dd>{when(root.last_complete_scan)}</dd>
+          </>
+        )}
+        {root.exclusions.length > 0 && (
+          <>
+            <dt>Left out</dt>
+            <dd>
+              {root.exclusions.map((each) => (
+                <bdi className="block" key={each}>
+                  {each}
+                </bdi>
+              ))}
+            </dd>
+          </>
+        )}
+      </dl>
+      {scanning.problem && <Failure problem={scanning.problem} />}
+      {accepting.problem && !accepting.shown && <Failure problem={accepting.problem} />}
+      <div className="buttons">
+        {root.needs_accept && scan && (
+          <Button onClick={() => accepting.ask(root)}>Accept the missing files</Button>
+        )}
+        <Button busy={scanning.busy} waiting="Wait…" onClick={scanning.start}>
+          {isScanning(root) ? "Stop" : "Scan now"}
+        </Button>
+        <Link className="button" to={`/settings/libraries/${id}`}>
+          Change
+        </Link>
+        <Button onClick={() => setIsAsked(true)}>Remove</Button>
+      </div>
+      {accepting.shown && <Accept {...accepting} shown={accepting.shown} />}
+      {isAsked && (
+        <Dialog
+          title="Remove this folder from SubMon?"
+          action={
+            <Button primary busy={removing.busy} waiting="Removing…" onClick={removing.start}>
+              Remove from SubMon
+            </Button>
+          }
+          onClose={() => {
+            setIsAsked(false);
+            removing.forgive();
+          }}
+        >
+          <p>
+            <Path>{path}</Path>
+          </p>
+          <p>
+            SubMon forgets its {plural(root.videos, "video")} and what it knows of their subtitles. No file is
+            touched, and you can add the folder again.
+          </p>
+          {removing.problem && <Failure problem={removing.problem} />}
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+/** Only what the owner has seen is accepted, so the question keeps its numbers until it is asked anew. */
+function useAccepting() {
+  const [shown, setShown] = useState<Root | null>(null);
+  const { start, busy, problem, forgive } = useAction(async ({ id, scan }: Root) => {
+    try {
+      const body = { scan_id: scan?.id ?? 0 };
+      await ok(api.POST("/api/v1/roots/{id}/accept", { params: { path: { id } }, body }));
+    } catch (error) {
+      if (!["newer_scan", "nothing_to_accept"].includes((error as ApiProblem).code)) throw error;
+      const now = (await lookAgain()).find((root) => root.id === id);
+      setShown(now?.needs_accept ? now : null);
+      throw error;
+    }
+    setShown(null);
+    await lookAgain();
+  });
+  return {
+    shown,
+    busy,
+    problem,
+    accept: start,
+    ask: (root: Root) => {
+      forgive();
+      setShown(root);
+    },
+    close: () => {
+      forgive();
+      setShown(null);
+    },
+  };
+}
+
+type AcceptProps = Omit<ReturnType<typeof useAccepting>, "shown" | "ask"> & { shown: Root };
+
+function Accept({ shown, busy, problem, accept, close }: AcceptProps) {
+  return (
+    <Dialog
+      title="Are these files really gone?"
+      action={
+        <Button primary busy={busy} waiting="One moment…" onClick={() => accept(shown)}>
+          Accept and scan again
+        </Button>
+      }
+      onClose={close}
+    >
+      {problem && <Failure problem={problem} />}
+      <p>
+        <b>{missingIn(shown)}</b> SubMon knows {plural(shown.videos, "video")} in this folder.
+      </p>
+      <p>
+        If you accept, SubMon scans the folder again and marks everything it does not find as missing. No file
+        is touched. If a disk or share is away, bring it back and scan again instead.
+      </p>
+    </Dialog>
+  );
+}
+
+function NotRead({ scan }: { scan: NonNullable<Root["scan"]> }) {
+  const { unreadable, unreadable_total, vanished, vanished_total, links_skipped } = scan;
+  return (
+    <>
+      {unreadable_total > 0 && (
+        <Names names={unreadable} total={unreadable_total}>
+          {plural(unreadable_total, "folder")} could not be read. Check the permissions.
+        </Names>
+      )}
+      {vanished_total > 0 && (
+        <Names names={vanished} total={vanished_total}>
+          {plural(vanished_total, "folder")} went away during the scan. What SubMon knows of them stays as it
+          was.
+        </Names>
+      )}
+      {links_skipped > 0 && (
+        <p className="quiet">
+          {plural(links_skipped, "link")} {links_skipped === 1 ? "was" : "were"} not followed.
+        </p>
+      )}
+    </>
+  );
+}
+
+function Names({ children, names, total }: { children: ReactNode; names: string[]; total: number }) {
+  return (
+    <div>
+      <p className="need">{children}</p>
+      <ul>
+        {names.map((name) => (
+          <li key={name}>
+            <Path>{name === "." ? "The folder itself" : name}</Path>
+          </li>
+        ))}
+        {total > names.length && <li className="quiet">and {count(total - names.length)} more</li>}
+      </ul>
+    </div>
+  );
+}

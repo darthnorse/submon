@@ -2,18 +2,18 @@ import { expect, heading, PASSWORD, setPassword, test } from "./submon";
 
 test("signing out, and in again to the same page", async ({ page, context }) => {
   await setPassword(page);
-  await page.goto("/settings");
+  await page.goto("/settings/account");
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(heading(page, "Sign in")).toBeVisible();
-  await page.goto("/settings?a=1");
+  await page.goto("/settings/appearance?a=1");
   await expect(page.getByLabel("Password")).toBeFocused();
   await page.getByLabel("Password").fill("not the password");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("alert")).toContainText("The password is not right.");
   await page.getByLabel("Password").fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(heading(page, "Settings")).toBeFocused();
-  expect(page.url()).toMatch(/\/settings\?a=1$/);
+  await expect(heading(page, "Appearance")).toBeVisible();
+  expect(page.url()).toMatch(/\/settings\/appearance\?a=1$/);
 
   await page.goto("/setup/languages");
   await expect(heading(page, "Wanted languages")).toBeVisible();
@@ -31,7 +31,7 @@ test("the theme is chosen in one click and stays", async ({ page }) => {
   expect(await ground()).toBe("rgb(255, 255, 255)");
   await page.getByRole("button", { name: "Switch to dark" }).click();
   expect(await ground()).toBe("rgb(26, 28, 30)");
-  await page.goto("/settings");
+  await page.goto("/settings/appearance");
   expect(await ground()).toBe("rgb(26, 28, 30)");
   await expect(page.getByRole("radio", { name: "Dark" })).toBeChecked();
   await page.getByText("Same as this device").click();
@@ -68,7 +68,7 @@ test("while SubMon starts, the page waits and then opens", async ({ page }) => {
 test("by keyboard: the skip link, and the name of the page in the tab", async ({ page }) => {
   await setPassword(page);
   await page.goto("/settings");
-  await expect(page).toHaveTitle("Settings, SubMon");
+  await expect(page).toHaveTitle("Connect a media server, Settings, SubMon");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("main")).toBeFocused();

@@ -76,7 +76,9 @@ interface Entry {
 /** `declined` alone is what stays of an entry when its folder is looked for again. */
 type Kept = Entry | "declined";
 
-const isConfirmable = (code: string | null | undefined) => CONFIRMABLE.some((each) => each === code);
+type ToLink = Pick<Root, "id" | "path"> & { server_folder?: string };
+
+export const isConfirmable = (code: string | null | undefined) => CONFIRMABLE.some((each) => each === code);
 const checked = (check: FolderCheck, typed: boolean): Entry => ({
   path: check.path,
   typed,
@@ -91,19 +93,31 @@ const unchecked = (path: string, typed: boolean): Entry => ({
   unsure: false,
   wanted: false,
 });
-const suggested = ({ suggestion }: LibraryFolder): Entry =>
-  suggestion ? checked(suggestion, false) : unchecked("", false);
-const entryOf = (folder: LibraryFolder, kept: Kept | undefined): Entry =>
-  kept === "declined" ? { ...suggested(folder), wanted: false, declined: true } : (kept ?? suggested(folder));
+/** A library that was made anew on the server has the folder that the one before it had. */
+function suggested({ suggestion, server_folder }: LibraryFolder, toLink: ToLink[]): Entry {
+  // The server's list does not know that this one needs a library.
+  if (suggestion && !(suggestion.problem === "already_added" && rootAt(toLink, suggestion.path)))
+    return checked(suggestion, false);
+  const before = toLink.find((root) => root.server_folder === server_folder)?.path;
+  return unchecked(suggestion?.path ?? before ?? "", false);
+}
+const entryOf = (folder: LibraryFolder, kept: Kept | undefined, toLink: ToLink[]): Entry =>
+  kept === "declined"
+    ? { ...suggested(folder, toLink), wanted: false, declined: true }
+    : (kept ?? suggested(folder, toLink));
 const canAdd = ({ check }: Entry) =>
   check !== null && (check.problem === null || isConfirmable(check.problem));
-/** The folder that is here already and only needs its library, as after another server was connected. */
-const rootToLink = ({ roots_to_link }: Server, path: string) => {
+/** Those that are here already and only need a library: the server is another one, or no longer has theirs. */
+const rootsToLink = ({ roots_to_link }: Server, roots: Root[] = []): ToLink[] => [
+  ...roots_to_link,
+  ...roots.filter(({ library_state }) => library_state === "gone"),
+];
+const rootAt = (toLink: ToLink[], path: string) => {
   const plain = path
     .trim()
     .replace(/\/+/g, "/")
     .replace(/(.)\/$/, "$1");
-  return roots_to_link.find((root) => root.path === plain);
+  return toLink.find((root) => root.path === plain);
 };
 const keyOf = (library: Library, folder: LibraryFolder) => JSON.stringify([library.id, folder.server_folder]);
 
@@ -117,12 +131,13 @@ interface Props {
 export function Folders({ server, children }: Props) {
   const { data: libraries, error, refetch, isFetching } = useQuery(librariesQuery(server.id));
   const { data: roots } = useQuery(rootsQuery);
+  const toLink = rootsToLink(server, roots);
   const [entries, setEntries] = useState<Record<string, Kept>>({});
 
   const all = (libraries ?? []).flatMap((library) =>
     library.folders.map((folder) => {
       const key = keyOf(library, folder);
-      return { key, library, folder, entry: entryOf(folder, entries[key]) };
+      return { key, library, folder, entry: entryOf(folder, entries[key], toLink) };
     }),
   );
   const waiting = all.filter(({ folder, entry }) => folder.root_id === null && entry.wanted && canAdd(entry));
@@ -135,7 +150,7 @@ export function Folders({ server, children }: Props) {
     { path, unsure: confirm }: Entry,
   ): Promise<Root> {
     const link = { library_id: library.id ?? "", server_folder: folder.server_folder };
-    const known = rootToLink(server, path);
+    const known = rootAt(toLink, path);
     if (known)
       return ok(
         api.PATCH("/api/v1/roots/{id}", { params: { path: { id: known.id } }, body: { link, confirm } }),
@@ -214,6 +229,7 @@ export function Folders({ server, children }: Props) {
                 <FolderEntry
                   key={key}
                   server={server}
+                  toLink={toLink}
                   library={library}
                   folder={folder}
                   entry={entry}
@@ -285,6 +301,7 @@ function withRoot(libraries: Library[] | undefined, key: string, root_id: number
 
 interface FolderEntryProps {
   server: Server;
+  toLink: ToLink[];
   library: Library;
   folder: LibraryFolder;
   entry: Entry;
@@ -292,11 +309,11 @@ interface FolderEntryProps {
   onChange: (entry: Entry) => void;
 }
 
-function FolderEntry({ server, library, folder, entry, busy, onChange }: FolderEntryProps) {
+function FolderEntry({ server, toLink, library, folder, entry, busy, onChange }: FolderEntryProps) {
   const { path, check, unsure, wanted, problem } = entry;
   const checking = useAction(async () => {
     const link = { library_id: library.id ?? "", server_folder: folder.server_folder };
-    const root_id = rootToLink(server, path)?.id ?? null;
+    const root_id = rootAt(toLink, path)?.id ?? null;
     const body = { ...link, server_id: server.id, path, root_id };
     try {
       onChange(checked(await ok(api.POST("/api/v1/roots/check", { body })), true));

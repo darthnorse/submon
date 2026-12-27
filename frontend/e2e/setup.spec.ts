@@ -43,7 +43,7 @@ test("a password, a server, folders and languages make a library", async ({ page
   await expect(page.getByRole("row", { name: /סדרות/ })).toContainText("12");
   await expect(page.getByText("Everything is read.")).toBeVisible({ timeout: 40_000 });
   await page.getByRole("link", { name: "Open SubMon" }).click();
-  await expect(heading(page, "Settings")).toBeFocused();
+  await expect(heading(page, "Media server")).toBeFocused();
 
   const answer = await page.request.get("/api/v1/profiles");
   const [profile] = (await answer.json()).items;
@@ -109,7 +109,7 @@ test("everything after the password can wait", async ({ page }) => {
   await page.getByRole("link", { name: "Do this later" }).click();
   await expect(heading(page, "SubMon has no library yet")).toBeFocused();
   await page.getByRole("link", { name: "Open SubMon" }).click();
-  await expect(heading(page, "Settings")).toBeFocused();
+  await expect(heading(page, "Connect a media server")).toBeFocused();
 });
 
 test("another server takes the place of the first only after a question", async ({ page, submon }) => {

@@ -1,3 +1,4 @@
+import { mkdirSync, renameSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import {
   connect,
@@ -5,6 +6,7 @@ import {
   expectAccessible,
   expectNoSidewaysScrolling,
   heading,
+  makeLibrary,
   PASSWORD,
   setPassword,
   test,
@@ -113,7 +115,7 @@ test.describe("without mounted folders", () => {
     await look(page, "17-settings");
     await page.goto("/nothing-here");
     await look(page, "18-not-found");
-    await page.goto("/settings");
+    await page.goto("/settings/account");
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.getByLabel("Password").fill(`${PASSWORD}?`);
     await page.getByRole("button", { name: "Sign in" }).click();
@@ -129,4 +131,83 @@ test.describe("without mounted folders", () => {
     await expect(heading(page, "SubMon cannot start")).toBeVisible();
     await look(page, "21-cannot-start");
   });
+});
+
+test("the screens of the settings", async ({ page, submon }) => {
+  await makeLibrary(page, submon);
+  const films = page.getByRole("region", { name: "Films" });
+  await look(page, "30-libraries");
+  await films.getByRole("button", { name: "Remove" }).click();
+  await look(page, "31-remove-folder");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await films.getByRole("link", { name: "Change" }).click();
+  await page.getByLabel("Left out").fill("Extras\nKids/Old");
+  await page.getByLabel("Path").fill(submon.media);
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await look(page, "32-change-folder-refused");
+  mkdirSync(`${submon.media}/away`);
+  for (let n = 0; n < 20; n += 1)
+    renameSync(`${submon.media}/films/Film ${n} (2001)`, `${submon.media}/away/${n}`);
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await films.getByRole("button", { name: "Scan now" }).click();
+  await expect(films).toContainText("20 of 62", { timeout: 20_000 });
+  renameSync(`${submon.media}/tv`, `${submon.media}/tv-away`);
+  await page.getByRole("region", { name: "סדרות" }).getByRole("button", { name: "Scan now" }).click();
+  await expect(page.getByText("Is its disk or share mounted?")).toBeVisible({ timeout: 20_000 });
+  await look(page, "33-libraries-with-problems");
+  await films.getByRole("button", { name: "Accept the missing files" }).click();
+  await look(page, "34-accept");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("link", { name: "Add folders" }).click();
+  await expect(page.getByRole("link", { name: "Done" })).toBeVisible();
+  await look(page, "35-add-folders");
+  await page.getByRole("link", { name: "Media server" }).click();
+  await page.getByRole("button", { name: "Test" }).click();
+  await expect(page.getByText("answered.")).toBeVisible();
+  await look(page, "36-media-server");
+  await page.getByRole("link", { name: "Sign in again" }).click();
+  await expect(page.getByLabel("Address")).toBeVisible();
+  await look(page, "37-sign-in-again");
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await page.getByRole("link", { name: "Change address" }).click();
+  await page.getByLabel("Address").fill("192.168.1.10:8096");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await look(page, "38-change-address");
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await page.getByRole("link", { name: "Switch to another server" }).click();
+  await page.getByText("Emby", { exact: true }).click();
+  await page.getByText("API key", { exact: true }).click();
+  await page.getByLabel("Address").fill(submon.emby);
+  await page.getByRole("textbox", { name: "API key" }).fill(submon.token);
+  await page.getByRole("button", { name: "Connect" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await look(page, "39-switch-server");
+  await page.getByRole("button", { name: "Use this server instead" }).click();
+  await expect(page.getByRole("button", { name: "Look again" })).toBeVisible();
+  await look(page, "40-link-folders");
+  await page.getByRole("link", { name: "Media server" }).click();
+  await expect(page.getByText("need their library")).toBeVisible();
+  await look(page, "41-media-server-to-link");
+  await page.getByRole("link", { name: "Libraries", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Choose its library" }).first()).toBeVisible();
+  await look(page, "42-libraries-to-link");
+});
+
+test("the other screens of the settings", async ({ page }) => {
+  await setPassword(page);
+  await page.goto("/settings/libraries");
+  await expect(page.getByText("No folder was added yet.")).toBeVisible();
+  await look(page, "43-no-folder");
+  await page.goto("/settings/reading");
+  await page.getByLabel("Videos read at once").selectOption("6");
+  await look(page, "44-reading");
+  await page.getByRole("button", { name: "Pause reading" }).click();
+  await expect(page.getByText("SubMon is paused.")).toBeVisible();
+  await look(page, "45-reading-paused");
+  await page.goto("/settings/appearance");
+  await look(page, "46-appearance");
+  await page.goto("/settings/account");
+  await look(page, "47-account");
 });

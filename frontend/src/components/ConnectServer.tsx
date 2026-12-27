@@ -55,15 +55,24 @@ const WAYS: Record<ServerKind, readonly (readonly [Way, string])[]> = {
   ],
 };
 
+/** The whole form can do each of these. With one named, it asks only for what that needs. */
+type Purpose = "sign-in" | "address" | "switch";
+
 interface Props {
   /** The connected one, to sign in again, change its address or put another in its place. */
   server?: Server | undefined;
+  purpose?: Purpose;
   onConnected: (server: Server) => void;
 }
 
-export function ConnectServer({ server, onConnected }: Props) {
-  const [kind, setKind] = useState<ServerKind | null>(server?.kind ?? null);
-  const [way, setWay] = useState<Way>(server ? (WAYS[server.kind][0]?.[0] ?? "token") : "token");
+const firstWay = (kind: ServerKind): Way => WAYS[kind][0]?.[0] ?? "token";
+
+export function ConnectServer({ server, purpose: first, onConnected }: Props) {
+  const [purpose, setPurpose] = useState(first);
+  /** What the forms begin with. */
+  const [known, setKnown] = useState(first === "switch" ? undefined : server);
+  const [kind, setKind] = useState<ServerKind | null>(known?.kind ?? null);
+  const [way, setWay] = useState<Way>(known ? firstWay(known.kind) : "token");
   const [question, setQuestion] = useState<{ send: Send } | null>(null);
 
   const isHere = useIsHere();
@@ -112,13 +121,27 @@ export function ConnectServer({ server, onConnected }: Props) {
 
   return (
     <div className="connect">
-      <Choice
-        label="Kind"
-        value={kind}
-        options={Object.entries(KINDS) as [ServerKind, string][]}
-        onChange={(chosen) => change(chosen, WAYS[chosen][0]?.[0] ?? "token")}
-      />
-      {kind && (
+      {(!purpose || purpose === "switch") && (
+        <Choice
+          label="Kind"
+          value={kind}
+          options={Object.entries(KINDS) as [ServerKind, string][]}
+          onChange={(chosen) => change(chosen, firstWay(chosen))}
+        />
+      )}
+      {purpose === "address" && known && (
+        <WithToken
+          kind={known.kind}
+          server={known}
+          onSignIn={(address) => {
+            setKnown({ ...known, address });
+            setPurpose("sign-in");
+            leave();
+          }}
+          {...connecting}
+        />
+      )}
+      {purpose !== "address" && kind && (
         <Choice
           label="How to connect"
           value={way}
@@ -126,13 +149,15 @@ export function ConnectServer({ server, onConnected }: Props) {
           onChange={(chosen) => change(kind, chosen)}
         />
       )}
-      {kind && (way === "window" || way === "code") && (
+      {purpose !== "address" && kind && (way === "window" || way === "code") && (
         <PlexSignIn way={way} onBlocked={() => setWay("code")} {...connecting} />
       )}
-      {kind && way === "password" && kind !== "plex" && (
-        <WithPassword key={kind} kind={kind} server={server} {...connecting} />
+      {purpose !== "address" && way === "password" && kind && kind !== "plex" && (
+        <WithPassword key={kind} kind={kind} server={known} {...connecting} />
       )}
-      {kind && way === "token" && <WithToken key={kind} kind={kind} server={server} {...connecting} />}
+      {purpose !== "address" && kind && way === "token" && (
+        <WithToken key={kind} kind={kind} server={known} {...connecting} />
+      )}
       {question && server && (
         <Dialog
           title="This is another media server"
@@ -151,7 +176,7 @@ export function ConnectServer({ server, onConnected }: Props) {
           <p>
             It takes the place of <bdi>{server.name}</bdi>.{" "}
             {server.roots > 0
-              ? "What SubMon knows of your files stays, but each folder needs its library on the new server."
+              ? "What SubMon knows of your files stays and no file is touched, but it forgets which library each folder belongs to. You choose them on the new server next."
               : "No folder was added yet, so nothing is lost."}
           </p>
         </Dialog>
@@ -213,9 +238,16 @@ const TOKEN_HINTS: Record<ServerKind, string> = {
   emby: "Made in the settings of the Emby server, under API Keys",
 };
 
-function WithToken({ kind, server, connect, busy, problem }: FormProps) {
+interface TokenProps extends FormProps {
+  /** For the address alone: the token that is stored may do, and whoever has none can sign in. */
+  onSignIn?: (address: string) => void;
+}
+
+function WithToken({ kind, server, connect, busy, problem, onSignIn }: TokenProps) {
   const [address, setAddress] = useState(addressOf(server, kind));
   const [token, setToken] = useState("");
+  const [asksToken, setAsksToken] = useState(!onSignIn);
+  if (!asksToken && problem?.code === "token_needed") setAsksToken(true);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -232,17 +264,27 @@ function WithToken({ kind, server, connect, busy, problem }: FormProps) {
   return (
     <form className="form" onSubmit={submit}>
       <Field label="Address" value={address} onChange={setAddress} hint={addressHint(kind)} />
-      <Field
-        label={kind === "plex" ? "Token" : "API key"}
-        type="password"
-        value={token}
-        onChange={setToken}
-        hint={TOKEN_HINTS[kind]}
-      />
+      {asksToken && (
+        <Field
+          label={kind === "plex" ? "Token" : "API key"}
+          type="password"
+          value={token}
+          onChange={setToken}
+          hint={TOKEN_HINTS[kind]}
+          optional={onSignIn !== undefined}
+        />
+      )}
       {problem && <Failure problem={problem} />}
-      <Button primary busy={busy} waiting="Connecting…">
-        Connect
-      </Button>
+      <div className="buttons">
+        <Button primary busy={busy} waiting="Connecting…">
+          {onSignIn ? "Save" : "Connect"}
+        </Button>
+        {onSignIn && asksToken && (
+          <Button disabled={busy} onClick={() => onSignIn(address)}>
+            Sign in instead
+          </Button>
+        )}
+      </div>
     </form>
   );
 }
