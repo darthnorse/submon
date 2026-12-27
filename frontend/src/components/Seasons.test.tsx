@@ -256,6 +256,22 @@ test("a row opens to its file, and only the lanes of that file are asked for", a
   await waitFor(() => expect(screen.queryByRole("region", { name: "Episode 31.mkv" })).toBeNull());
 });
 
+test("the bars of an episode are explained in the same words as those of a movie", async () => {
+  const beside = { id: 8, path: "Show/a.srt", is_text: true, match: "exact", state: "done", form: "full" };
+  const subtitles = [{ ...beside, format: "srt", language: "sv", language_from: "text" } as SubtitleFile];
+  const own = file(31, FULL, { subtitles });
+  const drawn = { subtitle_id: 8, file_ids: [31], problem: null, lines: 1, cues: [[1, 2]], complete: true };
+  await open(shown([season(1, [episode(1, [own])])], [own]), "", {
+    "GET /titles/1/lanes": () => page(drawn),
+  });
+  fireEvent.click(row("Episode 1"));
+  expect(
+    await screen.findByText(
+      "The bars show when there is text on screen, from the start of the video to its end.",
+    ),
+  ).toBeTruthy();
+});
+
 test("a file that is gone or whose folder is away says so, and is not said to wait", async () => {
   const away = file(1, [], { root_health: "unavailable" });
   const waiting = file(2, []);

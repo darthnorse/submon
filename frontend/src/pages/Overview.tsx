@@ -6,7 +6,6 @@ import {
   activityQuery,
   coverageHistoryQuery,
   forget,
-  isAtRest,
   isChanging,
   type MediaKind,
   type Overview as Numbers,
@@ -25,7 +24,7 @@ import { happened } from "../components/events";
 import { Failure } from "../components/Failure";
 import { useFilters } from "../components/filters";
 import { Heading } from "../components/Heading";
-import { History } from "../components/HistoryChart";
+import { History, hasLines } from "../components/HistoryChart";
 import { LanguageBar, SEGMENTS } from "../components/LanguageBar";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Legend } from "../components/Legend";
@@ -48,11 +47,14 @@ const DAYS = [
 
 const FILTERS = { kind: "", profile: "", days: "30" };
 
+const LONGEST = 365;
+
 const LEAST_WAIT = 10_000;
 
 export default function Overview() {
   const [filters, change] = useFilters(FILTERS);
-  const { data: roots } = useQuery(rootsQuery);
+  const folders = useQuery(rootsQuery);
+  const roots = folders.data;
   const { data: profiles = [] } = useQuery(profilesQuery);
   const { data: progress } = useQuery(progressQuery);
   const names = useLanguageNames();
@@ -60,49 +62,60 @@ export default function Overview() {
   const profile = profiles.find(({ id }) => `${id}` === filters.profile)?.id;
   const days = DAYS.find(([key]) => key === filters.days)?.[0] ?? "30";
   const scope: Scope = { ...(kind && { kind }), ...(profile && { profile }) };
-  const isBusy = progress !== undefined && !isAtRest(progress);
+  const isBusy = progress !== undefined && isChanging(progress);
   const { changedAt, endedAt } = progress ?? { changedAt: 0, endedAt: 0 };
 
   const { data, error, refetch, isPlaceholderData } = useQuery({
     ...overviewQuery(scope),
     placeholderData: keepPreviousData,
-    refetchInterval: ({ state: { data, dataUpdatedAt } }) => {
-      if (!data || !isBusy) return false;
+    refetchInterval: ({ state: { data, dataUpdatedAt, errorUpdatedAt } }) => {
+      if (!data || !(isBusy || changedAt > data.askedAt)) return false;
       // It adds up the whole library, which can take a small machine seconds.
-      return Math.max(LEAST_WAIT, 10 * (dataUpdatedAt - data.askedAt));
+      const wait = Math.max(LEAST_WAIT, 10 * (dataUpdatedAt - data.askedAt));
+      return Math.max(1_000, Math.max(dataUpdatedAt, errorUpdatedAt) + wait - Date.now());
     },
   });
   const history = useQuery({
     ...coverageHistoryQuery({ ...scope, days: Number(days) }),
     placeholderData: keepPreviousData,
   });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: What was added up before the work ended is out of date.
   useEffect(() => {
-    if (changedAt)
+    if (endedAt)
       forget(
         ...["overview", "coverage history", "activity", "review"].map((key) => ({ queryKey: [key] })),
         rootsQuery,
       );
-  }, [changedAt, endedAt]);
+  }, [endedAt]);
 
   const isAway = roots?.some(({ health }) => health !== "ok") ?? false;
   const isRead = roots !== undefined && roots.length > 0 && roots.every((root) => root.last_complete_scan);
+  const wanted = data?.languages.map(({ language }) => language) ?? [];
+  const isShort = history.data !== undefined && wanted.length > 0 && !hasLines(history.data, wanted);
+  const mayBeLonger = isShort && days !== `${LONGEST}`;
+  const longest = useQuery({
+    ...coverageHistoryQuery({ ...scope, days: LONGEST }),
+    enabled: mayBeLonger && !history.isPlaceholderData,
+  });
+  const awaitsLongest = mayBeLonger && !longest.data;
+  const untold = (mayBeLonger ? [history, longest] : [history]).find(({ error, data }) => error && !data);
   return (
     <>
-      <div className="head">
+      <div className="head overview">
         <Heading>Overview</Heading>
-        <div className="controls">
-          {roots?.length !== 0 && (
+        {roots?.length !== 0 && (
+          <div className="controls">
             <Select label="Show" value={kind} options={SHOW} onChange={(kind) => change({ kind })} />
-          )}
-          {profiles.length > 1 && (
-            <Select
-              label="Profile"
-              value={profile ? `${profile}` : ""}
-              options={[["", "All"], ...profiles.map(({ id, name }) => [`${id}`, name] as const)]}
-              onChange={(profile) => change({ profile })}
-            />
-          )}
+            {profiles.length > 1 && (
+              <Select
+                label="Profile"
+                value={profile ? `${profile}` : ""}
+                options={[["", "All"], ...profiles.map(({ id, name }) => [`${id}`, name] as const)]}
+                onChange={(profile) => change({ profile })}
+              />
+            )}
+          </div>
+        )}
+        <div className="buttons">
           <ScanNow />
         </div>
       </div>
@@ -113,6 +126,7 @@ export default function Overview() {
             <h2 id="coverage">Coverage by language</h2>
             {data && data.languages.length > 0 && roots?.length !== 0 && <Legend statuses={SEGMENTS} />}
           </div>
+          {folders.error && !roots && <Failure problem={folders.error} onRetry={folders.refetch} />}
           {data && names && roots && (
             <>
               <Incomplete roots={roots} progress={progress} leftOut={data.left_out} />
@@ -145,15 +159,21 @@ export default function Overview() {
             <h2 id="history">Coverage history</h2>
             <Select label="Period" value={days} options={DAYS} onChange={(days) => change({ days })} />
           </div>
-          {history.error && !history.data && <Failure problem={history.error} onRetry={history.refetch} />}
-          {history.data && data && names && roots && (
-            <History
-              history={history.data}
-              wanted={data.languages.map(({ language }) => language)}
-              names={names}
-              isAway={isAway}
-              isRead={isRead}
-            />
+          {untold?.error && <Failure problem={untold.error} onRetry={untold.refetch} />}
+          {history.data && data && names && roots && !awaitsLongest && !untold && (
+            <div
+              className={history.isPlaceholderData ? "old" : undefined}
+              aria-busy={history.isPlaceholderData}
+            >
+              <History
+                history={history.data}
+                wanted={wanted}
+                names={names}
+                isAway={isAway}
+                isRead={isRead}
+                hasOlder={longest.data !== undefined && hasLines(longest.data, wanted)}
+              />
+            </div>
           )}
         </section>
         <aside>
@@ -274,12 +294,12 @@ const LOOKS: Record<Attention["code"], (item: Attention) => { to: string; title:
   };
 
 function NeedsALook({ items }: { items: Numbers["attention"] }) {
-  const { data: review } = useQuery(reviewQuery("language", 1));
+  const { data: review, error, refetch } = useQuery(reviewQuery("language", 1));
   // One file can be in several tabs, so that their numbers cannot be added up.
   const hasReview = review !== undefined && Object.values(review.counts).some((number) => number > 0);
   return (
     <>
-      {items.length === 0 && !hasReview && <p>Nothing right now.</p>}
+      {items.length === 0 && review && !hasReview && <p>Nothing right now.</p>}
       {items.length > 0 && (
         <ul className="lines looks">
           {items.map((item) => {
@@ -295,6 +315,7 @@ function NeedsALook({ items }: { items: Numbers["attention"] }) {
           })}
         </ul>
       )}
+      {error && !review && <Failure problem={error} onRetry={refetch} />}
       {hasReview && (
         <p className="onward">
           <Link to="/review">Everything to review</Link>

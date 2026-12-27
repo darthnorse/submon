@@ -1,12 +1,12 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import {
   activityQuery,
   type EventFilters,
   type EventKind,
   forget,
-  isAtRest,
+  isChanging,
   progressQuery,
   type Scan,
   scansQuery,
@@ -44,9 +44,9 @@ export default function Activity() {
   useEffect(() => {
     if (changedAt) forget({ queryKey: ["activity"] }, { queryKey: ["scans"] });
   }, [changedAt, endedAt]);
-  const isBusy = progress !== undefined && !isAtRest(progress);
+  const isBusy = progress !== undefined && isChanging(progress);
   const page = /^[1-9]\d{0,8}$/.test(filters.page) ? Number(filters.page) : 1;
-  const list = { page, isBusy, onTurn: (to: number) => change({ page: `${to}` }) };
+  const onTurn = (to: number) => change({ page: `${to}` });
   return (
     <>
       <div className="head">
@@ -66,16 +66,26 @@ export default function Activity() {
           { to: "?tab=history", text: "History", current: isHistory },
         ]}
       />
-      {isHistory ? <Events asked={askedBy(filters, page)} {...list} /> : <Scans {...list} />}
+      {isHistory ? (
+        <Events asked={askedBy(filters, page)} isBusy={isBusy} onTurn={onTurn} />
+      ) : (
+        <Scans page={page} isBusy={isBusy} onTurn={onTurn} />
+      )}
     </>
   );
 }
 
 type Filters = typeof FILTERS;
 
+function isDay(day: string) {
+  if (!/^(19[789]\d|20\d\d|21\d\d)-\d\d-\d\d$/.test(day)) return false;
+  const time = new Date(`${day}T00:00:00Z`);
+  // Some browsers take 31 February for a day in March.
+  return !Number.isNaN(time.getTime()) && time.toISOString().startsWith(day);
+}
+
 /** An address can be typed, or come from an older SubMon. What makes no sense in it is not asked for. */
 function askedBy({ kind, type, from, to, title, q }: Filters, page: number): EventFilters {
-  const isDay = (day: string) => /^(19[789]\d|20\d\d|21\d\d)-\d\d-\d\d$/.test(day);
   const query = q.trim().slice(0, 200);
   return {
     page,
@@ -147,7 +157,6 @@ function Day({
 }
 
 interface ListProps {
-  page: number;
   isBusy: boolean;
   onTurn: (page: number) => void;
 }
@@ -171,6 +180,7 @@ function Listed({ isOld, onTurn, children, ...pager }: Omit<ListProps, "isBusy">
   );
 }
 interface ListedProps {
+  page: number;
   pages: number;
   total: number;
   of: string;
@@ -179,8 +189,9 @@ interface ListedProps {
   children: ReactNode;
 }
 
-function Events({ asked, page, isBusy, onTurn }: ListProps & { asked: EventFilters }) {
+function Events({ asked, isBusy, onTurn }: ListProps & { asked: EventFilters }) {
   const names = useLanguageNames();
+  const [params] = useSearchParams();
   const { data, error, refetch, isPlaceholderData } = useQuery({
     ...activityQuery(asked),
     placeholderData: keepPreviousData,
@@ -191,11 +202,14 @@ function Events({ asked, page, isBusy, onTurn }: ListProps & { asked: EventFilte
   const { page: _, ...filters } = asked;
   const isFiltered = Object.keys(filters).length > 0;
   const name = data.items.find(({ place }) => place?.title_id === asked.title)?.place?.name;
+  const ofAll = new URLSearchParams(params);
+  for (const each of ["title", "page"]) ofAll.delete(each);
   return (
     <>
+      <h2 className="hidden">History</h2>
       {asked.title !== undefined && (
         <p className="notice">
-          Only of {name ? <bdi>{name}</bdi> : "one title"}. <Link to="?tab=history">Show all titles</Link>
+          Only of {name ? <bdi>{name}</bdi> : "one title"}. <Link to={`?${ofAll}`}>Show all titles</Link>
         </p>
       )}
       <p className="hidden" role="status">
@@ -214,7 +228,7 @@ function Events({ asked, page, isBusy, onTurn }: ListProps & { asked: EventFilte
           </Empty>
         )
       ) : (
-        <Listed {...data} page={page} of="entry" many="entries" isOld={isPlaceholderData} onTurn={onTurn}>
+        <Listed {...data} of="entry" many="entries" isOld={isPlaceholderData} onTurn={onTurn}>
           <EventList events={data.items} names={names} />
         </Listed>
       )}
@@ -231,7 +245,7 @@ const STATES: Record<Scan["state"], string> = {
   needs_confirmation: "Waits for you",
 };
 
-function Scans({ page, isBusy, onTurn }: ListProps) {
+function Scans({ page, isBusy, onTurn }: ListProps & { page: number }) {
   const { data, error, refetch, isPlaceholderData } = useQuery({
     ...scansQuery(page),
     placeholderData: keepPreviousData,
@@ -247,7 +261,7 @@ function Scans({ page, isBusy, onTurn }: ListProps) {
       {error && !data && <Failure problem={error} onRetry={refetch} />}
       {data?.total === 0 && <Empty title="No folder was scanned yet." />}
       {data && data.total > 0 && (
-        <Listed {...data} page={page} of="scan" isOld={isPlaceholderData} onTurn={onTurn}>
+        <Listed {...data} of="scan" isOld={isPlaceholderData} onTurn={onTurn}>
           <ul className="scans">
             {data.items.map((scan) => (
               <ScanRow key={scan.id} scan={scan} />

@@ -145,7 +145,14 @@ function profileRows(change: ProfileChange, names: Names): Row[] {
         typeof value === "string" ? HEARING_IMPAIRED[value] : value ? "count" : "do not count",
       ];
     }),
-    ...("default_before" in change ? [["Used where none is set", "Yes"] as Row] : []),
+    ...("default_before" in change
+      ? [
+          [
+            "Used where none is set",
+            change.default_before ? `Yes, in place of ${isolated(change.default_before)}` : "Yes",
+          ] as Row,
+        ]
+      : []),
   ];
 }
 

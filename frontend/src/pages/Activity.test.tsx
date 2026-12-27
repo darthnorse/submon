@@ -1,8 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation } from "react-router";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { HistoryEvent, Scan } from "../api";
-import { type Answers, type Asked, page, serve, show } from "../test-api";
+import { type Answers, type Asked, page, pass, serve, show } from "../test-api";
 import Activity from "./Activity";
 
 const idle = { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, paused: false, running: null };
@@ -81,6 +81,9 @@ function open(at: string, more: Answers = {}) {
   );
   return asked;
 }
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 test("the filters of the history are in the address and are asked for", async () => {
   const asked = open("?tab=history&kind=replaced&type=video&from=2026-12-20&title=4&page=2");
@@ -131,3 +134,67 @@ test("each scan says who started it and what it came to", async () => {
   const tabs = within(screen.getByRole("navigation", { name: "Activity" }));
   expect(tabs.getByRole("link", { name: "Scans" }).getAttribute("aria-current")).toBe("page");
 });
+
+test("the pages are those of the answer", async () => {
+  open("?tab=history&page=9", {
+    "GET /activity": () => [200, { items: [event(1)], total: 30, page: 2, pages: 2 }],
+  });
+  expect(await screen.findByText("2 of 2")).toBeTruthy();
+});
+
+test("a day that no calendar has is not asked for", async () => {
+  const asked = open("?tab=history&from=2026-02-31&to=2024-02-29");
+  await screen.findAllByRole("listitem");
+  expect(asked).toEqual([{ page: "1", to: "2024-02-29" }]);
+});
+
+test("all titles are shown with the other filters as they are", async () => {
+  open("?tab=history&kind=replaced&from=2026-12-20&q=alien&title=4&page=2");
+  fireEvent.click(await screen.findByRole("link", { name: "Show all titles" }));
+  await waitFor(() => expect(address).toBe("?tab=history&kind=replaced&from=2026-12-20&q=alien"));
+});
+
+test.each(["", "?tab=history"])("under the name of the page, no heading of %o skips a level", async (at) => {
+  open(at);
+  await screen.findAllByRole("listitem");
+  const levels = screen.getAllByRole("heading").map(({ tagName }) => Number(tagName[1]));
+  expect(levels[0]).toBe(1);
+  for (const [place, level] of levels.entries())
+    expect(level).toBeLessThanOrEqual((levels[place - 1] ?? 0) + 1);
+});
+
+test.each([
+  ["", "/scans", 5],
+  ["?tab=history", "/activity", 10],
+])(
+  "at %o the list is loaded again while something changes, and once more at the end",
+  async (at, path, pace) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let progress: object = { probes: 3 };
+    let times = 0;
+    let sinceTheEnd: number | undefined;
+    open(at, {
+      [`GET ${path}`]: () => {
+        times += 1;
+        if (sinceTheEnd !== undefined) sinceTheEnd += 1;
+        return path === "/scans" ? page(scan({})) : page(event(1));
+      },
+      "GET /progress": () => {
+        if ("waiting" in progress) sinceTheEnd ??= 0;
+        return [200, { ...idle, ...progress }];
+      },
+    });
+    await screen.findAllByRole("listitem");
+    await pass(31);
+    expect(Math.abs(times - 1 - 30 / pace)).toBeLessThanOrEqual(1);
+    progress = { waiting: 5 };
+    await pass(16);
+    expect(sinceTheEnd).toBe(1);
+    const settled = times;
+    await pass(600);
+    expect(times).toBe(settled);
+    progress = { scans: 1, paused: true };
+    await pass(600);
+    expect(times).toBeLessThanOrEqual(settled + 1);
+  },
+);

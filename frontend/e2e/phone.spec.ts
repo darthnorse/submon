@@ -209,6 +209,13 @@ test.describe("with the example library", () => {
     await page.goto("/");
     const chart = page.getByRole("slider", { name: "Coverage on a day" });
     await expect(chart).toBeVisible();
+    const middle = (place: Locator) =>
+      place.evaluate((element) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        return (top + bottom) / 2;
+      });
+    const scan = await middle(page.getByRole("button", { name: "Scan now" }));
+    expect(Math.abs(scan - (await middle(heading(page, "Overview"))))).toBeLessThan(12);
     await look(page, "28-overview");
     const today = await chart.getAttribute("aria-valuetext");
     await chart.tap({ position: { x: 180, y: 120 } });

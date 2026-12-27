@@ -572,3 +572,40 @@ test.each([
   expect(await screen.findByRole("button", { name: words })).toBeTruthy();
   expect(screen.getAllByRole("button")).toHaveLength(1);
 });
+
+test("the few newest events lead to all of this title", async () => {
+  const event = (id: number) => ({
+    ...{
+      id,
+      at: "2026-12-26T12:00:00Z",
+      day: "2026-12-26",
+      kind: "replaced",
+      reason: null,
+      actor: "schedule",
+    },
+    ...{ file_id: 5, place: null, detail: { type: "video", path: "a.mkv" } },
+  });
+  const asked: unknown[] = [];
+  open(() => title, {
+    "GET /activity": ({ query }) => {
+      asked.push(query);
+      return [200, { items: [1, 2, 3, 4, 5, 6].map(event), total: 1204, page: 1, pages: 49 }];
+    },
+  });
+  const all = await screen.findByRole("link", { name: "All 1,204" });
+  expect(all.getAttribute("href")).toBe("/activity?tab=history&title=1");
+  expect(asked).toEqual([{ title: "1", page: "1" }]);
+  expect(within(screen.getByRole("region", { name: "History" })).getAllByRole("listitem")).toHaveLength(5);
+});
+
+const BARS = "The bars show when there is text on screen, from the start of the video to its end.";
+
+test("what the bars mean is said once one is drawn, and only then", async () => {
+  let answer: ReturnType<typeof lanes> = lanes(lane(8, { problem: "too_slow", cues: [], lines: 0 }));
+  open(() => title, { "GET /titles/1/lanes": () => answer });
+  const again = await screen.findByRole("button", { name: "Try again" });
+  expect(screen.queryByText(BARS)).toBeNull();
+  answer = lanes(lane(8));
+  fireEvent.click(again);
+  expect(await screen.findByText(BARS)).toBeTruthy();
+});

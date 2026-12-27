@@ -77,6 +77,8 @@ const DASHES = [undefined, "7 4", "2 4", "12 4 2 4"];
 const MOST_TOGETHER = DASHES.length;
 
 const said = (value: number | null | undefined) => (value == null ? "not recorded" : `${value}%`);
+/** What the picture shows until a day is chosen. */
+const LAST_RECORDED = "Last recorded";
 const short = (day: string) => dayName(day, { day: "numeric", month: "short" });
 
 interface Props {
@@ -91,8 +93,9 @@ export function HistoryChart({ days, lines }: Props) {
   const last = days.length - 1;
   const at = chosen === null ? null : Math.min(chosen, last);
   const { low } = axisOf(lines);
-  const day = days[at ?? last] ?? "";
-  const spoken = lines.map(({ name, values }) => `${name} ${said(values[at ?? last])}`).join(", ");
+  const spoken = lines.map(
+    (line) => `${line.name} ${said(at === null ? lastOf(line).value : line.values[at])}`,
+  );
 
   function onKeyDown(event: KeyboardEvent) {
     const now = at ?? last;
@@ -129,7 +132,7 @@ export function HistoryChart({ days, lines }: Props) {
         aria-valuemin={0}
         aria-valuemax={last}
         aria-valuenow={at ?? last}
-        aria-valuetext={`${dayName(day)}: ${spoken}`}
+        aria-valuetext={`${at === null ? LAST_RECORDED : dayName(days[at] ?? "")}: ${spoken.join(", ")}`}
         onKeyDown={onKeyDown}
         onFocus={() => setChosen((now) => now ?? last)}
         onBlur={() => setChosen(null)}
@@ -280,7 +283,7 @@ function Rows({ days, lines, at }: ShownProps) {
     <div className="in-rows">
       <p className="on-day">
         {at === null
-          ? "Last recorded"
+          ? LAST_RECORDED
           : dayName(days[at] ?? "", { weekday: "short", day: "numeric", month: "long" })}
       </p>
       {lines.map((line, place) => (
@@ -348,6 +351,12 @@ function AsTable({ days, lines }: Props) {
   );
 }
 
+/** Whether there is enough for a chart. A single day is no history. */
+export function hasLines(history: CoverageHistory, wanted: readonly string[]) {
+  const { recorded, lines } = linesOf(history, wanted, (code) => code);
+  return recorded.length >= 2 && lines.length > 0;
+}
+
 interface HistoryProps {
   history: CoverageHistory;
   /** The languages in the order of the overview. Others are not wanted any more. */
@@ -357,12 +366,15 @@ interface HistoryProps {
   isAway: boolean;
   /** Whether every folder was read to its end once. The day itself is recorded some minutes later. */
   isRead: boolean;
+  /** Whether a longer period has enough days. */
+  hasOlder: boolean;
 }
 
-/** The chart, or why there is none yet. A single day is no history. */
-export function History({ history, wanted, names, isAway, isRead }: HistoryProps) {
+/** The chart, or why there is none. */
+export function History({ history, wanted, names, isAway, isRead, hasOlder }: HistoryProps) {
   const { days, recorded, lines } = linesOf(history, wanted, names.of);
-  if (recorded.length >= 2 && lines.length > 0) return <HistoryChart days={days} lines={lines} />;
+  if (hasLines(history, wanted)) return <HistoryChart days={days} lines={lines} />;
+  if (hasOlder) return <p>Fewer than two days were recorded in this period. A longer one has more.</p>;
   if (isAway) return <p>Nothing is recorded while a folder is not available.</p>;
   if (wanted.length === 0) return <p>Starts once a language is wanted.</p>;
   if (recorded.length === 0 && !isRead) return <p>Starts once your library has been read.</p>;

@@ -141,8 +141,15 @@ test("a changed profile and changed settings are told in words", () => {
   expect(changed).toContain("New orderעברית, Swedish");
   expect(changed).toContain("Subtitles as picturesdo not count");
   expect(changed).toContain("Subtitles for the hearing impaireddo not count");
-  expect(changed).toContain("Used where none is setYes");
+  expect(changed).toContain("Used where none is setYesWho");
   expect(changed).toContain("WhoYou");
+  const other = opened({
+    kind: "profile_changed",
+    actor: "owner",
+    place: null,
+    detail: { ...profile, default_before: "Kids" },
+  });
+  expect(other).toContain("Used where none is setYes, in place of KidsWho");
   const settings = opened({
     kind: "settings_changed",
     actor: "owner",

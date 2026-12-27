@@ -102,6 +102,11 @@ export function Lanes({ file, names, lanes }: Props) {
   return (
     <div className="lanes">
       {lanes.error && !lanes.data && <Failure problem={lanes.error} onRetry={lanes.refetch} />}
+      {isDrawn && (
+        <p className="quiet">
+          The bars show when there is text on screen, from the start of the video to its end.
+        </p>
+      )}
       <ul aria-label="Subtitles along the running time">
         {rows.map(({ key, name, status, isOptional, subtitle, text }) => (
           <li className="lane-row" key={key}>

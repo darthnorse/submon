@@ -31,7 +31,10 @@ const open = (
   its: CoverageHistory,
   wanted = ["sv", "en"],
   state: { isAway?: boolean; isRead?: boolean } = {},
-) => render(<History history={its} wanted={wanted} names={names} isAway={false} isRead {...state} />);
+) =>
+  render(
+    <History history={its} wanted={wanted} names={names} isAway={false} isRead hasOlder={false} {...state} />,
+  );
 
 test("a chart begins with the first recorded day, and a day without a record is a gap", () => {
   const { days, lines } = linesOf(TWO, ["sv", "en"], of);
@@ -66,7 +69,7 @@ test("each day can be reached by keyboard, with the value of each language", () 
   open(TWO);
   const slider = screen.getByRole("slider", { name: "Coverage on a day" });
   const said = () => slider.getAttribute("aria-valuetext");
-  expect(said()).toBe("Saturday, 26 December 2026: Swedish 64%, English 94%");
+  expect(said()).toBe("Last recorded: Swedish 64%, English 94%");
   fireEvent.focus(slider);
   fireEvent.keyDown(slider, { key: "ArrowLeft" });
   expect(said()).toBe("Friday, 25 December 2026: Swedish not recorded, English not recorded");
@@ -77,6 +80,18 @@ test("each day can be reached by keyboard, with the value of each language", () 
   fireEvent.keyDown(slider, { key: "Escape" });
   expect(document.querySelector(".told")).toBeNull();
   expect(screen.getByText("The scale begins at 50%, not at 0.")).toBeTruthy();
+});
+
+test("before a day is chosen the slider says what the picture shows", () => {
+  open(
+    history({
+      en: { "2026-12-22": 90, "2026-12-23": 91 },
+      sv: { "2026-12-22": 60, "2026-12-24": 61 },
+    }),
+  );
+  const slider = screen.getByRole("slider");
+  expect(slider.getAttribute("aria-valuetext")).toBe("Last recorded: Swedish 61%, English 91%");
+  expect(document.querySelector(".ends")?.textContent).toBe("Swedish 61%English 91%");
 });
 
 test("the table has every day, the newest first", () => {

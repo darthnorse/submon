@@ -1,8 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation } from "react-router";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { type Overview as Numbers, progressQuery, queryClient } from "../api";
-import { type Answers, later, page, serve, show } from "../test-api";
+import { type Answers, later, page, pass, refusal, serve, show } from "../test-api";
 import Overview from "./Overview";
 
 const NAMES: Record<string, string> = { en: "English", sv: "Swedish" };
@@ -77,6 +77,29 @@ function open(numbers: () => Numbers, more: Answers = {}, at = "") {
     `/overview${at}`,
   );
   return sent;
+}
+afterEach(() => {
+  vi.useRealTimers();
+});
+/** How often each address was asked for, with the work as `now` says. */
+function counted(now: () => object, more: Answers = {}) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const times: Record<string, number> = {};
+  const count = (path: string, answer: Answers[string]) => ({
+    [`GET ${path}`]: (asked: Parameters<typeof answer>[0]) => {
+      times[path] = (times[path] ?? 0) + 1;
+      return answer(asked);
+    },
+  });
+  open(overview, {
+    ...count("/overview", () => [200, overview()]),
+    ...count("/coverage/history", () => [200, recorded("2026-12-25", "2026-12-26")]),
+    ...count("/activity", () => page()),
+    ...count("/review", () => [200, review({})]),
+    ...count("/roots", more["GET /roots"] ?? (() => page(root))),
+    "GET /progress": () => [200, { ...idle, ...now() }],
+  });
+  return times;
 }
 const part = (name: string) =>
   screen.findByRole("region", { name }).catch(() => screen.findByRole("complementary", { name }));
@@ -251,6 +274,188 @@ test("every folder is scanned by one button", async () => {
   });
   fireEvent.click(await screen.findByRole("button", { name: /Scan now/ }));
   await waitFor(() => expect(sent.map(({ body }) => body)).toEqual([{ root_id: 1 }, { root_id: 2 }]));
+});
+
+test("while something changes the numbers are loaded again, but not all the time", async () => {
+  const times = counted(() => ({ probes: 3 }));
+  await screen.findByRole("heading", { name: "Swedish 80%" });
+  await pass(45);
+  expect(times["/overview"]).toBeGreaterThanOrEqual(4);
+  expect(times["/overview"]).toBeLessThanOrEqual(6);
+});
+
+test("while the server names one video after the other, the numbers keep their pace", async () => {
+  let waiting = 1_000;
+  const times = counted(() => {
+    waiting -= 1;
+    return { waiting };
+  });
+  await screen.findByRole("heading", { name: "Swedish 80%" });
+  await pass(45);
+  expect(times["/overview"]).toBeGreaterThanOrEqual(4);
+  expect(times["/overview"]).toBeLessThanOrEqual(6);
+});
+
+test.each([
+  ["videos wait for the media server", { waiting: 5 }, root],
+  [
+    "a pause holds a scan",
+    { scans: 1, paused: true },
+    { ...root, scan: { id: 4, state: "queued", started_by: "schedule" } },
+  ],
+])("while %s nothing is loaded again", async (_, now, folder) => {
+  const times = counted(() => now, { "GET /roots": () => page(folder) });
+  await screen.findByRole("heading", { name: "Swedish 80%" });
+  await pass(5);
+  const before = { ...times };
+  await pass(600);
+  expect(times).toEqual(before);
+});
+
+test("when work ends, everything on the page is loaded again, once", async () => {
+  let probes = 1;
+  const times = counted(() => ({ probes }));
+  await screen.findByRole("heading", { name: "Swedish 80%" });
+  await pass(3);
+  const before = { ...times };
+  probes = 0;
+  await pass(4);
+  expect(times).toEqual(Object.fromEntries(Object.entries(before).map(([path, n]) => [path, n + 1])));
+  expect(Object.keys(times)).toHaveLength(5);
+  await pass(60);
+  expect(times["/overview"]).toBe((before["/overview"] ?? 0) + 1);
+});
+
+test("a stopped scan is forgotten when its folder is scanned again", async () => {
+  let folder: object = { ...root, scan: { id: 3, state: "running", started_by: "owner" } };
+  let progress: object = {
+    ...idle,
+    scans: 1,
+    running: { id: 3, root_id: 1, root_name: "Films", files_seen: 1 },
+  };
+  open(overview, {
+    "GET /roots": () => page(folder),
+    "GET /progress": () => [200, progress],
+    "POST /scans/3/stop": () => {
+      folder = { ...root, scan: { id: 3, state: "stopped" } };
+      progress = idle;
+      return [200, {}];
+    },
+    "POST /scans": () => {
+      folder = { ...root, scan: { id: 5, state: "running", started_by: "owner" } };
+      progress = { ...idle, scans: 1, running: { id: 5, root_id: 1, root_name: "Films", files_seen: 7 } };
+      return [200, {}];
+    },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+  await screen.findByText(/was stopped/);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).toBeNull());
+  expect(screen.getByText(/was stopped/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Scan now" }));
+  await screen.findByText("7 files so far");
+  expect(screen.queryByText(/was stopped/)).toBeNull();
+});
+
+test("a scan that ends or begins is seen without asking for the folders all the time", async () => {
+  let id = 3;
+  const files = (n: number) => ({ scans: 1, running: { id, root_id: 1, root_name: "Films", files_seen: n } });
+  let n = 0;
+  const times = counted(
+    () => {
+      n += 1;
+      return id ? files(n) : {};
+    },
+    {
+      "GET /roots": () =>
+        page({ ...root, scan: { id: 3, state: id ? "running" : "done", started_by: "owner" } }),
+    },
+  );
+  await screen.findByRole("button", { name: "Stop" });
+  await pass(5);
+  const before = times["/roots"];
+  await pass(30);
+  expect(times["/roots"]).toBe(before);
+  id = 0;
+  await pass(4);
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+});
+
+test("nothing is said to need no look before that is known", async () => {
+  const late = later();
+  open(overview, { "GET /review": () => late.answer });
+  await screen.findByRole("heading", { name: "Swedish 80%" });
+  const looks = await part("Needs a look");
+  expect(within(looks).queryByText("Nothing right now.")).toBeNull();
+  await act(async () => late.give([200, review({})]));
+  expect(await within(looks).findByText("Nothing right now.")).toBeTruthy();
+});
+
+test("a review that cannot be loaded says so", async () => {
+  open(overview, { "GET /review": () => refusal(400, "invalid", "The review is not there.") });
+  const looks = await part("Needs a look");
+  expect(await within(looks).findByRole("alert")).toBeTruthy();
+  expect(within(looks).queryByText("Nothing right now.")).toBeNull();
+});
+
+test("without the folders the page says what is wrong", async () => {
+  open(overview, { "GET /roots": () => refusal(400, "invalid", "The folders are not there.") });
+  const coverage = within(await part("Coverage by language"));
+  expect((await coverage.findByRole("alert")).textContent).toContain("The folders are not there.");
+});
+
+const recorded = (...days: string[]) => ({
+  from: "2026-12-20",
+  to: "2026-12-26",
+  languages: [
+    {
+      language: "sv",
+      points: days.map((day) => ({ day, ...counts(8, 0, 2) })),
+    },
+  ],
+});
+
+test("the lines of the filter before are dimmed", async () => {
+  const late = later();
+  open(overview, {
+    "GET /coverage/history": ({ query }) =>
+      query.kind ? late.answer : [200, recorded("2026-12-25", "2026-12-26")],
+  });
+  const chart = await screen.findByRole("slider");
+  expect(chart.closest(".old")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Show"), { target: { value: "movie" } });
+  await waitFor(() => expect(screen.getByRole("slider").closest(".old")).toBeTruthy());
+  await act(async () => late.give([200, recorded("2026-12-25", "2026-12-26")]));
+  await waitFor(() => expect(screen.getByRole("slider").closest(".old")).toBeNull());
+});
+
+test("a period with too few days leads to a longer one, when that has more", async () => {
+  const answer = (query: Record<string, string>) =>
+    query.days === "365" ? recorded("2026-10-01", "2026-10-02", "2026-12-26") : recorded("2026-12-26");
+  open(overview, { "GET /coverage/history": ({ query }) => [200, answer(query)] });
+  expect(
+    await screen.findByText("Fewer than two days were recorded in this period. A longer one has more."),
+  ).toBeTruthy();
+  expect(screen.queryByText("Starts tomorrow.")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Period"), { target: { value: "365" } });
+  expect(await screen.findByRole("slider")).toBeTruthy();
+});
+
+test("a longer period that could not be loaded hides no chart of another one", async () => {
+  open(overview, {
+    "GET /coverage/history": ({ query }) => {
+      if (query.days === "365") return refusal(400, "invalid", "Too long.");
+      return [200, query.days === "90" ? recorded("2026-12-25", "2026-12-26") : recorded("2026-12-26")];
+    },
+  });
+  await screen.findByText(/Too long/);
+  fireEvent.change(screen.getByLabelText("Period"), { target: { value: "90" } });
+  expect(await screen.findByRole("slider")).toBeTruthy();
+  expect(screen.queryByText(/Too long/)).toBeNull();
+});
+
+test("a history that has only begun starts tomorrow", async () => {
+  open(overview, { "GET /coverage/history": () => [200, recorded("2026-12-26")] });
+  expect(await screen.findByText("Starts tomorrow.")).toBeTruthy();
 });
 
 test("when work ends, the numbers are loaded again at once", async () => {

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   api,
@@ -21,15 +21,25 @@ import { plural } from "./text";
 
 const lookAgain = () => forget(progressQuery, rootsQuery, { queryKey: ["scans"] });
 
+interface Stopped {
+  root: number;
+  scan: number;
+  name: string;
+}
+
 /** Everything that SubMon does or still has to do, with the ways to hold it back. */
 export function Progress() {
   const { data: progress, error, refetch } = useQuery(progressQuery);
-  const { data: roots = [] } = useQuery({
-    ...rootsQuery,
-    refetchInterval: progress && progress.scans > 0 ? 2_000 : false,
-  });
+  const { data: roots = [] } = useQuery(rootsQuery);
+  // The scans of the folders are others only when these numbers are, which are asked for all the time.
+  const scans = progress && `${progress.scans} ${progress.running?.id}`;
+  const seen = useRef(scans);
+  useEffect(() => {
+    if (seen.current !== undefined && seen.current !== scans) forget(rootsQuery);
+    seen.current = scans;
+  }, [scans]);
   const { data: servers } = useQuery(serversQuery);
-  const [stopped, setStopped] = useState<string | null>(null);
+  const [stopped, setStopped] = useState<Stopped | null>(null);
   const pausing = useAction(async (paused: boolean) => {
     queryClient.setQueryData(
       settingsQuery.queryKey,
@@ -41,6 +51,8 @@ export function Progress() {
   if (!progress) return null;
   const { probes, checks, waiting, evaluations, paused, running } = progress;
   const scanning = roots.filter(isScanning);
+  if (stopped && roots.some(({ id, scan }) => id === stopped.root && scan && scan.id > stopped.scan))
+    setStopped(null);
   const server = servers?.[0];
   const rest = [
     probes > 0 && `${plural(probes, "video")} to read`,
@@ -59,7 +71,7 @@ export function Progress() {
             root={root}
             files={running?.root_id === root.id ? running.files_seen : null}
             isPaused={paused}
-            onStopped={() => setStopped(root.name)}
+            onStopped={(scan) => setStopped({ root: root.id, scan, name: root.name })}
           />
         ))}
         {rest.map((line) => (
@@ -79,7 +91,7 @@ export function Progress() {
       <p role="status" className="notice">
         {stopped !== null && (
           <>
-            The scan of <bdi>{stopped}</bdi> was stopped. What it found until then stays.
+            The scan of <bdi>{stopped.name}</bdi> was stopped. What it found until then stays.
           </>
         )}
       </p>
@@ -98,7 +110,7 @@ interface ScanningProps {
   /** Null while the scan waits. */
   files: number | null;
   isPaused: boolean;
-  onStopped: () => void;
+  onStopped: (scan: number) => void;
 }
 
 function Scanning({ root, files, isPaused, onStopped }: ScanningProps) {
@@ -106,7 +118,7 @@ function Scanning({ root, files, isPaused, onStopped }: ScanningProps) {
   const stopping = useAction(async () => {
     if (!scan) return;
     await ok(api.POST("/api/v1/scans/{id}/stop", { params: { path: { id: scan.id } } }));
-    onStopped();
+    onStopped(scan.id);
     lookAgain();
   });
   // Pausing holds back only what the schedule started.
