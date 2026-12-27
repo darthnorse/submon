@@ -1,23 +1,25 @@
 import type { Preview } from "../api";
 import { count } from "./text";
 
-type Counts = Preview["now"][number];
+type Counts = Pick<Preview["now"][number], "missing" | "unknown">;
 
 interface Props {
   now: Counts | undefined;
   after: Counts | undefined;
   isWanted: boolean;
-  isOptional: boolean;
+  /** Such as "optional". */
+  note?: string | false;
 }
 
 /** How many videos lack a language now and then, such as "120 becomes 80". */
-export function MissingChange({ now, after, isWanted, isOptional }: Props) {
+export function MissingChange({ now, after, isWanted, note }: Props) {
   if (!isWanted) return `${count(now?.missing ?? 0)}, no longer wanted`;
+  const noted = note && <span className="quiet">, {note}</span>;
   if (!now) {
     const { missing = 0, unknown = 0 } = after ?? {};
     return (
       <>
-        <b>{count(missing)}</b>, new{isOptional && <span className="quiet">, optional</span>}
+        <b>{count(missing)}</b>, new{noted}
         {unknown > 0 && <span className="quiet block">Unknown: {count(unknown)}</span>}
       </>
     );
@@ -35,7 +37,7 @@ export function MissingChange({ now, after, isWanted, isOptional }: Props) {
   return (
     <>
       {said("missing")}
-      {isOptional && <span className="quiet">, optional</span>}
+      {noted}
       {(now.unknown > 0 || (after?.unknown ?? 0) > 0) && (
         <span className="quiet block">Unknown: {said("unknown")}</span>
       )}

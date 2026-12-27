@@ -103,6 +103,8 @@ b {
 /* They only have the focus so that reading goes on from there. */
 main:focus,
 .reason:focus,
+.titles:focus,
+.picks:focus,
 h1:focus,
 h2:focus {
   outline: none;
@@ -918,22 +920,18 @@ details > .scrolls {
 }
 .titles .tick-box {
   width: 0;
-  padding: 9px 4px 9px 12px;
+  padding-inline: 12px;
+  cursor: default;
 }
 .tick-box > label {
   display: flex;
   align-items: center;
 }
+.tick-box input {
+  margin: 0;
+}
 .titles tr:has(.tick-box) > .tick-box + th {
   padding-left: 0;
-}
-/* Shift and a click would mark the text in between. */
-.titles tbody tr:has(.tick-box) {
-  -webkit-user-select: none;
-  user-select: none;
-}
-.titles tbody tr:has(.tick-box :checked) {
-  background: var(--raised);
 }
 .titles thead tr:has(.tick-box) > th {
   vertical-align: middle;
@@ -983,15 +981,12 @@ details > .scrolls {
   overflow-wrap: anywhere;
 }
 /* Above the line about the work, or above the keyboard, which covers that line. */
-:root:has(.is-unsaved, .picks) {
+:root:has(.picks) {
   --under: var(--below);
   scroll-padding-bottom: calc(max(var(--under), var(--keyboard)) + var(--covered) + 2rem);
 }
-:root:has(.is-unsaved, .picks):has(.working) {
+:root:has(.picks):has(.working) {
   --under: calc(1.4rem + 11px + var(--below));
-}
-:root:has(.is-unsaved) body {
-  padding-bottom: calc(3rem + var(--below) + var(--keyboard));
 }
 /* So that it stays where it is when the end of the page is reached. */
 :root:has(.picks) body {
@@ -2116,6 +2111,16 @@ dialog > * + * {
   .profiles > aside > .saving {
     border-top: 1px solid var(--rule);
   }
+  :root:has(.is-unsaved) {
+    --under: var(--below);
+    scroll-padding-bottom: calc(max(var(--under), var(--keyboard)) + var(--covered) + 2rem);
+  }
+  :root:has(.is-unsaved):has(.working) {
+    --under: calc(1.4rem + 11px + var(--below));
+  }
+  :root:has(.is-unsaved) body {
+    padding-bottom: calc(3rem + var(--below) + var(--keyboard));
+  }
   .saving.is-unsaved {
     top: auto;
     bottom: max(var(--under), var(--keyboard));
@@ -2173,12 +2178,6 @@ dialog > * + * {
   }
   .controls > button {
     justify-self: start;
-  }
-  .folded {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 10px;
   }
   .picks > .set {
     flex: 1 1 18rem;
@@ -2409,6 +2408,13 @@ dialog > * + * {
   .titles tbody :is(th, .tick-box) {
     padding-block: 12px;
   }
+  .titles tbody .tick-box,
+  .tick-box > label {
+    padding-inline: 11px;
+  }
+  .titles thead .tick-box {
+    padding-inline: 0;
+  }
   .titles thead tr:has(.tick-box) > th {
     padding-block: 0;
   }
@@ -2439,7 +2445,8 @@ dialog > * + * {
   .looks li {
     padding-block: 0;
   }
-  .lines + .onward {
+  .lines + .onward,
+  .use > .onward {
     margin-top: 14px;
   }
 }

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import {
   ApiProblem,
   api,
@@ -29,9 +29,12 @@ interface Props {
   titles: TitleSelection;
   profiles: readonly Profile[];
   names: Names;
-  /** What else can be selected. */
-  children: ReactNode;
+  /** What all that can be selected is called, if there is more. */
+  offer: string | false | undefined;
+  onTakeAll: () => void;
   onClear: () => void;
+  /** Tells what was done. */
+  onSet: (said: string) => void;
 }
 
 interface Asked {
@@ -42,19 +45,34 @@ interface Asked {
 }
 
 /** For the titles that are ticked: how many there are, and the profile to give them. */
-export function PickBar({ selected, titles, profiles, names, children, onClear }: Props) {
+export function PickBar({ selected, titles, profiles, names, offer, onTakeAll, onClear, onSet }: Props) {
   const bar = useRef<HTMLElement>(null);
-  useAboveKeyboard(bar, true);
   const [chosen, setChosen] = useState("");
   const [asked, setAsked] = useState<Asked | null>(null);
-  const [said, setSaid] = useState("");
-  if (selected > 0 && said) setSaid("");
+  // The last title can go from the library while the dialog is open.
+  const isShown = selected > 0 || asked !== null;
+  useAboveKeyboard(bar, isShown);
+  // It has just come, perhaps over the row that was ticked with the keyboard.
+  useLayoutEffect(() => {
+    if (isShown) document.activeElement?.closest("tbody tr")?.scrollIntoView({ block: "nearest" });
+  }, [isShown]);
   const profile = profiles.find(({ id }) => `${id}` === chosen) ?? null;
+  if (!isShown) return null;
   return (
-    <section className="picks" aria-label="Selected titles" ref={bar}>
-      <p role="status">{selected > 0 ? `${count(selected)} selected` : said || "None selected"}</p>
-      {selected > 0 && <Button onClick={onClear}>Clear</Button>}
-      {children}
+    <section className="picks" aria-label="Selected titles" ref={bar} tabIndex={-1}>
+      <p role="status">{count(selected)} selected</p>
+      <Button onClick={onClear}>Clear</Button>
+      {offer && (
+        <Button
+          onClick={() => {
+            onTakeAll();
+            // This button goes.
+            bar.current?.focus({ preventScroll: true });
+          }}
+        >
+          {offer}
+        </Button>
+      )}
       <span className="set">
         <select
           aria-label="Profile to set"
@@ -68,11 +86,7 @@ export function PickBar({ selected, titles, profiles, names, children, onClear }
             </option>
           ))}
         </select>
-        <Button
-          primary
-          disabled={selected === 0}
-          onClick={() => setAsked({ titles, number: selected, profile })}
-        >
+        <Button primary onClick={() => setAsked({ titles, number: selected, profile })}>
           Set profile
         </Button>
       </span>
@@ -83,8 +97,7 @@ export function PickBar({ selected, titles, profiles, names, children, onClear }
           onClose={() => setAsked(null)}
           onDone={(number) => {
             setAsked(null);
-            onClear();
-            setSaid(
+            onSet(
               asked.profile
                 ? `${isolated(asked.profile.name)} is set for ${plural(number, "title")}.`
                 : number === 1
@@ -140,7 +153,7 @@ function Question({ asked: { titles, number, profile }, names, onClose, onDone }
             primary
             busy={setting.busy}
             waiting="Setting…"
-            disabled={!data || isFetching}
+            held={!data || isFetching}
             onClick={() => data && setting.start(data)}
           >
             Set profile
@@ -154,7 +167,12 @@ function Question({ asked: { titles, number, profile }, names, onClose, onDone }
       {!data && !error && <p className="quiet">Working it out…</p>}
       {data && (
         <div className="impact" aria-busy={isFetching}>
-          <Impact preview={data} number={number} isForFolder={profile === null} names={names} />
+          <Impact
+            preview={data}
+            number={Array.isArray(titles) ? number : null}
+            isForFolder={profile === null}
+            names={names}
+          />
         </div>
       )}
     </Dialog>
@@ -163,19 +181,24 @@ function Question({ asked: { titles, number, profile }, names, onClose, onDone }
 
 interface ImpactProps {
   preview: PickPreview;
-  /** How many were selected. */
-  number: number;
+  /** How many were ticked. Null for all that match, of which some can match no longer and still be there. */
+  number: number | null;
   isForFolder: boolean;
   names: Names;
 }
 
 function Impact({ preview, number, isForFolder, names }: ImpactProps) {
   const { titles, titles_changed, picks, now, after } = preview;
-  if (titles === 0) return <p>None of these titles is in the library now.</p>;
-  const gone = number - titles;
-  const isSame = (one: PickPreview["now"][number]) => (other: PickPreview["now"][number]) =>
-    one.language === other.language && one.required === other.required;
-  const rows = [...after, ...now.filter((each) => !after.some(isSame(each)))];
+  if (titles === 0)
+    return (
+      <p>
+        {number === null
+          ? "Nothing matches these filters now."
+          : "None of these titles is in the library now."}
+      </p>
+    );
+  const gone = number === null ? 0 : number - titles;
+  const languages = [...new Set([...after, ...now].map(({ language }) => language))];
   return (
     <>
       {gone > 0 && (
@@ -184,30 +207,55 @@ function Impact({ preview, number, isForFolder, names }: ImpactProps) {
         </p>
       )}
       <p>{whatChanges(titles_changed, picks, isForFolder)}</p>
-      {titles_changed > 0 && rows.length > 0 && (
+      {titles_changed > 0 && languages.length > 0 && (
         <>
           <h3>Missing if you set it</h3>
           <dl className="facts numbers-of">
-            {rows.map((each) => (
-              <Fragment key={`${each.language} ${each.required}`}>
-                <dt>
-                  <bdi>{names.of(each.language)}</bdi>
-                </dt>
-                <dd>
-                  <MissingChange
-                    now={now.find(isSame(each))}
-                    after={after.find(isSame(each))}
-                    isWanted={after.includes(each)}
-                    isOptional={!each.required}
-                  />
-                </dd>
-              </Fragment>
-            ))}
+            {languages.map((code) => {
+              const [before, then] = [of(now, code), of(after, code)];
+              return (
+                <Fragment key={code}>
+                  <dt>
+                    <bdi>{names.of(code)}</bdi>
+                  </dt>
+                  <dd>
+                    <MissingChange
+                      now={together(before)}
+                      after={together(then)}
+                      isWanted={then.length > 0}
+                      note={howWanted(before, then)}
+                    />
+                  </dd>
+                </Fragment>
+              );
+            })}
           </dl>
         </>
       )}
     </>
   );
+}
+
+type Wanted = PickPreview["now"];
+
+const of = (all: Wanted, code: string) => all.filter(({ language }) => language === code);
+
+/** Some titles can require a language that is optional for others. */
+const together = (rows: Wanted) =>
+  rows.length === 0
+    ? undefined
+    : {
+        missing: rows.reduce((sum, { missing }) => sum + missing, 0),
+        unknown: rows.reduce((sum, { unknown }) => sum + unknown, 0),
+      };
+
+function howWanted(before: Wanted, then: Wanted) {
+  const [was, is] = [before, then].map((rows) => new Set(rows.map(({ required }) => required)));
+  if (!was || !is) return false;
+  if (is.size === 2) return "optional for some";
+  if (is.has(false)) return was.has(true) ? "now optional" : "optional";
+  if (was.size === 2) return "now required for all";
+  return was.has(false) && "now required";
 }
 
 function whatChanges(titles: number, picks: number, isForFolder: boolean) {

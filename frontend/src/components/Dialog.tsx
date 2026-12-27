@@ -23,6 +23,13 @@ export function useModal() {
 export function Dialog({ title, children, action, busy, onClose }: Props) {
   const dialog = useModal();
   const heading = useId();
+  const hasAction = Boolean(action);
+  // It can go while it has the focus.
+  useEffect(() => {
+    const open = dialog.current;
+    if (!hasAction && !open?.contains(document.activeElement))
+      open?.querySelector<HTMLElement>(".buttons > :last-child")?.focus();
+  }, [hasAction, dialog]);
   return (
     <dialog
       ref={dialog}

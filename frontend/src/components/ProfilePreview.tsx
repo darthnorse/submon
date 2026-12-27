@@ -74,9 +74,10 @@ export function ProfilePreview({ profile, policy, isChanged, hasOthers, names }:
                       now={now.find(({ language }) => language === code)}
                       after={after?.find(({ language }) => language === code)}
                       isWanted={policy.rules.some(({ language }) => language === code)}
-                      isOptional={policy.rules.some(
-                        ({ language, required }) => language === code && !required,
-                      )}
+                      note={
+                        policy.rules.some(({ language, required }) => language === code && !required) &&
+                        "optional"
+                      }
                     />
                   ) : (
                     "…"

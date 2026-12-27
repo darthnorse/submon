@@ -14,23 +14,27 @@ export function useAboveKeyboard(of: RefObject<HTMLElement | null>, isOn: boolea
       style.setProperty("--keyboard", `${Math.max(0, Math.round(keyboard))}px`);
       style.setProperty("--covered", `${element.offsetHeight}px`);
     };
-    const show = () => {
+    const measuredField = () => {
       measure();
       const field = document.activeElement;
-      if (!field?.matches("input, select") || element.contains(field)) return;
-      // The bars of Safari change their size while the page is scrolled. A field that has left the window stays out.
-      const { top } = field.getBoundingClientRect();
-      if (top >= 0 && top < innerHeight) field.scrollIntoView({ block: "nearest" });
+      return field?.matches("input, select") && !element.contains(field) ? field : null;
+    };
+    const show = () => measuredField()?.scrollIntoView({ block: "nearest" });
+    // The bars of Safari change their size while the page is scrolled. A field that has left the window stays out.
+    const keep = () => {
+      const field = measuredField();
+      const { top } = field?.getBoundingClientRect() ?? { top: -1 };
+      if (top >= 0 && top < innerHeight) field?.scrollIntoView({ block: "nearest" });
     };
     show();
-    const observer = new ResizeObserver(show);
+    const observer = new ResizeObserver(keep);
     observer.observe(element);
-    view?.addEventListener("resize", show);
+    view?.addEventListener("resize", keep);
     view?.addEventListener("scroll", measure);
     document.addEventListener("focusin", show);
     return () => {
       observer.disconnect();
-      view?.removeEventListener("resize", show);
+      view?.removeEventListener("resize", keep);
       view?.removeEventListener("scroll", measure);
       document.removeEventListener("focusin", show);
       style.removeProperty("--keyboard");

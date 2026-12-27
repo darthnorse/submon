@@ -5,31 +5,20 @@ interface Props {
   name: string;
   /** For each filter, whether it is set. */
   isSet: unknown[];
-  /** A button that stays in sight beside them. */
-  beside?: ReactNode;
   children: ReactNode;
 }
 
 /** On a phone the filters take half of the screen, so they are behind a button. */
-export function Folded({ name, isSet, beside, children }: Props) {
+export function Folded({ name, isSet, children }: Props) {
   const [isOpen, setIsOpen] = useState(false);
-  if (!useIsNarrow())
-    return (
-      <>
-        {children}
-        {beside}
-      </>
-    );
+  if (!useIsNarrow()) return children;
   const number = isSet.filter(Boolean).length;
   return (
     <>
-      <div className="folded">
-        <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)}>
-          {name}
-          {number > 0 && `, ${number} set`}
-        </button>
-        {beside}
-      </div>
+      <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)}>
+        {name}
+        {number > 0 && `, ${number} set`}
+      </button>
       {isOpen && children}
     </>
   );

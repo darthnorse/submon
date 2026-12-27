@@ -174,9 +174,9 @@ test("the table can be read with one language, with eight, and with two profiles
   await expect(lane(page, "Danish")).toBeVisible();
   await expect(lane(page, "English")).toBeHidden();
   await page.goto("/library");
-  await expect(headers).toHaveText(["Title", "Subtitles", "Profile"]);
+  await expect(headers).toHaveText(["", "Title", "Subtitles", "Profile"]);
   await page.getByLabel("Profile").selectOption("Danish only");
-  await expect(headers).toHaveText(["Title", "Danish", "Profile"]);
+  await expect(headers).toHaveText(["", "Title", "Danish", "Profile"]);
   await expect(page.getByText("1 title", { exact: true }).last()).toBeVisible();
   expect(page.url()).toContain(`profile=${other.id}`);
   await openTitle(page, "Die Hard");
@@ -192,9 +192,23 @@ test("a profile for several movies, with the keyboard and the mouse", async ({ p
   await page.goto("/library");
   const number = page.getByRole("region", { name: "Selected titles" }).getByRole("status");
   const rows = page.locator("tbody tr");
-  await page.getByRole("button", { name: "Select" }).click();
-  await rows.nth(1).click();
-  await rows.nth(3).click({ modifiers: ["Shift"] });
+  const bar = page.locator(".picks");
+  await expect(rows.first()).toBeVisible();
+  await expect(bar).toHaveCount(0);
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme });
+    if (PICTURES) await photograph(page, `${PICTURES}/49-boxes-1440-${colorScheme}.png`, false);
+  }
+  // Beside the box, at the edge of its cell.
+  await rows
+    .nth(1)
+    .locator("td")
+    .first()
+    .click({ position: { x: 2, y: 2 } });
+  await rows
+    .nth(3)
+    .getByRole("checkbox")
+    .click({ modifiers: ["Shift"] });
   await expect(number).toHaveText("3 selected");
   expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
   await expect(rows.nth(3)).toBeFocused();
@@ -205,7 +219,6 @@ test("a profile for several movies, with the keyboard and the mouse", async ({ p
   await expect(number).toHaveText("4 selected");
   // The row with the focus is never below the bar.
   await page.keyboard.press("End");
-  const bar = page.locator(".picks");
   const [low, begin] = [await rows.last().boundingBox(), await bar.boundingBox()];
   expect(low && begin && low.y + low.height <= begin.y).toBe(true);
   await expectAccessible(page);
@@ -223,13 +236,51 @@ test("a profile for several movies, with the keyboard and the mouse", async ({ p
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(number).toHaveText("4 selected");
+
+  // Escape after a refusal, while the numbers are asked for again, only closes the dialog.
+  const api = "**/api/v1/titles/profile";
+  let show = () => {};
+  const held = new Promise<void>((resolve) => {
+    show = resolve;
+  });
+  await page.getByRole("button", { name: "Set profile" }).click();
+  await expect(dialog.getByText("4 titles get another profile.")).toBeVisible();
+  await page.route(`${api}/preview`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.route(api, async (route) => {
+    const body = { ...route.request().postDataJSON(), seen: "something else" };
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  const again = page.waitForRequest(`${api}/preview`);
+  await dialog.getByRole("button", { name: "Set profile" }).focus();
+  await page.keyboard.press("Enter");
+  await again;
+  await expect(dialog.getByRole("button", { name: "Setting…" })).toBeFocused();
+  show();
+  await expect(dialog.getByRole("alert")).toContainText("These are other titles by now.");
+  await expect(dialog.getByRole("button", { name: "Set profile" })).toBeFocused();
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(number).toHaveText("4 selected");
+  await page.unrouteAll();
+
   await page.getByRole("button", { name: "Set profile" }).click();
   await dialog.getByRole("button", { name: "Set profile" }).click();
-  await expect(number).toContainText("is set for 4 titles.");
-  await expect(rows.nth(1)).toContainText("Danish only", { timeout: 30_000 });
-  await rows.nth(1).focus();
-  await page.keyboard.press("Escape");
+  await expect(page.getByText("is set for 4 titles.")).toBeInViewport();
   await expect(bar).toHaveCount(0);
+  await expect(page.getByRole("grid")).toBeFocused();
+  await expect(rows.nth(1)).toContainText("Danish only", { timeout: 30_000 });
+  // The bar comes when the lowest row in sight is ticked, and does not cover it.
+  await rows.last().focus();
+  await page.keyboard.press("Space");
+  await expect(number).toHaveText("1 selected");
+  const [last, top] = [await rows.last().boundingBox(), await bar.boundingBox()];
+  expect(last && top && last.y + last.height <= top.y).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/library\/\d+$/);
   await page.goto("/activity?tab=history&kind=profile_picked");
   await expect(page.locator("li.event")).toHaveCount(4);
 

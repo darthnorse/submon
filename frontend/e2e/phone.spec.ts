@@ -26,8 +26,9 @@ async function expectTouchable(page: Page) {
       const dialog = document.querySelector("dialog:modal");
       const isShown = (element: Element) =>
         element.checkVisibility({ visibilityProperty: true }) && (!dialog || dialog.contains(element));
-      // A box to tick is as large as its label, and a link in a table as the row that does the same.
+      // A box to tick is as large as its label or its cell, and a link in a table as the row that does the same.
       const place = (element: Element) =>
+        element.closest("tbody .tick-box") ||
         (element.matches("input[type=checkbox], input[type=radio]") && element.closest("label")) ||
         element.closest("table tbody tr") ||
         element;
@@ -37,7 +38,7 @@ async function expectTouchable(page: Page) {
         .filter(isShown)
         .filter((element) => {
           const { width, height } = place(element).getBoundingClientRect();
-          return height < 43.5 || width < 24;
+          return height < 43.5 || width < (element.closest(".tick-box") ? 43.5 : 24);
         });
       const zooming = [...document.querySelectorAll("input, select, textarea")].filter(
         (field) => isShown(field) && Number.parseFloat(getComputedStyle(field).fontSize) < 16,
@@ -255,10 +256,22 @@ test.describe("with the example library", () => {
       await expect(page.getByText(place, { exact: true })).toBeVisible();
       await expect(page.getByRole("table")).toHaveAttribute("aria-busy", "false");
     };
-    await tap(page.getByRole("button", { name: "Select" }));
-    await expect(number).toHaveText("None selected");
-    await look(page, "43-selecting");
-    await tap(rows.nth(1));
+    await expect(rows.first()).toBeVisible();
+    await expect(bar).toHaveCount(0);
+    await look(page, "43-boxes");
+    if (PICTURES) {
+      for (const width of [320, 390])
+        for (const colorScheme of ["dark", "light"] as const) {
+          await page.setViewportSize({ width, height: 740 });
+          await page.emulateMedia({ colorScheme });
+          await photograph(page, `${PICTURES}/phone-43-boxes-${width}-${colorScheme}.png`, false);
+        }
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
+    await rows
+      .nth(1)
+      .locator("td")
+      .tap({ position: { x: 2, y: 2 } });
     await tap(rows.nth(2).getByRole("checkbox"));
     await expect(number).toHaveText("2 selected");
     expect(page.url()).toMatch(/library$/);
@@ -278,16 +291,16 @@ test.describe("with the example library", () => {
       await expectNoSidewaysScrolling(page);
     }
     await turn("Next", "2 of 2");
-    await tap(rows.first());
+    await tap(rows.first().getByRole("checkbox"));
     await expect(number).toHaveText("3 selected");
     await turn("Previous", "1 of 2");
     await expect(rows.getByRole("checkbox", { checked: true })).toHaveCount(2);
 
-    await tap(page.locator("thead label"));
+    await tap(page.getByText("Select all", { exact: true }));
     await expect(number).toHaveText("26 selected");
     await tap(page.getByRole("button", { name: "Select all 46 movies" }));
     await turn("Next", "2 of 2");
-    await tap(rows.first());
+    await tap(rows.first().getByRole("checkbox"));
     await expect(number).toHaveText("45 selected");
     const left = (await rows.first().getByRole("checkbox").getAttribute("aria-label")) ?? "";
     await page.getByLabel("Profile to set").selectOption("Danish only");
@@ -300,19 +313,21 @@ test.describe("with the example library", () => {
     await look(page, "45-set");
     await tap(dialog.getByRole("button", { name: "Set profile" }));
     await expect(dialog).toHaveCount(0);
-    await expect(number).toContainText("is set for 45 titles.");
+    await expect(page.getByText("is set for 45 titles.")).toBeInViewport();
+    await expect(bar).toHaveCount(0);
     await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
     // Without a reload, once it is worked out.
     await expect(rows.nth(1).getByRole("img", { name: /^Danish/ })).toBeVisible({ timeout: 30_000 });
     await expect(rows.nth(1).getByRole("img")).toHaveCount(1, { timeout: 30_000 });
     await expect(rows.first().getByRole("img")).toHaveCount(4);
     await look(page, "46-set");
-    await tap(page.getByRole("button", { name: "Done" }));
-    await expect(bar).toHaveCount(0);
     const found = await (await page.request.get(`/api/v1/titles?kind=movie&profile=${danish.id}`)).json();
     expect(found.total).toBe(45);
     await tap(page.getByRole("link", { name: left, exact: true }));
     await expect(page.getByLabel("Profile")).toHaveValue("");
+    await page.goto(`/profiles/${danish.id}?tab=use`);
+    await expect(page.getByRole("link", { name: "Choose it for single titles" })).toBeVisible();
+    await look(page, "47-profile-use");
   });
 
   test("the overview and the activity with a finger", async ({ page, submon }) => {

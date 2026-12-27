@@ -62,6 +62,15 @@ test("nothing that was changed is lost without a question", async ({ page, submo
   await button(page, /^Add Portuguese/).click();
   await expect(page.locator(".rule")).toHaveCount(1);
 
+  // Only in the narrow layout do the buttons to save stand at the bottom.
+  const kept = () =>
+    page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom));
+  await expect(page.locator(".is-unsaved")).toHaveCount(1);
+  expect(await kept()).toBe(48);
+  await page.setViewportSize({ width: 800, height: 900 });
+  expect(await kept()).toBeGreaterThan(80);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   const question = page.getByRole("dialog", { name: "Leave without saving?" });
   await page.getByRole("link", { name: "Coverage" }).click();
   await expect(question).toBeVisible();
