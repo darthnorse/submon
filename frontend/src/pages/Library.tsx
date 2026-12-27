@@ -24,6 +24,7 @@ import { Empty } from "../components/Empty";
 import { Failure } from "../components/Failure";
 import { Folded } from "../components/Folded";
 import { useFilters } from "../components/filters";
+import { openFinder } from "../components/finding";
 import { Heading } from "../components/Heading";
 import { Inspector } from "../components/Inspector";
 import { type Names, useLanguageNames } from "../components/LanguageTag";
@@ -36,7 +37,6 @@ import { PickBar } from "../components/PickBar";
 import { ProfileFilter } from "../components/ProfileFilter";
 import { countOf, filtersOf, isTicked, NO_PICKS, selectionOf, tick } from "../components/picks";
 import { whyNoLanguages } from "../components/reasons";
-import { Search } from "../components/Search";
 import { Select } from "../components/Select";
 import {
   KIND_NAMES,
@@ -167,7 +167,15 @@ function Library() {
       <div className="head">
         <Heading>Library</Heading>
         <div className="controls">
-          <Search value={filters.q} onChange={(q) => change({ q })} hint="Name, path or IMDb id" />
+          {asked.q && (
+            <Searched
+              query={asked.q}
+              onEnd={() => {
+                change({ q: "" });
+                focusHeading();
+              }}
+            />
+          )}
           <Folded
             name="Filters and order"
             isSet={[asked.show !== "all", asked.lang, asked.profile, asked.sort !== "name"]}
@@ -273,6 +281,24 @@ function Library() {
         />
       )}
     </>
+  );
+}
+
+const focusHeading = () => document.querySelector<HTMLElement>("main h1")?.focus({ preventScroll: true });
+
+/** The search of the bar, among the filters. */
+function Searched({ query, onEnd }: { query: string; onEnd: () => void }) {
+  return (
+    <div className="searched">
+      <button type="button" onClick={openFinder}>
+        <span className="quiet">Search:</span> <bdi>{query}</bdi>
+      </button>
+      <button type="button" aria-label="End the search" title="End the search" onClick={onEnd}>
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+          <path d="M1 1l10 10M11 1L1 11" stroke="currentColor" strokeWidth="2" />
+        </svg>
+      </button>
+    </div>
   );
 }
 

@@ -13,5 +13,8 @@ function mediaHook(query: string) {
 /** The width in styles.css where columns go below each other. */
 export const useIsNarrow = mediaHook("(max-width: 56rem)");
 
+/** Where the bar has no room for a field beside its links. */
+export const useIsBarNarrow = mediaHook("(max-width: 63rem)");
+
 /** Whether a finger is what the owner mostly points with. */
 export const useIsTouched = mediaHook("(pointer: coarse)");

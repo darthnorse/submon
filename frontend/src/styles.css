@@ -202,13 +202,140 @@ h2:focus {
   color: var(--text);
   border-bottom-color: currentColor;
 }
-.bar .theme {
+.bar .icon {
   min-width: 44px;
   min-height: 44px;
-  margin-left: auto;
   justify-content: center;
   background: none;
   border-color: transparent;
+}
+.bar nav[aria-label="Main"],
+.brand:has(+ .icon) {
+  margin-right: auto;
+}
+.finder:not(dialog) {
+  position: relative;
+  flex: 1 1 11rem;
+  max-width: 20rem;
+}
+.finder-field > input {
+  width: 100%;
+  background: var(--ground);
+}
+.finder .keys {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  translate: 0 -50%;
+  color: var(--quiet);
+  font-size: 0.875rem;
+  pointer-events: none;
+}
+.finder:not(dialog) > .found {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 4;
+  width: 27rem;
+  max-width: calc(100vw - var(--left) - var(--right));
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
+  background: var(--ground);
+  border: 1px solid var(--quiet);
+  border-radius: 2px;
+}
+.found > :is(p, .failure) {
+  margin: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.found > .hidden {
+  margin: 0;
+}
+.found [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+.found [role="option"]:focus {
+  outline: none;
+}
+.found [role="option"] + [role="option"] {
+  border-top: 1px solid var(--line);
+}
+.found [role="option"]:hover {
+  background: color-mix(in srgb, var(--raised) 60%, transparent);
+}
+.found [aria-selected="true"],
+.found [aria-selected="true"]:hover {
+  background: var(--raised);
+  box-shadow: inset 3px 0 var(--text);
+}
+.found :is(img, .no-poster) {
+  flex: none;
+  width: 36px;
+  height: 54px;
+  object-fit: cover;
+  background: var(--line);
+}
+.found [role="option"] > span:last-child {
+  min-width: 0;
+}
+.found bdi {
+  margin-right: 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.found .tags {
+  display: flex;
+  margin-top: 4px;
+}
+.found .tag::after {
+  content: none;
+}
+.finder.over-screen {
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: var(--seen, 100dvh);
+  margin: 0;
+  padding: env(safe-area-inset-top) 0 0;
+  border: 0;
+  border-radius: 0;
+}
+.finder.over-screen[open] {
+  display: flex;
+  flex-direction: column;
+}
+.over-screen > .finder-field {
+  display: flex;
+  gap: 10px;
+  padding: 8px var(--right) 8px var(--left);
+  border-bottom: 1px solid var(--rule);
+}
+.over-screen > .finder-field > input {
+  flex: 1;
+  min-width: 0;
+}
+.over-screen > .found {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: var(--below);
+}
+.over-screen > .found > :is(p, .failure) {
+  margin-inline: var(--left) var(--right);
+}
+.over-screen [role="option"] {
+  padding-inline: var(--left) var(--right);
+}
+:root:has(.over-screen[open]) {
+  overflow: hidden;
 }
 main {
   max-width: 1440px;
@@ -854,6 +981,21 @@ tbody th {
 }
 .controls input[type="search"] {
   width: 14rem;
+}
+.searched {
+  display: flex;
+  min-width: 0;
+}
+.searched > :first-child {
+  gap: 6px;
+  min-width: 0;
+  max-width: 24rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.searched > :last-child {
+  flex: none;
+  margin-left: -1px;
 }
 ::placeholder {
   color: var(--quiet);
@@ -2355,6 +2497,9 @@ dialog > * + * {
   .bar {
     gap: 0 12px;
   }
+  .brand {
+    margin-right: auto;
+  }
   .bar nav[aria-label="Main"] {
     order: 1;
     justify-content: space-between;
@@ -2364,6 +2509,21 @@ dialog > * + * {
     min-width: 44px;
     justify-content: center;
     padding: 0;
+  }
+}
+
+@media (max-width: 22.5rem) {
+  .bar {
+    column-gap: 4px;
+  }
+  .bar nav a {
+    font-size: 0.9375rem;
+  }
+  .bar nav[aria-label="Settings"] a {
+    padding: 0 4px;
+  }
+  .bar nav[aria-label="Main"] {
+    gap: 2px;
   }
 }
 

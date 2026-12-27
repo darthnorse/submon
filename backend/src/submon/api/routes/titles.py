@@ -10,7 +10,7 @@ from pathlib import Path, PurePath
 from time import monotonic
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -74,7 +74,6 @@ from submon.profiles.coverage import COUNTS, Counts, Tally, Wanted, preview_pick
 from submon.worker.schedule import request_scan
 from submon.worker.supervisor import Worker
 
-_PER_PAGE = 25
 _MOST_LANES = 20
 _LANES_LIMIT = 15.0
 """Seconds for all of them together."""
@@ -101,12 +100,13 @@ def list_titles(
     q: SearchText = "",
     sort: Sort = "name",
     page: PageNumber = 1,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> TitlePage:
     filters = Filters(show, lang, profile, q)
     counts = count_titles(db, filters)
     total, videos = map(sum, zip(*(counts[each] for each in MediaKind if kind in (None, each)), strict=True))
-    page, pages, skipped = turn_to(page, total, _PER_PAGE)
-    found = find_titles(db, filters, kind=kind, sort=sort, skip=skipped, limit=_PER_PAGE)
+    page, pages, skipped = turn_to(page, total, limit)
+    found = find_titles(db, filters, kind=kind, sort=sort, skip=skipped, limit=limit)
     return TitlePage(
         items=[
             ListedTitle(**vars(item), matching=found[item.id])

@@ -200,6 +200,17 @@ export const titlesQuery = (query: TitleFilters) =>
     },
   });
 
+const MOST_FOUND = 8;
+/** For the search in the bar: what the library finds, of both kinds, with the closest names first. */
+export const findQuery = (q: string) =>
+  queryOptions({
+    queryKey: ["titles", "find", q],
+    queryFn: async ({ signal }) => {
+      const query = { q, sort: "closest", limit: MOST_FOUND } as const;
+      return { ...(await ok(api.GET("/api/v1/titles", { params: { query }, signal }))), asked: q };
+    },
+  });
+
 export const titleQuery = (id: number) =>
   queryOptions({
     queryKey: ["title", id],

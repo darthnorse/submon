@@ -10,6 +10,7 @@ from sqlalchemy import (
     ColumnElement,
     Select,
     Subquery,
+    case,
     func,
     intersect,
     literal,
@@ -35,7 +36,8 @@ from submon.names.fold import fold
 from submon.profiles.coverage import SEGMENTS, Segment, in_scope, per_video
 
 type Show = Literal["all", "missing", "unknown", "embedded", "external", "unreadable"]
-type Sort = Literal["name", "year", "added"]
+type Sort = Literal["name", "year", "added", "closest"]
+"""`closest`: the names that are the query, then those that begin with it, then the others."""
 type LaneProblem = Literal["gone", "changed", "link", "too_large", "unreadable", "no_times", "too_slow"]
 
 MOST_STRETCHES = 5000
@@ -116,6 +118,10 @@ def find_titles(
             .subquery()
         )
         found = found.join(newest, newest.c.title_id == MediaTitle.id).order_by(newest.c.file.desc())
+    elif sort == "closest":
+        name = fold(filters.query)
+        begins = MediaTitle.search_name.startswith(name, autoescape=True)
+        found = found.order_by(case((MediaTitle.search_name == name, 0), (begins, 1), else_=2))
     in_order = found.order_by(MediaTitle.sort_name, MediaTitle.year, MediaTitle.id)
     return dict(db.execute(in_order.offset(skip).limit(limit)).all())
 

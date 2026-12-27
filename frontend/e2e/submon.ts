@@ -232,6 +232,16 @@ export async function makeLongShow(page: Page, seasons: number, length: number) 
 
 export const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
 
+/** By the search in the bar, which opens the library with it. */
+export async function search(page: Page, text: string) {
+  await page.keyboard.press("Control+k");
+  const field = page.getByRole("combobox", { name: "Find a title" });
+  await expect(field).toBeFocused();
+  await field.fill(text);
+  await field.press("Enter");
+  await expect(field).not.toBeFocused();
+}
+
 export async function setPassword(page: Page) {
   await page.goto("/");
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);

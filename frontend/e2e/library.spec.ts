@@ -8,6 +8,7 @@ import {
   makeExample,
   PICTURES,
   photograph,
+  search,
   send,
   takeAway,
   test,
@@ -18,7 +19,7 @@ import {
 test.use({ options: { hasExample: true } });
 test.setTimeout(120_000);
 
-const find = (page: Page) => page.getByRole("searchbox", { name: "Find" });
+const searched = (page: Page) => page.getByRole("button", { name: /^Search:/ });
 const chosen = (page: Page) => page.locator("tr[aria-selected=true]");
 const inspector = (page: Page) => page.getByRole("complementary", { name: "Selected title" });
 /** The heading has the name of the title apart from its surroundings, for right-to-left ones. */
@@ -44,12 +45,12 @@ test("a movie is found, and shows what it has and what is missing", async ({ pag
   await page.getByRole("link", { name: "Library" }).click();
   await expect(heading(page, "Library")).toBeFocused();
   await expect(page.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
-  await find(page).fill("die h");
+  await search(page, "die h");
   await expect(page.getByRole("row")).toHaveCount(2);
   await expect(inspector(page)).toContainText("DanishMissing");
-  await find(page).fill("amelie");
+  await search(page, "amelie");
   await expect(inspector(page)).toContainText("Amélie");
-  await find(page).fill("die h");
+  await search(page, "die h");
   await page.getByRole("link", { name: "Die Hard" }).first().click();
   await expect(titled(page, "Die Hard")).toBeVisible();
   await expect(page).toHaveTitle("Die Hard (1988), SubMon");
@@ -68,6 +69,54 @@ test("a movie is found, and shows what it has and what is missing", async ({ pag
   await expect(rows.nth(3).getByRole("cell").last()).toHaveText("Swedish");
   const imdb = page.getByRole("link", { name: "IMDb" });
   await expect(imdb).toHaveAttribute("rel", "noopener noreferrer");
+});
+
+test("a title is found from every page, with the keyboard", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await page.goto("/overview");
+  const field = page.getByRole("combobox", { name: "Find a title" });
+  const options = page.getByRole("listbox", { name: "Titles" }).getByRole("option");
+  await expect(field).toBeVisible();
+  const start = page.getByRole("button", { name: "Scan now" });
+  await start.focus();
+  await page.keyboard.press("/");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("a");
+  await expect(options).toHaveCount(9);
+  await page.keyboard.press("ArrowDown");
+  await expect(options.first()).toHaveAttribute("aria-selected", "true");
+  await expectAccessible(page);
+  if (PICTURES)
+    for (const colorScheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await photograph(page, `${PICTURES}/50-search-1440-${colorScheme}.png`, false);
+    }
+  await page.keyboard.press("Escape");
+  await expect(start).toBeFocused();
+  await expect(options).toHaveCount(0);
+
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("a");
+  await expect(options).toHaveCount(9);
+  await page.mouse.click(200, 700);
+  await expect(options).toHaveCount(0);
+  await expect(start).toBeFocused();
+
+  await page.keyboard.press("Meta+k");
+  await page.keyboard.type("zzz");
+  await expect(page.getByText("Nothing is called")).toBeVisible();
+  await field.fill("die h");
+  await expect(options.first()).toContainText("Die Hard");
+  await expect(options.first().getByRole("img", { name: "Danish: missing" })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(titled(page, "Die Hard")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+  for (const width of [1440, 1010, 900, 640, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expectNoSidewaysScrolling(page);
+    if (PICTURES) await photograph(page, `${PICTURES}/51-bar-${width}.png`, false);
+  }
 });
 
 test("filters, page and row survive a reload and the way back", async ({ page, submon }) => {
@@ -103,10 +152,10 @@ test("filters, page and row survive a reload and the way back", async ({ page, s
   await page.goBack();
   await expect(page.getByText("1 of 2", { exact: true })).toBeVisible();
 
-  await find(page).fill("nothing has this name");
+  await search(page, "nothing has this name");
   await expect(page.getByText("Nothing here matches.")).toBeVisible();
   await page.getByRole("link", { name: "Show everything" }).click();
-  await expect(find(page)).toHaveValue("");
+  await expect(searched(page)).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Pages" }).getByText("46 titles")).toBeVisible();
   await page.getByRole("link", { name: "Series 1" }).click();
   await expect(page.getByText("1 title with 16 episodes")).toBeVisible();
@@ -116,9 +165,9 @@ test("by keyboard: from the filters to a title and back", async ({ page, submon 
   await makeExample(page, submon);
   await page.goto("/library?q=die+hard");
   await expect(chosen(page)).toBeVisible();
-  await find(page).focus();
-  // Three selects, two tabs, and then the one row that is chosen.
-  for (let step = 0; step < 6; step += 1) await page.keyboard.press("Tab");
+  await searched(page).focus();
+  // The end of the search, three selects, two tabs, and then the one row that is chosen.
+  for (let step = 0; step < 7; step += 1) await page.keyboard.press("Tab");
   await expect(chosen(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
@@ -377,6 +426,10 @@ test("a header can be read on any picture, and nothing moves when one comes", as
     await page.unroute(pictures);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
+      // The bar follows a moment later, and is not as high with one as with the other.
+      await expect(
+        page.getByRole(width === 390 ? "button" : "combobox", { name: "Find a title" }),
+      ).toBeVisible();
       const box = async (part: string) => {
         const found = await page.locator(`.title-head ${part}`).boundingBox();
         if (!found) throw new Error(`${part} is not shown.`);

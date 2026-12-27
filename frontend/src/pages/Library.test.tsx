@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { Route, Routes } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { forget, type ListedTitle, type Profile, type Progress, queryClient } from "../api";
+import { Finder } from "../components/Finder";
 import {
   type Answers,
   type Asked,
@@ -101,9 +102,12 @@ function open(
     ...more,
   });
   show(
-    <Routes>
-      <Route path="/library/*" element={<Library />} />
-    </Routes>,
+    <>
+      <Finder />
+      <Routes>
+        <Route path="/library/*" element={<Library />} />
+      </Routes>
+    </>,
     `/library${at}`,
   );
 }
@@ -169,36 +173,55 @@ test("on a phone a row opens its page, and nothing is selected", async () => {
   await waitFor(() => expect(address.all).toBe("/library/2"));
 });
 
-test("the search waits for the owner, and a late answer replaces no newer one", async () => {
-  const asked: (string | undefined)[] = [];
-  const first = later();
-  open(({ query }) => {
-    asked.push(query.q);
-    if (query.q === "al") return first.answer as Promise<never>;
-    return listed(query.q === "alien" ? [title(1, "Alien")] : THREE);
-  });
-  await screen.findByRole("grid");
-  const field = screen.getByRole("searchbox");
-  const type = (value: string) => fireEvent.change(field, { target: { value } });
-  type("a");
-  type("al");
-  await waitFor(() => expect(asked).toEqual([undefined, "al"]));
-  expect(screen.getByRole("grid").getAttribute("aria-busy")).toBe("true");
-  expect(screen.getByText("Brazil")).toBeTruthy();
-  type("alien");
+/** In the bar of the page. */
+async function search(text: string) {
+  const field = await screen.findByRole("combobox", { name: "Find a title" });
+  act(() => field.focus());
+  fireEvent.change(field, { target: { value: text } });
+  fireEvent.keyDown(field, { key: "Enter" });
+}
+const searched = () => screen.queryByRole("button", { name: /^Search:/ });
+
+test("a search in the bar is shown among the filters, where it can be changed and taken away", async () => {
+  open(({ query }) => listed(query.q ? [title(1, "Alien")] : THREE), {}, "?sort=year&page=2");
+  await screen.findByText("Brazil");
+  expect(searched()).toBeNull();
+  await search("alien");
+  await waitFor(() => expect(address.all).toBe("/library?kind=movie&q=alien&sort=year"));
   await waitFor(() => expect(screen.queryByText("Brazil")).toBeNull());
-  await act(async () => first.give(listed([title(9, "Alarm")])));
-  expect(screen.queryByText("Alarm")).toBeNull();
-  expect(address.all).toBe("/library?q=alien");
-  expect((field as HTMLInputElement).value).toBe("alien");
+  expect(searched()?.textContent).toBe("Search: alien");
+  fireEvent.click(searched() as HTMLElement);
+  const field = screen.getByRole<HTMLInputElement>("combobox", { name: "Find a title" });
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe("alien");
+  fireEvent.keyDown(field, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "End the search" }));
+  await screen.findByText("Brazil");
+  expect(address.all).toBe("/library?kind=movie&sort=year");
+  expect(searched()).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
 });
 
-test("what is typed goes when everything is shown again", async () => {
+test("an old list stays, marked as old, until the one that was asked for is there", async () => {
+  const slow = later();
+  open(({ query }) => {
+    if (query.sort === "closest") return listed(THREE);
+    return query.q ? (slow.answer as Promise<never>) : listed(THREE);
+  });
+  await screen.findByRole("grid");
+  await search("alien");
+  await waitFor(() => expect(screen.getByRole("grid").getAttribute("aria-busy")).toBe("true"));
+  expect(screen.getByText("Brazil")).toBeTruthy();
+  await act(async () => slow.give(listed([title(1, "Alien")])));
+  await waitFor(() => expect(screen.queryByText("Brazil")).toBeNull());
+});
+
+test("the search goes when everything is shown again", async () => {
   open(({ query }) => listed(query.q ? [] : THREE), {}, "?q=zzz&show=missing");
   expect(await screen.findByText("Nothing here matches.")).toBeTruthy();
   fireEvent.click(screen.getByRole("link", { name: "Show everything" }));
   await screen.findByRole("grid");
-  expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("");
+  expect(searched()).toBeNull();
   expect(address.all).toBe("/library?kind=movie");
 });
 
@@ -649,7 +672,6 @@ test("on a phone the filters are behind a button that says how many are set", as
   open(() => listed(THREE));
   await screen.findByRole("table");
   const folded = () => screen.getByRole("button", { name: /^Filters and order/ });
-  expect(screen.getByRole("searchbox", { name: "Find" })).toBeTruthy();
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(folded().textContent).toBe("Filters and order");
   fireEvent.click(folded());
@@ -838,7 +860,7 @@ test("ticks stay when the page is turned or something else is searched", async (
   await screen.findByRole("row", { name: /Dune/ });
   fireEvent.click(box("Dune"));
   expect(number()).toBe("2 selected");
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "alien" } });
+  await search("alien");
   await screen.findByRole("row", { name: /Aliens/ });
   expect(ticked()).toEqual(["Alien"]);
   expect(number()).toBe("2 selected");
@@ -880,9 +902,9 @@ test.each([
 
 test("what was ticked elsewhere is not dropped without a word", async () => {
   await select((asked) => (asked.query.q ? listed([title(9, "Zelig")]) : paged(asked)), {}, "");
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "zelig" } });
+  await search("zelig");
   fireEvent.click(await screen.findByRole("checkbox", { name: "Zelig" }));
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
+  await search("");
   await screen.findByRole("row", { name: /Brazil/ });
   fireEvent.click(box("Select all on this page"));
   expect(number()).toBe("4 selected");
@@ -1004,7 +1026,7 @@ test.each([
 test("Escape leaves the selection alone", async () => {
   await select();
   fireEvent.click(box("Alien"));
-  fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Escape" });
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Order" }), { key: "Escape" });
   row(/Alien/).focus();
   press("Escape");
   expect(ticked()).toEqual(["Alien"]);

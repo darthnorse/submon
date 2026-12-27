@@ -232,6 +232,14 @@ def test_order(owner: Owner, world: World) -> None:
     assert names(owner.get("/titles", sort="added")) == ["Gamma", "Älpha", "beta"]
 
 
+def test_the_closest_names_come_first(owner: Owner, world: World) -> None:
+    for name in ("A Bit of It", "It Follows", "Bitter", "It", "Ítaca", "Other"):
+        world.film(name=name)
+    found = owner.get("/titles", q=" IT ", sort="closest", limit=3)
+    assert (names(found), found["total"]) == (["It", "It Follows", "Ítaca"], 5)
+    assert names(owner.get("/titles", q="it", sort="closest"))[3:] == ["A Bit of It", "Bitter"]
+
+
 def test_filters(owner: Owner, world: World) -> None:
     other = world.profile(OTHER)
     world.film(name="Both missing")
@@ -1244,6 +1252,8 @@ def test_two_subtitles_on_different_pages_want_the_same_name(owner: Owner, world
         ("/titles", {"profile": 2**63}),
         ("/titles", {"sort": "size"}),
         ("/titles", {"page": 0}),
+        ("/titles", {"limit": 0}),
+        ("/titles", {"limit": 101}),
         ("/titles", {"q": "x" * 5000}),
         ("/atlas", {"lang": "xx"}),
         ("/atlas", {"gaps": "maybe"}),

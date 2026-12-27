@@ -190,8 +190,15 @@ test.describe("with the example library", () => {
     await page.getByRole("combobox", { name: "Subtitles" }).selectOption("All");
     await tap(page.getByRole("button", { name: "Filters and order" }));
     await expect(page.getByRole("combobox")).toHaveCount(0);
-    await tap(page.getByRole("searchbox", { name: "Find" }));
-    await page.getByRole("searchbox", { name: "Find" }).fill("die h");
+    const field = page.getByRole("combobox", { name: "Find a title" });
+    const find = async (text: string) => {
+      await tap(page.getByRole("button", { name: "Find a title" }));
+      await expect(field).toBeFocused();
+      await field.fill(text);
+      await tap(page.getByRole("option", { name: "in the Library" }));
+      await expect(field).toHaveCount(0);
+    };
+    await find("die h");
     const row = page.getByRole("row", { name: /Die Hard/ });
     await expect(page.getByRole("row")).toHaveCount(2);
     await tap(row.getByRole("img", { name: "Danish: missing" }));
@@ -201,8 +208,8 @@ test.describe("with the example library", () => {
     await expect(page.getByRole("img", { name: /^Swedish: 40 lines/ })).toBeVisible();
     await look(page, "21-movie");
     await page.goBack();
-    await expect(page.getByRole("searchbox", { name: "Find" })).toHaveValue("die h");
-    await page.getByRole("searchbox", { name: "Find" }).fill("versions");
+    await expect(page.getByRole("button", { name: "Search: die h" })).toBeVisible();
+    await find("versions");
     await tap(page.getByRole("link", { name: "Versions" }));
     await expect(page.locator(".video")).toHaveCount(2);
     await look(page, "22-versions");
@@ -240,6 +247,66 @@ test.describe("with the example library", () => {
     await tap(page.getByRole("link", { name: "Videos not fully read" }));
     await expect(page.getByRole("button", { name: "Read again" })).toHaveCount(2);
     await look(page, "25-review-videos");
+  });
+
+  test("finding a title from any page with a finger", async ({ page, submon }) => {
+    await giveKeyboard(page);
+    await makeExample(page, submon);
+    await page.goto("/profiles");
+    const button = page.getByRole("button", { name: "Find a title" });
+    const field = page.getByRole("combobox", { name: "Find a title" });
+    const sheet = page.getByRole("dialog", { name: "Find a title" });
+    const options = page.getByRole("listbox", { name: "Titles" }).getByRole("option");
+    await tap(button);
+    await expect(field).toBeFocused();
+    const [its, screen] = [await sheet.boundingBox(), page.viewportSize()];
+    expect([its?.x, its?.y, its?.width, its?.height]).toEqual([0, 0, screen?.width, screen?.height]);
+    await field.fill("a");
+    await expect(options).toHaveCount(9);
+    await expect(options.last()).toHaveText(/^Show all \d+ in the Library$/);
+    await expectAccessible(page);
+    for (const each of await options.all())
+      expect((await each.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    // What the keyboard leaves of the screen has all of them, by scrolling in it.
+    await openKeyboard(page, 336);
+    await expect.poll(async () => (await sheet.boundingBox())?.height).toBe((screen?.height ?? 0) - 336);
+    await options.last().scrollIntoViewIfNeeded();
+    const last = await options.last().boundingBox();
+    expect((last?.y ?? 0) + (last?.height ?? 0)).toBeLessThanOrEqual((screen?.height ?? 0) - 336 + 1);
+    await expect(field).toBeInViewport({ ratio: 1 });
+    await openKeyboard(page, 0);
+    for (const [width, height] of [
+      [320, 568],
+      [844, 390],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await openKeyboard(page, 0);
+      await expectTouchable(page);
+      await expectNoSidewaysScrolling(page);
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        if (PICTURES)
+          await photograph(page, `${PICTURES}/phone-48-search-${width}-${colorScheme}.png`, false);
+      }
+    }
+    await tap(page.getByRole("button", { name: "Close" }));
+    await expect(sheet).toBeHidden();
+    await expect(button).toBeFocused();
+
+    await tap(button);
+    await field.fill("łódź");
+    await expect(options).toHaveCount(2);
+    await tap(options.last());
+    await expect(heading(page, "Library")).toBeFocused();
+    await expect(page).toHaveURL(/kind=series&q=/);
+    await tap(page.getByRole("button", { name: "Search: łódź" }));
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("łódź");
+    await field.fill("die hard");
+    await expect(options.first()).toContainText("Die Hard");
+    await tap(options.first());
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Die Hard");
   });
 
   test("a profile for many movies with a finger", async ({ page, submon }) => {

@@ -3067,8 +3067,9 @@ export interface operations {
                 lang?: string | null;
                 profile?: number | null;
                 q?: string;
-                sort?: "name" | "year" | "added";
+                sort?: "name" | "year" | "added" | "closest";
                 page?: number;
+                limit?: number;
             };
             header?: never;
             path?: never;
