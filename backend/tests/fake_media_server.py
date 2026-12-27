@@ -375,7 +375,9 @@ def own_certificate(folder: Path) -> ssl.SSLContext:
 
 
 @contextmanager
-def serving[Fake: Answering](server: Fake, tls: ssl.SSLContext | None = None) -> Iterator[Fake]:
+def serving[Fake: Answering](
+    server: Fake, tls: ssl.SSLContext | None = None, *, at: tuple[str, int] = ("127.0.0.1", 0)
+) -> Iterator[Fake]:
     """With `tls` it speaks that too, on the same port, as somebody who wants to read along would."""
     stopping = threading.Event()
 
@@ -437,7 +439,7 @@ def serving[Fake: Answering](server: Fake, tls: ssl.SSLContext | None = None) ->
             if not isinstance(sys.exception(), ssl.SSLError):
                 super().handle_error(request, client_address)
 
-    listener = Listener(("127.0.0.1", 0), Handler)
+    listener = Listener(at, Handler)
     listener.daemon_threads = True
     thread = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()

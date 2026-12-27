@@ -95,7 +95,7 @@ def make_media(path: Path, *, duration: float, audio: list[AudioSpec], subtitles
 - [ ] **Step 3:** Run `uv run pytest tests/test_gen.py`; expect import failures.
 - [ ] **Step 4:** Implement the generators. Video is a 64x36 `color` source at 1 fps. Subtitles are muxed with `-c:s copy`, or `mov_text` for `.mp4`. FFmpeg has no PGS encoder, so `make_pgs` writes the PCS, WDS, PDS, ODS and END segments itself.
 - [ ] **Step 5:** Run the tests; expect pass.
-- [ ] **Step 6:** Add CI on push and pull request: `actions/checkout`, `astral-sh/setup-uv`, install `ffmpeg espeak-ng`, `uv sync --locked`, then ruff check, format check, mypy and pytest. Pin actions to the latest releases by commit hash. Permissions `contents: read`.
+- [ ] **Step 6:** Add CI on push to `main`, on pull request and by hand: `actions/checkout`, `astral-sh/setup-uv`, install `ffmpeg espeak-ng`, `uv sync --locked`, then ruff check, format check, mypy and pytest. Pin actions to the latest releases by commit hash. Permissions `contents: read`.
 - [ ] **Step 7:** Commit "Add project skeleton, CI and synthetic media generators". Push the branch and confirm CI passes.
 
 ### Task 2: Probe and extract
