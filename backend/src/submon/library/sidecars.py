@@ -123,7 +123,7 @@ def mark_changed(db: Session, videos: Collection[int]) -> None:
     db.execute(
         update(ServerSubtitle)
         .where(among(ServerSubtitle.media_file_id, videos), ServerSubtitle.state == OnServer.BESIDE)
-        .values(state=OnServer.WAITING, file_version=None),
+        .values(file_version=None),
         execution_options={"synchronize_session": False},
     )
 

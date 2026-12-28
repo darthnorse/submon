@@ -164,8 +164,8 @@ class ServerSubtitles:
             select(ServerSubtitle)
             .join(MediaFile, MediaFile.id == ServerSubtitle.media_file_id)
             .where(
-                *(ServerSubtitle.sha256.is_not(None), ServerSubtitle.state != OnServer.WAITING),
-                *(ServerSubtitle.file_version == MediaFile.version, MediaFile.missing_since.is_(None)),
+                # Also those whose text is in a language that nothing needs: another can be in one that is.
+                *(ServerSubtitle.sha256.is_not(None), MediaFile.missing_since.is_(None)),
                 ServerSubtitle.judged_at < datetime.now(UTC) - _LOOK_AGAIN,
                 ServerSubtitle.id.not_in(self._held),
             )
@@ -199,11 +199,17 @@ class ServerSubtitles:
             store(_of_timing(result), language)
 
     def _look_again(self, held: ServerSubtitle) -> None:
-        content = self._fetch(held)
-        if content and _digest(content) != held.sha256:
+        if _digest(self._fetch(held)) != held.sha256:
             self._store(held, None, OnServer.WAITING, _stated(held))
-        else:
-            self._store(held, held.file_version, held.state, held.language, sha256=held.sha256)
+            return
+
+        def write(db: Session) -> None:
+            lock_writes(db)
+            # Nothing else, as a scan can have opened the question again meanwhile.
+            seen = update(ServerSubtitle).where(ServerSubtitle.id == held.id)
+            db.execute(seen.values(judged_at=datetime.now(UTC)))
+
+        write_surely(self._sessions, self._stopping, write)
 
     def _fetch(self, held: ServerSubtitle) -> bytes:
         """Empty when this one cannot be read. Raises ServerError when it is to be asked for later."""

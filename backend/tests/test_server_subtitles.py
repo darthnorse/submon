@@ -424,26 +424,75 @@ def test_another_media_server_has_none_of_them(shelf: Shelf, fake: FakeMediaServ
     assert status(shelf) == ("missing", "none")
 
 
+def a_week_later(shelf: Shelf) -> None:
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(ServerSubtitle).values(judged_at=datetime.now(UTC) - timedelta(days=8)))
+
+
 def test_another_text_in_the_same_place_is_judged_anew(
     shelf: Shelf, fake: FakeMediaServer, quick: Say
 ) -> None:
-    def a_week_later() -> None:
-        with sessions_of(shelf.client).begin() as db:
-            db.execute(update(ServerSubtitle).values(judged_at=datetime.now(UTC) - timedelta(days=8)))
-
     listed(shelf, fake, FakeSubtitle(7, FITS))
     judge(shelf)
     quick(OFF)
-    a_week_later()
+    a_week_later(shelf)
     judge(shelf)
     assert (status(shelf), asked(fake)) == (("external", "present"), 2)
     fake.subtitles[FILE] = [FakeSubtitle(7, to_srt(shift(SWEDISH, 9)).encode())]
     judge(shelf)
     assert asked(fake) == 2
-    a_week_later()
+    a_week_later(shelf)
     judge(shelf)
     judge(shelf)
     assert status(shelf) == ("missing", "server_wrong_timing")
+
+
+def test_a_right_one_that_the_server_no_longer_gives_does_not_count(
+    shelf: Shelf, plex: FakeMediaServer, quick: Say
+) -> None:
+    listed(shelf, plex, FakeSubtitle(7, FITS))
+    judge(shelf)
+    a_week_later(shelf)
+    plex.replies["/library/streams/7"] = Reply(404)
+    judge(shelf)
+    judge(shelf)
+    assert status(shelf) == ("missing", "server_unreadable")
+
+
+def test_another_text_can_be_in_the_language_that_is_missing(
+    shelf: Shelf, fake: FakeMediaServer, quick: Say
+) -> None:
+    listed(shelf, fake, FakeSubtitle(7, to_srt(TRUTH).encode(), tag=None))
+    judge(shelf)
+    assert status(shelf) == ("missing", "none")
+    fake.subtitles[FILE] = [FakeSubtitle(7, FITS, tag=None)]
+    a_week_later(shelf)
+    judge(shelf)
+    judge(shelf)
+    assert status(shelf) == ("external", "present")
+
+
+def test_a_look_at_the_same_text_keeps_what_a_scan_opened_again(
+    shelf: Shelf, plex: FakeMediaServer, quick: Say, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    beside = shelf.folder / f"{NAME}.de.srt"
+    beside.write_bytes(FITS)
+    scan(shelf)
+    listed(shelf, plex, FakeSubtitle(7, FITS))
+    judge(shelf)
+    a_week_later(shelf)
+    judging = service_of(shelf.client).downloads.on_server
+    fetch = judging._fetch
+
+    def gone_meanwhile(held: ServerSubtitle) -> bytes:
+        beside.unlink(missing_ok=True)
+        scan(shelf)
+        return fetch(held)
+
+    monkeypatch.setattr(judging, "_fetch", gone_meanwhile)
+    assert judging.step()
+    shelf.settle()
+    assert status(shelf) == ("unknown", "server_waiting")
 
 
 def test_a_judgement_of_what_the_server_says_otherwise_now_is_not_kept(
