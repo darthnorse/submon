@@ -9,7 +9,14 @@ import { Mark } from "./Mark";
 import { useIsNarrow } from "./narrow";
 import { Path } from "./Path";
 import { FORMS, isAway, languageFrom, WANTS_NONE, whyNoLanguages } from "./reasons";
-import { ChecksUnread, isCheckable, TimingCheck, type TimingChecks, useTimingChecks } from "./TimingCheck";
+import {
+  ChecksUnread,
+  isCheckable,
+  TimingCheck,
+  type TimingChecks,
+  UnlistedChecks,
+  useTimingChecks,
+} from "./TimingCheck";
 import { count, parted, runningTime, size } from "./text";
 
 interface Props {
@@ -61,6 +68,7 @@ export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
             isWorkedOut={file.languages.length > 0 || wantsNone}
             timing={timing}
           />
+          <UnlistedChecks timing={timing} />
           <ChecksUnread timing={timing} />
         </section>
         <aside>
@@ -177,14 +185,14 @@ function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
 }
 
 function ofFile(subtitle: SubtitleFile, file: VideoFile, names: Names, lanes: Lane[]): Subtitle {
-  const { id, path, language, form, format, is_text, match } = subtitle;
+  const { id, path, language, language_before = null, form, format, is_text, match } = subtitle;
   const lane = lanes.find(({ subtitle_id }) => subtitle_id === id);
   const countsFor = file.languages
     .filter(({ subtitles }) => subtitles.includes(id))
     .map((each) => names.of(each.language));
   return {
     key: `file ${id}`,
-    language: nameIn(names, language, countsFor),
+    language: nameIn(names, language ?? language_before, countsFor),
     title: <Path>{parted(path)[1]}</Path>,
     form,
     isInside: false,

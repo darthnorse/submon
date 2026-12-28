@@ -127,6 +127,7 @@ function open(
     "GET /roots": () => page({ id: 1, may_write: true }),
     "GET /profiles": () => page(),
     "GET /downloads": () => page(...now.items),
+    "GET /timing-checks": () => page(),
     "POST /files/5/searches": () => found([item("a"), item("b")]),
     "POST /downloads": () => {
       now.items = [download(), ...now.items];
@@ -448,7 +449,10 @@ test("a likely correction is a choice of its own, which is told as a guess", asy
   await waitFor(() => expect(state()).toContain("Saved"));
   expect(sent[0]?.body).toEqual({ answer: "save_corrected" });
   expect(state()).toContain("could not confirm that the timing fits the sound of the video");
-  expect(state()).toContain("You chose to have it moved 3.0 seconds later.");
+  expect(state()).toContain(
+    "You chose to have it moved 3.0 seconds later. This correction is likely, but not certain",
+  );
+  expect(state()).toContain("some lines may stay wrong");
 });
 
 test("what waits says for what, and can be discarded", async () => {
@@ -592,6 +596,37 @@ test("when the answer to Get is lost, what became of it is looked at before the 
   expect(sent.filter(({ path }) => path === "/downloads")).toHaveLength(1);
 });
 
+test.each([
+  ["a refusal", () => refusal(409, "video_changed", "m"), {}, true],
+  [
+    "a lost answer, with another result",
+    () => Promise.reject(new TypeError("network")),
+    { release: "Else" },
+    true,
+  ],
+  ["a lost answer, with this result", () => Promise.reject(new TypeError("network")), {}, false],
+  ["a server error, with this result", () => refusal(500, "internal_error", "m"), {}, false],
+])("after %s, only a download of the same result is taken for it", async (_, answer, values, isTold) => {
+  const now = { items: [] as Download[] };
+  open(
+    {
+      "POST /downloads": () => {
+        now.items = [download({ release: "Release.a", ...values })];
+        return answer();
+      },
+    },
+    now,
+  );
+  await search();
+  fireEvent.click((await screen.findAllByRole("button", { name: "Get" }))[0] as HTMLElement);
+  await pass(1);
+  if (isTold) expect(await screen.findByRole("alert")).toBeTruthy();
+  else {
+    await waitFor(() => expect(state()).toContain("fetched as soon as its turn comes"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+});
+
 test("while the downloads cannot be read, that is said and none can be begun", async () => {
   let answer: Answer = refusal(500, "unexpected", "SubMon had a problem.");
   const { sent } = open({ "GET /downloads": () => answer });
@@ -691,7 +726,7 @@ test("the timing is told with what it was compared with", () => {
     "SubMon found nothing in the video to compare the timing with.",
   );
   expect(timingSaid({ ...TIMING, reference: null, too_few_lines: true })).toBe(
-    "The timing could not be confirmed, as that takes at least 100 lines, and this subtitle has fewer.",
+    "The timing could not be confirmed, as this subtitle has too few lines for that.",
   );
 });
 

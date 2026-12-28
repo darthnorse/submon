@@ -29,6 +29,7 @@ from submon.api.schemas import (
 from submon.api.service import API
 from submon.db.engine import among
 from submon.db.models import (
+    CheckState,
     Coverage,
     Episode,
     Health,
@@ -45,7 +46,9 @@ from submon.db.models import (
     TrackKind,
 )
 from submon.kinds import CoverageStatus, Form, Match, MediaKind
-from submon.library.languages import found_now, is_picture
+from submon.language import DetectionReason
+from submon.language import LanguageResult as Detection
+from submon.library.languages import is_picture, resolve_language
 from submon.library.titles import common_folders
 from submon.names.tags import base_of
 from submon.profiles.assign import picked_profile
@@ -346,18 +349,27 @@ def _track_item(track: Track) -> TrackItem:
     )
 
 
+def _language_before(subtitle: SubtitleFile, found: LanguageResult | None) -> str | None:
+    if found is None or subtitle.check_state is not CheckState.PENDING:
+        return None
+    text = Detection(found.language, DetectionReason(found.reason), found.confidence, found.runner_up, 0)
+    return resolve_language(subtitle.name_language, text).language
+
+
 def _subtitle_items(db: Session, files: Collection[int]) -> defaultdict[int, list[SubtitleItem]]:
     found: defaultdict[int, list[SubtitleItem]] = defaultdict(list)
     rows = (
         select(SubtitleVideo.media_file_id, SubtitleFile, LanguageResult)
         .join(SubtitleFile, SubtitleFile.id == SubtitleVideo.subtitle_file_id)
-        .outerjoin(LanguageResult, found_now())
+        .outerjoin(LanguageResult, LanguageResult.subtitle_file_id == SubtitleFile.id)
         .where(among(SubtitleVideo.media_file_id, files), SubtitleFile.missing_since.is_(None))
         .order_by(SubtitleFile.path, SubtitleFile.id)
     )
     for file, subtitle, result in db.execute(rows):
         language, reason = language_of(subtitle)
         path = PurePath(subtitle.path)
+        # What was found in the text before it changed is kept until it is read again.
+        is_now = result is not None and result.version == subtitle.version
         found[file].append(
             SubtitleItem(
                 id=subtitle.id,
@@ -371,7 +383,8 @@ def _subtitle_items(db: Session, files: Collection[int]) -> defaultdict[int, lis
                 reason=cast("UnknownReason | None", reason),
                 language_from=subtitle.language_from,
                 name_language=subtitle.name_language,
-                detected=Detected.of(result),
+                language_before=_language_before(subtitle, result),
+                detected=Detected.of(result if is_now else None),
             )
         )
     return found

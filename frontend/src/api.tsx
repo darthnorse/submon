@@ -87,17 +87,20 @@ export class ApiProblem extends Error {
   readonly wait: number;
   /** When a provider allows the next try. */
   readonly retryAt: string | null;
+  /** SubMon said no, so nothing was begun. After any other problem, what was asked for can have happened. */
+  readonly isRefusal: boolean;
 
   constructor(
     code: string,
     message: string,
-    { retryable = false, wait = 0, retryAt = null as string | null } = {},
+    { retryable = false, wait = 0, retryAt = null as string | null, isRefusal = false } = {},
   ) {
     super(message);
     this.code = code;
     this.retryable = retryable;
     this.wait = wait;
     this.retryAt = retryAt;
+    this.isRefusal = isRefusal;
   }
 }
 
@@ -115,7 +118,9 @@ async function problemIn(response: Response): Promise<ApiProblem> {
   if (typeof error?.code !== "string" || typeof error.message !== "string") return notAsExpected();
   const wait = Number(response.headers.get("Retry-After")) || 0;
   const { retryable, retry_at: retryAt = null } = error;
-  return new ApiProblem(error.code, error.message, { retryable, wait, retryAt });
+  // 424: something that SubMon waited for, such as a disk.
+  const isRefusal = response.status < 500 && response.status !== 424;
+  return new ApiProblem(error.code, error.message, { retryable, wait, retryAt, isRefusal });
 }
 
 const notReady = (problem: ApiProblem): Session =>
@@ -123,7 +128,7 @@ const notReady = (problem: ApiProblem): Session =>
 
 /** Counts the sessions. A refusal of an earlier one can come late, and says nothing of the one there is now. */
 let sessions = 0;
-const askedIn = new WeakMap<Request, number>();
+const askedIn = new WeakMap<Request | Response, number>();
 
 const refusals: Middleware = {
   onRequest({ request }) {
@@ -131,9 +136,8 @@ const refusals: Middleware = {
   },
   async onResponse({ request, response }) {
     if (response.ok) {
-      // Nor is what it changed for somebody who has signed out to be kept for whoever signs in next.
-      if (askedIn.get(request) === sessions) return;
-      throw new ApiProblem("signed_out", "You signed out before SubMon answered.");
+      askedIn.set(response, askedIn.get(request) ?? sessions);
+      return;
     }
     const problem = await problemIn(response);
     if (problem.code === "signed_out") {
@@ -157,12 +161,15 @@ export const api = createClient<paths>({
 api.use(refusals);
 
 /** The answer itself, or an ApiProblem is thrown. */
-export async function ok<Data>(asked: Promise<{ data?: Data }>): Promise<Data> {
-  try {
-    return (await asked).data as Data;
-  } catch (error) {
+export async function ok<Data>(asked: Promise<{ data?: Data; response: Response }>): Promise<Data> {
+  const { data, response } = await asked.catch((error) => {
     throw error instanceof SyntaxError ? notAsExpected() : error;
-  }
+  });
+  // What was for somebody who has signed out is not to be kept for whoever signs in next. Its body can come long
+  // after its beginning.
+  if (askedIn.get(response) !== sessions)
+    throw new ApiProblem("signed_out", "You signed out before SubMon answered.", { isRefusal: true });
+  return data as Data;
 }
 
 export const queryClient = new QueryClient({
@@ -215,11 +222,23 @@ export const providerQuery = queryOptions({
   queryFn: ({ signal }) => ok(api.GET("/api/v1/providers/opensubtitles", { signal })),
 });
 
-/** Keeps what a change of the account answered, whatever is still on its way. */
-export async function noteProvider(provider: Provider) {
-  await queryClient.cancelQueries(providerQuery);
-  queryClient.setQueryData(providerQuery.queryKey, provider);
+/** Keeps what a change answered, whatever is still on its way, unless the session ends meanwhile. */
+async function note<Data>(
+  queryKey: DataTag<readonly unknown[], Data, Error>,
+  change: (before: Data | undefined) => Data,
+) {
+  const asked = sessions;
+  await queryClient.cancelQueries({ queryKey });
+  if (asked === sessions) queryClient.setQueryData<Data>(queryKey, change);
 }
+
+/** Puts it in the place of what was known of it, or in front. */
+const noteRow = <Row extends { id: number }>(queryKey: DataTag<readonly unknown[], Row[], Error>, row: Row) =>
+  note(queryKey, (before = []) =>
+    [row, ...before.filter(({ id }) => id !== row.id)].sort((one, other) => other.id - one.id),
+  );
+
+export const noteProvider = (provider: Provider) => note(providerQuery.queryKey, () => provider);
 
 /** The last ones for one video, the newest first. */
 export const downloadsQuery = (file: number) =>
@@ -229,14 +248,8 @@ export const downloadsQuery = (file: number) =>
       (await ok(api.GET("/api/v1/downloads", { params: { query: { file } }, signal }))).items,
   });
 
-/** Puts what became of a download on the page, whatever is still on its way. */
-export async function noteDownload(download: Download) {
-  const { queryKey } = downloadsQuery(download.file_id);
-  await queryClient.cancelQueries({ queryKey });
-  queryClient.setQueryData(queryKey, (before = []) =>
-    [download, ...before.filter(({ id }) => id !== download.id)].sort((one, other) => other.id - one.id),
-  );
-}
+export const noteDownload = (download: Download) =>
+  noteRow(downloadsQuery(download.file_id).queryKey, download);
 
 /** Of the subtitles beside one video, the newest first. */
 export const timingChecksQuery = (file: number) =>
@@ -246,14 +259,11 @@ export const timingChecksQuery = (file: number) =>
       (await ok(api.GET("/api/v1/timing-checks", { params: { query: { file } }, signal }))).items,
   });
 
-/** As for a download. The next look says what else the change ended. */
+/** The next look says what else the change ended. */
 export async function noteTimingCheck(check: TimingCheck) {
   const { queryKey } = timingChecksQuery(check.file_id);
-  await queryClient.cancelQueries({ queryKey });
-  queryClient.setQueryData(queryKey, (before = []) =>
-    [check, ...before.filter(({ id }) => id !== check.id)].sort((one, other) => other.id - one.id),
-  );
-  queryClient.invalidateQueries({ queryKey });
+  await noteRow(queryKey, check);
+  forget({ queryKey });
 }
 
 /** The default one first. */

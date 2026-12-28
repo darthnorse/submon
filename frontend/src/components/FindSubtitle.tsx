@@ -68,9 +68,14 @@ export function useSubtitleFinder(file: VideoFile, onChanged: () => void) {
       setOwn(download.id);
       await noteDownload(download);
     } catch (problem) {
+      if (problem instanceof ApiProblem && problem.isRefusal) throw problem;
       // It can have begun although no answer came, and another try could use up one more of the allowance.
+      const asked = opened?.found?.items.find(({ id }) => id === result);
       const now = await askAgain(downloadsQuery(file.id)).catch(() => []);
-      const its = now.find((each) => !known.includes(each.id) && baseOf(each.language) === language);
+      const its = now.find(
+        ({ id, language: its, release }) =>
+          !known.includes(id) && baseOf(its) === language && release === asked?.release,
+      );
       if (!its) throw problem;
       setOwn(its.id);
     }

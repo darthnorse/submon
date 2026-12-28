@@ -1,7 +1,18 @@
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { ApiProblem, api, ok, progressQuery, queryClient, sessionQuery, useAction } from "./api";
+import {
+  ApiProblem,
+  api,
+  changeSession,
+  type Download,
+  noteDownload,
+  ok,
+  progressQuery,
+  queryClient,
+  sessionQuery,
+  useAction,
+} from "./api";
 import { Failure } from "./components/Failure";
 
 function answers(...given: (Response | Error)[]) {
@@ -161,4 +172,31 @@ test("progress is asked for often only while it moves, and not at all without wo
   expect(await asksWithin(60)).toBe(0);
   unmount();
   vi.useRealTimers();
+});
+
+test("an answer whose body ends after the session is not kept", async () => {
+  let end = () => {};
+  const body = new ReadableStream({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode('{"items": ['));
+      end = () => {
+        stream.enqueue(new TextEncoder().encode("]}"));
+        stream.close();
+      };
+    },
+  });
+  vi.stubGlobal("fetch", async () => new Response(body));
+  const problem = problemOf(ok(api.GET("/api/v1/servers")));
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+  changeSession({ state: "signed_out" });
+  end();
+  expect((await problem).code).toBe("signed_out");
+});
+
+test("a session that ends right before an answer is kept, keeps it out", async () => {
+  queryClient.clear();
+  const noted = noteDownload({ id: 1, file_id: 5 } as Download);
+  changeSession({ state: "signed_out" });
+  await noted;
+  expect(queryClient.getQueryData(["downloads", 5])).toBeUndefined();
 });

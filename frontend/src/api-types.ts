@@ -2403,6 +2403,8 @@ export interface components {
             language_from: components["schemas"]["LanguageFrom"] | null;
             /** Name Language */
             name_language: string | null;
+            /** Language Before */
+            language_before?: string | null;
             detected: components["schemas"]["Detected"] | null;
         };
         /**
@@ -2442,6 +2444,8 @@ export interface components {
             file_id: number;
             /** Subtitle Id */
             subtitle_id: number;
+            /** Path */
+            path: string;
             state: components["schemas"]["CheckOfTiming"];
             timing: components["schemas"]["TimingItem"] | null;
             error: components["schemas"]["CheckProblem"] | null;

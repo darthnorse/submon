@@ -14,7 +14,7 @@ import { LanguageMark, type LanguageState, type Names } from "./LanguageTag";
 import { Path } from "./Path";
 import { isAway } from "./reasons";
 import { useSettled } from "./settled";
-import { ChecksUnread, isCheckable, TimingCheck, useTimingChecks } from "./TimingCheck";
+import { ChecksUnread, isCheckable, TimingCheck, UnlistedChecks, useTimingChecks } from "./TimingCheck";
 import { pageOf, statesOf } from "./TitleTable";
 import { count, parted, plural, runningTime } from "./text";
 
@@ -186,20 +186,23 @@ function Searchable({ file, names, children }: SearchableProps) {
           <FindSubtitle finder={finder} language={language} names={names} />
         </div>
       ))}
-      {checkable.length > 0 && (
+      {checkable.length + timing.unlisted.length > 0 && (
         <section className="checked-files">
           <h3>Subtitles beside the video</h3>
-          <ul>
-            {checkable.map((subtitle) => (
-              <li key={subtitle.id}>
-                <Path>{parted(subtitle.path)[1]}</Path>
-                <TimingCheck timing={timing} subtitle={subtitle} />
-              </li>
-            ))}
-          </ul>
-          <ChecksUnread timing={timing} />
+          {checkable.length > 0 && (
+            <ul>
+              {checkable.map((subtitle) => (
+                <li key={subtitle.id}>
+                  <Path>{parted(subtitle.path)[1]}</Path>
+                  <TimingCheck timing={timing} subtitle={subtitle} />
+                </li>
+              ))}
+            </ul>
+          )}
+          <UnlistedChecks timing={timing} />
         </section>
       )}
+      <ChecksUnread timing={timing} />
     </>
   );
 }

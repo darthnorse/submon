@@ -10,7 +10,7 @@ import {
   useAction,
 } from "../api";
 import { Button } from "./Button";
-import { isRarelyKnown, languageSaid, moves, RARELY_KNOWN, timingSaid } from "./downloads";
+import { isRarelyKnown, languageSaid, likelySaid, RARELY_KNOWN, timingSaid } from "./downloads";
 import { Failure } from "./Failure";
 import type { Names } from "./LanguageTag";
 import { Path } from "./Path";
@@ -151,12 +151,7 @@ function Question({ download, names, change }: QuestionProps) {
       {timing && (question === "timing_unconfirmed" || isUnsure) && (
         <p className={question === "timing_unconfirmed" ? "need" : undefined}>{timingSaid(timing)}</p>
       )}
-      {suggestion && (
-        <p>
-          There is a correction that is likely, but not certain: it {moves(suggestion)}. Even then some lines
-          may stay wrong.
-        </p>
-      )}
+      {suggestion && <p>{likelySaid(suggestion)}</p>}
       <p>
         {isUnsure
           ? "If you save it, play a part of the video to see whether the text comes at the right moment. You can undo it."

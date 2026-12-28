@@ -72,6 +72,7 @@ const check = (state: Check["state"], values: Partial<Check> = {}): Check => ({
   id: 3,
   file_id: 5,
   subtitle_id: 8,
+  path: "Alien (1979)/Alien (1979).sv.srt",
   state,
   timing: null,
   error: null,
@@ -132,12 +133,70 @@ test("each text beside the video has a button that names its file, and nothing e
   ).toEqual(["Check timing of Alien (1979).sv.srt", "Check timing of Alien (1979).en.srt"]);
 });
 
-test("a video with nothing to check does not ask", async () => {
-  const asked = vi.fn(() => page());
+const CUT_OFF = check("failed", { error: "unfinished_changes" });
+test.each([
+  ["a change that goes on", check("correcting"), /^Correcting the times/, false],
+  ["a change that was cut off", CUT_OFF, /in a file with a hidden name/, false],
+  ["a correction", check("corrected", { timing: TIMING }), /The original is kept/, true],
+])("%s is told although its subtitle is gone", async (_, its, words, canUndo) => {
+  open([its], {}, { subtitles: [] });
+  await screen.findByText(words);
+  expect(screen.getByText("There are none.")).toBeTruthy();
+  expect(plain(document.querySelector(".checked-files")?.textContent)).toContain("Alien (1979).sv.srt");
+  expect(screen.queryByRole("button", { name: /Check timing/ })).toBeNull();
+  expect(screen.queryAllByRole("button", { name: /^Undo/ })).toHaveLength(canUndo ? 1 : 0);
+});
+
+test("of a subtitle that is gone, an answer alone is not told", async () => {
+  const asked = vi.fn(() => page(off(), check("undone", { id: 2 })));
   open([], { "GET /timing-checks": asked }, { subtitles: [] });
-  await screen.findByText("There are none.");
+  await waitFor(() => expect(asked).toHaveBeenCalled());
   await pass(1);
-  expect(asked).not.toHaveBeenCalled();
+  expect(document.querySelector(".checked-files")).toBeNull();
+});
+
+test("a likely correction still reads as likely after it was used", async () => {
+  const suggestion = { offset: -2, scale: 1, is_used: true };
+  open([check("corrected", { timing: { ...LIKELY, suggestion } })]);
+  await screen.findByText(/^Corrected/);
+  expect(said()).toContain(
+    "the text was moved 2.0 seconds earlier. This correction is likely, but not certain, so some lines may stay wrong.",
+  );
+});
+
+test.each([
+  ["a lost connection", () => Promise.reject(new TypeError("network"))],
+  ["an error of the server", () => refusal(500, "internal_error", "Something went wrong.")],
+])("after %s it is looked at what became of it", async (_, answer) => {
+  const { now } = open([off()], {
+    "POST /timing-checks/3/correct": () => {
+      now.items = [check("corrected", { timing: TIMING })];
+      return answer();
+    },
+  });
+  fireEvent.click(await button(/^Correct it/));
+  await screen.findByText(/^Corrected/);
+  await button(/^Undo/);
+});
+
+test("when it is not known whether SubMon may save, that is said, with a way to try again", async () => {
+  let answer = refusal(500, "internal_error", "Something went wrong.");
+  open([off()], { "GET /roots": () => answer });
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("could not tell whether it may change files in this library folder");
+  expect(screen.queryByRole("button", { name: /^Correct it/ })).toBeNull();
+  answer = page({ id: 1, may_write: true });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await button(/^Correct it/);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("while a corrected text is not read again, its language is the one it had", async () => {
+  const again = { state: "pending", language: null, language_before: "sv", reason: "pending" } as const;
+  open([], {}, { subtitles: [beside(8, "Alien (1979).sv.srt", again)] });
+  await button(/Check timing/);
+  expect(screen.queryByText("Unknown language")).toBeNull();
+  expect(screen.getByRole("rowheader", { name: /^Swedish/ })).toBeTruthy();
 });
 
 test("from the button to a corrected file and back", async () => {
@@ -164,7 +223,7 @@ test("from the button to a corrected file and back", async () => {
   now.items = [off()];
   await screen.findByText("The text comes 3.0 seconds too early, compared with a text inside the video.");
   expect(said()).toContain(
-    "A correction moves the text 3.0 seconds later. Only the times change. SubMon keeps the original, so you can undo it.",
+    "A correction moves the text 3.0 seconds later. The text stays as it is. SubMon keeps the original, so you can undo it.",
   );
   expect(onAsked).not.toHaveBeenCalled();
   fireEvent.click(await button(/^Correct it/));
@@ -191,7 +250,7 @@ test.each<[string, Partial<Timing>, string]>([
   [
     "too few lines",
     { verdict: "unconfirmed", reference: null, offset: null, too_few_lines: true },
-    "The timing could not be confirmed, as that takes at least 100 lines, and this subtitle has fewer.",
+    "The timing could not be confirmed, as this subtitle has too few lines for that.",
   ],
 ])("%s: that is said, and nothing can be corrected", async (_, timing, words) => {
   open([check("done", { timing: { ...TIMING, ...timing } })]);

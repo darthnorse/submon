@@ -1,15 +1,16 @@
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from submon.api.errors import ApiError, not_found
 from submon.api.routes.providers import MOST_AT_ONCE, explained
 from submon.api.routes.roots import WRITE_PROBLEMS
-from submon.api.routes.servers import Looking, look
+from submon.api.routes.servers import FreeSessions, Looking, look
 from submon.api.schemas import (
     AnswerBody,
     Detected,
@@ -32,6 +33,7 @@ from submon.db.models import (
     Download,
     DownloadState,
     MediaFile,
+    SubtitleFile,
     TimingCheck,
     shown,
 )
@@ -48,7 +50,8 @@ _IMPOSSIBLE: dict[Impossible, str] = {
     "nothing_asked": "SubMon does not wait for an answer about this download any more.",
     "nothing_suggested": "SubMon has no correction to suggest for this download.",
     "nothing_to_undo": "This download has no saved file to remove.",
-    "changed_since": "The file was changed or removed after SubMon saved it, so it stays as it is.",
+    "changed_since": "The file was changed or removed after SubMon saved it, so it stays as it is. "
+    "If SubMon corrected its timing since, undo the correction first.",
     "not_allowed": "SubMon may not change files in this library folder. Allow it in the settings.",
     "folder_away": "The library folder is not available. Is its disk or share mounted?",
 }
@@ -115,11 +118,22 @@ def _checking() -> Iterator[None]:
         raise ApiError(409, refused.code, _CHECK_REFUSALS[refused.code]) from None
 
 
+def _tell_check(sessions: FreeSessions) -> Callable[[TimingCheck], TimingCheckItem]:
+    def tell(row: TimingCheck) -> TimingCheckItem:
+        with sessions() as db:
+            return _timing_check(db, row)
+
+    return tell
+
+
+Tell = Annotated[Callable[[TimingCheck], TimingCheckItem], Depends(_tell_check)]
+
+
 @router.post("/files/{id}/timing-checks", status_code=202)
-def add_timing_check(id: Id, body: TimingCheckBody, downloads: Queue) -> TimingCheckItem:
+def add_timing_check(id: Id, body: TimingCheckBody, downloads: Queue, tell: Tell) -> TimingCheckItem:
     """Gives the one there is while it goes on. Only reads, also where SubMon may not save."""
     with _checking():
-        return _timing_check(downloads.checks.request(id, body.subtitle_id))
+        return tell(downloads.checks.request(id, body.subtitle_id))
 
 
 @router.get("/timing-checks")
@@ -127,36 +141,40 @@ def list_timing_checks(file: Id, db: Snapshot) -> Page[TimingCheckItem]:
     """The last one for each subtitle of a video, and the last correction. The newest first."""
     if db.get(MediaFile, file) is None:
         raise not_found("file")
-    return Page.whole([_timing_check(row) for row in told_checks(db, file)])
+    return Page.whole([_timing_check(db, row) for row in told_checks(db, file)])
 
 
 @router.post("/timing-checks/{id}/cancel")
-def cancel_timing_check(id: Id, downloads: Queue) -> TimingCheckItem:
+def cancel_timing_check(id: Id, downloads: Queue, tell: Tell) -> TimingCheckItem:
     """Does nothing to one that has ended."""
     with _checking():
-        return _timing_check(downloads.checks.cancel(id))
+        return tell(downloads.checks.cancel(id))
 
 
 @router.post("/timing-checks/{id}/correct")
-def correct_timing(id: Id, downloads: Queue, looks: Looking) -> TimingCheckItem:
+def correct_timing(id: Id, downloads: Queue, looks: Looking, tell: Tell) -> TimingCheckItem:
     """Changes the times in the subtitle file, unless it is another than was checked. Its original is kept."""
     with _checking():
-        return _timing_check(look(looks, lambda: downloads.checks.correct(id), within=_UNDO_LIMIT))
+        return tell(look(looks, lambda: downloads.checks.correct(id), within=_UNDO_LIMIT))
 
 
 @router.post("/timing-checks/{id}/undo")
-def undo_correction(id: Id, downloads: Queue, looks: Looking) -> TimingCheckItem:
+def undo_correction(id: Id, downloads: Queue, looks: Looking, tell: Tell) -> TimingCheckItem:
     """Puts the original back, unless the file was changed after SubMon corrected it."""
     with _checking():
-        return _timing_check(look(looks, lambda: downloads.checks.undo(id), within=_UNDO_LIMIT))
+        return tell(look(looks, lambda: downloads.checks.undo(id), within=_UNDO_LIMIT))
 
 
-def _timing_check(row: TimingCheck) -> TimingCheckItem:
+def _timing_check(db: Session, row: TimingCheck) -> TimingCheckItem:
+    subtitle = db.get(SubtitleFile, row.subtitle_file_id)
+    if subtitle is None:
+        raise not_found("check")
     return TimingCheckItem.model_validate(
         {
             "id": row.id,
             "file_id": row.media_file_id,
             "subtitle_id": row.subtitle_file_id,
+            "path": subtitle.path,
             "state": row.state,
             "timing": row.sync and TimingItem.model_validate(row.sync),
             "error": row.error_code,

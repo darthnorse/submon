@@ -678,6 +678,8 @@ class SubtitleItem(BaseModel):
     reason: UnknownReason | None
     language_from: LanguageFrom | None
     name_language: str | None
+    language_before: str | None = None
+    """While it is `pending`: the language it had before it changed. It counts for nothing."""
     detected: Detected | None
 
 
@@ -1018,6 +1020,8 @@ class TimingCheckItem(BaseModel):
     id: int
     file_id: int
     subtitle_id: int
+    path: str
+    """Of the subtitle, below the library folder. It is told while the file is gone, too."""
     state: CheckOfTiming
     timing: TimingItem | None
     """Once it is `done`. Nothing was moved then: `corrected` says what a correction would do."""

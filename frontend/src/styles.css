@@ -1491,7 +1491,8 @@ tbody .below {
 .checked-files li {
   padding: 9px 0;
 }
-.checked-files li + li {
+.checked-files li + li,
+.checked-files ul + ul {
   border-top: 1px solid var(--line);
 }
 .checked-files li > .timing {

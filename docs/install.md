@@ -238,7 +238,8 @@ saved without it says *Timing not checked when it was saved*. Its language is ch
 
 Every text subtitle beside a video has the button *Check timing* on the page of the title, also those that SubMon did
 not save. The check only reads, and says whether the text fits, or by how much it is off. When it is off, *Correct it*
-changes the times in the file and nothing else. This is the only case in which SubMon replaces a file that is there.
+changes the times in the file, and the text stays as it is. A file in UTF-16 becomes UTF-8. This is the only case in
+which SubMon replaces a file that is there.
 
 SubMon keeps the original beside the new file, under a hidden name such as `.submon-0123abcd.bak`, which media servers
 do not list. *Undo the correction* puts it back, unless the corrected file was changed meanwhile. SubMon never deletes

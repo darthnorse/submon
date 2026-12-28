@@ -68,8 +68,16 @@ function shiftSaid({ offset, scale }: Shift, moved: string, adjusted: string): s
 }
 
 export const wasMoved = (shift: Shift) => shiftSaid(shift, "moved", "adjusted to") || "corrected";
-export const moves = (shift: Shift) =>
+const moves = (shift: Shift) =>
   shiftSaid(shift, "moves the text", "adjusts it to") || "changes the times of the text";
+
+/** For a correction that could not be confirmed: before it is used, and after. */
+export const likelySaid = (shift: Shift) =>
+  `There is a correction that is likely, but not certain: it ${moves(shift)}. Even then some lines may stay wrong.`;
+export const LIKELY_USED = "This correction is likely, but not certain, so some lines may stay wrong.";
+
+/** What a correction that is certain would do. */
+export const correctionSaid = (shift: Shift) => `A correction ${moves(shift)}.`;
 
 /** What is wrong with the times of a subtitle that a correction is known for. */
 export function isOff({ offset, scale, reference }: Pick<Timing, "offset" | "scale" | "reference">): string {
@@ -93,11 +101,13 @@ export function timingSaid({ verdict, reference, suggestion, too_few_lines, ...s
   if (verdict === "already_synced") return `The timing fits ${against}.`;
   if (verdict === "corrected") return `The timing was ${wasMoved(shift)}, and now fits ${against}.`;
   const unsure = too_few_lines
-    ? "The timing could not be confirmed, as that takes at least 100 lines, and this subtitle has fewer."
+    ? "The timing could not be confirmed, as this subtitle has too few lines for that."
     : against
       ? `SubMon could not confirm that the timing fits ${against}.`
       : "SubMon found nothing in the video to compare the timing with.";
-  return suggestion?.is_used ? `${unsure} You chose to have it ${wasMoved(suggestion)}.` : unsure;
+  return suggestion?.is_used
+    ? `${unsure} You chose to have it ${wasMoved(suggestion)}. ${LIKELY_USED}`
+    : unsure;
 }
 
 /** What the text itself says of its language, where that is not simply the one that was asked for. Related

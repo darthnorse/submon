@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { Link } from "react-router";
 import {
-  ApiProblem,
   api,
   askAgain,
   type TimingCheck as Check,
@@ -17,8 +16,9 @@ import {
   type VideoFile,
 } from "../api";
 import { Button } from "./Button";
-import { isOff, moves, timingSaid, wasMoved } from "./downloads";
+import { correctionSaid, isOff, LIKELY_USED, likelySaid, timingSaid, wasMoved } from "./downloads";
 import { Failure } from "./Failure";
+import { Path } from "./Path";
 import { CHECK_PROBLEMS } from "./reasons";
 import { isolated, parted, when } from "./text";
 
@@ -32,10 +32,8 @@ export type TimingChecks = ReturnType<typeof useTimingChecks>;
 /** What is known of the timing of the subtitles beside a video. `onChanged` is called when one was corrected or
  * put back. */
 export function useTimingChecks(file: VideoFile, onChanged: () => void) {
-  const enabled = file.subtitles.some(isCheckable);
   const { data, error, refetch } = useQuery({
     ...timingChecksQuery(file.id),
-    enabled,
     refetchInterval: ({ state }) => paceOf(state.data),
   });
   const offers = data?.some(({ can_correct }) => can_correct) ?? false;
@@ -64,25 +62,56 @@ export function useTimingChecks(file: VideoFile, onChanged: () => void) {
     isKnown: data !== undefined,
     unread: error && { problem: error, retry: () => refetch() },
     mayWrite: roots.data?.find(({ id }) => id === file.root_id)?.may_write,
+    rootsUnread: roots.data ? null : roots.error && { problem: roots.error, retry: () => roots.refetch() },
+    unlisted: unlistedOf(data ?? NONE, file),
   };
+}
+
+/** What still matters when its subtitle is not there: where the original is, and what can be undone. */
+const outlasts = ({ state, error }: Check) =>
+  state === "correcting" || state === "corrected" || error === "unfinished_changes";
+
+/** The subtitles that are not listed at the video although something of them still matters. */
+function unlistedOf(checks: Check[], { subtitles }: VideoFile): Checked[] {
+  const listed = new Set(subtitles.filter(isCheckable).map(({ id }) => id));
+  const others = checks.filter((check) => !listed.has(check.subtitle_id) && outlasts(check));
+  return [...new Map(others.map(({ subtitle_id: id, path }) => [id, { id, path }])).values()];
+}
+
+/** Once for a video. */
+export function UnlistedChecks({ timing }: { timing: TimingChecks }) {
+  if (timing.unlisted.length === 0) return null;
+  return (
+    <ul className="checked-files">
+      {timing.unlisted.map((subtitle) => (
+        <li key={subtitle.id}>
+          <Path>{parted(subtitle.path)[1]}</Path>
+          <TimingCheck timing={timing} subtitle={subtitle} isUnlisted />
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /** Once for a video. */
 export function ChecksUnread({ timing: { unread } }: { timing: TimingChecks }) {
   if (!unread) return null;
-  const text = `SubMon could not tell what it knows of the timing of these subtitles. ${unread.problem.message}`;
+  const text = `SubMon could not tell what it knows of the timing of the subtitles beside this video. ${unread.problem.message}`;
   return <Failure problem={new Error(text)} onRetry={unread.retry} />;
 }
 
+type Checked = Pick<SubtitleFile, "id" | "path">;
+
 interface Props {
   timing: TimingChecks;
-  subtitle: SubtitleFile;
+  subtitle: Checked;
+  isUnlisted?: boolean;
 }
 
 /** For one subtitle file: the button, what a check found, and its correction. */
-export function TimingCheck({ timing, subtitle }: Props) {
-  const { fileId, checks, isKnown, mayWrite } = timing;
-  const its = checks.filter(({ subtitle_id }) => subtitle_id === subtitle.id);
+export function TimingCheck({ timing, subtitle, isUnlisted = false }: Props) {
+  const { fileId, checks, isKnown, mayWrite, rootsUnread } = timing;
+  const its = checks.filter((check) => check.subtitle_id === subtitle.id && (!isUnlisted || outlasts(check)));
   const [last] = its;
   // A check after a correction does not take its undo away.
   const correction = its.slice(1).find(({ state }) => state === "corrected");
@@ -95,9 +124,8 @@ export function TimingCheck({ timing, subtitle }: Props) {
     try {
       await noteTimingCheck(await ok(send()));
     } catch (error) {
-      // It can have gone on meanwhile, here or from another device.
-      if (error instanceof ApiProblem && GONE_ON.includes(error.code))
-        await askAgain(timingChecksQuery(fileId)).catch(() => {});
+      // It can have gone on meanwhile, here or from another device, also when no answer came.
+      await askAgain(timingChecksQuery(fileId)).catch(() => {});
       throw error;
     }
   });
@@ -117,7 +145,7 @@ export function TimingCheck({ timing, subtitle }: Props) {
           <Said check={last} />
         </p>
       )}
-      {last?.can_correct && <Offer check={last} mayWrite={mayWrite} />}
+      {last?.can_correct && <Offer check={last} mayWrite={mayWrite} unread={rootsUnread} />}
       {act.problem && <Failure problem={act.problem} />}
       <div className="buttons">
         {last?.can_correct && mayWrite && (
@@ -136,7 +164,7 @@ export function TimingCheck({ timing, subtitle }: Props) {
             Cancel <span className="hidden">the check of {name}</span>
           </Button>
         )}
-        {!last?.is_active && (
+        {!last?.is_active && !isUnlisted && (
           <Button held={act.busy} onClick={() => act.start(() => ask(fileId, subtitle.id))}>
             Check timing <span className="hidden">of {name}</span>
           </Button>
@@ -153,8 +181,6 @@ export function TimingCheck({ timing, subtitle }: Props) {
     </div>
   );
 }
-
-const GONE_ON = ["nothing_to_correct", "nothing_to_undo", "in_progress", "changed_since", "not_found"];
 
 const ask = (id: number, subtitle_id: number) =>
   api.POST("/api/v1/files/{id}/timing-checks", { params: { path: { id } }, body: { subtitle_id } });
@@ -190,7 +216,7 @@ function Said({ check: { state, timing, error, ended_at } }: { check: Check }) {
     case "corrected":
       return `Corrected${ended_at ? ` ${when(ended_at)}` : ""}: the text was ${wasMoved(
         timing?.suggestion ?? timing ?? { offset: null, scale: null },
-      )}. The original is kept.`;
+      )}. ${timing?.suggestion ? `${LIKELY_USED} ` : ""}The original is kept.`;
     case "undone":
       return `Undone${ended_at ? ` ${when(ended_at)}` : ""}. The original subtitle is back.`;
     case "failed":
@@ -201,24 +227,39 @@ function Said({ check: { state, timing, error, ended_at } }: { check: Check }) {
   }
 }
 
+interface OfferProps {
+  check: Check;
+  mayWrite: boolean | undefined;
+  unread: TimingChecks["rootsUnread"];
+}
+
 /** What a correction would do, and what it does not touch. */
-function Offer({ check: { timing }, mayWrite }: { check: Check; mayWrite: boolean | undefined }) {
+function Offer({ check: { timing }, mayWrite, unread }: OfferProps) {
   if (!timing) return null;
   const { suggestion } = timing;
   return (
     <>
       <p>
         {suggestion
-          ? `There is a correction that is likely, but not certain: it ${moves(suggestion)}. Even then some lines may
-            stay wrong, so play a part of the video afterwards.`
-          : `A correction ${moves(timing)}.`}{" "}
-        Only the times change. SubMon keeps the original, so you can undo it.
+          ? `${likelySaid(suggestion)} Play a part of the video afterwards.`
+          : correctionSaid(timing)}{" "}
+        The text stays as it is. SubMon keeps the original, so you can undo it.
       </p>
       {mayWrite === false && (
         <p>
           SubMon may not change files in this library folder yet.{" "}
           <Link to="/settings/libraries">Allow it</Link>
         </p>
+      )}
+      {unread && (
+        <Failure
+          problem={
+            new Error(
+              `SubMon could not tell whether it may change files in this library folder. ${unread.problem.message}`,
+            )
+          }
+          onRetry={unread.retry}
+        />
       )}
     </>
   );
