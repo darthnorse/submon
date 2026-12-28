@@ -1,0 +1,65 @@
+# Licence texts that a wheel leaves out although it contains the library. licenses.py fetches them.
+# After a change of version, look up in the build of the new wheel what it contains, and write that here.
+
+[python."3.14.11"]
+"license.rst" = { url = "https://raw.githubusercontent.com/python/cpython/v3.14.11/Doc/license.rst", sha256 = "8a7329b25131f64b2bea284155f0824876b1af9f4a2f970e6335751d97dfa6dd" }
+"hacl.c" = { url = "https://raw.githubusercontent.com/python/cpython/v3.14.11/Modules/_hacl/Hacl_Hash_SHA2.c", sha256 = "f8af382de7e29a73c726f9c70770498ddd99e2c4702489ed6e634f0b68597c95" }
+
+[wheels.cffi."2.1.1"]
+"libffi-3.4.6/LICENSE" = { url = "https://raw.githubusercontent.com/libffi/libffi/v3.4.6/LICENSE", sha256 = "67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195" }
+
+[wheels.chardet."7.8.0"]
+"mypyc/LICENSE" = { url = "https://raw.githubusercontent.com/python/mypy/v1.19.0/LICENSE", sha256 = "fdf1cd17f50e1305ed8cfd37467312d27a984648dba622cef70573b5512e4e1b" }
+
+[wheels.faust-cchardet."3.2.0"]
+"cchardet" = { url = "https://files.pythonhosted.org/packages/ce/1a/eacb35ca87e6133ee269eb60324f732e9a2933d4a4308fe2400e28eb2651/faust_cchardet-3.2.0.tar.gz", sha256 = "ffae2d6fccd414adf542931602b7b28239d6d85a22f493e54df02d6bbc7d3dcd" }
+
+[wheels.pyyaml."6.0.5"]
+"libyaml-0.2.6/LICENSE" = { url = "https://raw.githubusercontent.com/yaml/libyaml/0.2.6/License", sha256 = "c40112449f254b9753045925248313e9270efa36d226b22d82d4cc6c43c57f29" }
+
+# The licence of each of these files from MediaInfo 26.12 is the comment at its top.
+[wheels.pymediainfo."8.0.0"]
+"ZenLib/License.txt" = { url = "https://raw.githubusercontent.com/MediaArea/ZenLib/v0.4.42/License.txt", sha256 = "1f74a45eb178a3c8f3eb961f7233fece6c26e3ae561199c742f6fd1d65a8d8e5" }
+"aes-gladman/aes.h" = { url = "https://raw.githubusercontent.com/MediaArea/MediaInfoLib/063ffc875380424b894f5cc6d2781432a43c0113/Source/ThirdParty/aes-gladman/aes.h", sha256 = "16d64aa76e7199fc5014cafcb3ab8f9bd4cf38466337d8a4d02bb4de58f6e799" }
+"base64/base64.h" = { url = "https://raw.githubusercontent.com/MediaArea/MediaInfoLib/063ffc875380424b894f5cc6d2781432a43c0113/Source/ThirdParty/base64/base64.h", sha256 = "157abd80953c172398457f8f836975ae3298c483563a1e65eed6873433818de7" }
+"fmt/format.h" = { url = "https://raw.githubusercontent.com/MediaArea/MediaInfoLib/063ffc875380424b894f5cc6d2781432a43c0113/Source/ThirdParty/fmt/format.h", sha256 = "e5d05befe7e7f9cd0908154df2862688ccdfb3427aa7566039b50ac27f991377" }
+"hmac-gladman/hmac.h" = { url = "https://raw.githubusercontent.com/MediaArea/MediaInfoLib/063ffc875380424b894f5cc6d2781432a43c0113/Source/ThirdParty/hmac-gladman/hmac.h", sha256 = "bd31fff867c6a12d935843735e780abf92ab1855c714ae848d22a62fde07c976" }
+"md5/md5.c" = { url = "https://raw.githubusercontent.com/MediaArea/MediaInfoLib/063ffc875380424b894f5cc6d2781432a43c0113/Source/ThirdParty/md5/md5.c", sha256 = "4326950bed41acf6aa7180dadea2c49fb27a84d0d16754b1e65434e337ee1cf5" }
+"sha1-gladman/sha1.h" = { url = "https://raw.githubusercontent.com/MediaArea/MediaInfoLib/063ffc875380424b894f5cc6d2781432a43c0113/Source/ThirdParty/sha1-gladman/sha1.h", sha256 = "ea6958556356937fa7ee2d42b004cdefa4f4bff2c0f88238e30153b28e30852a" }
+"sha2-gladman/sha2.h" = { url = "https://raw.githubusercontent.com/MediaArea/MediaInfoLib/063ffc875380424b894f5cc6d2781432a43c0113/Source/ThirdParty/sha2-gladman/sha2.h", sha256 = "c92df006ebc4644351221f523cd53b4c72c7a4df99dea57d90b6fb9d9c798c5d" }
+"tfsxml/tfsxml.h" = { url = "https://raw.githubusercontent.com/MediaArea/MediaInfoLib/063ffc875380424b894f5cc6d2781432a43c0113/Source/ThirdParty/tfsxml/tfsxml.h", sha256 = "2fec649afa44c4348c6cd12a0f4e92f4c8c0f6776c61a6bbde49807f423c9959" }
+
+# Rust's own library is in every wheel made with Rust. The key is the commit that the wheel names.
+
+[rust.4a4ef493e3a1488c6e321570238084b38948f6db]
+"COPYRIGHT" = { url = "https://raw.githubusercontent.com/rust-lang/rust/4a4ef493e3a1488c6e321570238084b38948f6db/COPYRIGHT", sha256 = "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af" }
+"LICENSE-MIT" = { url = "https://raw.githubusercontent.com/rust-lang/rust/4a4ef493e3a1488c6e321570238084b38948f6db/LICENSE-MIT", sha256 = "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1" }
+"LICENSE-APACHE" = { url = "https://raw.githubusercontent.com/rust-lang/rust/4a4ef493e3a1488c6e321570238084b38948f6db/LICENSE-APACHE", sha256 = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a" }
+"LICENSES/Unicode-3.0.txt" = { url = "https://raw.githubusercontent.com/rust-lang/rust/4a4ef493e3a1488c6e321570238084b38948f6db/LICENSES/Unicode-3.0.txt", sha256 = "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443" }
+"library/compiler-builtins/LICENSE.txt" = { url = "https://raw.githubusercontent.com/rust-lang/rust/4a4ef493e3a1488c6e321570238084b38948f6db/library/compiler-builtins/LICENSE.txt", sha256 = "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b" }
+"library/Cargo.lock" = { url = "https://raw.githubusercontent.com/rust-lang/rust/4a4ef493e3a1488c6e321570238084b38948f6db/library/Cargo.lock", sha256 = "f14fb9ee9032ecb2610578650e071d106c7c34fe990878522914d30a15abbf79" }
+
+[rust.0ef1bc386059596dada8fb65b50425aab2ea637a]
+"COPYRIGHT" = { url = "https://raw.githubusercontent.com/rust-lang/rust/0ef1bc386059596dada8fb65b50425aab2ea637a/COPYRIGHT", sha256 = "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af" }
+"LICENSE-MIT" = { url = "https://raw.githubusercontent.com/rust-lang/rust/0ef1bc386059596dada8fb65b50425aab2ea637a/LICENSE-MIT", sha256 = "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1" }
+"LICENSE-APACHE" = { url = "https://raw.githubusercontent.com/rust-lang/rust/0ef1bc386059596dada8fb65b50425aab2ea637a/LICENSE-APACHE", sha256 = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a" }
+"LICENSES/Unicode-3.0.txt" = { url = "https://raw.githubusercontent.com/rust-lang/rust/0ef1bc386059596dada8fb65b50425aab2ea637a/LICENSES/Unicode-3.0.txt", sha256 = "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443" }
+"library/compiler-builtins/LICENSE.txt" = { url = "https://raw.githubusercontent.com/rust-lang/rust/0ef1bc386059596dada8fb65b50425aab2ea637a/library/compiler-builtins/LICENSE.txt", sha256 = "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b" }
+"library/Cargo.lock" = { url = "https://raw.githubusercontent.com/rust-lang/rust/0ef1bc386059596dada8fb65b50425aab2ea637a/library/Cargo.lock", sha256 = "45e36114b9fbeb1a778c470ea4e3a6e31b9ac2029de0d9a7077abac757ec0b29" }
+
+[rust.20ddd01716a87c0fcf06ae4752d85a4abc15bcdf]
+"COPYRIGHT" = { url = "https://raw.githubusercontent.com/rust-lang/rust/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/COPYRIGHT", sha256 = "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af" }
+"LICENSE-MIT" = { url = "https://raw.githubusercontent.com/rust-lang/rust/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/LICENSE-MIT", sha256 = "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1" }
+"LICENSE-APACHE" = { url = "https://raw.githubusercontent.com/rust-lang/rust/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/LICENSE-APACHE", sha256 = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a" }
+"LICENSES/Unicode-3.0.txt" = { url = "https://raw.githubusercontent.com/rust-lang/rust/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/LICENSES/Unicode-3.0.txt", sha256 = "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443" }
+"library/compiler-builtins/LICENSE.txt" = { url = "https://raw.githubusercontent.com/rust-lang/rust/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/compiler-builtins/LICENSE.txt", sha256 = "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b" }
+"library/Cargo.lock" = { url = "https://raw.githubusercontent.com/rust-lang/rust/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/Cargo.lock", sha256 = "45e36114b9fbeb1a778c470ea4e3a6e31b9ac2029de0d9a7077abac757ec0b29" }
+
+# Crates that leave their text out.
+[crates."include_dir-0.7.4"]
+"LICENSE" = { url = "https://raw.githubusercontent.com/Michael-F-Bryan/include_dir/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE", sha256 = "9369f62987b3a116111f2edfdc4cc72633e44ddc94d5d0c68659cf537b76a31f" }
+[crates."include_dir_macros-0.7.4"]
+"LICENSE" = { url = "https://raw.githubusercontent.com/Michael-F-Bryan/include_dir/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE", sha256 = "9369f62987b3a116111f2edfdc4cc72633e44ddc94d5d0c68659cf537b76a31f" }
+# Its project has no text either. This file names the licence and the author.
+[crates."counter-0.7.0"]
+"Cargo.toml" = { url = "https://raw.githubusercontent.com/coriolinus/counter-rs/5fe3b55b560a5fed85806948aee155fb39a16567/Cargo.toml", sha256 = "1797f4be350a87c5b2af320c8db787a610dc8357612b033e921a67f4b150f54f" }

@@ -2,6 +2,8 @@
 *
 !LICENSE
 !docker/*.py
+!docker/licenses.toml
+!docker/licenses.txt
 !backend/pyproject.toml
 !backend/uv.lock
 !backend/src

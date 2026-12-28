@@ -1,0 +1,30 @@
+The licences of everything in this image
+========================================
+
+LICENSE             SubMon itself: MIT. Its source is at https://github.com/darthnorse/submon
+python.txt          Python. What it contains of others is in python-contains/
+python/             each Python package, with the address of its source. In bundled/ are the
+                    libraries that are compiled into it, and in bundled/rust/ the library of Rust
+pip-*/              pip, which comes with Python
+web/                what is built into the web pages: the packages, Vite and the font
+ffmpeg/             how FFmpeg was built (version.txt) and where its source is (source.txt)
+debian/packages.txt the version and the source of each Debian package, FFmpeg and its libraries included
+debian/doc/         Debian's copyright file of each package: debian/doc/<package>/copyright
+debian/common-licenses/
+                    the full texts that those files refer to, such as the GPL and the LGPL
+
+
+The source of FFmpeg and of the other Debian packages
+-----------------------------------------------------
+
+FFmpeg here is Debian's own package, unchanged. It is built with --enable-gpl, so the GPL applies to it.
+ffmpeg/source.txt has the address of the exact source: the original archive of FFmpeg, and Debian's
+changes and build instructions.
+
+For any other Debian package, take the name and version after "source:" in debian/packages.txt:
+
+    https://snapshot.debian.org/package/<name>/<version>/
+
+The packages are unchanged too. This lists code from other Debian sources that is compiled into them:
+
+    dpkg-query -W -f '${Package}: ${Static-Built-Using} ${Built-Using}\n'

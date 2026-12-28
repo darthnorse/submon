@@ -2,9 +2,12 @@
 
     uv run pytest tests/check_image.py
 
+The variable SUBMON_IMAGE names an image to test instead of building one.
+
 A plain `pytest` leaves it out because of its name: building the image takes minutes and needs the internet.
 """
 
+import fnmatch
 import json
 import os
 import subprocess
@@ -41,6 +44,8 @@ def docker(*arguments: str | Path, **environment: str) -> str:
 
 @pytest.fixture(scope="module")
 def image() -> str:
+    if given := os.environ.get("SUBMON_IMAGE"):
+        return given
     docker("build", "--tag", IMAGE, ROOT)
     return IMAGE
 
@@ -181,15 +186,20 @@ def test_what_is_in_the_image(image: str) -> None:
     files = docker("run", "--rm", *listing, "cd /licenses && find -L . -type f -size +0").splitlines()
     assert {
         "./LICENSE",
+        "./README",
         "./web/licenses.md",
+        "./web/vite.md",
         "./web/font-license.txt",
         "./python.txt",
+        "./python-contains/license.rst",
         "./ffmpeg/version.txt",
         "./debian/packages.txt",
         "./debian/doc/ffmpeg/copyright",
         "./debian/common-licenses/GPL-3",
     } <= set(files)
     assert not [name for name in files if name.endswith(".env")]
+    for inside in ("cffi-*/bundled/libffi-*", "cryptography-*/bundled/openssl-*", "lingua-*/bundled/rust"):
+        assert fnmatch.filter(files, f"./python/{inside}/LICENSE*"), inside
 
 
 def test_compose(image: str, media: Path, tmp_path: Path) -> None:
