@@ -390,6 +390,42 @@ def searched(mock: responses.RequestsMock) -> list[dict[str, str]]:
     ]
 
 
+def test_the_fingerprint_goes_along_with_each_question(mock: responses.RequestsMock) -> None:
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": [], "total_pages": 0})
+    film = replace(FILM, imdb_id="tt0133093", fingerprint="00000000000200ff")
+    opensubtitles().search(film, SPANISH, timeout=5)
+    hash = {"moviehash": "00000000000200ff"}
+    assert searched(mock) == [
+        {"imdb_id": "133093"} | hash,
+        {"query": "the matrix", "year": "1999"} | hash,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        ({}, (False, None, 5)),
+        ({"moviehash_match": True, "from_trusted": True, "new_download_count": 38}, (True, True, 38)),
+        ({"moviehash_match": False, "from_trusted": False, "download_count": 0}, (False, False, 0)),
+        ({"moviehash_match": "no", "from_trusted": "no", "download_count": "many"}, (False, None, None)),
+        ({"download_count": None, "new_download_count": -1, "from_trusted": None}, (False, None, None)),
+        ({"download_count": True, "new_download_count": [1]}, (False, None, None)),
+    ],
+)
+def test_what_is_missing_or_malformed_is_not_known(
+    mock: responses.RequestsMock, said: dict[str, Any], expected: tuple[bool, bool | None, int | None]
+) -> None:
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": [os_item(1, "es", **said)], "total_pages": 1})
+    [found] = opensubtitles().search(FILM, SPANISH, timeout=5)
+    assert (found.same_file, found.trusted, found.downloads) == expected
+
+
+def test_the_order_is_that_of_the_provider(mock: responses.RequestsMock) -> None:
+    items = [os_item(1, "es", download_count=5), os_item(2, "es", download_count=900)]
+    mock.get(f"{OPENSUBTITLES}/subtitles", json={"data": items, "total_pages": 1})
+    assert [found.id for found in opensubtitles().search(FILM, SPANISH, timeout=5)] == ["1", "2"]
+
+
 @pytest.mark.parametrize(
     ("video", "expected"),
     [

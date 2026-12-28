@@ -161,6 +161,11 @@ These lines can be added to `.env`. Run `docker compose up --detach` after a cha
 SubMon finds subtitles on OpenSubtitles.com and saves one beside its video when you tap *Get*. It never changes a video
 and never replaces a file that is there. *Undo* removes what it saved. This takes four steps, in this order.
 
+When you search, SubMon sends the site what your media server says the video is, such as its title, year and IMDb
+number, the language, and a fingerprint of the file: 16 characters worked out from its size, its first 64 KB and its
+last 64 KB. By that, the site can tell which subtitles were made for exactly this file. No part of the video and no
+name of a file or folder is sent.
+
 ### 1. A key and an account
 
 You need two things from [OpenSubtitles.com](https://www.opensubtitles.com), and a free account is enough:

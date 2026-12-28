@@ -1,5 +1,7 @@
 """Which results are for a video, and in which order the owner sees them."""
 
+import os
+import threading
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -11,7 +13,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from fakes import FakeOpenSubtitles
 from library_db import opened
-from submon.db.models import MediaFile, ProviderAccount
+from submon.db.models import MediaFile, ProviderAccount, Root
+from submon.downloads import search
 from submon.downloads.accounts import Accounts, Refused
 from submon.downloads.search import Found, Results, query_for
 from submon.kinds import HearingImpaired
@@ -173,21 +176,103 @@ def test_order_and_its_reason(world: World, results: Results, site: FakeOpenSubt
         result("source", matches=frozenset({"source"})),
         result("group alone", matches=frozenset({"release_group"})),
         result("release", matches=SAME_RELEASE, release="The.Matrix.1999.720p.BluRay.x264-GROUP"),
+        result("hash, machine", same_file=True, machine_translated=True),
+        result("hash", same_file=True),
         result("file, machine", matches=SAME_RELEASE, release=NAME, machine_translated=True),
         result("file", matches=SAME_RELEASE, file_name=f"{NAME.lower()}.srt"),
     ]
     policy = spanish("es-419", hearing_impaired=HearingImpaired.REJECT)
     found = results.search(matrix(world, policy).id, "es").found
     assert [(each.candidate.id, each.fit) for each in found] == [
+        ("hash", "hash"),
         ("file", "file"),
-        ("file, machine", "file"),
         ("release", "release"),
         ("source", "source"),
         ("source, impaired", "source"),
-        ("source, machine", "source"),
         ("rest", "other"),
         ("group alone", "other"),
+        ("hash, machine", "hash"),
+        ("file, machine", "file"),
+        ("source, machine", "source"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("better", "worse"),
+    [
+        ({"matches": SAME_RELEASE}, {"trusted": True, "downloads": 90_000}),
+        ({}, {"work": replace(MATRIX, imdb_id=None), "trusted": True}),
+        ({"hearing_impaired": False}, {"hearing_impaired": True, "trusted": True}),
+        ({"language": "es-419"}, {"language": "es-ES", "trusted": True}),
+        ({"trusted": True}, {"downloads": 90_000}),
+        ({"trusted": True}, {"trusted": None, "downloads": 90_000}),
+        ({"downloads": 17_000}, {"downloads": 1_600}),
+        ({"downloads": 1_000}, {}),
+    ],
+)
+def test_each_step_of_the_order_counts_more_than_the_next(
+    world: World, results: Results, site: FakeOpenSubtitles, better: dict[str, Any], worse: dict[str, Any]
+) -> None:
+    site.candidates = [result("worse", **worse), result("better", **better)]
+    film = matrix(world, spanish("es-419", "es-ES", hearing_impaired=HearingImpaired.REJECT))
+    assert ids(results.search(film.id, "es").found) == ["better", "worse"]
+
+
+def test_about_as_many_downloads_leave_the_order_of_the_site(
+    world: World, results: Results, site: FakeOpenSubtitles
+) -> None:
+    site.candidates = [
+        result("1", downloads=1_600),
+        result("2", downloads=1_700),
+        result("3", downloads=9_000),
+    ]
+    assert ids(results.search(matrix(world).id, "es").found) == ["1", "2", "3"]
+
+
+def on_disk(world: World, film: Video, content: bytes) -> None:
+    with world.sessions.begin() as db:
+        file = db.get_one(MediaFile, film.id)
+        root = db.get_one(Root, file.root_id)
+        path = Path(os.fsdecode(root.raw_path), os.fsdecode(file.raw_path))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        file.size, file.mtime_ns = path.stat().st_size, path.stat().st_mtime_ns
+
+
+def test_the_fingerprint_of_the_file_is_sent(world: World, results: Results, site: FakeOpenSubtitles) -> None:
+    film = matrix(world)
+    results.search(film.id, "es")
+    on_disk(world, film, bytes(131_072))
+    results.search(film.id, "es")
+    with world.sessions.begin() as db:
+        db.get_one(MediaFile, film.id).mtime_ns = 5
+    results.search(film.id, "es")
+    # Not when it is away, nor when it is no longer the file that SubMon knows.
+    assert [query.fingerprint for query, _ in site.asked] == [None, "0000000000020000", None]
+
+
+def test_a_share_that_hangs_does_not_hold_a_search(
+    world: World, results: Results, site: FakeOpenSubtitles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    film = matrix(world)
+    on_disk(world, film, bytes(131_072))
+    site.candidates = [result("1")]
+    answers = threading.Event()
+    monkeypatch.setattr(search, "_FINGERPRINT_LIMIT", 0.05)
+    monkeypatch.setattr(search, "fingerprint", lambda *_: str(answers.wait(20)))
+    try:
+        assert ids(results.search(film.id, "es").found) == ["1"]
+    finally:
+        answers.set()
+    assert site.asked[0][0].fingerprint is None
+
+
+def test_a_fingerprint_does_not_make_it_the_right_film(
+    world: World, results: Results, site: FakeOpenSubtitles
+) -> None:
+    other = replace(MATRIX, title="The Matrix Reloaded", imdb_id="tt0234215")
+    site.candidates = [result("other", work=other, same_file=True), result("right")]
+    assert ids(results.search(matrix(world).id, "es").found) == ["right"]
 
 
 @pytest.mark.parametrize(
@@ -279,20 +364,20 @@ def test_results_can_be_taken_for_half_an_hour(world: World, site: FakeOpenSubti
     results = Results(world.sessions, Accounts(world.sessions, "app-key", site.connect), clock=lambda: now)
     site.candidates = [result("1")]
     film = matrix(world)
-    search = results.search(film.id, "es")
-    assert search.expires_at - datetime.now(UTC) == pytest.approx(
+    kept = results.search(film.id, "es")
+    assert kept.expires_at - datetime.now(UTC) == pytest.approx(
         timedelta(minutes=30), abs=timedelta(seconds=5)
     )
     now += 1799
-    taken = results.take(search.id, "1")
+    taken = results.take(kept.id, "1")
     assert taken.candidate.handle == "link"
     assert (taken.video.id, taken.video.version, taken.wanted) == (film.id, 2, "es")
-    for search_id, result_id in ((search.id, "2"), ("unknown", "1")):
+    for search_id, result_id in ((kept.id, "2"), ("unknown", "1")):
         with pytest.raises(Refused, match="Search again"):
             results.take(search_id, result_id)
     now += 1
     with pytest.raises(Refused) as caught:
-        results.take(search.id, "1")
+        results.take(kept.id, "1")
     assert caught.value.code == "search_again"
 
 

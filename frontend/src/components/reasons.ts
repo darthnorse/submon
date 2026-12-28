@@ -327,7 +327,8 @@ export const repairOf = (code: string) => (isDownloadProblem(code) ? REPAIRS[cod
 
 /** Why a result stands where it does. */
 export const FITS: Record<FoundSubtitle["fit"], string> = {
-  file: "Made for this file",
+  hash: "Made for this file",
+  file: "Same file name as yours",
   release: "Same release as this file",
   source: "Same source as this file",
   other: "Not known to fit this file",

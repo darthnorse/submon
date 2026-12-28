@@ -1,6 +1,5 @@
 import errno
 import os
-import stat
 from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
@@ -31,7 +30,7 @@ from submon.db.models import (
 )
 from submon.kinds import CoverageStatus, MediaKind
 from submon.language import MAX_BYTES, cue_times
-from submon.library.walk import size_and_time
+from submon.library.walk import NotAsSeen, open_seen
 from submon.names.fold import fold
 from submon.profiles.coverage import SEGMENTS, Segment, in_scope, per_video
 
@@ -198,24 +197,13 @@ class _NotRead(Exception):
 
 
 def _read_below(root: bytes, raw_path: bytes, size: int, mtime_ns: int) -> bytes:
-    """Opens each folder from the one above it, because any of them could have become a link elsewhere."""
     if size > MAX_BYTES:
         raise _NotRead("too_large")
     try:
-        opened = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            for name in raw_path.split(b"/"):
-                # A pipe would otherwise wait for somebody who writes to it.
-                inside = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened)
-                os.close(opened)
-                opened = inside
-            _check(opened, size, mtime_ns)
-            with os.fdopen(os.dup(opened), "rb") as file:
-                content = file.read(size + 1)
-            _check(opened, size, mtime_ns)
-            return content
-        finally:
-            os.close(opened)
+        with open_seen(root, raw_path, size, mtime_ns) as file:
+            return file.read(size + 1)
+    except NotAsSeen:
+        raise _NotRead("changed") from None
     except OSError as error:
         problems: dict[int | None, LaneProblem] = {
             errno.ENOENT: "gone",
@@ -223,12 +211,6 @@ def _read_below(root: bytes, raw_path: bytes, size: int, mtime_ns: int) -> bytes
             errno.ELOOP: "link",
         }
         raise _NotRead(problems.get(error.errno, "unreadable")) from None
-
-
-def _check(file: int, size: int, mtime_ns: int) -> None:
-    status = os.fstat(file)
-    if not stat.S_ISREG(status.st_mode) or size_and_time(status) != (size, mtime_ns):
-        raise _NotRead("changed")
 
 
 def _joined(times: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:

@@ -1,9 +1,11 @@
 import os
+import stat
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import BinaryIO, Literal
 
 from submon.extensions import SUBTITLES, VIDEOS
 from submon.kinds import MediaKind
@@ -81,6 +83,33 @@ class Seen:
             raise NotAsSeen(gone=True) from None
         if now != (self.size, self.mtime_ns):
             raise NotAsSeen(gone=False)
+
+
+@contextmanager
+def open_seen(root: bytes, raw_path: bytes, size: int, mtime_ns: int) -> Iterator[BinaryIO]:
+    """For reading, and only while it is the file that a scan saw. Raises OSError or NotAsSeen.
+
+    Opens each folder from the one above it, because any of them could have become a link elsewhere.
+    """
+    opened = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in raw_path.split(b"/"):
+            # A pipe would otherwise wait for somebody who writes to it.
+            inside = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened)
+            os.close(opened)
+            opened = inside
+        _require_same(opened, size, mtime_ns)
+        with os.fdopen(os.dup(opened), "rb") as file:
+            yield file
+        _require_same(opened, size, mtime_ns)
+    finally:
+        os.close(opened)
+
+
+def _require_same(file: int, size: int, mtime_ns: int) -> None:
+    status = os.fstat(file)
+    if not stat.S_ISREG(status.st_mode) or size_and_time(status) != (size, mtime_ns):
+        raise NotAsSeen(gone=False)
 
 
 class Rules:

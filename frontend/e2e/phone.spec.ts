@@ -273,7 +273,7 @@ test.describe("with the example library", () => {
     await allowDownloads(page, "movie");
     await page.goto(`/library/${film.id}`);
     await tap(page.getByRole("button", { name: "Search for Spanish" }));
-    await expect(page.getByText("15 subtitles found.")).toBeVisible();
+    await expect(page.getByText("16 subtitles found.")).toBeVisible();
     await look(page, "28-found");
     const get = (group: string) =>
       tap(page.locator(".results li").filter({ hasText: group }).getByRole("button", { name: "Get" }));

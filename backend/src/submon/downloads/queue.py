@@ -167,6 +167,7 @@ class Downloads:
                 candidate={
                     "release": found.release,
                     "machine_translated": candidate.machine_translated,
+                    "same_file": candidate.same_file,
                 },
                 asked_at=datetime.now(UTC),
                 retry_at=_in(wait) if (wait := self._accounts.wait_for_download()) else None,

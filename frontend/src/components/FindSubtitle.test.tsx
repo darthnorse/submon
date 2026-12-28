@@ -60,6 +60,8 @@ const item = (id: string, values: Partial<FoundSubtitle> = {}): FoundSubtitle =>
   hearing_impaired: false,
   forced: false,
   machine_translated: false,
+  trusted: null,
+  downloads: null,
   ...values,
 });
 const found = (items: FoundSubtitle[], values: Partial<Search> = {}): Answer => [
@@ -75,6 +77,7 @@ const download = (values: Partial<Download> = {}): Download => ({
   form: "full",
   release: "Release.a",
   machine_translated: false,
+  same_file: false,
   state: "waiting",
   question: null,
   detected: null,
@@ -193,7 +196,7 @@ test("results are one list that says why each stands there, and a name is only t
   expect(releases()).toEqual([markup, "Release.b", "Release.c", "Without a release name"]);
   expect(document.querySelector(".results :is(img, a)")).toBeNull();
   expect([...document.querySelectorAll(".results .quiet")].map((each) => plain(each.textContent))).toEqual([
-    "Made for this file",
+    "Same file name as yours",
     "Same release as this file, Latin American Spanish, for the hearing impaired",
     "Same source as this file, machine translated, found by the title alone",
     "Not known to fit this file",
@@ -203,6 +206,32 @@ test("results are one list that says why each stands there, and a name is only t
     expect(get.getAttribute("aria-disabled")).toBeNull();
   fireEvent.click(await button("Close what was found for Spanish"));
   expect(releases()).toEqual([]);
+});
+
+test("a file that the site knows says so, with what others made of it", async () => {
+  const items = [
+    item("a", { fit: "hash", trusted: true, downloads: 2300 }),
+    item("b", { downloads: 1 }),
+    item("c", { trusted: true }),
+    item("d", { trusted: false }),
+  ];
+  const { now } = open({ "POST /files/5/searches": () => found(items) });
+  await search();
+  await screen.findByText(/subtitles found/);
+  const lines = [...document.querySelectorAll(".results li")].map((each) =>
+    [...each.querySelectorAll(".quiet")].map((line) => line.textContent),
+  );
+  expect(lines).toEqual([
+    ["Made for this file", "Trusted uploader, downloaded 2,300 times"],
+    ["Not known to fit this file", "Downloaded 1 time"],
+    ["Not known to fit this file", "Trusted uploader"],
+    ["Not known to fit this file"],
+  ]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Get" })[0] as HTMLElement);
+  await pass(0.1);
+  now.items = [download({ ...SAVED, same_file: true })];
+  await pass(1.1);
+  expect(state()).toContain("From Release.a, made for this file");
 });
 
 test("a long list begins with ten, and the rest is one tap away", async () => {

@@ -141,6 +141,8 @@ def test_a_search_answers_without_the_link(place: Place) -> None:
             "hearing_impaired": None,
             "forced": False,
             "machine_translated": None,
+            "trusted": None,
+            "downloads": None,
         }
     ]
 

@@ -73,6 +73,7 @@ export function DownloadState({ download, names, isOwn, onTouched }: Props) {
       {release && !(download.error === "discarded") && (
         <p className="quiet">
           From <bdi>{release}</bdi>
+          {download.same_file && ", made for this file"}
           {download.machine_translated && ", machine translated"}
         </p>
       )}

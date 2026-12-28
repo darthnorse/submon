@@ -264,6 +264,7 @@ class _SubVaultProvider(GestdownProvider):
         return next((show for show in shows if not title or sanitize(show["name"]) == sanitize(title)), None)
 
 
+_HASH_NAME = "opensubtitlescom"
 _IDS = ("imdb_id", "tmdb_id", "parent_imdb_id", "parent_tmdb_id")
 
 
@@ -273,6 +274,9 @@ class _OpenSubtitlesSubtitle(OpenSubtitlesComSubtitle):
     stated_flags: tuple[bool, bool]
     stated_release: str | None
     stated_work: Work
+    stated_trust: bool | None
+    stated_downloads: int | None
+    is_same_file: bool
     is_translated_by_machine: bool
     is_whole: bool
     """Otherwise each of its files is for a part of the video."""
@@ -282,12 +286,19 @@ class _OpenSubtitlesSubtitle(OpenSubtitlesComSubtitle):
         # Subliminal fails on an id that is no number, and with it the whole search.
         about = response["attributes"].get("feature_details") or {}
         ids = {name: _id_number(about[name]) for name in _IDS if name in about}
-        response = response | {"attributes": response["attributes"] | {"feature_details": about | ids}}
-        subtitle = cast(Self, super().from_response(response, **kwargs))
+        # It also fails without a number of downloads.
+        count = {"download_count": 0}
         said = response["attributes"]
+        response = response | {"attributes": said | {"feature_details": about | ids} | count}
+        subtitle = cast(Self, super().from_response(response, **kwargs))
         subtitle.stated_flags = bool(said["hearing_impaired"]), bool(said["foreign_parts_only"])
         subtitle.stated_release = said.get("release") or subtitle.file_name or None
-        subtitle.stated_work = _work(said.get("feature_details") or {})
+        subtitle.stated_work = _work(about | ids)
+        subtitle.stated_trust = trust if isinstance(trust := said.get("from_trusted"), bool) else None
+        # Its documentation does not say whether the one is a part of the other.
+        counts = [_count(said.get(name)) for name in ("download_count", "new_download_count")]
+        subtitle.stated_downloads = max((count for count in counts if count is not None), default=None)
+        subtitle.is_same_file = said.get("moviehash_match") is True
         subtitle.is_translated_by_machine = bool(said["machine_translated"] or said.get("ai_translated"))
         subtitle.is_whole = len(said["files"]) == 1
         return subtitle
@@ -306,12 +317,17 @@ class _OpenSubtitlesProvider(OpenSubtitlesComProvider):
         else:
             asked = {"query": video.title, "year": video.year}
             ids = {"imdb_id": "imdb_id", "tmdb_id": "tmdb_id"}
+        asked["moviehash"] = video.hashes.get(_HASH_NAME)
         asked |= {name: video.external_ids.get(ours) for name, ours in ids.items()}
-        found = self.query(languages, allow_machine_translated=True, **asked)
+        found = self.query(languages, allow_machine_translated=True, sort_by_download_count=False, **asked)
         return [subtitle for subtitle in found if cast(_OpenSubtitlesSubtitle, subtitle).is_whole]
 
     def _make_query(self, **asked: Any) -> list[dict[str, Any]]:
-        """By one id and by the title. Subliminal asks up to four times for the same."""
+        """By one id and by the title. Subliminal asks up to four times for the same.
+
+        A hash leaves nothing out: the provider says of each result whether it was made for that file.
+        """
+        hash = {"moviehash": hash} if (hash := asked.get("moviehash")) else {}
         numbers = {"season_number": asked.get("season"), "episode_number": asked.get("episode")}
         numbers = {name: number for name, number in numbers.items() if number is not None}
         ids = {
@@ -325,7 +341,7 @@ class _OpenSubtitlesProvider(OpenSubtitlesComProvider):
         by_title = {"query": asked["query"].replace("'", "")}
         if year := asked.get("year"):
             by_title["year"] = year
-        return [criterion | numbers for criterion in (by_id, by_title) if criterion]
+        return [criterion | numbers | hash for criterion in (by_id, by_title) if criterion]
 
     def api_get(self, path: str, params: Any = None, *, raises: bool = True) -> dict[str, Any]:
         """One search asks several questions, so "not found" for one must not discard the others."""
@@ -558,6 +574,9 @@ class _OpenSubtitles(_SubliminalAdapter):
             "file_name": subtitle.file_name or None,
             "machine_translated": subtitle.is_translated_by_machine,
             "work": subtitle.stated_work,
+            "same_file": subtitle.is_same_file,
+            "trusted": subtitle.stated_trust,
+            "downloads": subtitle.stated_downloads,
         }
 
     def _logged_in[Answer](self, ask: Callable[[], Answer]) -> Answer:
@@ -618,6 +637,8 @@ def _video(query: VideoQuery) -> Video:
     guess = safely_guessit(name, {"type": query.kind.value})
     details: dict[str, Any] = {ours: guess.get(theirs) for ours, theirs in _GUESSED.items()}
     details |= {"size": query.size, "year": query.year}
+    if query.fingerprint:
+        details["hashes"] = {_HASH_NAME: query.fingerprint}
     if query.kind is MediaKind.MOVIE:
         ids: Any = {"imdb_id": query.imdb_id, "tmdb_id": query.tmdb_id}
         return Movie(name, query.title, external_ids=_known(ids), **details)
@@ -654,6 +675,10 @@ def _id_number(id: Any) -> int | None:
         return sanitize_id(id)
     except ValueError:
         return None
+
+
+def _count(said: Any) -> int | None:
+    return said if isinstance(said, int) and not isinstance(said, bool) and said >= 0 else None
 
 
 def _matches(subtitle: Any, video: Video) -> frozenset[str]:

@@ -39,12 +39,17 @@ class _Offer:
     hearing_impaired: bool = False
     forced: bool = False
     machine_translated: bool = False
+    same_file: bool = False
+    """As far as SubMon sent a fingerprint."""
+    trusted: bool | None = None
+    downloads: int | None = None
 
 
 _OFFERS = (
-    _Offer("FITS", _SAME),
-    _Offer("3-SECONDS-EARLY", _SAME),
-    _Offer("OTHER-DIALOGUE", _SOURCE),
+    _Offer("FITS", _SAME, trusted=True, downloads=2_300),
+    _Offer("3-SECONDS-EARLY", _SAME, downloads=1),
+    _Offer("MADE-FOR-THIS-FILE", _SOURCE, same_file=True, trusted=True, downloads=14_200),
+    _Offer("OTHER-DIALOGUE", _SOURCE, downloads=0),
     _Offer("OTHER-LANGUAGE", _SOURCE),
     _Offer("TWO-LANGUAGES", _SOURCE),
     _Offer("SLOW", _SOURCE, hearing_impaired=True),
@@ -113,6 +118,9 @@ class _Account:
             forced=offer.forced,
             machine_translated=offer.machine_translated,
             matches=offer.matches,
+            same_file=offer.same_file and video.fingerprint is not None,
+            trusted=offer.trusted,
+            downloads=offer.downloads,
             handle=(video.file_name, language, offer.group),
             work=Work(
                 *(video.kind, video.title, video.year, video.season, video.episode),

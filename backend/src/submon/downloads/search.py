@@ -2,7 +2,7 @@ import re
 import secrets
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePath
 from time import monotonic
@@ -11,11 +11,14 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from submon.db.models import MediaFile, MediaTitle, Profile, ProfileRule
+from submon.db.models import MediaFile, MediaTitle, Profile, ProfileRule, Root
 from submon.downloads.accounts import Accounts, Refused
+from submon.downloads.fingerprint import fingerprint
 from submon.kinds import HearingImpaired
 from submon.kinds import MediaKind as TitleKind
+from submon.library.folders import Looks, TooSlow
 from submon.library.titles import places_of
+from submon.library.walk import NotAsSeen, open_seen
 from submon.names.fold import fold
 from submon.names.tags import VARIANTS, base_of, normalize, plain_name
 from submon.profiles.model import all_choices
@@ -24,11 +27,14 @@ from submon.providers.base import Candidate, MediaKind, Quota, VideoQuery, Work,
 KEPT_FOR = timedelta(minutes=30)
 _MOST_KEPT = 50
 _LONGEST_NAME = 300
+_FINGERPRINT_LIMIT = 5.0
+"""Seconds. A search goes on without it, as on a share that never answers."""
+_FINGERPRINTS_AT_ONCE = 2
 _ID = re.compile(r"(?:tt)?([0-9]{1,18})")
 
-type Fit = Literal["file", "release", "source", "other"]
+type Fit = Literal["hash", "file", "release", "source", "other"]
 type Apart = Literal["region_not_stated", "other_region", "forced_only"]
-_FITS: tuple[Fit, ...] = ("file", "release", "source", "other")
+_FITS: tuple[Fit, ...] = ("hash", "file", "release", "source", "other")
 _APART: tuple[Apart | None, ...] = (None, "region_not_stated", "other_region", "forced_only")
 
 
@@ -86,6 +92,7 @@ class Results:
         self._accounts = accounts
         self._clock = clock
         self._changing = threading.Lock()
+        self._looks = Looks(_FINGERPRINTS_AT_ONCE)
         self._kept: dict[str, tuple[float, dict[str, Found]]] = {}
 
     def search(self, media_file_id: int, language: str) -> Search:
@@ -95,6 +102,8 @@ class Results:
             file = db.get_one(MediaFile, media_file_id)
             video = Video(file.id, file.version)
             wish = _wish(db, file, language)
+            root = db.get_one(Root, file.root_id).raw_path
+        query = replace(query, fingerprint=self._fingerprint(root, file))
         candidates, quota = self._accounts.search(query, frozenset(wish.choices))
         found = rank(video, query, candidates, wish)
         id = secrets.token_urlsafe(16)
@@ -105,6 +114,16 @@ class Results:
                 del self._kept[next(iter(self._kept))]
             self._kept[id] = now + KEPT_FOR.total_seconds(), {each.candidate.id: each for each in found}
         return Search(id, datetime.now(UTC) + KEPT_FOR, tuple(found), quota)
+
+    def _fingerprint(self, root: bytes, file: MediaFile) -> str | None:
+        def read(_: Callable[[], bool]) -> str | None:
+            with open_seen(root, file.raw_path, file.size, file.mtime_ns) as video:
+                return fingerprint(video, file.size)
+
+        try:
+            return self._looks.run(read, within=_FINGERPRINT_LIMIT)
+        except OSError, NotAsSeen, TooSlow:
+            return None
 
     def take(self, search_id: str, result_id: str) -> Found:
         with self._changing:
@@ -146,7 +165,7 @@ def query_for(db: Session, media_file_id: int) -> VideoQuery:
 
 
 def rank(video: Video, query: VideoQuery, candidates: list[Candidate], wish: Wish) -> list[Found]:
-    """Without those that are for another film or episode. The provider's order decides between equals."""
+    """Without those that are for another film or episode. The most likely to be good come first."""
     found = []
     for candidate in candidates:
         same = _is_same(query, candidate.work)
@@ -169,13 +188,19 @@ def rank(video: Video, query: VideoQuery, candidates: list[Candidate], wish: Wis
 
 
 def _place(found: Found, wish: Wish) -> tuple[int, ...]:
-    choices = wish.choices
+    """The provider's own order decides between equals."""
+    choices, candidate = wish.choices, found.candidate
     return (
         _APART.index(found.apart),
+        # SubMon can correct the timing, but not a bad translation.
+        bool(candidate.machine_translated),
         _FITS.index(found.fit),
-        bool(found.candidate.machine_translated),
-        _against_wish(found.candidate.hearing_impaired, wish.hearing_impaired),
+        found.title_only,
+        _against_wish(candidate.hearing_impaired, wish.hearing_impaired),
         choices.index(found.language) if found.language in choices else len(choices),
+        not candidate.trusted,
+        # Only ten times as many say something.
+        -len(str(candidate.downloads or 0)),
     )
 
 
@@ -212,6 +237,8 @@ def _number(id: str | None) -> int | None:
 
 
 def _fit(query: VideoQuery, candidate: Candidate) -> Fit:
+    if candidate.same_file:
+        return "hash"
     same_group = "release_group" in candidate.matches
     # A name without a release group, such as "The Matrix (1999)", is that of many different files.
     if same_group and fold(PurePath(query.file_name).stem) in _names(candidate):

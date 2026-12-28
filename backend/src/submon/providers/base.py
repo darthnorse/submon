@@ -20,6 +20,8 @@ class VideoQuery:
     season: int | None = None
     episode: int | None = None
     size: int | None = None
+    fingerprint: str | None = None
+    """The hash of the file as OpenSubtitles.com works it out."""
     # For an episode, the ids are the show's.
     imdb_id: str | None = None
     tvdb_id: str | None = None
@@ -52,6 +54,12 @@ class Candidate:
     file_name: str | None = None
     machine_translated: bool | None = None
     work: Work = Work()
+    same_file: bool = False
+    """The provider knows it for a file with this fingerprint, which does not prove that the work is right."""
+    trusted: bool | None = None
+    """Whoever uploaded it has a name for good ones."""
+    downloads: int | None = None
+    """How often it was downloaded there."""
 
 
 @dataclass(frozen=True)

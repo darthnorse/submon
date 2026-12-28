@@ -124,6 +124,7 @@ def _download(row: Download) -> DownloadItem:
             "form": row.form,
             "release": row.candidate["release"],
             "machine_translated": row.candidate["machine_translated"],
+            "same_file": row.candidate.get("same_file", False),
             "state": row.state,
             "question": row.question,
             "detected": row.detected and Detected.model_validate(row.detected),
@@ -153,4 +154,6 @@ def _item(found: Found) -> FoundItem:
         hearing_impaired=candidate.hearing_impaired,
         forced=candidate.forced,
         machine_translated=candidate.machine_translated,
+        trusted=candidate.trusted,
+        downloads=candidate.downloads,
     )

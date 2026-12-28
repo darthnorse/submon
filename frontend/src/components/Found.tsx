@@ -82,17 +82,21 @@ function Results({ items, language, isByTitle, taken, held, onGet }: ResultsProp
   return (
     <>
       <ul className="results" ref={list}>
-        {(isWhole ? items : items.slice(0, FIRST)).map((item) => (
-          <li key={item.id}>
-            <div>
-              <bdi>{item.release ?? "Without a release name"}</bdi>
-              <span className="quiet block">{about(item, language, isByTitle)}</span>
-            </div>
-            <Button busy={taken === item.id} held={held} onClick={() => onGet(item.id)}>
-              Get
-            </Button>
-          </li>
-        ))}
+        {(isWhole ? items : items.slice(0, FIRST)).map((item) => {
+          const known = standing(item);
+          return (
+            <li key={item.id}>
+              <div>
+                <bdi>{item.release ?? "Without a release name"}</bdi>
+                <span className="quiet block">{about(item, language, isByTitle)}</span>
+                {known && <span className="quiet block">{known}</span>}
+              </div>
+              <Button busy={taken === item.id} held={held} onClick={() => onGet(item.id)}>
+                Get
+              </Button>
+            </li>
+          );
+        })}
       </ul>
       {!isWhole && items.length > FIRST && (
         <button type="button" onClick={() => setIsWhole(true)}>
@@ -112,6 +116,15 @@ function about(item: FoundSubtitle, language: string, isByTitle: boolean): strin
     item.machine_translated && "machine translated",
     item.forced && item.apart !== "forced_only" && "forced",
     item.title_only && !isByTitle && "found by the title alone",
+  ];
+  return facts.filter(Boolean).join(", ");
+}
+
+/** What others made of it, as far as the site says. */
+function standing({ trusted, downloads }: FoundSubtitle): string {
+  const facts = [
+    trusted && "Trusted uploader",
+    downloads !== null && `${trusted ? "downloaded" : "Downloaded"} ${plural(downloads, "time")}`,
   ];
   return facts.filter(Boolean).join(", ");
 }

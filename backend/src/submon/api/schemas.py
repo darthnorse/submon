@@ -944,8 +944,8 @@ class FoundItem(BaseModel):
     id: str
     release: str | None
     fit: Fit
-    """Why it stands where it does: it was made for this very file, for the same release, for the same source,
-    or nothing of that is known."""
+    """Why it stands where it does. `hash`: the provider knows it for a file with the same fingerprint.
+    `file`: it only has the same name. Then the same release, the same source, or nothing of that."""
     title_only: bool
     """The provider gives no id for it, so only the title says that it is the right film or show."""
     language: str
@@ -956,6 +956,9 @@ class FoundItem(BaseModel):
     hearing_impaired: bool | None
     forced: bool | None
     machine_translated: bool | None
+    trusted: bool | None
+    """Of whoever uploaded it. None where the provider does not say, as for `downloads`."""
+    downloads: int | None
 
 
 class SearchItem(BaseModel):
@@ -997,6 +1000,8 @@ class DownloadItem(BaseModel):
     form: Form
     release: str | None
     machine_translated: bool | None
+    same_file: bool
+    """The provider knew it for a file with the same fingerprint."""
     state: DownloadState
     question: Question | None
     """What the owner is asked, or was asked before it ended. `mixed_languages`: the text is in more than

@@ -1052,6 +1052,8 @@ export interface components {
             release: string | null;
             /** Machine Translated */
             machine_translated: boolean | null;
+            /** Same File */
+            same_file: boolean;
             state: components["schemas"]["DownloadState"];
             question: components["schemas"]["Question"] | null;
             detected: components["schemas"]["Detected"] | null;
@@ -1201,7 +1203,7 @@ export interface components {
             subtitles: number[];
         };
         /** @enum {string} */
-        Fit: "file" | "release" | "source" | "other";
+        Fit: "hash" | "file" | "release" | "source" | "other";
         /** FolderCheck */
         FolderCheck: {
             /** Path */
@@ -1263,6 +1265,10 @@ export interface components {
             forced: boolean | null;
             /** Machine Translated */
             machine_translated: boolean | null;
+            /** Trusted */
+            trusted: boolean | null;
+            /** Downloads */
+            downloads: number | null;
         };
         /**
          * Health
