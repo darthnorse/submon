@@ -45,6 +45,7 @@ from submon.library import scan as scanning
 from submon.library.roots import check_new_root
 from submon.library.scan import RootBusy, run_scan
 from submon.library.walk import Folder, walk
+from submon.worker.schedule import request_scan
 
 type Sessions = sessionmaker[Session]
 
@@ -1585,3 +1586,67 @@ def test_every_way_to_import_is_seen(tmp_path: Path, line: str) -> None:
     module = tmp_path / "x.py"
     module.write_text(f"def later():\n    {line}\n")
     assert any(f"{each}.".startswith("submon.files.") for each in imports(module, "submon.api.x"))
+
+
+def scan_of(sessions: Sessions, root_id: int, *folders: str, stop: Callable[[], bool] = never) -> Scan:
+    with sessions.begin() as db:
+        id = request_scan(db, root_id, Actor.OWNER, folders=folders).id
+    run_scan(sessions, id, stop=stop)
+    with sessions() as db:
+        return db.get_one(Scan, id)
+
+
+def test_a_scan_of_one_folder_leaves_the_others_alone(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"1", "A/Subs/A.sv.srt": b"1", "AB/AB.mkv": b"1", "C/C.mkv": b"1"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    with sessions() as db:
+        before = db.get_one(Root, root_id).last_complete_scan
+    make_library(films, {"A/A2.mkv": b"1", "AB/AB2.mkv": b"1"})
+    for path in ("A/A.mkv", "AB/AB.mkv", "C/C.mkv"):
+        (films / path).unlink()
+    done = scan_of(sessions, root_id, "A")
+    assert (done.state, done.files_seen, done.added, done.missing) == (ScanState.DONE, 2, 1, 1)
+    assert paths(sessions) == ["A/A2.mkv", "A/Subs/A.sv.srt", "AB/AB.mkv", "C/C.mkv"]
+    assert paths(sessions, missing=True) == ["A/A.mkv"]
+    with sessions() as db:
+        assert db.get_one(Root, root_id).last_complete_scan == before
+
+
+def test_a_title_whose_files_are_all_gone_needs_no_confirmation(films: Path, sessions: Sessions) -> None:
+    make_library(films, {f"Show/Season 1/{n}.mkv": b"1" for n in range(30)} | {"Other/O.mkv": b"1"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    shutil.rmtree(films / "Show")
+    done = scan_of(sessions, root_id, "Show")
+    assert (done.state, done.missing) == (ScanState.DONE, 30)
+
+
+def test_a_disk_that_is_away_loses_nothing_of_one_folder(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"1", "B/B.mkv": b"1"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    shutil.rmtree(films)
+    films.mkdir()
+    assert scan_of(sessions, root_id, "A").state is ScanState.FAILED
+    assert paths(sessions, missing=True) == []
+
+
+def test_a_scan_of_one_folder_goes_on_after_a_restart(films: Path, sessions: Sessions) -> None:
+    make_library(films, {f"A/{n}/{n}.mkv": b"1" for n in range(3)} | {"B/B.mkv": b"1"})
+    root_id = add_root(sessions, films)
+    looks = iter([False, True])
+    stopped = scan_of(sessions, root_id, "A", stop=lambda: next(looks))
+    assert (stopped.state, stopped.files_seen) == (ScanState.STOPPED, 1)
+    assert finish(sessions, stopped.id).files_seen == 3
+    assert paths(sessions) == ["A/0/0.mkv", "A/1/1.mkv", "A/2/2.mkv"]
+
+
+def test_an_excluded_folder_is_not_scanned_by_itself_either(films: Path, sessions: Sessions) -> None:
+    make_library(films, {"A/A.mkv": b"1", "B/B.mkv": b"1"})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    with sessions.begin() as db:
+        db.get_one(Root, root_id).exclusions = ["A"]
+    assert scan_of(sessions, root_id, "A").missing == 1
+    assert paths(sessions, missing=True) == ["A/A.mkv"]

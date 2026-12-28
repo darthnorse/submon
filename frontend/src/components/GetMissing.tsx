@@ -156,12 +156,12 @@ export function MissingQuestion({ titles, season = null, of, onClose, onBegun }:
             </fieldset>
           )}
           {offered.length === 0 && <p>{nothingSaid(gaps)}</p>}
-          {canStart && <Uses most={most} />}
+          {canStart && <Uses missing={most} each={gaps.most_each} />}
           <LeftOut gaps={gaps} isAll={offered.length === 0} />
           {canStart && (
             <p>
-              SubMon saves only those whose release, language and timing it is sure of. The others are listed
-              in Activity, under Downloads, where you decide.
+              SubMon saves only those whose language and timing it is sure of. The others are listed in
+              Activity, under Downloads, where you decide.
             </p>
           )}
           {obstacle && offered.length + gaps.not_allowed > 0 && (
@@ -181,13 +181,16 @@ const nothingSaid = ({ not_allowed, under_way }: Gaps) =>
     : "Nothing is missing that SubMon can search for.";
 
 /** What it may use of the allowance, and what happens when that is not enough. */
-function Uses({ most }: { most: number }) {
+function Uses({ missing, each }: { missing: number; each: number }) {
   const { data, error } = useQuery(allowanceQuery);
   const left = data?.left ?? null;
+  const most = missing * each;
   return (
     <>
       <p>
-        {most === 0 ? "Choose at least one language." : `This uses at most ${plural(most, "download")}.`}{" "}
+        {most === 0
+          ? "Choose at least one language."
+          : `This uses about ${plural(missing, "download")}, and at most ${count(most)}: when a subtitle does not fit, SubMon tries up to ${each}.`}{" "}
         {left !== null && data && allowance(left, data.limit)}
         {!data && !error && <span className="quiet">Asking how many you have left…</span>}
         {(error || (data && left === null)) && "SubMon could not find out how many you have left."}

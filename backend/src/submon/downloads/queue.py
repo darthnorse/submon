@@ -1,6 +1,7 @@
 import logging
 import os
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
@@ -26,7 +27,7 @@ from submon.db.models import (
 )
 from submon.downloads import run
 from submon.downloads.accounts import Accounts, Refused, wait_after
-from submon.downloads.batches import Batches, batch_of, still_wanted
+from submon.downloads.batches import UNUSABLE, Batches, batch_of, still_wanted, try_another
 from submon.downloads.checks import Checks
 from submon.downloads.place import (
     Place,
@@ -41,13 +42,24 @@ from submon.downloads.place import (
     told,
     write_surely,
 )
-from submon.downloads.run import ChangeProblem, Ended, Files, Outcome, event_detail, told_of, used
+from submon.downloads.run import (
+    ChangeProblem,
+    Ended,
+    Files,
+    Heard,
+    Outcome,
+    event_detail,
+    take_correction,
+    told_of,
+    used,
+)
 from submon.downloads.search import Found, Results
 from submon.downloads.siblings import confirmed_by_another, confirmed_by_this
 from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
 from submon.library.languages import resolve_language
 from submon.library.scan import look_into, store_removal, store_subtitles
+from submon.library.walk import Seen
 from submon.names.tags import form_of, normalize
 from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
@@ -63,6 +75,8 @@ _FOLDER_AWAY_LIMIT = timedelta(hours=24)
 """From the moment the owner asked. What was fetched is kept that long for a folder that is away."""
 _TRY_AGAIN = 30.0
 """Seconds before SubMon looks again whether an interrupted change of a file can be finished."""
+_MOST_HEARD = 32
+"""Videos, at up to 2 MB each. The gaps of a season are tried in turn, so that each comes back later."""
 _LONGEST_NAME = 255
 """Bytes, on the usual filesystems."""
 
@@ -132,6 +146,8 @@ class Downloads:
         self._not_before: dict[int, float] = {}
         self._cancels: dict[int, threading.Event] = {}
         """Of the download that is worked on."""
+        self._heard: OrderedDict[Seen, Heard] = OrderedDict()
+        """Of the videos of batches, which can need several subtitles until one fits."""
         self._undoing = threading.Lock()
         """For the two counts, so that the end of an undo is stored once by whoever makes it."""
         self._undos_begun = 0
@@ -270,6 +286,7 @@ class Downloads:
         self._settle_undos()
         self.checks.settle()
         self._forget_handles()
+        self._heard.clear()
 
     def _forget_handles(self) -> None:
         """Of downloads that have ended or whose row is gone, as with its library folder."""
@@ -427,7 +444,11 @@ class Downloads:
             raise Ended("not_subtitle")
 
         timing = (
-            compare_timing(self._sessions, place, content, ending, cancel=self._cancels[id])
+            compare_timing(
+                *(self._sessions, place, content, ending),
+                cancel=self._cancels[id],
+                heard=self._heard_of(place) if is_automatic else None,
+            )
             if is_automatic or self._wants_timing(row)
             else None
         )
@@ -440,20 +461,37 @@ class Downloads:
                 if confirmed_by_another(db, _get(db, id), sync):
                     question, text, likely = None, likely.content, None
                     sync = used(sync, like_another=True)
-        self._store(
-            id,
-            when=DownloadState.CHECKING,
-            error_code=None,
-            state=DownloadState.ASKING if question else DownloadState.SAVING,
-            question=question,
-            ending=ending,
-            content=text,
-            detected={name: getattr(detected, name) for name in _DETECTED},
-            corrected=likely.content if likely else None,
-            sync=sync,
-        )
+        values = {
+            "error_code": None,
+            "state": DownloadState.ASKING if question else DownloadState.SAVING,
+            "question": question,
+            "ending": ending,
+            "content": text,
+            "detected": {name: getattr(detected, name) for name in _DETECTED},
+            "corrected": likely.content if likely else None,
+            "sync": sync,
+        }
+
+        def store(db: Session) -> None:
+            lock_writes(db)
+            change = update(Download).where(Download.id == id, Download.state == DownloadState.CHECKING)
+            is_there = db.scalar(change.values(**values).returning(Download.id)) is not None
+            if is_there and _another_may_be_better(question, timing) and try_another(db, id):
+                aside = {"state": DownloadState.REFUSED, "error_code": "another_tried"}
+                db.execute(
+                    update(Download).where(Download.id == id).values(**aside, ended_at=datetime.now(UTC))
+                )
+
+        write_surely(self._sessions, self._stopping, store)
         if timing and timing.verdict is Verdict.CORRECTED:
             self._settle_others(id)
+
+    def _heard_of(self, place: Place) -> Heard:
+        heard = self._heard.setdefault(place.seen, {})
+        self._heard.move_to_end(place.seen)
+        while len(self._heard) > _MOST_HEARD:
+            self._heard.popitem(last=False)
+        return heard
 
     def _settle_others(self, id: int) -> None:
         """Saves what the batches asked the owner about, when this one confirms the same correction."""
@@ -463,9 +501,7 @@ class Downloads:
             for other in confirmed_by_this(db, _get(db, id)):
                 if other.corrected is None or other.sync is None or batch_of(db, other.id) is None:
                     continue
-                other.state, other.question = DownloadState.SAVING, None
-                other.content, other.corrected = other.corrected, None
-                other.sync = used(other.sync, like_another=True)
+                take_correction(other)
 
         write_surely(self._sessions, self._stopping, settle)
 
@@ -608,8 +644,17 @@ class Downloads:
             if row and row.state in ACTIVE_DOWNLOADS:
                 state = DownloadState.FAILED if ended.failed else DownloadState.REFUSED
                 _end(row, state, ended.code, ended.retry_at)
+                if ended.code in UNUSABLE:
+                    try_another(db, id)
 
         write_surely(self._sessions, self._stopping, end)
+
+
+def _another_may_be_better(question: Question | None, timing: SyncResult | None) -> bool:
+    """Not when the video cannot be compared with, as no other subtitle would be confirmed either."""
+    if question == "timing_unconfirmed":
+        return timing is not None and timing.confidence is not None
+    return question in ("other_language", "mixed_languages")
 
 
 _DETECTED = ("language", "reason", "confidence", "runner_up")

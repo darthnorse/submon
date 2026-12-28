@@ -497,6 +497,14 @@ input[type="radio"] {
 .get > p:empty {
   margin: 0;
 }
+.title-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.title-actions > .get {
+  margin: 0;
+}
 .wanted-languages {
   display: grid;
   margin: 0;

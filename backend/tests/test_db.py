@@ -680,7 +680,7 @@ def test_upgrade_that_breaks_a_reference_is_undone(
     old = dump(config.database)
     orphan = (
         "INSERT INTO scan VALUES "
-        "(99, 'done', 'owner', 0, NULL, NULL, NULL, 0, 0, 0, 0, '[]', '[]', 0, NULL, 1)"
+        "(99, 'done', 'owner', 0, NULL, NULL, NULL, 0, 0, 0, 0, '[]', '[]', 0, NULL, 1, NULL)"
     )
     with_next_revision(monkeypatch, tmp_path, f'op.execute("{orphan}")')
     assert "point at nothing" in fail_to_start(config)
@@ -859,7 +859,9 @@ def test_folders_from_before_may_not_be_written(
 ) -> None:
     first = tmp_path / "first"
     shutil.copytree(
-        migrations.MIGRATIONS, first, ignore=shutil.ignore_patterns("__pycache__", "0002_*", "0003_*")
+        migrations.MIGRATIONS,
+        first,
+        ignore=shutil.ignore_patterns("__pycache__", "0002_*", "0003_*", "0004_*"),
     )
     with monkeypatch.context() as before:
         before.setattr(migrations, "MIGRATIONS", first)
@@ -887,7 +889,7 @@ def test_downloads_from_before_there_were_several_at_once(
     config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     second = tmp_path / "second"
-    shutil.copytree(migrations.MIGRATIONS, second, ignore=shutil.ignore_patterns("__pycache__", "0003_*"))
+    shutil.copytree(migrations.MIGRATIONS, second, ignore=shutil.ignore_patterns("__pycache__", "000[3-9]_*"))
     with monkeypatch.context() as before:
         before.setattr(migrations, "MIGRATIONS", second)
         migrate(config)

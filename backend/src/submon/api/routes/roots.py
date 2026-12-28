@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.api.errors import ApiError, not_found
@@ -420,7 +420,9 @@ def _patterns(given: Iterable[str]) -> list[str]:
 
 
 def latest_scans(db: Session, roots: Iterable[int]) -> dict[int, Scan]:
-    latest = select(func.max(Scan.id)).where(Scan.root_id.in_(roots)).group_by(Scan.root_id)
+    """One of single folders counts only while it lasts, as it says nothing about the rest."""
+    counts = or_(Scan.folders.is_(None), Scan.state.in_(ACTIVE_SCANS))
+    latest = select(func.max(Scan.id)).where(Scan.root_id.in_(roots), counts).group_by(Scan.root_id)
     return {scan.root_id: scan for scan in db.scalars(select(Scan).where(Scan.id.in_(latest)))}
 
 

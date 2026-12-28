@@ -240,13 +240,20 @@ function Item({ item, names, isOwn, onTouched }: ItemProps) {
         </span>
       </h3>
       {download ? (
-        <DownloadState
-          download={download}
-          names={names}
-          isOwn={isOwn}
-          onTouched={onTouched}
-          onChanged={forgetBatches}
-        />
+        <div>
+          <DownloadState
+            download={download}
+            names={names}
+            isOwn={isOwn}
+            onTouched={onTouched}
+            onChanged={forgetBatches}
+          />
+          {item.others_tried > 0 && (
+            <p className="quiet">
+              SubMon also fetched {plural(item.others_tried, "other")}, which fitted no better.
+            </p>
+          )}
+        </div>
       ) : (
         <div>
           <p>{outcomeSaid(item)}</p>

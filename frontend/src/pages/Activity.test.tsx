@@ -46,6 +46,7 @@ const scan = (values: Partial<Scan>): Scan => ({
   vanished: [],
   vanished_total: 0,
   error: null,
+  folders: null,
   ...values,
 });
 

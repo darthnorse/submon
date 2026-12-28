@@ -9,6 +9,7 @@ import type { Names } from "./LanguageTag";
 import { Mark } from "./Mark";
 import { Path } from "./Path";
 import { AS_ITS_FOLDER, PROFILE_FROM } from "./reasons";
+import { ScanTitle } from "./ScanTitle";
 import { count, isolated, plural, runningTime } from "./text";
 
 interface Props {
@@ -77,9 +78,12 @@ export function TitleHeader({ title, names, onAsked }: Props) {
             {!isGone && <PickedProfile title={title} names={names} onAsked={onAsked} />}
             <Ids title={title} />
           </dl>
-          {!isGone && languages.some(({ missing }) => missing > 0) && (
-            <GetMissing titles={[title.id]} of={isolated(name)} />
-          )}
+          <div className="title-actions">
+            {!isGone && languages.some(({ missing }) => missing > 0) && (
+              <GetMissing titles={[title.id]} of={isolated(name)} />
+            )}
+            <ScanTitle key={title.id} id={title.id} of={isolated(name)} onEnded={onAsked} />
+          </div>
         </div>
       </div>
     </header>

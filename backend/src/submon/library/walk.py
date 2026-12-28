@@ -144,21 +144,31 @@ def skipped_everywhere(name: str) -> bool:
 
 
 def walk(
-    root: Path, kind: MediaKind, exclusions: Sequence[str], *, after: PurePosixPath | None = None
+    root: Path,
+    kind: MediaKind,
+    exclusions: Sequence[str],
+    *,
+    after: PurePosixPath | None = None,
+    within: Sequence[PurePosixPath] | None = None,
 ) -> Iterator[Folder]:
     """Lists the folders below `root`, and `root` itself, each before those inside it, in order of name.
 
     With `after`, only the folders later in that order are given. The ones above `after` are listed again
-    to find those, and given only when they can no longer be read.
+    to find those, and given only when they can no longer be read. With `within`, only
+    those folders are given and what is inside them, and again the ones above that can no longer be read.
     """
     rules = Rules(exclusions)
+    wanted = None if within is None else [position_of(folder) for folder in within]
     start = None if after is None else position_of(after)
     waiting: list[Position] = [()]
     while waiting:
         position = waiting.pop()
         folder, inside = _read(os.fsencode(root), position, rules, kind)
-        if start is None or position > start or folder.error:
+        is_wanted = wanted is None or any(position[: len(each)] == each for each in wanted)
+        if (is_wanted and (start is None or position > start)) or folder.error:
             yield folder
+        if wanted is not None and not is_wanted:
+            inside = [child for child in inside if any(child == each[: len(child)] for each in wanted)]
         if start is not None:
             inside = [child for child in inside if child > start or child == start[: len(child)]]
         waiting += sorted(inside, reverse=True)

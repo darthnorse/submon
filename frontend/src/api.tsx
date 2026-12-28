@@ -449,6 +449,13 @@ export const activityQuery = (query: EventFilters) =>
     ok(api.GET("/api/v1/activity", { params: { query: { ...query, ...range } }, signal })),
   );
 
+/** The scans that were begun for one title. */
+export const begunScansQuery = (ids: number[]) =>
+  queryOptions({
+    queryKey: ["scans", "begun", ...ids],
+    queryFn: ({ signal }) =>
+      Promise.all(ids.map((id) => ok(api.GET("/api/v1/scans/{id}", { params: { path: { id } }, signal })))),
+  });
 export const scansQuery = listQuery("scans", null, (range, signal) =>
   ok(api.GET("/api/v1/scans", { params: { query: range }, signal })),
 );

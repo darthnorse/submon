@@ -248,6 +248,12 @@ that it can read the whole video, which takes minutes for a large one on a slow 
 can turn that off for all downloads, or only for those that the site knows for exactly your file. A subtitle that was
 saved without it says *Timing not checked when it was saved*. Its language is checked in any case.
 
+### When you replace a video
+
+SubMon looks at all folders every night, unless you changed that in the settings. To have it notice at once, press *Scan now* on the page of the title, which
+looks only at its own folders. Subtitles with the name of the old file are no longer counted. One that has the name of
+the new video but was there before it is still counted, and the page says that its timing may no longer fit.
+
 ### Check the timing of any subtitle
 
 Every text subtitle beside a video has the button *Check timing* on the page of the title, also those that SubMon did

@@ -9,6 +9,7 @@ from pathlib import Path, PurePath
 from time import monotonic
 from typing import Any, Literal, Protocol
 
+from submon.db.models import Download, DownloadState
 from submon.downloads.accounts import RefusalCode
 from submon.kinds import Form
 from submon.language import MAX_BYTES, decode
@@ -33,10 +34,12 @@ type Problem = (
     | SaveProblem
     | RefusalCode
     | Literal["video_changed", "folder_away", "not_allowed", "name_too_long", "discarded", "not_wanted"]
+    | Literal["another_tried"]
     | Literal["interrupted", "unexpected", "transient", "rate_limit", "permanent"]
 )
 """Why a download ended without a file. `auth` is one of `RefusalCode`. `not_wanted`: by the time a batch
-could save it, the profile did not ask for it any more or the video had one."""
+could save it, the profile did not ask for it any more or the video had one. `another_tried`: it was not
+surely right, and a batch went on to the next. The owner can still be asked about it."""
 type CheckProblem = (
     Unusable
     | Literal["picture", "subtitle_changed", "subtitle_unreadable", "video_changed", "folder_away"]
@@ -136,14 +139,26 @@ def read_subtitle(content: bytes) -> TimedText:
     return timed
 
 
+type Heard = dict[int | None, Reference]
+"""What was read of one video: its texts by the number of their track, and its sound under None."""
+
+
 def check_timing(
-    video: Path, subtitle: bytes, ending: str, *, cancel: threading.Event, limit: float
+    video: Path,
+    subtitle: bytes,
+    ending: str,
+    *,
+    cancel: threading.Event,
+    limit: float,
+    heard: Heard | None = None,
 ) -> SyncResult:
     """Compares it with the text in the video first, and then with its sound. Raises Cancelled.
 
     `refused` says only that the timing could not be confirmed. The result is then that of the first
-    comparison with a suggestion, or else of the last.
+    comparison with a suggestion, or else of the last. `heard` is filled, and spares the next check of the
+    same video most of the time.
     """
+    heard = {} if heard is None else heard
     end = monotonic() + limit
     if not has_enough_lines(read_subtitle(subtitle).spans()):
         # It would be refused anyway, but only after the whole video was read.
@@ -159,16 +174,20 @@ def check_timing(
         for track in _texts(info):
             if (left := end - monotonic()) <= 0:
                 return result
-            try:
-                text = extract_text(video, track, Path(scratch), timeout=left, cancel=cancel)
-            except MediaError:
-                continue
-            reference = Reference(text, ReferenceKind.SUBTITLE)
+            reference = heard.get(track.index)
+            if reference is None:
+                try:
+                    text = extract_text(video, track, Path(scratch), timeout=left, cancel=cancel)
+                except MediaError:
+                    continue
+                reference = Reference(text, ReferenceKind.SUBTITLE)
             result = _likelier(result, check_sync(file, reference, timeout=end - monotonic(), cancel=cancel))
+            if reference.speech is not None:
+                heard[track.index] = reference
             if result.verdict is not Verdict.REFUSED:
                 return result
         if info.audio and (left := end - monotonic()) > 0:
-            sound = Reference(video, ReferenceKind.AUDIO)
+            sound = heard.setdefault(None, Reference(video, ReferenceKind.AUDIO))
             result = _likelier(result, check_sync(file, sound, timeout=left, cancel=cancel))
     return result
 
@@ -206,6 +225,14 @@ def told_of(timing: SyncResult | None) -> dict[str, Any]:
 def used(timing: dict[str, Any], *, like_another: bool = False) -> dict[str, Any]:
     """What is kept once the owner took the suggestion, or another episode confirmed it."""
     return timing | {"suggestion": timing["suggestion"] | {"is_used": True, "like_another": like_another}}
+
+
+def take_correction(row: Download) -> None:
+    """Saves the suggested one, as another episode of the same release confirms it."""
+    row.state, row.question = DownloadState.SAVING, None
+    row.error_code = row.ended_at = None
+    row.content, row.corrected = row.corrected, None
+    row.sync = used(row.sync or {}, like_another=True)
 
 
 def event_detail(timing: dict[str, Any] | None) -> dict[str, Any]:

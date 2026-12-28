@@ -23,7 +23,7 @@ from submon.api.schemas import (
 )
 from submon.api.service import Snapshot
 from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, ItemState, MediaFile
-from submon.downloads.batches import MoreMissing, NothingMissing
+from submon.downloads.batches import MOST_SUBTITLES, MoreMissing, NothingMissing, others_tried
 from submon.downloads.gaps import find_gaps
 from submon.downloads.outcomes import GROUPS, OUTCOME
 from submon.library.titles import places_of
@@ -35,7 +35,7 @@ router = APIRouter()
 
 @router.post("/batches/preview")
 def preview_batch(body: GapsBody, db: Snapshot) -> GapsItem:
-    """What `POST /batches` could get for the same titles. Each needs one download at most."""
+    """What `POST /batches` could get for the same titles."""
     gaps = find_gaps(db, chosen_titles(db, body.titles), body.season)
     languages: dict[str, MissingLanguage] = {}
     for gap in gaps.open:
@@ -45,7 +45,10 @@ def preview_batch(body: GapsBody, db: Snapshot) -> GapsItem:
         its.missing += 1
         its.required = its.required or gap.required
     return GapsItem(
-        languages=list(languages.values()), not_allowed=gaps.not_allowed, under_way=gaps.under_way
+        languages=list(languages.values()),
+        most_each=MOST_SUBTITLES,
+        not_allowed=gaps.not_allowed,
+        under_way=gaps.under_way,
     )
 
 
@@ -118,6 +121,7 @@ def list_items(
         .limit(asked.limit)
     ).all()
     places = places_of(db, {item.media_file_id for item, *_ in rows})
+    others = others_tried(db, id, places)
     items = [
         BatchItemDetail.model_validate(
             {
@@ -128,6 +132,7 @@ def list_items(
                 "language": item.language,
                 "outcome": outcome,
                 "error": item.error_code,
+                "others_tried": others[item.media_file_id, item.language],
                 "download": download and download_item(download),
             }
         )

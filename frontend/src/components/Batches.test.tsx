@@ -37,6 +37,7 @@ const item = (id: number, outcome: BatchItem["outcome"], values: Partial<BatchIt
   language: "sv",
   outcome,
   error: null,
+  others_tried: 0,
   download: null,
   ...values,
 });

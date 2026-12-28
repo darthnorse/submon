@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, utimesSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import {
   allowDownloads,
@@ -270,6 +270,39 @@ test("the timing of a subtitle that is there is checked, corrected and put back"
   await expect(page.getByText("Timing corrected: moved 3.0 seconds later")).toBeVisible();
   await expect(page.getByText("Original subtitle put back")).toBeVisible();
   await look(page, "75-history");
+});
+
+test("a scan of one title sees that its video was replaced, and that a subtitle is gone", async ({
+  page,
+  submon,
+}) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "movie");
+  await send(page, "PATCH", "/settings", { timing_check: "never" });
+  await open(page);
+  await spanish(page).click();
+  await get(page, "3-SECONDS-EARLY");
+  await expect(said(page)).toContainText("Saved today", { timeout: 60_000 });
+  const folder = `${submon.files}/films/${FILM}`;
+  utimesSync(`${folder}/${FILM}.mkv`, new Date(), new Date());
+  const scan = page.getByRole("button", { name: /^Scan now/ });
+  await scan.click();
+  await expect(page.getByText("Scanned. 1 file replaced.")).toBeVisible({ timeout: 60_000 });
+  const older = page.getByText("The video was replaced after this subtitle came");
+  await expect(older).toBeVisible({ timeout: 20_000 });
+  await look(page, "76-older-than-the-video");
+  await timing(page).getByRole("button", { name: "Check timing" }).click();
+  await expect(timing(page)).toContainText("The text comes 3.0 seconds too early", { timeout: 60_000 });
+  await expect(older).toHaveCount(0);
+  rmSync(`${folder}/${FILM}.es.srt`);
+  await scan.click();
+  await expect(page.getByText("Scanned. 1 file gone.")).toBeVisible({ timeout: 60_000 });
+  await page.reload();
+  await expect(spanish(page)).toBeVisible({ timeout: 20_000 });
+  await expect(said(page)).toHaveCount(0);
+  await page.goto("/activity?tab=scans");
+  await expect(page.getByRole("list", { name: "Scans" })).toContainText(FILM);
+  await look(page, "77-scans-of-one-title");
 });
 
 test("the inspector checks the timing too, and a likely correction is said to be one", async ({

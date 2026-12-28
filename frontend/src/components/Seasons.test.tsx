@@ -504,7 +504,12 @@ test("a season that lacks something has a button for it, which does not open the
       bodies.push(body);
       return [
         200,
-        { languages: [{ language: "sv", missing: 1, required: true }], not_allowed: 0, under_way: 0 },
+        {
+          languages: [{ language: "sv", missing: 1, required: true }],
+          most_each: 5,
+          not_allowed: 0,
+          under_way: 0,
+        },
       ];
     },
   });

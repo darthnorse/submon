@@ -72,14 +72,20 @@ def require_video(sessions: sessionmaker[Session], place: Place) -> None:
 
 
 def compare_timing(
-    sessions: sessionmaker[Session], place: Place, content: bytes, ending: str, *, cancel: threading.Event
+    sessions: sessionmaker[Session],
+    place: Place,
+    content: bytes,
+    ending: str,
+    *,
+    cancel: threading.Event,
+    heard: run.Heard | None = None,
 ) -> SyncResult:
     """Raises Ended when the video is not the same all the while, and Cancelled."""
     # Two texts in the video and its sound are a pass over the file each.
     limit = 3 * time_limit(place.seen.size)
     try:
         return place.seen.read(
-            lambda video: run.check_timing(video, content, ending, cancel=cancel, limit=limit)
+            lambda video: run.check_timing(video, content, ending, cancel=cancel, limit=limit, heard=heard)
         )
     except NotAsSeen:
         require_video(sessions, place)

@@ -1583,6 +1583,34 @@ def test_requests_for_a_busy_root(films: Path, sessions: Sessions) -> None:
         assert waiting.id == first
 
 
+def test_requests_for_single_folders(films: Path, sessions: Sessions) -> None:
+    root_id = add_root(sessions, films)
+    with sessions.begin() as db:
+        first = request_scan(db, root_id, Actor.OWNER, folders=["B"])
+        assert request_scan(db, root_id, Actor.OWNER, folders=["A"]) is first
+        assert first.folders == ["A", "B"]
+        first.state = ScanState.RUNNING
+        db.flush()
+        second = request_scan(db, root_id, Actor.OWNER, folders=["A"])
+        assert (second is first, second.folders) == (False, ["A"])
+        # The whole folder has them too.
+        assert request_scan(db, root_id, Actor.OWNER) is second
+        assert second.folders is None
+        assert request_scan(db, root_id, Actor.OWNER, folders=["C"]) is second
+        assert second.folders is None
+
+
+def test_a_scan_of_one_folder_does_not_stand_for_the_nightly_one(films: Path, sessions: Sessions) -> None:
+    root_id = add_root(sessions, films)
+    with sessions.begin() as db:
+        scan = request_scan(db, root_id, Actor.OWNER, folders=["A"])
+        scan.state, scan.started = ScanState.DONE, NOON
+        db.flush()
+        queue_due(db, Settings(), NOON)
+        [queued] = db.scalars(select(Scan).where(Scan.state == ScanState.QUEUED))
+        assert queued.folders is None
+
+
 @pytest.mark.parametrize("meanwhile", ["claimed", "requested"])
 def test_request_while_another_thread_writes(
     films: Path, sessions: Sessions, tmp_path: Path, meanwhile: str

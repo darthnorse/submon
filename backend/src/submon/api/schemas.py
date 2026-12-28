@@ -329,6 +329,8 @@ class ScanItem(BaseModel):
     """The first folders that went away before they could be read. Their files are left as they were."""
     vanished_total: int
     error: str | None
+    folders: list[str] | None
+    """Below the library folder, when only these were looked at."""
 
 
 class RootItem(BaseModel):
@@ -692,6 +694,8 @@ class SubtitleItem(BaseModel):
     language_before: str | None
     """While it is `pending`: the language it had before it changed. It counts for nothing."""
     detected: Detected | None
+    older_than_video: bool
+    """The video was replaced after this came, and nobody has compared the two since."""
 
 
 class FileItem(BaseModel):
@@ -1114,6 +1118,8 @@ class GapsItem(BaseModel):
     """What a batch could get."""
 
     languages: list[MissingLanguage]
+    most_each: int
+    """Downloads for one of them, when the first does not surely fit."""
     not_allowed: int
     """Missing ones in folders where SubMon may not save. They are not in `languages`, nor are the next."""
     under_way: int
@@ -1123,7 +1129,7 @@ class GapsItem(BaseModel):
 class BatchBody(GapsBody):
     languages: Annotated[list[Language], Field(min_length=1, max_length=200)]
     most: Annotated[int, Field(ge=1)]
-    """The downloads that the owner agreed to. If more are missing by now, nothing is begun."""
+    """The missing ones that the owner saw. If more are missing by now, nothing is begun."""
 
 
 class BatchCounts(BaseModel):
@@ -1159,4 +1165,6 @@ class BatchItemDetail(BaseModel):
     outcome: Outcome
     error: Problem | Doubt | Literal["not_missing", "under_way", "none_left"] | None
     """Why it was skipped or failed, why it still waits, or what is doubtful about the best that was found."""
+    others_tried: int
+    """Subtitles that were fetched for it and fitted no better than the one in `download`."""
     download: DownloadItem | None

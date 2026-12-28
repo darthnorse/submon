@@ -255,6 +255,38 @@ def _searched(query: str) -> list[ColumnElement[bool]]:
     return [search(query)] if query else []
 
 
+def folders_to_scan(db: Session, title_id: int) -> dict[int, list[str] | None]:
+    """By root, the folders below it where the files of a title are, or were if none is left. None: the root
+    itself, as some are directly in it.
+
+    A folder above is taken when it has nothing of other titles, so that a new season is found too.
+    """
+    its = select(MediaFile.root_id, MediaFile.raw_path).join(
+        MediaFileTitle, MediaFileTitle.media_file_id == MediaFile.id
+    )
+    of_title = its.where(MediaFileTitle.title_id == title_id)
+    rows = db.execute(of_title.where(MediaFile.missing_since.is_(None))).all() or db.execute(of_title).all()
+    own = select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id == title_id)
+
+    def has_others(root_id: int, folder: bytes) -> bool:
+        others = its.where(
+            MediaFile.root_id == root_id,
+            *(MediaFile.raw_path > folder + b"/", MediaFile.raw_path < folder + b"0"),
+            *(MediaFile.missing_since.is_(None), MediaFile.id.not_in(own)),
+        )
+        return db.execute(others.limit(1)).first() is not None
+
+    found: defaultdict[int, set[bytes]] = defaultdict(set)
+    for root_id, folder in {(row.root_id, row.raw_path.rpartition(b"/")[0]) for row in rows}:
+        while (above := folder.rpartition(b"/")[0]) and not has_others(root_id, above):
+            folder = above
+        found[root_id].add(folder)
+    return {
+        root_id: None if b"" in folders else sorted(map(os.fsdecode, folders))
+        for root_id, folders in found.items()
+    }
+
+
 def common_folders(files: Iterable[tuple[str, str]]) -> list[str]:
     """For each root, given with a path below it, the lowest folder that has all of its files."""
     folders: defaultdict[str, set[str]] = defaultdict(set)

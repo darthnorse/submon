@@ -93,6 +93,8 @@ When the owner asks for several subtitles at once, one is saved without a questi
 - Its text confirms the language. Languages that are too much alike to tell apart, and those that the detection does not know, are always asked about.
 - Its timing is confirmed, or was corrected with certainty, whatever the setting for the timing says. A correction that is only likely is enough when another episode of the season confirms the same one, and both the videos and the subtitles are of the same release.
 
+When the text is in another language, the timing does not fit or the file is no subtitle, SubMon tries the next result, up to five for one gap. Only then is the owner asked, about the best of them: first one in the right language, then one with a likely correction, then the one of which the largest part fits. When there is nothing in the video to compare with, another subtitle would not help, so the owner is asked about the first.
+
 The release that a subtitle was made for only decides which one is tried first. Its timing says more than a name.
 
 Where no result is good enough nothing is fetched, and the owner is told why and asked to choose. A result that the owner discarded or undid is not taken again for the same video.

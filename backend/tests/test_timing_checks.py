@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import select, update
 
 from api import service_of, sessions_of
-from gen.files import snapshot
+from gen.files import later, snapshot
 from gen.subtitles import to_ass, to_srt
 from gen.timing import shift
 from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf
@@ -813,3 +813,46 @@ def test_a_download_comes_before_a_check(shelf: Shelf, monkeypatch: pytest.Monke
     shelf.request()
     service_of(shelf.client).downloads.work_off()
     assert order == ["download", "check"]
+
+
+def is_older(shelf: Shelf, name: str = SRT) -> bool:
+    # Not through the shelf, which takes the path of the folder in an answer for a mistake.
+    [file] = shelf.client.get("/api/v1/titles/1").json()["files"]
+    [each] = [each for each in file["subtitles"] if each["path"].endswith(name)]
+    return bool(each["older_than_video"])
+
+
+def test_a_subtitle_that_is_older_than_its_video(shelf: Shelf) -> None:
+    id = put(shelf)
+    assert not is_older(shelf)
+    later(shelf.video)
+    scan(shelf)
+    assert is_older(shelf)
+    scan(shelf)
+    assert is_older(shelf)
+    check(shelf, id)
+    assert not is_older(shelf)
+    later(shelf.video)
+    scan(shelf)
+    assert is_older(shelf)
+    put(shelf, FITS)
+    assert not is_older(shelf)
+
+
+def test_a_video_that_is_replaced_together_with_its_subtitle(shelf: Shelf) -> None:
+    put(shelf)
+    content = shelf.video.read_bytes()
+    (shelf.films / "Other").mkdir()
+    shelf.video.rename(shelf.films / "Other/Other.mkv")
+    (shelf.folder / SRT).unlink()
+    scan(shelf)
+    shelf.video.write_bytes(content)
+    later(shelf.video, 100)
+    put(shelf, FITS)
+    assert not is_older(shelf)
+
+
+def test_a_new_video_is_no_reason_to_doubt_a_subtitle_that_waited_for_it(shelf: Shelf) -> None:
+    later(shelf.video)
+    put(shelf)
+    assert not is_older(shelf)

@@ -6,16 +6,17 @@ downloads. What is not is left for the owner.
 
 import logging
 import threading
+from collections import Counter
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import get_args
 
-from sqlalchemy import Select, and_, delete, exists, func, or_, select, update
+from sqlalchemy import ScalarSelect, Select, and_, delete, exists, func, or_, select, update
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, aliased, sessionmaker
 
-from submon.db.engine import lock_writes
+from submon.db.engine import among, lock_writes
 from submon.db.models import (
     ACTIVE_DOWNLOADS,
     Batch,
@@ -38,8 +39,10 @@ from submon.downloads.place import (
     require_video,
     write_surely,
 )
-from submon.downloads.run import Ended, Unusable
+from submon.downloads.run import Ended, Unusable, take_correction
 from submon.downloads.search import Found, Results, why_unsure, wish_of
+from submon.downloads.siblings import confirmed_by_another
+from submon.names.tags import base_of
 from submon.providers.base import FailureKind, ProviderFailure
 
 _log = logging.getLogger(__name__)
@@ -48,7 +51,10 @@ _OF_THE_ACCOUNT: tuple[RefusalCode, ...] = ("no_app_key", "no_account", "auth", 
 """Another gap would be refused as well, until the owner has changed something."""
 _PUT_BACK = ("rate_limit", *_OF_THE_ACCOUNT)
 """A download that ends for one of these used up nothing, so that its gap waits again."""
-_NO_GOOD = ("discarded", *get_args(Unusable.__value__))
+UNUSABLE: tuple[Unusable, ...] = get_args(Unusable.__value__)
+_NO_GOOD = ("discarded", "another_tried", *UNUSABLE)
+MOST_SUBTITLES = 5
+"""Downloads for one gap, until the owner is asked."""
 _MOST_TRIES = 3
 _ACCOUNT_AGAIN = timedelta(minutes=1)
 """It costs no request: SubMon remembers that the account was refused."""
@@ -65,7 +71,7 @@ class NothingMissing(Exception):
 
 
 class MoreMissing(Exception):
-    """More downloads could be needed than the owner agreed to."""
+    """More is missing than the owner saw."""
 
 
 @dataclass(frozen=True)
@@ -244,7 +250,8 @@ class Batches:
     def _work(self, item: _Next) -> None:
         with self._sessions.begin() as db:
             lock_writes(db)
-            if _still_open(db, item) is None:
+            row = _still_open(db, item)
+            if row is None or _is_settled(db, row):
                 return
             file = db.get_one(MediaFile, item.media_file_id)
             root = db.get_one(Root, file.root_id)
@@ -267,6 +274,8 @@ class Batches:
             left = [each for each in found if each.candidate.id not in refused]
             sure = next((each for each in left if why_unsure(each, wish) is None), None)
             if sure is None:
+                if _ask_about_best(db, row):
+                    return
                 if left:
                     row.state, row.error_code = ItemState.UNSURE, why_unsure(left[0], wish)
                 else:
@@ -293,7 +302,11 @@ class Batches:
             row = db.get(BatchItem, item.id)
             if row and is_a_try:
                 row.tries += 1
-                if row.tries >= _MOST_TRIES and row.state is ItemState.WAITING:
+                if (
+                    row.tries >= _MOST_TRIES
+                    and row.state is ItemState.WAITING
+                    and not _ask_about_best(db, row)
+                ):
                     row.state, row.error_code = ItemState.FAILED, code
             its = update(Batch).where(Batch.id == item.batch_id)
             db.execute(its.values(held_by=code, retry_at=datetime.now(UTC) + wait))
@@ -301,14 +314,21 @@ class Batches:
         write_surely(self._sessions, self._stopping, hold)
 
     def _put_off(self, item: _Next, wait: timedelta, code: str) -> None:
-        self._store(item, retry_at=datetime.now(UTC) + wait, error_code=code)
+        change = (
+            update(BatchItem)
+            .where(BatchItem.id == item.id, BatchItem.state == ItemState.WAITING)
+            .values(retry_at=datetime.now(UTC) + wait, error_code=code)
+        )
+        write_surely(self._sessions, self._stopping, lambda db: db.execute(change))
 
     def _fail(self, item: _Next, code: str) -> None:
-        self._store(item, state=ItemState.FAILED, error_code=code, retry_at=None)
+        def fail(db: Session) -> None:
+            lock_writes(db)
+            row = db.get(BatchItem, item.id)
+            if row and row.state is ItemState.WAITING and not _ask_about_best(db, row):
+                row.state, row.error_code, row.retry_at = ItemState.FAILED, code, None
 
-    def _store(self, item: _Next, **values: object) -> None:
-        change = update(BatchItem).where(BatchItem.id == item.id, BatchItem.state == ItemState.WAITING)
-        write_surely(self._sessions, self._stopping, lambda db: db.execute(change.values(**values)))
+        write_surely(self._sessions, self._stopping, fail)
 
     def _put_back(self, db: Session) -> None:
         """What the account kept from being fetched waits again, and so does what lost its download. Not
@@ -334,6 +354,112 @@ class Batches:
         cancelled = BatchItem.batch_id.in_(select(Batch.id).where(Batch.is_cancelled))
         waiting = update(BatchItem).where(BatchItem.state == ItemState.WAITING, cancelled)
         db.execute(waiting.values(state=ItemState.CANCELLED, retry_at=None))
+        tried, later = aliased(Download), aliased(BatchItem)
+        failed_later = (
+            select(BatchItem)
+            .join(Download, Download.id == BatchItem.download_id)
+            .where(
+                *(BatchItem.state == ItemState.TAKEN, Download.state == DownloadState.FAILED),
+                exists().where(
+                    tried.media_file_id == BatchItem.media_file_id,
+                    *(tried.error_code == "another_tried", tried.content.is_not(None)),
+                ),
+                ~exists().where(
+                    *(later.media_file_id == BatchItem.media_file_id, later.id > BatchItem.id),
+                    later.language == BatchItem.language,
+                ),
+            )
+        )
+        for item in db.scalars(failed_later):
+            _ask_about_best(db, item)
+        db.flush()
+        _forget_tried(db)
+
+
+def try_another(db: Session, download_id: int) -> bool:
+    """Lets the gap of a download wait for the next subtitle. False when it has none, or that was
+    cancelled."""
+    item = db.scalar(
+        select(BatchItem)
+        .join(Batch, Batch.id == BatchItem.batch_id)
+        .where(BatchItem.download_id == download_id, ~Batch.is_cancelled)
+    )
+    if item is None:
+        return False
+    item.state, item.download_id = ItemState.WAITING, None
+    db.flush()
+    return True
+
+
+def _tried(db: Session, item: BatchItem) -> list[Download]:
+    """The subtitles that did not surely fit this gap, since its batch began."""
+    file = db.get_one(MediaFile, item.media_file_id)
+    refused = db.scalars(
+        select(Download)
+        .join(Batch, Batch.id == item.batch_id)
+        .where(
+            *(Download.media_file_id == file.id, Download.file_version == file.version),
+            *(Download.state == DownloadState.REFUSED, Download.asked_at >= Batch.asked_at),
+            Download.error_code.in_(("another_tried", *UNUSABLE)),
+        )
+        .order_by(Download.id)
+    )
+    return [each for each in refused if base_of(each.language) == item.language]
+
+
+def _is_settled(db: Session, item: BatchItem) -> bool:
+    """Whether what was tried already is enough, so that nothing more is fetched."""
+    tried = _tried(db, item)
+    for each in tried:
+        is_likely = each.question == "timing_unconfirmed" and each.corrected is not None
+        if is_likely and confirmed_by_another(db, each, each.sync or {}):
+            take_correction(each)
+            item.state, item.download_id = ItemState.TAKEN, each.id
+            item.error_code = item.retry_at = None
+            return True
+    if len(tried) < MOST_SUBTITLES:
+        return False
+    if not _ask_about_best(db, item):
+        item.state, item.error_code, item.retry_at = ItemState.NOTHING_FOUND, "none_left", None
+    return True
+
+
+def _ask_about_best(db: Session, item: BatchItem) -> bool:
+    """Asks the owner about the most promising of those that were tried. False when none can be used."""
+    usable = [each for each in _tried(db, item) if each.content is not None]
+    if not usable:
+        return False
+    best = max(usable, key=_promise)
+    best.state, best.error_code, best.ended_at = DownloadState.ASKING, None, None
+    item.state, item.download_id = ItemState.TAKEN, best.id
+    item.error_code = item.retry_at = None
+    return True
+
+
+def _promise(download: Download) -> tuple[bool, bool, float]:
+    timing = download.sync or {}
+    is_right_language = download.question == "timing_unconfirmed"
+    return is_right_language, bool(timing.get("suggestion")), timing.get("confidence") or 0.0
+
+
+def _forget_tried(db: Session) -> None:
+    """Their texts, once their gap is settled or the owner is asked about another."""
+    its = aliased(Download)
+    goes_on = set(ACTIVE_DOWNLOADS) - {DownloadState.ASKING}
+    needed = (
+        select(BatchItem.id)
+        .outerjoin(its, its.id == BatchItem.download_id)
+        .where(
+            BatchItem.media_file_id == Download.media_file_id,
+            or_(BatchItem.state == ItemState.WAITING, its.state.in_(goes_on)),
+        )
+    )
+    db.execute(
+        update(Download)
+        .where(Download.error_code == "another_tried", Download.content.is_not(None), ~needed.exists())
+        .values(content=None, corrected=None)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _growing_pause(unanswered: int) -> timedelta:
@@ -370,8 +496,25 @@ def _ready(now: datetime) -> Select[int, int, int, str]:
             *(BatchItem.state == ItemState.WAITING, Root.health == Health.OK),
             or_(BatchItem.retry_at.is_(None), BatchItem.retry_at <= now),
         )
-        .order_by(BatchItem.id)
+        # First a try for each. What fits one episode can then settle another without a download more.
+        .order_by(_tries_so_far(), BatchItem.id)
     )
+
+
+def _tries_so_far() -> ScalarSelect[int]:
+    tried = (
+        select(func.count(Download.id))
+        .join(Batch, Batch.id == BatchItem.batch_id)
+        .where(
+            *(Download.media_file_id == BatchItem.media_file_id, Download.error_code == "another_tried"),
+            Download.asked_at >= Batch.asked_at,
+            or_(
+                Download.language == BatchItem.language,
+                Download.language.startswith(BatchItem.language + "-"),
+            ),
+        )
+    )
+    return tried.correlate(BatchItem).scalar_subquery()
 
 
 def _no_good(db: Session, media_file_id: int) -> set[str]:
@@ -384,6 +527,18 @@ def _no_good(db: Session, media_file_id: int) -> set[str]:
             select(Download.candidate_id).where(*its, or_(Download.state == DownloadState.UNDONE, refused))
         )
     )
+
+
+def others_tried(db: Session, batch_id: int, files: Collection[int]) -> Counter[tuple[int, str]]:
+    """How many subtitles were fetched and set aside, by video and language."""
+    since = select(Batch.asked_at).where(Batch.id == batch_id).scalar_subquery()
+    rows = db.execute(
+        select(Download.media_file_id, Download.language).where(
+            among(Download.media_file_id, files),
+            *(Download.error_code == "another_tried", Download.asked_at >= since),
+        )
+    )
+    return Counter((file, base_of(language)) for file, language in rows)
 
 
 def batch_of(db: Session, download_id: int) -> int | None:

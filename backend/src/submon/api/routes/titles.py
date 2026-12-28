@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from submon.api.errors import ApiError, not_found
 from submon.api.parts import Asked
+from submon.api.routes.scans import scan_item
 from submon.api.routes.servers import FolderSessions, FreeSessions, Looking, look
 from submon.api.schemas import (
     AllMatching,
@@ -34,6 +35,7 @@ from submon.api.schemas import (
     PickPreviewBody,
     RetryItem,
     RetryReason,
+    ScanItem,
     SearchText,
     Text,
     TitleChange,
@@ -66,6 +68,7 @@ from submon.library.titles import (
     Sort,
     count_titles,
     find_titles,
+    folders_to_scan,
     read_lane,
 )
 from submon.library.tracks import path_in, retry_probe
@@ -159,6 +162,23 @@ def get_title(
     answer = title_detail(db, title)
     afterwards.add_task(_note_opened, sessions, worker, id)
     return answer
+
+
+@router.post("/titles/{id}/scans")
+def scan_title(id: Id, db: Database, worker: Background) -> Page[ScanItem]:
+    """Looks only at the folders of this title, one scan for each library folder."""
+    lock_writes(db)
+    if db.get(MediaTitle, id) is None:
+        raise not_found("title")
+    scans = []
+    for root_id, folders in folders_to_scan(db, id).items():
+        root = db.get_one(Root, root_id)
+        # The first scan of a library folder is always a whole one: what it finds is not news.
+        only = folders if root.last_complete_scan else None
+        scans.append(scan_item(request_scan(db, root_id, Actor.OWNER, folders=only), root.name))
+    db.commit()
+    worker.wake()
+    return Page.whole(scans)
 
 
 @router.patch("/titles/{id}")

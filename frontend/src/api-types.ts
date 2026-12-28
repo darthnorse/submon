@@ -309,6 +309,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scans/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Scan */
+        get: operations["get_scan_api_v1_scans__id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scans/{id}/stop": {
         parameters: {
             query?: never;
@@ -423,6 +440,26 @@ export interface paths {
         head?: never;
         /** Change Title */
         patch: operations["change_title_api_v1_titles__id__patch"];
+        trace?: never;
+    };
+    "/api/v1/titles/{id}/scans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan Title
+         * @description Looks only at the folders of this title, one scan for each library folder.
+         */
+        post: operations["scan_title_api_v1_titles__id__scans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/titles/profile/preview": {
@@ -891,7 +928,8 @@ export interface paths {
         };
         /**
          * List Downloads
-         * @description The last ones for one video, the newest first.
+         * @description The last ones for one video, the newest first. Not those after which a batch tried another, nor those
+         *     whose file somebody removed since.
          */
         get: operations["list_downloads_api_v1_downloads_get"];
         put?: never;
@@ -957,7 +995,7 @@ export interface paths {
         put?: never;
         /**
          * Preview Batch
-         * @description What `POST /batches` could get for the same titles. Each needs one download at most.
+         * @description What `POST /batches` could get for the same titles.
          */
         post: operations["preview_batch_api_v1_batches_preview_post"];
         delete?: never;
@@ -1268,6 +1306,8 @@ export interface components {
             outcome: components["schemas"]["Outcome"];
             /** Error */
             error: components["schemas"]["Problem"] | components["schemas"]["Doubt"] | ("not_missing" | "under_way" | "none_left") | null;
+            /** Others Tried */
+            others_tried: number;
             download: components["schemas"]["DownloadItem"] | null;
         };
         /**
@@ -1584,6 +1624,8 @@ export interface components {
         GapsItem: {
             /** Languages */
             languages: components["schemas"]["MissingLanguage"][];
+            /** Most Each */
+            most_each: number;
             /** Not Allowed */
             not_allowed: number;
             /** Under Way */
@@ -1946,6 +1988,13 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** Page[ScanItem] */
+        Page_ScanItem_: {
+            /** Items */
+            items: components["schemas"]["ScanItem"][];
+            /** Total */
+            total: number;
+        };
         /** Page[ServerItem] */
         Page_ServerItem_: {
             /** Items */
@@ -2161,7 +2210,7 @@ export interface components {
          * @enum {string}
          */
         ProbeState: "pending" | "ok" | "partial" | "failed";
-        Problem: components["schemas"]["Unusable"] | components["schemas"]["SaveProblem"] | components["schemas"]["RefusalCode"] | ("video_changed" | "folder_away" | "not_allowed" | "name_too_long" | "discarded" | "not_wanted") | ("interrupted" | "unexpected" | "transient" | "rate_limit" | "permanent");
+        Problem: components["schemas"]["Unusable"] | components["schemas"]["SaveProblem"] | components["schemas"]["RefusalCode"] | ("video_changed" | "folder_away" | "not_allowed" | "name_too_long" | "discarded" | "not_wanted") | "another_tried" | ("interrupted" | "unexpected" | "transient" | "rate_limit" | "permanent");
         /** ProfileChange */
         ProfileChange: {
             /** Rules */
@@ -2471,6 +2520,8 @@ export interface components {
             vanished_total: number;
             /** Error */
             error: string | null;
+            /** Folders */
+            folders: string[] | null;
         };
         /**
          * ScanState
@@ -2657,6 +2708,8 @@ export interface components {
             /** Language Before */
             language_before: string | null;
             detected: components["schemas"]["Detected"] | null;
+            /** Older Than Video */
+            older_than_video: boolean;
         };
         /**
          * SuggestedTiming
@@ -3646,6 +3699,37 @@ export interface operations {
             };
         };
     };
+    get_scan_api_v1_scans__id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     end_scan_api_v1_scans__id__stop_post: {
         parameters: {
             query?: never;
@@ -3901,6 +3985,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Pick"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    scan_title_api_v1_titles__id__scans_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ScanItem_"];
                 };
             };
             /** @description Default Response */

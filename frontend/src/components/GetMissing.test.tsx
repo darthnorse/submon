@@ -11,6 +11,7 @@ const gaps = (values: Partial<Gaps> = {}): [number, Gaps] => [
       { language: "sv", missing: 12, required: true },
       { language: "da", missing: 30, required: false },
     ],
+    most_each: 5,
     not_allowed: 0,
     under_way: 0,
     ...values,
@@ -40,10 +41,10 @@ test("it says how many downloads that is and how many are left, before anything 
   const { sent, dialog, text } = await ask();
   expect(dialog.getByRole<HTMLInputElement>("checkbox", { name: /Swedish/ }).checked).toBe(true);
   expect(dialog.getByRole<HTMLInputElement>("checkbox", { name: /Danish.*optional/ }).checked).toBe(false);
-  expect(text()).toContain("This uses at most 12 downloads.");
+  expect(text()).toContain("This uses about 12 downloads, and at most 60:");
   await dialog.findByText(/978 of 1,000 downloads left/);
   fireEvent.click(dialog.getByRole("checkbox", { name: /Danish/ }));
-  expect(text()).toContain("at most 42 downloads");
+  expect(text()).toContain("about 42 downloads, and at most 210:");
   expect(sent.map(({ path }) => path)).toEqual(["/batches/preview"]);
   fireEvent.click(start() as HTMLElement);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -71,7 +72,7 @@ test("when all are optional none is ticked, and the owner chooses", async () => 
   });
   expect(text()).toContain("Choose at least one language.");
   fireEvent.click(dialog.getByRole("checkbox", { name: /Danish/ }));
-  expect(text()).toContain("This uses at most 1 download.");
+  expect(text()).toContain("This uses about 1 download, and at most 5:");
 });
 
 test("when too few are left it says that it waits and goes on", async () => {
@@ -128,5 +129,5 @@ test("when more is missing by now nothing begins, and the new number is shown", 
   });
   fireEvent.click(start() as HTMLElement);
   await dialog.findByText(/More is missing by now/);
-  await waitFor(() => expect(text()).toContain("at most 13 downloads"));
+  await waitFor(() => expect(text()).toContain("about 13 downloads"));
 });

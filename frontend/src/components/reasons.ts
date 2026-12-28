@@ -293,6 +293,7 @@ export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
     "With a language added, the name of this video is too long for the disk. Give it a shorter one.",
   not_wanted: "By the time it was here the video had one, or its profile no longer asked for it.",
   discarded: "You discarded it.",
+  another_tried: "It did not surely fit, so SubMon went on to the next one.",
   interrupted:
     "SubMon ended before it had the subtitle. Search again. OpenSubtitles.com may have counted this download.",
   unexpected: "Something went wrong in SubMon. Look into its log for the reason, or try again.",

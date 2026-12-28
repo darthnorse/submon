@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import select
+from sqlalchemy import LargeBinary, or_, select, type_coerce
 from sqlalchemy.orm import Session
 
 from submon.api.errors import ApiError, not_found
@@ -197,11 +197,24 @@ def add_download(body: DownloadBody, downloads: Queue) -> DownloadItem:
 
 @router.get("/downloads")
 def list_downloads(file: Id, db: Snapshot) -> Page[DownloadItem]:
-    """The last ones for one video, the newest first."""
-    if db.get(MediaFile, file) is None:
+    """The last ones for one video, the newest first. Not those after which a batch tried another, nor those
+    whose file somebody removed since."""
+    video = db.get(MediaFile, file)
+    if video is None:
         raise not_found("file")
-    of_file = select(Download).where(Download.media_file_id == file)
-    rows = db.scalars(of_file.order_by(Download.id.desc()).limit(_MOST_SHOWN))
+    of_file = select(Download).where(
+        Download.media_file_id == file, Download.error_code.is_distinct_from("another_tried")
+    )
+    gone = (
+        select(SubtitleFile.id)
+        .where(
+            *(SubtitleFile.root_id == video.root_id, SubtitleFile.missing_since.is_not(None)),
+            SubtitleFile.raw_path == type_coerce(Download.saved_path, LargeBinary),
+        )
+        .exists()
+    )
+    there = of_file.where(or_(Download.state != DownloadState.SAVED, ~gone))
+    rows = db.scalars(there.order_by(Download.id.desc()).limit(_MOST_SHOWN))
     return Page.whole([download_item(row) for row in rows])
 
 

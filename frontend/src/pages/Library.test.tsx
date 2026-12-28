@@ -811,7 +811,12 @@ test("with one profile, titles are selected to get what they lack", async () => 
     "GET /providers/opensubtitles/allowance": () => [200, { left: 20, limit: 20, resets_at: null }],
     "POST /batches/preview": keep([
       200,
-      { languages: [{ language: "en", missing: 3, required: true }], not_allowed: 0, under_way: 0 },
+      {
+        languages: [{ language: "en", missing: 3, required: true }],
+        most_each: 5,
+        not_allowed: 0,
+        under_way: 0,
+      },
     ]),
     "POST /batches": keep([202, batch({ season: null }, { waiting: 3 })]),
   });
@@ -821,7 +826,7 @@ test("with one profile, titles are selected to get what they lack", async () => 
   expect(screen.queryByRole("combobox", { name: "Profile to set" })).toBeNull();
   click("Get missing subtitles");
   const dialog = within(await screen.findByRole("dialog", { name: "Get missing subtitles of 2 titles?" }));
-  await dialog.findByText(/at most 3 downloads/);
+  await dialog.findByText(/about 3 downloads/);
   fireEvent.click(dialog.getByRole("button", { name: /^Get subtitles/ }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(bodies).toEqual([

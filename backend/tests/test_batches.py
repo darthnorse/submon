@@ -1,5 +1,6 @@
 """Several missing subtitles with one press: what is taken, what is left to the owner, and how it goes on."""
 
+import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -30,12 +31,13 @@ from submon.db.models import (
 )
 from submon.downloads import accounts as account_module
 from submon.downloads import batches as batches_module
+from submon.downloads import run
 from submon.kinds import MediaKind as TitleKind
 from submon.library.scan import run_scan
 from submon.profiles.coverage import refresh, save_policy
 from submon.profiles.model import HearingImpaired, Policy, Rule
 from submon.providers.base import FailureKind, ProviderFailure, Quota, Work
-from submon.sync.service import SyncResult
+from submon.sync.service import ReferenceKind, Suggestion, SyncResult, Verdict
 from submon.worker.schedule import request_scan
 
 SPANISH = translate_cues(TRUTH, "es", seed=2)
@@ -119,6 +121,7 @@ def test_a_film_gets_all_that_it_lacks(shelf: Shelf) -> None:
             {"language": "sv", "missing": 1, "required": True},
             {"language": "es", "missing": 1, "required": True},
         ],
+        "most_each": 5,
         "not_allowed": 0,
         "under_way": 0,
     }
@@ -214,6 +217,178 @@ def test_the_first_that_is_sure_is_taken_and_not_the_first(shelf: Shelf) -> None
     start(shelf, languages=["sv"])
     work(shelf)
     assert shelf.site.fetched == ["good"]
+
+
+def timings(monkeypatch: pytest.MonkeyPatch, shelf: Shelf, said: dict[str, SyncResult]) -> None:
+    """What the comparison says of each result that is fetched."""
+    monkeypatch.setattr(run, "check_timing", lambda *_, **__: said[shelf.site.fetched[-1]])
+
+
+def kept(shelf: Shelf) -> int:
+    """How many texts are still in the database."""
+    with sessions_of(shelf.client)() as db:
+        return len(db.scalars(select(Download.id).where(Download.content.is_not(None))).all())
+
+
+def several(count: int) -> list[Any]:
+    return [candidate(f"sv{number}", matches=GOOD) for number in range(1, count + 1)]
+
+
+def test_the_next_is_tried_when_the_timing_does_not_fit(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    offer(shelf, *several(4))
+    timings(monkeypatch, shelf, {"sv1": UNSURE, "sv2": UNSURE, "sv3": IN_SYNC})
+    start(shelf, languages=["sv"])
+    done = work(shelf)["sv"]
+    assert (done["outcome"], done["others_tried"]) == ("saved", 2)
+    assert shelf.site.fetched == ["sv1", "sv2", "sv3"]
+    assert [each["state"] for each in shelf.get("/downloads", file=shelf.file)["items"]] == ["saved"]
+    assert kept(shelf) == 0
+
+
+def test_after_five_the_owner_is_asked_about_the_best(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    likely = replace(UNSURE, confidence=0.6, suggestion=Suggestion(-2.0, 1.0, b"moved"))
+    better = replace(UNSURE, confidence=0.4)
+    offer(shelf, *several(7))
+    timings(
+        monkeypatch,
+        shelf,
+        {"sv1": UNSURE, "sv2": better, "sv3": likely, "sv4": UNSURE, "sv5": better},
+    )
+    start(shelf, languages=["sv"])
+    asked = work(shelf)["sv"]
+    assert (asked["outcome"], asked["others_tried"]) == ("asking", 4)
+    assert asked["download"]["timing"]["suggestion"]["offset"] == -2.0
+    assert shelf.site.fetched == ["sv1", "sv2", "sv3", "sv4", "sv5"]
+    assert len(shelf.site.asked) == 5
+    assert kept(shelf) == 1
+    shelf.answer(asked["download"]["id"], "save_corrected")
+    assert shelf.beside == {f"{NAME}.sv.srt": b"moved"}
+    assert kept(shelf) == 0
+
+
+def test_a_right_language_is_better_than_a_wrong_one(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    offer(shelf, *several(2))
+    fetch, english = shelf.site.fetch, to_srt(make_cues("en", count=140, seed=1)).encode()
+    shelf.site.fetch = lambda found, *, timeout: (  # type: ignore[method-assign]
+        fetch(found, timeout=timeout),
+        english if found.id == "sv2" else to_srt(SWEDISH).encode(),
+    )[1]
+    timings(monkeypatch, shelf, {"sv1": UNSURE, "sv2": IN_SYNC})
+    start(shelf, languages=["sv"])
+    asked = work(shelf)["sv"]["download"]
+    assert (asked["question"], shelf.site.fetched) == ("timing_unconfirmed", ["sv1", "sv2"])
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        SyncResult(Verdict.REFUSED, None, "nothing to compare with"),
+        SyncResult(Verdict.REFUSED, ReferenceKind.AUDIO, "the film could not be read fully"),
+    ],
+)
+def test_a_video_that_nothing_can_be_compared_with_costs_one_download(
+    shelf: Shelf, say: Say, result: SyncResult
+) -> None:
+    offer(shelf, *several(3))
+    say(result)
+    start(shelf, languages=["sv"])
+    assert work(shelf)["sv"]["outcome"] == "asking"
+    assert shelf.site.fetched == ["sv1"]
+
+
+def test_what_is_no_subtitle_is_followed_by_the_next(shelf: Shelf) -> None:
+    offer(shelf, *several(2))
+    fetch = shelf.site.fetch
+    shelf.site.fetch = lambda found, *, timeout: (  # type: ignore[method-assign]
+        fetch(found, timeout=timeout),
+        b"<html>" if found.id == "sv1" else to_srt(SWEDISH).encode(),
+    )[1]
+    start(shelf, languages=["sv"])
+    assert work(shelf)["sv"]["outcome"] == "saved"
+    assert shelf.site.fetched == ["sv1", "sv2"]
+
+
+@pytest.mark.parametrize("kind", [FailureKind.TRANSIENT, FailureKind.PERMANENT])
+@pytest.mark.parametrize("place", ["search", "fetch"])
+def test_a_site_that_fails_later_does_not_lose_what_is_there(
+    shelf: Shelf, say: Say, kind: FailureKind, place: str
+) -> None:
+    offer(shelf, *several(3))
+    say(UNSURE)
+    real = getattr(shelf.site, place)
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if shelf.site.fetched:
+            raise ProviderFailure(kind, "answered 502")
+        return real(*args, **kwargs)
+
+    setattr(shelf.site, place, failing)
+    start(shelf, languages=["sv"])
+    for _ in range(4):
+        work(shelf)
+        again(shelf)
+    assert work(shelf)["sv"]["outcome"] == "asking"
+    assert kept(shelf) == 1
+
+
+def test_a_cancelled_batch_tries_no_other(shelf: Shelf, say: Say) -> None:
+    offer(shelf, *several(3))
+    say(UNSURE)
+    downloads = service_of(shelf.client).downloads
+    batch = start(shelf, languages=["sv"])
+    assert downloads.batches.step()
+    shelf.ask("POST", f"/batches/{batch['id']}/cancel")
+    assert work(shelf)["sv"]["outcome"] == "asking"
+    assert shelf.site.fetched == ["sv1"]
+
+
+def test_cancel_between_two_tries_keeps_no_text(shelf: Shelf, say: Say) -> None:
+    offer(shelf, *several(3))
+    say(UNSURE)
+    downloads = service_of(shelf.client).downloads
+    batch = start(shelf, languages=["sv"])
+    assert downloads.batches.step()
+    assert downloads._step()
+    assert (outcomes(shelf), kept(shelf)) == ({"sv": "waiting"}, 1)
+    shelf.ask("POST", f"/batches/{batch['id']}/cancel")
+    assert (outcomes(shelf), kept(shelf)) == ({"sv": "cancelled"}, 0)
+
+
+def test_the_tries_outlive_a_restart(shelf: Shelf, say: Say) -> None:
+    offer(shelf, *several(2))
+    say(UNSURE)
+    downloads = service_of(shelf.client).downloads
+    start(shelf, languages=["sv"])
+    assert downloads.batches.step()
+    assert downloads._step()
+    downloads._found.clear()
+    downloads.recover()
+    assert work(shelf)["sv"]["outcome"] == "asking"
+    assert shelf.site.fetched == ["sv1", "sv2"]
+
+
+def test_each_gap_has_its_first_try_before_one_has_its_second(shelf: Shelf, say: Say) -> None:
+    offer(shelf, *several(2), candidate("es1", "es", matches=GOOD))
+    say(UNSURE)
+    start(shelf)
+    work(shelf)
+    assert shelf.site.fetched == ["sv1", "es1", "sv2"]
+
+
+def test_an_old_failed_one_does_not_take_what_a_newer_batch_tries(shelf: Shelf, say: Say) -> None:
+    fetch = shelf.site.fetch
+    refuse(shelf, FailureKind.PERMANENT, times=1)
+    start(shelf, languages=["sv"])
+    assert work(shelf)["sv"]["outcome"] == "failed"
+    shelf.site.fetch = fetch  # type: ignore[method-assign]
+    offer(shelf, *several(2))
+    say(UNSURE)
+    start(shelf, languages=["sv"])
+    assert work(shelf)["sv"]["outcome"] == "asking"
+    old = shelf.get("/batches")["items"][1]
+    assert old["counts"]["not_saved"] == 1
 
 
 def test_a_timing_that_is_not_confirmed_waits_for_the_owner(shelf: Shelf, say: Say) -> None:
@@ -698,3 +873,33 @@ def test_the_thread_outlives_an_error_while_it_works_out_its_pause(shelf: Shelf)
     downloads._stopping.clear()
     downloads._run()
     assert len(calls) == 1
+
+
+def test_a_saved_file_that_somebody_removed_is_told_of_no_more(shelf: Shelf) -> None:
+    start(shelf)
+    work(shelf)
+    assert len(shelf.get("/downloads", file=shelf.file)["items"]) == 2
+    (shelf.folder / f"{NAME}.sv.srt").unlink()
+    scan_the_title(shelf)
+    [left] = shelf.get("/downloads", file=shelf.file)["items"]
+    assert left["language"] == "es"
+    undone = shelf.ask("POST", f"/downloads/{left['id']}/undo")
+    assert [each["id"] for each in shelf.get("/downloads", file=shelf.file)["items"]] == [undone["id"]]
+
+
+def scan_the_title(shelf: Shelf) -> list[Any]:
+    scans = shelf.ask("POST", f"/titles/{title(shelf)}/scans")["items"]
+    for scan in scans:
+        run_scan(sessions_of(shelf.client), scan["id"], stop=lambda: False)
+    shelf.settle()
+    return [shelf.get(f"/scans/{scan['id']}") for scan in scans]
+
+
+def test_a_scan_of_a_title_says_what_it_found(shelf: Shelf) -> None:
+    (shelf.folder / f"{NAME}.sv.srt").write_bytes(to_srt(SWEDISH).encode())
+    (shelf.films / "Other").mkdir()
+    shutil.copy2(shelf.video, shelf.films / "Other")
+    [scan] = scan_the_title(shelf)
+    assert (scan["state"], scan["folders"], scan["added"]) == ("done", [NAME], 1)
+    shelf.refused("POST", "/titles/99/scans", None, 404, "not_found")
+    shelf.refused("GET", "/scans/99", None, 404, "not_found")

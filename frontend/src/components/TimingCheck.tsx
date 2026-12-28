@@ -102,7 +102,7 @@ export function ChecksUnread({ timing: { unread } }: { timing: TimingChecks }) {
   return <Failure problem={new Error(text)} onRetry={unread.retry} />;
 }
 
-type Checked = Pick<SubtitleFile, "id" | "path">;
+type Checked = Pick<SubtitleFile, "id" | "path"> & Partial<Pick<SubtitleFile, "older_than_video">>;
 
 interface Props {
   timing: TimingChecks;
@@ -143,6 +143,11 @@ export function TimingCheck({ timing, subtitle, isUnlisted = false }: Props) {
   const mayCancel = last?.state === "waiting" || last?.state === "checking";
   return (
     <div className="timing">
+      {subtitle.older_than_video && !last?.is_active && last?.state !== "done" && (
+        <p className="need">
+          The video was replaced after this subtitle came, so the timing may no longer fit.
+        </p>
+      )}
       {last && last.state !== "cancelled" && (
         <p role="status" ref={said} tabIndex={-1}>
           <Said check={last} />

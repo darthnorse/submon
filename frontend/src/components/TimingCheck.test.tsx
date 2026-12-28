@@ -21,6 +21,7 @@ const beside = (id: number, name: string, values: Partial<SubtitleFile> = {}): S
   name_language: "sv",
   language_before: null,
   detected: null,
+  older_than_video: false,
   ...values,
 });
 const file: VideoFile = {
@@ -132,6 +133,16 @@ test("each text beside the video has a button that names its file, and nothing e
   expect(
     screen.getAllByRole("button", { name: /Check timing/ }).map((each) => plain(each.textContent)),
   ).toEqual(["Check timing of Alien (1979).sv.srt", "Check timing of Alien (1979).en.srt"]);
+});
+
+test("a subtitle that is older than its video says so until its timing was checked", async () => {
+  const older = { subtitles: [beside(8, "Alien (1979).sv.srt", { older_than_video: true })] };
+  const { now } = open([], { "POST /files/5/timing-checks": () => [202, check("waiting")] }, older);
+  const words = "The video was replaced after this subtitle came, so the timing may no longer fit.";
+  expect(await screen.findByText(words)).toBeTruthy();
+  now.items = [off()];
+  fireEvent.click(await button(/Check timing/));
+  await waitFor(() => expect(screen.queryByText(words)).toBeNull());
 });
 
 const CUT_OFF = check("failed", { error: "unfinished_changes" });

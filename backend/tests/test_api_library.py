@@ -54,6 +54,7 @@ from submon.language import LanguageResult as LanguageOfText
 from submon.library.folders import Looks, TooSlow
 from submon.library.languages import resolve_language
 from submon.library.roots import set_health
+from submon.library.titles import folders_to_scan
 from submon.names.fold import fold
 from submon.profiles.coverage import language_of, save_policy
 from submon.profiles.model import Policy, Rule
@@ -1348,3 +1349,22 @@ def test_folders_that_vanished_during_a_scan_are_named(house: Home) -> None:
         db.execute(update(Scan).values(vanished=["Film", "F\udcff"]))
     [scan] = house.get("/scans")["items"]
     assert (scan["vanished"], scan["vanished_total"]) == (["Film", "F\ufffd"], 2)
+
+
+def test_the_folders_of_a_title(owner: Owner, world: World) -> None:
+    shows = world.root(MediaKind.SERIES)
+    show, episodes = world.title(MediaKind.SERIES, episodes=2, name="Show")
+    other, [its] = world.title(MediaKind.SERIES, episodes=1, name="Other")
+    world.add(
+        Video("Drama/Show/Season 1/1.mkv", shows, [(show, episodes[0])]),
+        Video("Drama/Show/Season 2/2.mkv", shows, [(show, episodes[1])]),
+        Video("Drama/Show 2/1.mkv", shows, [(other, its)]),
+    )
+    film = world.film(path="Film.mkv")
+    gone = world.film(path="Gone/Gone.mkv", gone=True)
+    world.film(path="Gone.mkv")
+    with world.sessions() as db:
+        assert folders_to_scan(db, show) == {shows: ["Drama/Show"]}
+        assert folders_to_scan(db, other) == {shows: ["Drama/Show 2"]}
+        assert folders_to_scan(db, film.places[0][0]) == {film.root: None}
+        assert folders_to_scan(db, gone.places[0][0]) == {gone.root: ["Gone"]}

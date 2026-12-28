@@ -40,6 +40,7 @@ from submon.downloads import run
 from submon.language import detect_language
 from submon.library.scan import run_scan
 from submon.providers.base import Candidate, FailureKind, ProviderFailure
+from submon.sync import service
 from submon.sync.service import TOO_FEW_LINES, ReferenceKind, Suggestion, SyncResult, Verdict, time_limit
 from submon.worker.checkers import Checkers
 from submon.worker.schedule import request_scan
@@ -381,6 +382,27 @@ def test_the_text_in_the_video_comes_before_its_sound(film: Path, spoken: tuple[
     assert (result.verdict, result.reference) == (Verdict.CORRECTED, ReferenceKind.AUDIO)
     result = timing(video, make_cues("en", count=140, seed=5, start=20))
     assert (result.verdict, result.reference) == (Verdict.REFUSED, ReferenceKind.AUDIO)
+
+
+def test_a_video_is_read_only_once_for_several_subtitles(
+    spoken: tuple[Path, list[Cue]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video, cues = spoken
+    heard: run.Heard = {}
+
+    def compare(cues: list[Cue]) -> SyncResult:
+        text = to_srt(cues).encode()
+        return run.check_timing(video, text, "srt", cancel=threading.Event(), limit=100, heard=heard)
+
+    assert compare(make_cues("en", count=140, seed=5, start=20)).verdict is Verdict.REFUSED
+
+    def fail(*_: object, **__: object) -> None:
+        raise AssertionError("the video was read again")
+
+    monkeypatch.setattr(run, "extract_text", fail)
+    monkeypatch.setattr(service, "hear", fail)
+    result = compare(shift(cues, 4))
+    assert (result.verdict, result.reference) == (Verdict.CORRECTED, ReferenceKind.AUDIO)
 
 
 def test_a_check_of_the_timing_can_be_stopped(spoken: tuple[Path, list[Cue]]) -> None:

@@ -47,6 +47,14 @@ def add_scan(body: NewScan, db: Database, worker: Background) -> ScanItem:
     return item
 
 
+@router.get("/scans/{id}")
+def get_scan(id: Id, db: Snapshot) -> ScanItem:
+    scan = db.get(Scan, id)
+    if scan is None:
+        raise not_found("scan")
+    return scan_item(scan, db.get_one(Root, scan.root_id).name)
+
+
 @router.post("/scans/{id}/stop")
 def end_scan(id: Id, db: Database, worker: Background) -> ScanItem:
     """One that has ended already stays as it is."""
@@ -82,6 +90,7 @@ def scan_item(scan: Scan, root_name: str) -> ScanItem:
         vanished=[_shown(folder) for folder in scan.vanished[:_MOST_NAMES]],
         vanished_total=len(scan.vanished),
         error=scan.error,
+        folders=None if scan.folders is None else [_shown(folder) for folder in scan.folders],
     )
 
 

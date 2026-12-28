@@ -692,6 +692,8 @@ class Scan(Base):
     started_by: Mapped[Actor] = mapped_column(_one_of(Actor))
     accept_changes: Mapped[bool] = mapped_column(default=False)
     """The owner confirmed that the folder is the right one and that files are meant to be gone."""
+    folders: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    """Below the root. Only these are looked at, with all inside them. None: the whole root."""
     started: Mapped[datetime | None]
     finished: Mapped[datetime | None]
     last_folder: Mapped[str | None] = mapped_column(FileName)

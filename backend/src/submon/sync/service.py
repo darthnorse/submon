@@ -36,10 +36,12 @@ class Verdict(StrEnum):
     REFUSED = "refused"
 
 
-@dataclass(frozen=True)
+@dataclass
 class Reference:
     path: Path
     kind: ReferenceKind
+    speech: Mask | None = None
+    """Set by the first comparison. With it, later ones do not read the file again."""
 
 
 LIMITS = {
@@ -102,11 +104,13 @@ def check_sync(
     try:
         original = _read(subtitle, exact=True)
         before = _usable_spans(original, "subtitle")
-        if kind is ReferenceKind.SUBTITLE:
-            speech = speech_mask(spoken(_usable_spans(_read(reference.path), "reference")))
-        else:
-            speech = _listen(reference.path, deadline, cancel)
-        found = examine(before, speech, LIMITS[kind], go_on)
+        if reference.speech is None:
+            reference.speech = (
+                speech_mask(spoken(_usable_spans(_read(reference.path), "reference")))
+                if kind is ReferenceKind.SUBTITLE
+                else _listen(reference.path, deadline, cancel)
+            )
+        found = examine(before, reference.speech, LIMITS[kind], go_on)
     except SyncError as error:
         return SyncResult(Verdict.REFUSED, kind, str(error))
 

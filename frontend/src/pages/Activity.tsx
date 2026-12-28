@@ -21,11 +21,13 @@ import { DOWNLOADS } from "../components/GetMissing";
 import { Heading } from "../components/Heading";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Gap, LongList } from "../components/LongList";
+import { Path } from "../components/Path";
 import { Progress, ScanNow } from "../components/Progress";
 import { rowOf, useLongList } from "../components/parts";
 import { EVENT_KINDS } from "../components/reasons";
 import { Search } from "../components/Search";
 import { optionsOf, Select } from "../components/Select";
+import { foundSaid } from "../components/scans";
 import { numberIn } from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { plural, runningTime, when } from "../components/text";
@@ -269,16 +271,17 @@ function ScanRow({ scan }: { scan: Scan }) {
   const { root_name, state, started, finished, started_by, files_seen, added, changed, missing, error } =
     scan;
   const seconds = started && finished ? (Date.parse(finished) - Date.parse(started)) / 1000 : null;
-  const found = [
-    added > 0 && plural(added, "new file"),
-    changed > 0 && `${plural(changed, "file")} replaced`,
-    missing > 0 && `${plural(missing, "file")} gone`,
-  ].filter(Boolean);
+  const hasFound = added + changed + missing > 0;
   const isProblem = state === "failed" || state === "needs_confirmation";
   return (
     <>
       <h3>
         <bdi>{root_name}</bdi>
+        {scan.folders?.map((folder) => (
+          <span className="quiet block" key={folder}>
+            <Path>{folder}</Path>
+          </span>
+        ))}
       </h3>
       <p>
         {started ? when(started) : "Not started yet"}
@@ -291,7 +294,7 @@ function ScanRow({ scan }: { scan: Scan }) {
       </p>
       <div>
         {error && <p>{error}</p>}
-        {(found.length > 0 || state === "done") && <p>{found.join(", ") || "Nothing had changed"}</p>}
+        {(hasFound || state === "done") && <p>{foundSaid(scan)}</p>}
         {scan.unreadable_total > 0 && <p>{plural(scan.unreadable_total, "folder")} could not be read</p>}
         {scan.vanished_total > 0 && <p>{plural(scan.vanished_total, "folder")} went away during the scan</p>}
         {isProblem && (

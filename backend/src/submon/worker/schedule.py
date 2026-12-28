@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any, Literal, get_args
@@ -87,30 +87,53 @@ def queue_due(db: Session, settings: Settings, now: datetime) -> None:
         return
     # One in the future, from before a clock was put right, says nothing.
     since = and_(Scan.started >= due, Scan.started <= now)
-    recent = select(Scan.id).where(Scan.root_id == Root.id, or_(Scan.state.in_(ACTIVE_SCANS), since))
+    whole = Scan.root_id == Root.id, Scan.folders.is_(None)
+    recent = select(Scan.id).where(*whole, or_(Scan.state.in_(ACTIVE_SCANS), since))
     for root_id in db.scalars(select(Root.id).where(~recent.exists())).all():
         request_scan(db, root_id, Actor.SCHEDULE)
 
 
-def request_scan(db: Session, root_id: int, actor: Actor, *, accept_changes: bool = False) -> Scan:
+def request_scan(
+    db: Session,
+    root_id: int,
+    actor: Actor,
+    *,
+    accept_changes: bool = False,
+    folders: Collection[str] | None = None,
+) -> Scan:
     """Queues a scan, or gives the one that is already queued or running.
 
     `accept_changes` is the owner's answer to a scan that ended `needs_confirmation`, or `failed` because the
     folder was not recognized. A scan that is running then finishes first.
+
+    With `folders` only these are looked at. A scan that is running may be past them already, so it finishes
+    first too.
     """
     # Before the look, or the worker could start a queued scan in between, without the owner's answer.
     lock_writes(db)
     scans = select(Scan).where(Scan.root_id == root_id, Scan.state.in_(ACTIVE_SCANS)).order_by(Scan.id)
     active = db.scalars(scans, execution_options={"populate_existing": True}).all()
+    if folders is not None:
+        for scan in active:
+            if scan.state is ScanState.QUEUED:
+                scan.started_by = actor
+                if scan.folders is not None:
+                    scan.folders = sorted({*scan.folders, *folders})
+                return scan
+        return _queue(db, Scan(root_id=root_id, started_by=actor, folders=sorted(folders)))
     if actor is Actor.OWNER:
         for scan in active:
             # Pausing holds back only what the schedule started.
             scan.started_by = actor
     for scan in active:
-        if scan.state is ScanState.QUEUED or not accept_changes:
+        if scan.state is ScanState.QUEUED or (scan.folders is None and not accept_changes):
+            scan.folders = None
             scan.accept_changes = scan.accept_changes or accept_changes
             return scan
-    scan = Scan(root_id=root_id, started_by=actor, accept_changes=accept_changes)
+    return _queue(db, Scan(root_id=root_id, started_by=actor, accept_changes=accept_changes))
+
+
+def _queue(db: Session, scan: Scan) -> Scan:
     db.add(scan)
     db.flush()
     return scan

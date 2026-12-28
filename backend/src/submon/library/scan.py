@@ -130,7 +130,8 @@ class _Run:
         if before is not Health.OK and not (self._accept_changes and before is Health.UNRECOGNIZED):
             return self._end(ScanState.FAILED, problem)
 
-        for folder in walk(Path(os.fsdecode(self._folder)), self._kind, self._exclusions, after=self._after):
+        whole = Path(os.fsdecode(self._folder))
+        for folder in walk(whole, self._kind, self._exclusions, after=self._after, within=self._within):
             self._save(folder)
             if stop():
                 return self._end(ScanState.STOPPED)
@@ -153,7 +154,9 @@ class _Run:
         if lost_meanwhile and len(known_before) > SAMPLE and (gone or self._first):
             return self._end(ScanState.FAILED, _WENT_AWAY)
         lost = sum(reason == "not_found" for files in gone.values() for reason in files.values())
-        if not self._accept_changes and _is_sharp_drop(lost, known):
+        # Who has a single title looked at knows what became of its files.
+        is_expected = self._accept_changes or self._within is not None
+        if not is_expected and _is_sharp_drop(lost, known):
             return self._end(ScanState.NEEDS_CONFIRMATION, f"{lost} of {known} known files were not found.")
         # A folder inside another goes first, while its subtitles are still linked to the videos above them.
         last = self._second_look()
@@ -179,6 +182,7 @@ class _Run:
         self._rules = Rules(self._exclusions)
         self._actor = scan.started_by
         self._accept_changes = scan.accept_changes
+        self._within = None if scan.folders is None else [PurePosixPath(each) for each in scan.folders]
         self._first = root.last_complete_scan is None
         self._after = _begin(db, scan)
 
@@ -276,9 +280,12 @@ class _Run:
                     known += 1
                     if last_seen != self._id:
                         path = PurePosixPath(os.fsdecode(raw_path))
-                        if unread.isdisjoint(path.parents):
+                        if unread.isdisjoint(path.parents) and self._covers(path):
                             by_folder[path.parent].append(_File(model, file, raw_path))
         return known, by_folder
+
+    def _covers(self, path: PurePosixPath) -> bool:
+        return self._within is None or any(path.is_relative_to(folder) for folder in self._within)
 
     def _second_look(self) -> SecondLook:
         return SecondLook(Path(os.fsdecode(self._folder)), self._kind, self._exclusions)
@@ -331,7 +338,7 @@ class _Run:
         with self._sessions.begin() as db:
             scan = self._own_scan(db)
             scan.state, scan.error, scan.finished = state, problem, now
-            if state is ScanState.DONE:
+            if state is ScanState.DONE and self._within is None:
                 root = db.get_one(Root, self._root_id)
                 root.last_complete_scan = now
                 set_health(db, root, Health.OK, None)

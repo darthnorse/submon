@@ -5,6 +5,7 @@ import {
   type FileLanguage,
   type Lane,
   queryClient,
+  type Scan,
   type SubtitleFile,
   type Title,
   type Track,
@@ -63,6 +64,7 @@ const subtitle = (id: number, path: string, values: Partial<SubtitleFile> = {}):
   name_language: "sv",
   language_before: null,
   detected: null,
+  older_than_video: false,
   ...values,
 });
 const language = (code: string, values: Partial<FileLanguage>): FileLanguage => ({
@@ -506,7 +508,8 @@ test.each([
     },
   });
   fireEvent.click(await screen.findByRole("button", { name: "Read again" }));
-  await waitFor(() => expect(screen.getByRole("status").textContent).toBe(words));
+  const said = () => screen.getAllByRole("status").map(({ textContent }) => textContent);
+  await waitFor(() => expect(said().filter(Boolean)).toEqual([words]));
 });
 
 test("a video that waits is not said to have changed", async () => {
@@ -573,7 +576,60 @@ test.each([
   now = having({ state: "pending", read_before: true, tracks: [] });
   await act(async () => asked.give([200, { state, reason }]));
   expect(await screen.findByRole("button", { name: words })).toBeTruthy();
-  expect(screen.getAllByRole("button", { name: /^(?!Check timing)/ })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: /^(?!Check timing|Scan now)/ })).toHaveLength(1);
+});
+
+const begun: Scan = {
+  id: 9,
+  root_id: 1,
+  root_name: "Films",
+  state: "queued",
+  started_by: "owner",
+  started: null,
+  finished: null,
+  files_seen: 0,
+  added: 0,
+  changed: 0,
+  missing: 0,
+  links_skipped: 0,
+  last_folder: null,
+  unreadable: [],
+  unreadable_total: 0,
+  vanished: [],
+  vanished_total: 0,
+  error: null,
+  folders: ["Die Hard (1988)"],
+};
+
+test("the folder of a title is scanned, and then the page is asked for again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let now = begun;
+  let loaded = 0;
+  open(
+    () => {
+      loaded += 1;
+      return title;
+    },
+    { "POST /titles/1/scans": () => page(begun), "GET /scans/9": () => [200, now] },
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /^Scan now/ }));
+  expect(await screen.findByRole("button", { name: /^Scanning/ })).toBeTruthy();
+  const before = loaded;
+  now = { ...begun, state: "done", added: 2, missing: 1 };
+  await pass(3);
+  expect(await screen.findByText("Scanned. 2 new files, 1 file gone.")).toBeTruthy();
+  expect(loaded).toBeGreaterThan(before);
+  expect(screen.getByRole("button", { name: /^Scan now/ })).toBeTruthy();
+});
+
+test("a scan of a title that fails says why", async () => {
+  const failed: Scan = { ...begun, state: "failed", error: "The folder is empty." };
+  open(() => title, {
+    "POST /titles/1/scans": () => page(begun),
+    "GET /scans/9": () => [200, failed],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /^Scan now/ }));
+  expect(await screen.findByText("The folder is empty.")).toBeTruthy();
 });
 
 test("the few newest events lead to all of this title", async () => {

@@ -35,7 +35,11 @@ Use incremental vertical slices, test-driven core logic, Git commits after verif
 - Gate: stage 2 safety fixtures repeated at batch scale, including interruption mid-batch and partial rollback. Temp tree first, then an opt-in pilot on a limited real subset only with owner approval.
 
 ### 4: Automation and connections
-- Automatic search, disabled by default: priority, fairness, per-provider limits, pause, supersede.
+- Automatic search, disabled by default: priority, fairness, per-provider limits, pause, supersede. Once on, it should need no attention:
+  - It begins about 15 minutes after a file stops changing. Without a good result it tries again, often at first and then less often.
+  - It looks first at what is there. Media servers and other programs fetch subtitles too, so each new file beside a video is judged by its language and its timing, and something is downloaded only when it is missing or bad. No file of another program is replaced or removed without permission. Subtitles that a media server keeps in its own storage are not beside the video, so SubMon does not see them: to be solved, or said plainly.
+  - It has a daily limit of its own, below that of the account, so that downloads by hand are always possible.
+  - When very many files are new at once, it asks before it begins.
 - Tell the media server about new subtitles, and optional Sonarr/Radarr import hints. The core stays fully functional without Sonarr and Radarr, and removing a title from a manager changes nothing in SubMon.
 - Gate: restarts do not duplicate writes, quotas respected, integration loss or path mismatch leaves the inventory correct.
 

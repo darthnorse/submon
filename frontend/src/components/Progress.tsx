@@ -23,7 +23,7 @@ import { DOWNLOADS } from "./GetMissing";
 import { isScanning } from "./RootFolder";
 import { isolated, plural } from "./text";
 
-const lookAgain = () => forget(progressQuery, rootsQuery, { queryKey: ["scans"] });
+export const lookAgain = () => forget(progressQuery, rootsQuery, { queryKey: ["scans"] });
 
 interface Stopped {
   root: number;

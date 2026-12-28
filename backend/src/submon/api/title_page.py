@@ -7,7 +7,7 @@ from pathlib import PurePath
 from typing import Any, Literal, cast
 from urllib.parse import urlencode
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, exists, func, select
 from sqlalchemy.orm import Session
 
 from submon.api.schemas import (
@@ -29,9 +29,12 @@ from submon.api.schemas import (
 from submon.api.service import API
 from submon.db.engine import among
 from submon.db.models import (
+    CheckOfTiming,
     CheckState,
     Coverage,
     Episode,
+    Event,
+    EventKind,
     Health,
     LanguageResult,
     MediaFile,
@@ -42,6 +45,7 @@ from submon.db.models import (
     Root,
     SubtitleFile,
     SubtitleVideo,
+    TimingCheck,
     Track,
     TrackKind,
 )
@@ -353,6 +357,52 @@ def _language_before(subtitle: SubtitleFile, found: LanguageResult | None) -> st
     return resolve_language(subtitle.name_language, as_found(found)).language
 
 
+_NEW_TEXT = (
+    *(EventKind.ADDED, EventKind.REPLACED, EventKind.BACK),
+    *(EventKind.SUBTITLE_SAVED, EventKind.SUBTITLE_RETIMED),
+)
+
+
+def _replaced_since(db: Session, files: Collection[int]) -> set[tuple[int, str]]:
+    """By video, the paths of the subtitles beside it that are as they were before it was replaced."""
+    changes = (
+        select(Event.media_file_id, Event.at, Event.detail)
+        .where(
+            *(among(Event.media_file_id, files), Event.kind.in_(_NEW_TEXT)),
+            # One that comes back as it was is not new.
+            Event.reason.is_distinct_from("found_again"),
+        )
+        .order_by(Event.id)
+    )
+    video_at: dict[int, datetime] = {}
+    subtitle_at: dict[str, datetime] = {}
+    for file, at, detail in db.execute(changes):
+        if file is not None and detail["type"] == "video":
+            video_at[file] = at
+        else:
+            subtitle_at[detail["path"]] = at
+    beside = (
+        select(SubtitleVideo.media_file_id, SubtitleFile.path)
+        .join(SubtitleFile, SubtitleFile.id == SubtitleVideo.subtitle_file_id)
+        .join(MediaFile, MediaFile.id == SubtitleVideo.media_file_id)
+        .where(
+            *(among(SubtitleVideo.media_file_id, video_at), SubtitleFile.match == Match.EXACT),
+            # Its first version came with the video, so that nothing was replaced.
+            MediaFile.version > 1,
+            ~exists().where(
+                *(TimingCheck.subtitle_file_id == SubtitleFile.id, TimingCheck.media_file_id == MediaFile.id),
+                TimingCheck.subtitle_version == SubtitleFile.version,
+                *(TimingCheck.file_version == MediaFile.version, TimingCheck.state == CheckOfTiming.DONE),
+            ),
+        )
+    )
+    return {
+        (file, path)
+        for file, path in db.execute(beside)
+        if path not in subtitle_at or subtitle_at[path] < video_at[file]
+    }
+
+
 def _subtitle_items(db: Session, files: Collection[int]) -> defaultdict[int, list[SubtitleItem]]:
     found: defaultdict[int, list[SubtitleItem]] = defaultdict(list)
     rows = (
@@ -362,6 +412,7 @@ def _subtitle_items(db: Session, files: Collection[int]) -> defaultdict[int, lis
         .where(among(SubtitleVideo.media_file_id, files), SubtitleFile.missing_since.is_(None))
         .order_by(SubtitleFile.path, SubtitleFile.id)
     )
+    older = _replaced_since(db, files)
     for file, subtitle, result in db.execute(rows):
         language, reason = language_of(subtitle)
         path = PurePath(subtitle.path)
@@ -382,6 +433,7 @@ def _subtitle_items(db: Session, files: Collection[int]) -> defaultdict[int, lis
                 name_language=subtitle.name_language,
                 language_before=_language_before(subtitle, result),
                 detected=Detected.of(result if is_now else None),
+                older_than_video=(file, subtitle.path) in older,
             )
         )
     return found
