@@ -12,7 +12,7 @@ import {
 } from "./FindSubtitle";
 import { countedName, type Names } from "./LanguageTag";
 import { Mark, type Status } from "./Mark";
-import { FORMS, isAway, LANE_PROBLEMS, whyNot } from "./reasons";
+import { FORMS, isAway, LANE_PROBLEMS, SERVER_NAMES, whyNot } from "./reasons";
 import { clock, count, plural } from "./text";
 
 export type LaneAnswer = Pick<
@@ -47,7 +47,7 @@ const inside = (isPicture: boolean) => (isPicture ? "Inside the video, as pictur
 
 /** What stands for one wanted language: every file that satisfies it, and one row for all that is inside. */
 function rowsOf(language: FileLanguage, file: VideoFile, names: Names): Row[] {
-  const { status, required, choice, tracks, subtitles } = language;
+  const { status, required, choice, tracks, subtitles, on_server } = language;
   const row = {
     name: countedName(names, choice ?? language.language),
     isOptional: !required,
@@ -70,6 +70,13 @@ function rowsOf(language: FileLanguage, file: VideoFile, names: Names): Row[] {
     status: "external",
     ...(subtitle.is_text ? { subtitle } : { text: "Beside the video, as pictures" }),
   }));
+  for (const { id, server } of file.on_server.filter(({ id }) => on_server.includes(id)))
+    rows.push({
+      ...row,
+      key: `${key} server ${id}`,
+      status: "external",
+      text: `In ${SERVER_NAMES[server]} only`,
+    });
   if (embedded.length > 0)
     rows.unshift({
       ...row,

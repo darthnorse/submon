@@ -52,9 +52,11 @@ const file = (id: number, statuses: Status[], values: Partial<VideoFile> = {}): 
     choice: null,
     tracks: [],
     subtitles: [],
+    on_server: [],
   })),
   tracks: [],
   subtitles: [],
+  on_server: [],
   ...values,
 });
 const episode = (number: number, files: VideoFile[], values: Partial<Episode> = {}): Episode => ({
@@ -239,7 +241,7 @@ test("a row opens to its file, and only the lanes of that file are asked for", a
   expect(asked).toEqual([]);
   fireEvent.click(row("Episode 2"));
   const details = await screen.findByRole("region", { name: "Episode 31.mkv" });
-  expect(within(details).getByText("Subtitles in and beside the video")).toBeTruthy();
+  expect(within(details).getByText("Subtitles of this video")).toBeTruthy();
   await waitFor(() => expect(asked).toEqual(["31"]));
   fireEvent.click(details);
   expect(screen.getByRole("region", { name: "Episode 31.mkv" })).toBeTruthy();

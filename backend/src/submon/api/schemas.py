@@ -32,7 +32,7 @@ from submon.downloads.outcomes import Outcome
 from submon.downloads.queue import Answer, Question
 from submon.downloads.run import CheckProblem, Problem
 from submon.downloads.search import Apart, Doubt, Fit
-from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
+from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, OnServer, ServerKind
 from submon.language import DetectionReason
 from submon.library.review import Suggestion
 from submon.library.roots import FolderProblem
@@ -376,6 +376,8 @@ class ProgressItem(BaseModel):
     probes: int
     checks: int
     evaluations: int
+    on_server: int
+    """Languages of a video for which a subtitle of the media server is still to be checked."""
     subtitles: int
     """Missing ones that a batch gets now or later. Not those that wait for the provider or the owner."""
     paused: bool
@@ -647,6 +649,8 @@ class FileLanguage(LanguageStatus):
     other two, while a change is still being calculated."""
     subtitles: list[int]
     """The files beside the video that satisfy it, by `id`."""
+    on_server: list[int]
+    """Those that only the media server has and that satisfy it, by `id`."""
 
 
 class TrackItem(BaseModel):
@@ -698,6 +702,20 @@ class SubtitleItem(BaseModel):
     """The video was replaced after this came, and nobody has compared the two since."""
 
 
+class ServerSubtitleItem(BaseModel):
+    """A subtitle that only the media server has, in its own storage."""
+
+    id: int
+    server: ServerKind
+    title: str | None
+    format: str
+    form: Form
+    language: str | None
+    tag: str | None
+    state: OnServer
+    """Only `right` ones count. One stays `waiting` for as long as no language needs it."""
+
+
 class FileItem(BaseModel):
     id: int
     root_id: int
@@ -720,6 +738,8 @@ class FileItem(BaseModel):
     tracks: list[TrackItem]
     """Those of the file as it is now, so none until it was read."""
     subtitles: list[SubtitleItem]
+    on_server: list[ServerSubtitleItem]
+    """Not those that may be files beside the video."""
 
 
 class EpisodeItem(BaseModel):

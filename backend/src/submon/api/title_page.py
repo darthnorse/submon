@@ -19,6 +19,7 @@ from submon.api.schemas import (
     Pick,
     ProfileRef,
     SeasonItem,
+    ServerSubtitleItem,
     SubtitleItem,
     TitleDetail,
     TitleItem,
@@ -39,17 +40,19 @@ from submon.db.models import (
     LanguageResult,
     MediaFile,
     MediaFileTitle,
+    MediaServer,
     MediaTitle,
     ProbeState,
     Profile,
     Root,
+    ServerSubtitle,
     SubtitleFile,
     SubtitleVideo,
     TimingCheck,
     Track,
     TrackKind,
 )
-from submon.kinds import CoverageStatus, Form, Match, MediaKind
+from submon.kinds import CoverageStatus, Form, Match, MediaKind, OnServer
 from submon.library.languages import as_found, is_picture, resolve_language
 from submon.library.titles import common_folders
 from submon.names.tags import base_of
@@ -64,6 +67,7 @@ from submon.profiles.coverage import (
     language_of,
     per_video,
     rule_languages,
+    state_on_server,
     video_columns,
 )
 from submon.profiles.model import CoverageReason
@@ -269,10 +273,11 @@ def _video_items(
 
 def _subtitle_languages(file: FileItem) -> set[str | None]:
     """Of those that can count for a rule."""
-    subtitles: list[TrackItem | SubtitleItem] = [
+    subtitles: list[TrackItem | SubtitleItem | ServerSubtitleItem] = [
         each for each in file.tracks if each.kind is TrackKind.SUBTITLE
     ]
     subtitles += [each for each in file.subtitles if each.match is Match.EXACT]
+    subtitles += [each for each in file.on_server if each.state is OnServer.RIGHT]
     return {each.language for each in subtitles if each.form is not Form.FORCED}
 
 
@@ -287,6 +292,7 @@ def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem
     for track in db.scalars(in_order):
         tracks[track.media_file_id].append(_track_item(track))
     subtitles = _subtitle_items(db, ids)
+    on_server = _server_items(db, ids)
     rows = (
         select(MediaFile, Root, Profile)
         .join(Root, Root.id == MediaFile.root_id)
@@ -309,6 +315,7 @@ def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem
                 choice=why.choice,
                 tracks=sorted(why.tracks),
                 subtitles=sorted(why.subtitles),
+                on_server=sorted(why.on_server),
             )
         )
     return [
@@ -331,6 +338,7 @@ def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem
             languages=sorted(languages[file.id], key=lambda each: order(each.language)),
             tracks=tracks[file.id] if has_tracks(file) else [],
             subtitles=subtitles[file.id],
+            on_server=on_server[file.id],
         )
         for file, root, profile in found
     ]
@@ -435,6 +443,35 @@ def _subtitle_items(db: Session, files: Collection[int]) -> defaultdict[int, lis
                 language_before=_language_before(subtitle, result),
                 detected=Detected.of(result if is_now else None),
                 older_than_video=(file, subtitle.path) in older,
+            )
+        )
+    return found
+
+
+def _server_items(db: Session, files: Collection[int]) -> defaultdict[int, list[ServerSubtitleItem]]:
+    found: defaultdict[int, list[ServerSubtitleItem]] = defaultdict(list)
+    kind = db.scalar(select(MediaServer.kind).order_by(MediaServer.id).limit(1))
+    rows = (
+        select(ServerSubtitle, MediaFile.version)
+        .join(MediaFile, MediaFile.id == ServerSubtitle.media_file_id)
+        .where(among(ServerSubtitle.media_file_id, files))
+        .order_by(ServerSubtitle.id)
+    )
+    for held, version in db.execute(rows):
+        state = state_on_server(held, version)
+        may_be_beside = state is OnServer.WAITING and not held.apart
+        if kind is None or state is OnServer.BESIDE or may_be_beside:
+            continue
+        found[held.media_file_id].append(
+            ServerSubtitleItem(
+                id=held.id,
+                server=kind,
+                title=held.title,
+                format=held.ending,
+                form=held.form,
+                language=held.language,
+                tag=held.tag,
+                state=state,
             )
         )
     return found

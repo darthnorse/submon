@@ -15,6 +15,7 @@ const file = {
   missing_since: null,
   languages: [language, { ...language, language: "en", status: "embedded" }],
   subtitles: [] as unknown[],
+  on_server: [],
 };
 const count = { embedded: 0, external: 0, unknown: 0, not_needed: 0, percent: null };
 const title = {

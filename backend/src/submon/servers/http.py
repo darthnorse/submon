@@ -144,6 +144,9 @@ class Connection:
         image_ending(content)
         return content
 
+    def file(self, path: str, query: Mapping[str, str | int] | None = None, *, limit: int) -> bytes:
+        return self._get(path, query, "*/*", limit, True, "bad_answer")[0]
+
     def _get(
         self,
         path: str,

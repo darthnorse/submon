@@ -55,7 +55,7 @@ const atlas = (language: string | null, ...items: AtlasItem[]) => ({
 });
 const none = { unavailable: 0, unidentified: 0, unassigned: 0 };
 const file = (id: number, reason: string) => ({
-  ...{ id, state: "ok", missing_since: null, root_health: "ok", subtitles: [] },
+  ...{ id, state: "ok", missing_since: null, root_health: "ok", subtitles: [], on_server: [] },
   languages: [
     { language: "es", required: true, status: "missing", reason },
     { language: "sv", required: true, status: "external", reason: "present" },

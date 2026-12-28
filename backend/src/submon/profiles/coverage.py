@@ -1,6 +1,6 @@
 from collections import Counter, defaultdict
 from collections.abc import Collection, Hashable, Iterable, Mapping, Sequence
-from dataclasses import astuple, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import PurePath
 from typing import Any, Literal, Self
@@ -37,17 +37,18 @@ from submon.db.models import (
     ProfileRule,
     ProfileSource,
     Root,
+    ServerSubtitle,
     SubtitleFile,
     SubtitleVideo,
     Track,
     TrackFacts,
     TrackKind,
 )
-from submon.kinds import Match, MediaKind
+from submon.kinds import Match, MediaKind, OnServer
 from submon.library.languages import is_picture
 from submon.profiles.assign import Assignments, other_picks
 from submon.profiles.evaluate import evaluate, what_matters
-from submon.profiles.model import Facts, Outcome, Policy, Rule, Status, Sub
+from submon.profiles.model import Facts, Outcome, Policy, Rule, Status, Sub, as_stored
 
 _WORST_FIRST = (
     Status.MISSING,
@@ -154,6 +155,7 @@ class Evidence:
     tracks: tuple[int, ...]
     """By their `stream_index`."""
     subtitles: tuple[int, ...]
+    on_server: tuple[int, ...] = ()
 
 
 def load_policy(db: Session, profile_id: int) -> Policy:
@@ -578,6 +580,11 @@ LANGUAGE_IS_KNOWN = and_(SubtitleFile.language.is_not(None), SubtitleFile.check_
 """For a query: whether `language_of` gives a language."""
 
 
+def state_on_server(held: ServerSubtitle, version: int) -> OnServer:
+    """`version` is that of the video now."""
+    return held.state if held.file_version == version else OnServer.WAITING
+
+
 def forget_unused_facts(db: Session) -> None:
     used = select(MediaFile.id).where(MediaFile.facts_id == TrackFacts.id)
     db.execute(delete(TrackFacts).where(~used.exists()), execution_options={"synchronize_session": False})
@@ -682,10 +689,11 @@ class _Found:
     audio: list[tuple[str | None, int]] = field(default_factory=list)
     inside: list[tuple[Sub, int]] = field(default_factory=list)
     beside: list[tuple[Sub, int]] = field(default_factory=list)
+    on_server: list[tuple[Sub, int]] = field(default_factory=list)
 
     @property
     def facts(self) -> Facts:
-        subs = (sub for sub, _ in (*self.inside, *self.beside))
+        subs = (sub for sub, _ in (*self.inside, *self.beside, *self.on_server))
         return Facts(self.read, tuple(language for language, _ in self.audio), tuple(subs))
 
     def evidence(self, outcome: Outcome) -> Evidence:
@@ -693,6 +701,7 @@ class _Found:
             outcome.choice,
             tuple(index for what, index in (*self.audio, *self.inside) if what in outcome.by),
             tuple(id for sub, id in self.beside if sub in outcome.by),
+            tuple(id for sub, id in self.on_server if sub in outcome.by),
         )
 
 
@@ -725,6 +734,13 @@ def _find(db: Session, files: Sequence[Any]) -> dict[int, _Found]:
         is_text = not is_picture(PurePath(row.path))
         sub = Sub(language, row.form, is_text, external=True, reason=reason)
         found[row.media_file_id].beside.append((sub, row.id))
+
+    versions = {file.id: file.version for file in files}
+    for held in db.scalars(select(ServerSubtitle).where(among(ServerSubtitle.media_file_id, versions))):
+        state = state_on_server(held, versions[held.media_file_id])
+        if state is not OnServer.BESIDE:
+            sub = Sub(held.language, held.form, True, external=True, on_server=state)
+            found[held.media_file_id].on_server.append((sub, held.id))
     return found
 
 
@@ -739,7 +755,7 @@ def _store_facts(db: Session, facts: set[Facts]) -> dict[Facts, int]:
 
 
 def _to_json(facts: Facts) -> dict[str, Any]:
-    return {"read": facts.read, "audio": facts.audio, "subs": [astuple(sub) for sub in facts.subs]}
+    return {"read": facts.read, "audio": facts.audio, "subs": [as_stored(sub) for sub in facts.subs]}
 
 
 def _from_json(stored: Mapping[str, Any]) -> Facts:

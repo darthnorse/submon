@@ -109,7 +109,7 @@ def test_migrate_creates_schema_matching_models(sessions: sessionmaker[Session])
         "subtitle_file", "subtitle_video", "language_result", "track_facts", "profile", "profile_rule",
         "profile_assignment", "media_server", "coverage", "coverage_day", "scan", "event",
         "setting", "account", "session", "provider_account", "download",
-        "timing_check", "batch", "batch_item",
+        "timing_check", "batch", "batch_item", "server_subtitle",
     }  # fmt: skip
 
 
@@ -130,6 +130,7 @@ def test_ids_that_are_held_while_working_are_never_used_again(sessions: sessionm
         "timing_check",
         "batch",
         "batch_item",
+        "server_subtitle",
     }
     with sessions.begin() as db:
         first = add_root(db)
@@ -861,7 +862,7 @@ def test_folders_from_before_may_not_be_written(
     shutil.copytree(
         migrations.MIGRATIONS,
         first,
-        ignore=shutil.ignore_patterns("__pycache__", "0002_*", "0003_*", "0004_*"),
+        ignore=shutil.ignore_patterns("__pycache__", "0002_*", "0003_*", "0004_*", "0005_*"),
     )
     with monkeypatch.context() as before:
         before.setattr(migrations, "MIGRATIONS", first)

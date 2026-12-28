@@ -22,6 +22,7 @@ from fake_media_server import (
     FakeEpisode,
     FakeLibrary,
     FakeMediaServer,
+    FakeSubtitle,
     FakeTitle,
     FakeUser,
     Reply,
@@ -33,6 +34,7 @@ from gen.example import Example, example, lines_of_example, make_example
 from gen.household import MOVIES, SERIES, household, lines_of_household, make_household
 from gen.library import die_hard, make_library
 from gen.past import write_many_events, write_many_titles, write_past
+from gen.subtitles import to_srt, translate_cues
 from submon.api.app import create_app
 from submon.api.errors import ApiError
 from submon.api.service import Service
@@ -41,6 +43,7 @@ from submon.downloads.permission import LibraryFiles
 from submon.worker.schedule import change_settings
 
 OFF = {path: Reply(502) for path in ("/System/Info/Public", "/System/Info", "/Library/VirtualFolders")}
+SPANISH_FILM = "/data/films/Winter Light (1980)/Winter Light (1980).mkv"
 USER, USER_PASSWORD = "pat-example", "r1ght password"
 
 
@@ -188,6 +191,9 @@ def main() -> None:
                         write(db)
 
                 print(json.dumps(asdict(addresses)), flush=True)
+                kept = FakeSubtitle(
+                    77, to_srt(translate_cues(lines_of_example(SPANISH_FILM), "es", seed=2)).encode(), "es"
+                )
                 does: dict[str, Callable[[], None]] = {
                     "allow at Plex": plex_tv.allow,
                     "end the sign-ins at Jellyfin": jellyfin.issued.clear,
@@ -195,6 +201,7 @@ def main() -> None:
                     "write thirty days": lambda: store(write_past),
                     "write many events": lambda: store(write_many_events),
                     "write many titles": lambda: store(write_many_titles),
+                    "keep a subtitle in Jellyfin": lambda: jellyfin.subtitles.update({SPANISH_FILM: [kept]}),
                     "leave two downloads": lambda: setattr(site, "used", ALLOWANCE - 2),
                     "make the first library anew": lambda: setattr(found[0], "id", "7"),
                 }

@@ -73,7 +73,7 @@ export function Progress() {
   const [stopped, setStopped] = useState<Stopped | null>(null);
   if (error && !progress) return <Failure problem={error} onRetry={refetch} />;
   if (!progress) return null;
-  const { probes, checks, waiting, evaluations, subtitles, paused, running } = progress;
+  const { probes, checks, waiting, evaluations, on_server, subtitles, paused, running } = progress;
   const scanning = roots.filter(isScanning);
   if (stopped && roots.some(({ id, scan }) => id === stopped.root && scan && scan.id > stopped.scan))
     setStopped(null);
@@ -82,6 +82,7 @@ export function Progress() {
     probes > 0 && `${plural(probes, "video")} to read`,
     checks > 0 && `${plural(checks, "subtitle")} whose language is to be checked`,
     evaluations > 0 && `${plural(evaluations, "video")} whose coverage is to be updated`,
+    on_server > 0 && `${plural(on_server, "subtitle")} of the media server to check`,
   ].filter((line) => line !== false);
 
   return (

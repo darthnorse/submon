@@ -50,6 +50,23 @@ async function open(page: Page, name = "Winter Light") {
   await page.goto(`/library/${items.find((each: { name: string }) => each.name === name).id}`);
 }
 
+test("a subtitle that only the media server has is checked and counts", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await open(page);
+  const lanes = page.getByRole("list", { name: "Subtitles along the running time" });
+  await expect(lanes.getByText("There is none.").first()).toBeVisible();
+  await submon.keepSubtitleInJellyfin();
+  const { items: roots } = await (await page.request.get("/api/v1/roots")).json();
+  await send(page, "POST", "/scans", { root_id: roots[0].id });
+  await expect(async () => {
+    await page.reload();
+    await expect(lanes.getByText("In Jellyfin only")).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 120_000 });
+  await expect(page.getByText("Its language and timing are right.")).toBeVisible();
+  await look(page, "20-only-on-the-server");
+  expect(files(submon.files, FILM).filter((name) => name.endsWith(".srt"))).toEqual([]);
+});
+
 /** Of the languages in which nothing is said of a region, as most of what is there. */
 test("a Spanish subtitle without a region is found, saved without a question, and undone", async ({
   page,

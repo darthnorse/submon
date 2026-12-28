@@ -261,12 +261,12 @@ class Checks:
         # Nothing is written, so it need not be allowed.
         place = place_of(root, file, os.fsencode(Path(os.fsdecode(root.raw_path)).resolve()))
         require_video(self._sessions, place)
-        original = _read(root, subtitle)
+        original = read_beside(root, subtitle)
         ending = run.read_subtitle(original).kind
         result = compare_timing(self._sessions, place, original, ending, cancel=cancel)
         correction = _correction(result, original)
         require_video(self._sessions, place)
-        if _read(root, subtitle) != original:
+        if read_beside(root, subtitle) != original:
             raise Ended("subtitle_changed")
 
         def finish(db: Session) -> None:
@@ -447,7 +447,7 @@ def _seen(file: MediaFile | SubtitleFile) -> tuple[bytes, int, datetime | None]:
     return file.raw_path, file.version, file.missing_since
 
 
-def _read(root: Root, subtitle: SubtitleFile) -> bytes:
+def read_beside(root: Root, subtitle: SubtitleFile) -> bytes:
     if is_picture(PurePosixPath(os.fsdecode(subtitle.raw_path))):
         raise Ended("picture")
     if subtitle.size > MAX_BYTES:

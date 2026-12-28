@@ -17,6 +17,7 @@ from submon.db.engine import lock_writes
 from submon.db.models import (
     ACTIVE_SCANS,
     Actor,
+    Coverage,
     Event,
     Health,
     Identity,
@@ -44,6 +45,7 @@ from submon.library.walk import NotAsSeen
 from submon.media import MediaError, probe
 from submon.process import Cancelled
 from submon.profiles.coverage import forget_unused_facts, record_day, refresh
+from submon.profiles.model import CoverageReason
 from submon.servers.base import MediaServer as MediaServerClient
 from submon.servers.base import ServerError, must_be
 from submon.worker.checkers import CheckerFailed, Checkers
@@ -93,6 +95,8 @@ class Progress:
     probes: int
     checks: int
     evaluations: int
+    on_server: int
+    """Languages of a video for which a subtitle of the media server is to be judged."""
 
 
 class Worker:
@@ -188,12 +192,14 @@ class Worker:
         scans = select(func.count(Scan.id)).where(Scan.state.in_(ACTIVE_SCANS))
         videos = select(func.count(MediaFile.id))
         waiting = videos.where(MediaFile.identity == Identity.PENDING, MediaFile.missing_since.is_(None))
+        on_server = select(func.count(Coverage.id)).where(Coverage.reason == CoverageReason.SERVER_WAITING)
         return Progress(
             scans=db.scalar(scans) or 0,
             waiting=db.scalar(waiting) or 0,
             probes=count_probes(db, skip=self._probes.held),
             checks=count_checks(db, skip=self._checks.held),
             evaluations=db.scalar(videos.where(MediaFile.coverage_stale)) or 0,
+            on_server=db.scalar(on_server) or 0,
         )
 
     def is_held(self, model: type[MediaFile | SubtitleFile], id: int) -> bool:

@@ -5,7 +5,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from submon.kinds import MediaKind, ServerKind
+from submon.kinds import Form, MediaKind, ServerKind
 
 if TYPE_CHECKING:
     from submon.servers.jellyfin import Jellyfin
@@ -70,6 +70,24 @@ class Title:
     """Differs whenever something else here, or an image, may have changed."""
 
 
+TEXTS = {"srt": "srt", "subrip": "srt", "ass": "ass", "ssa": "ssa", "vtt": "vtt", "webvtt": "vtt"}
+"""The endings of the subtitles that are text, by what the servers call their format."""
+
+
+@dataclass(frozen=True)
+class ServerSubtitle:
+    """A text that the server has for a video and that is not inside it."""
+
+    ref: str
+    """What `MediaServer.subtitle` takes."""
+    tag: str | None
+    title: str | None
+    form: Form
+    ending: str
+    apart: bool
+    """Whether the server says that it is not beside the video. Plex cannot tell."""
+
+
 @dataclass(frozen=True)
 class Entry:
     file: str
@@ -77,6 +95,7 @@ class Entry:
     season: int | None
     episode: int | None
     episode_name: str | None
+    subtitles: tuple[ServerSubtitle, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -173,6 +192,10 @@ class MediaServer(Protocol):
 
     def unaccounted(self, library: Library) -> int:
         """How many items the server counts in this library but did not list when it was last read."""
+        ...
+
+    def subtitle(self, ref: str) -> bytes:
+        """The whole text of one that `entries` gave. NotFound when it is gone."""
         ...
 
     def image(self, ref: str, *, width: int) -> bytes:

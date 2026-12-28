@@ -248,6 +248,16 @@ that it can read the whole video, which takes minutes for a large one on a slow 
 can turn that off for all downloads, or only for those that the site knows for exactly your file. A subtitle that was
 saved without it says *Timing not checked when it was saved*. Its language is checked in any case.
 
+### When your media server downloads subtitles too
+
+Plex keeps the subtitles it downloads in its own storage, not beside the video. Jellyfin and Emby do the same unless the
+library is set to save them with the media. SubMon asks the server for them where a language would otherwise be missing,
+and checks their language and timing. One that is right counts, and the page of the title says *In Plex only*. One that
+is wrong does not, so SubMon can get a better one. Only that server can show such a subtitle, and SubMon cannot correct
+or remove it.
+
+It is simplest to let one program download. If that is to be SubMon, switch it off in your media server.
+
 ### When you replace a video
 
 SubMon looks at all folders every night, unless you changed that in the settings. To have it notice at once, press *Scan now* on the page of the title, which

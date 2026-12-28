@@ -3,7 +3,7 @@ import json
 from dataclasses import astuple, dataclass
 from enum import StrEnum
 from functools import cache
-from typing import Literal
+from typing import Any, Literal
 
 from submon.kinds import CoverageStatus, HearingImpaired
 from submon.names.tags import VARIANTS, base_of, known_languages
@@ -32,8 +32,14 @@ class CoverageReason(StrEnum):
     AUDIO_UNKNOWN = "audio_unknown"
     PRESENT = "present"
     NOT_READ = "not_read"
+    SERVER_WAITING = "server_waiting"
+    """The media server has one that SubMon still has to judge."""
     FORMAT_UNKNOWN = "format_unknown"
     LANGUAGE_UNKNOWN = "language_unknown"
+    SERVER_WRONG_TIMING = "server_wrong_timing"
+    SERVER_UNCONFIRMED = "server_unconfirmed"
+    SERVER_WRONG_LANGUAGE = "server_wrong_language"
+    SERVER_UNREADABLE = "server_unreadable"
     REGION_UNKNOWN = "region_unknown"
     OTHER_VARIANT = "other_variant"
     PICTURE_ONLY = "picture_only"
@@ -89,6 +95,8 @@ class Sub:
     external: bool
     reason: str | None = None
     """Why the language is unknown."""
+    on_server: str | None = None
+    """For one that only the media server has: what SubMon knows of it, as in `OnServer`."""
 
 
 @dataclass(frozen=True)
@@ -125,5 +133,11 @@ def all_choices(language: str) -> tuple[str, ...]:
 
 
 @cache
+def as_stored(sub: Sub) -> tuple[Any, ...]:
+    """As before there was `on_server` when it is not set, so that keys that are stored still hold."""
+    fields = astuple(sub)
+    return fields if sub.on_server else fields[:-1]
+
+
 def _as_text(sub: Sub) -> str:
-    return json.dumps(astuple(sub))
+    return json.dumps(as_stored(sub))

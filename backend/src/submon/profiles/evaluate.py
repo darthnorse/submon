@@ -1,6 +1,6 @@
 from collections.abc import Hashable
 
-from submon.kinds import Form, HearingImpaired
+from submon.kinds import Form, HearingImpaired, OnServer
 from submon.language import DetectionReason
 from submon.names.tags import base_of
 from submon.profiles.model import CoverageReason, Facts, Outcome, Policy, Rule, Status, Sub
@@ -11,7 +11,18 @@ _FORMS = {
     HearingImpaired.REJECT: (Form.FULL,),
 }
 _ORDER = list(CoverageReason)
-_MAY_BE_PRESENT = (CoverageReason.FORMAT_UNKNOWN, CoverageReason.LANGUAGE_UNKNOWN)
+_MAY_BE_PRESENT = (
+    CoverageReason.SERVER_WAITING,
+    CoverageReason.FORMAT_UNKNOWN,
+    CoverageReason.LANGUAGE_UNKNOWN,
+)
+_ON_SERVER = {
+    OnServer.WAITING: CoverageReason.SERVER_WAITING,
+    OnServer.WRONG_TIMING: CoverageReason.SERVER_WRONG_TIMING,
+    OnServer.UNCONFIRMED: CoverageReason.SERVER_UNCONFIRMED,
+    OnServer.WRONG_LANGUAGE: CoverageReason.SERVER_WRONG_LANGUAGE,
+    OnServer.UNREADABLE: CoverageReason.SERVER_UNREADABLE,
+}
 
 
 def evaluate(facts: Facts, policy: Policy) -> tuple[Outcome, ...]:
@@ -53,6 +64,9 @@ def _evaluate(facts: Facts, rule: Rule, policy: Policy) -> Outcome:
 def _check(sub: Sub, rule: Rule, policy: Policy) -> CoverageReason:
     """`PRESENT` when the subtitle satisfies the rule, else what keeps it from doing so."""
     refused = _refusal(sub, policy)
+    if sub.language is None and sub.on_server:
+        waits = sub.on_server == OnServer.WAITING and not refused
+        return CoverageReason.SERVER_WAITING if waits else CoverageReason.NONE
     if sub.language is None:
         too_short = sub.reason == DetectionReason.TOO_SHORT
         return CoverageReason.NONE if refused or too_short else CoverageReason.LANGUAGE_UNKNOWN
@@ -66,6 +80,8 @@ def _check(sub: Sub, rule: Rule, policy: Policy) -> CoverageReason:
         )
     if sub.is_text is None and not (policy.count_text and policy.count_picture):
         return CoverageReason.FORMAT_UNKNOWN
+    if sub.on_server and sub.on_server != OnServer.RIGHT:
+        return _ON_SERVER[OnServer(sub.on_server)]
     return CoverageReason.PRESENT
 
 

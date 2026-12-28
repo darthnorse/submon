@@ -53,6 +53,7 @@ from submon.downloads.run import (
     told_of,
 )
 from submon.downloads.search import Found, Results
+from submon.downloads.server_subtitles import ServerSubtitles
 from submon.downloads.siblings import confirmed_by_another, confirmed_by_this
 from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
@@ -141,6 +142,12 @@ class Downloads:
             wake=self._wake.set,
         )
         """They wait for all that the owner asked for one by one."""
+        self.on_server = ServerSubtitles(
+            *(sessions, self._checkers.detect, self._stopping),
+            interrupt=self._wake,
+            on_change=on_change,
+        )
+        """Nobody asked for these, so they wait for everything else."""
         self._found: dict[int, Found] = {}
         self._not_before: dict[int, float] = {}
         self._cancels: dict[int, threading.Event] = {}
@@ -263,8 +270,9 @@ class Downloads:
 
     def work_off(self) -> None:
         """Does all that waits. For tests, which have no thread."""
-        while self._step() or self.checks.step() or self.batches.step():
-            pass
+        self._wake.clear()
+        while self._step() or self.checks.step() or self.batches.step() or self.on_server.step():
+            self._wake.clear()
         self._tidy()
 
     def recover(self) -> None:
@@ -285,6 +293,7 @@ class Downloads:
         self.checks.settle()
         self._forget_handles()
         self._heard.clear()
+        self.on_server.forget_heard()
 
     def _forget_handles(self) -> None:
         """Of downloads that have ended or whose row is gone, as with its library folder."""
@@ -329,7 +338,7 @@ class Downloads:
                 if not recovered:
                     self.recover()
                     recovered = True
-                if self._step() or self.checks.step() or self.batches.step():
+                if self._step() or self.checks.step() or self.batches.step() or self.on_server.step():
                     continue
                 self._tidy()
                 pause = self.batches.seconds_until_next(_TRY_AGAIN)

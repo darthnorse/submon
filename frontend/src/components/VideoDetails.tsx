@@ -1,6 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
-import { type Lane, profilesQuery, type SubtitleFile, type Track, type VideoFile } from "../api";
+import {
+  type Lane,
+  profilesQuery,
+  type ServerSubtitle,
+  type SubtitleFile,
+  type Track,
+  type VideoFile,
+} from "../api";
 import { FileState } from "./FileState";
 import { useSubtitleFinder } from "./FindSubtitle";
 import { DownloadsUnderWay, type LaneAnswer, Lanes } from "./Lanes";
@@ -8,7 +15,7 @@ import { countedName, type Names } from "./LanguageTag";
 import { Mark } from "./Mark";
 import { useIsNarrow } from "./narrow";
 import { Path } from "./Path";
-import { FORMS, isAway, languageFrom, WANTS_NONE, whyNoLanguages } from "./reasons";
+import { FORMS, isAway, languageFrom, onServer, SERVER_NAMES, WANTS_NONE, whyNoLanguages } from "./reasons";
 import {
   ChecksUnread,
   isCheckable,
@@ -59,7 +66,7 @@ export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
       )}
       <div className="split">
         <section>
-          <h3>Subtitles in and beside the video</h3>
+          <h3>Subtitles of this video</h3>
           <Subtitles
             file={file}
             names={names}
@@ -137,7 +144,7 @@ interface Subtitle {
   /** Its title or its file. */
   title: ReactNode;
   form: Track["form"];
-  isInside: boolean;
+  where: ReactNode;
   format: string;
   lines: number | undefined;
   knownFrom: string;
@@ -146,6 +153,8 @@ interface Subtitle {
   mayBeOfAnother: boolean;
   /** Its file, when its times can be compared with the video. */
   checkable: SubtitleFile | undefined;
+  /** What was found out about one that only the media server has. */
+  news: string | null;
 }
 
 /** Whether a label names this language and no variant of it. Labels of SubMon's own, such as "pob", do not. */
@@ -174,13 +183,14 @@ function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
     language: nameIn(names, language, countsFor),
     title: title && <bdi>{title}</bdi>,
     form,
-    isInside: true,
+    where: <Mark status="embedded" text="Inside" />,
     format: formatOf(codec, is_text),
     lines: undefined,
     knownFrom: language === null ? label : isTold ? "Track label and title" : "Track label",
     countsFor,
     mayBeOfAnother: false,
     checkable: undefined,
+    news: null,
   };
 }
 
@@ -195,13 +205,36 @@ function ofFile(subtitle: SubtitleFile, file: VideoFile, names: Names, lanes: La
     language: nameIn(names, language ?? language_before, countsFor),
     title: <Path>{parted(path)[1]}</Path>,
     form,
-    isInside: false,
+    where: <Mark status="external" text="Beside" />,
     format: formatOf(format, is_text),
     lines: lane?.problem === null ? lane.lines : undefined,
     knownFrom: languageFrom(subtitle, names.exact),
     countsFor,
     mayBeOfAnother: match !== "exact",
     checkable: isCheckable(subtitle) ? subtitle : undefined,
+    news: null,
+  };
+}
+
+function ofServer(subtitle: ServerSubtitle, file: VideoFile, names: Names): Subtitle {
+  const { id, server, title, format, form, language, tag } = subtitle;
+  const countsFor = file.languages
+    .filter(({ on_server }) => on_server.includes(id))
+    .map((each) => names.of(each.language));
+  const isNeeded = file.languages.some(({ reason }) => reason === "server_waiting");
+  return {
+    key: `server ${id}`,
+    language: nameIn(names, language, countsFor),
+    title: title && <bdi>{title}</bdi>,
+    form,
+    where: <Mark status="external" text={`In ${SERVER_NAMES[server]} only`} />,
+    format: formatOf(format, true),
+    lines: undefined,
+    knownFrom: tag ? `${SERVER_NAMES[server]} says “${tag}”` : language ? "Its text" : "Nothing says it",
+    countsFor,
+    mayBeOfAnother: false,
+    checkable: undefined,
+    news: onServer(subtitle, isNeeded),
   };
 }
 
@@ -219,6 +252,7 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: Subti
   const found = [
     ...file.tracks.filter(({ kind }) => kind === "subtitle").map((track) => ofTrack(track, file, names)),
     ...file.subtitles.map((subtitle) => ofFile(subtitle, file, names, lanes)),
+    ...file.on_server.map((subtitle) => ofServer(subtitle, file, names)),
   ];
   if (found.length === 0)
     return (
@@ -245,12 +279,6 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: Subti
       </thead>
       <tbody>
         {found.map((each) => {
-          const where = (
-            <Mark
-              status={each.isInside ? "embedded" : "external"}
-              text={each.isInside ? "Inside" : "Beside"}
-            />
-          );
           const form = each.form && FORMS[each.form];
           return (
             <Fragment key={each.key}>
@@ -261,14 +289,14 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: Subti
                   {each.title && <span className="quiet block">{each.title}</span>}
                   {isNarrow && (
                     <span className="quiet block">
-                      {where} <span className="block">{each.format}</span>
+                      {each.where} <span className="block">{each.format}</span>
                       <span className="block">{each.knownFrom}</span>
                     </span>
                   )}
                 </th>
                 {!isNarrow && (
                   <>
-                    <td>{where}</td>
+                    <td>{each.where}</td>
                     <td>{each.format}</td>
                     <td className="num-facts">{each.lines !== undefined && count(each.lines)}</td>
                     <td className="quiet">{each.knownFrom}</td>
@@ -283,6 +311,13 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: Subti
                   </td>
                 )}
               </tr>
+              {each.news && hasCounts && (
+                <tr className="below">
+                  <td colSpan={columns} className="quiet">
+                    {each.news}
+                  </td>
+                </tr>
+              )}
               {each.checkable && hasCounts && (
                 <tr className="below">
                   <td colSpan={columns}>

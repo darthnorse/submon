@@ -28,6 +28,7 @@ const lacking = (code: string): FileLanguage => ({
   choice: null,
   tracks: [],
   subtitles: [],
+  on_server: [],
 });
 const file: VideoFile = {
   id: 5,
@@ -48,6 +49,7 @@ const file: VideoFile = {
   languages: [lacking("es"), lacking("sv")],
   tracks: [],
   subtitles: [],
+  on_server: [],
 };
 const item = (id: string, values: Partial<FoundSubtitle> = {}): FoundSubtitle => ({
   id,

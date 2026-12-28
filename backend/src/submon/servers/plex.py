@@ -1,16 +1,21 @@
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import quote
 
 from submon.kinds import MediaKind
+from submon.language import MAX_BYTES
+from submon.names.tags import form_of
 from submon.servers.base import (
+    TEXTS,
     Entry,
     ErrorCode,
     LeftOut,
     Library,
     ServerError,
     ServerInfo,
+    ServerSubtitle,
     Size,
     Title,
     count_unaccounted,
@@ -26,6 +31,9 @@ from submon.servers.http import Connection, Fetch, clean_token, read_list, read_
 
 _KINDS: dict[str | None, MediaKind] = {"movie": MediaKind.MOVIE, "show": MediaKind.SERIES}
 _MOVIE, _SHOW, _EPISODE = 1, 2, 4
+_TEXT_TRACK = 3
+_NOTHING: Mapping[str, str] = MappingProxyType({})
+_SUBTITLE = re.compile(r"/library/streams/[0-9]+")
 _IMAGE = re.compile(r"/library/\w+/\w+/\w+/\w+")
 _ID = re.compile(r"(?:com\.plexapp\.agents\.)?(imdb|tmdb|themoviedb|tvdb|thetvdb)://([^/?]+)")
 _ID_NAMES = {"themoviedb": "tmdb", "thetvdb": "tvdb"}
@@ -110,12 +118,15 @@ class Plex:
                     season=None if movies else whole(item.get("parentIndex")),
                     episode=None if movies else whole(item.get("index")),
                     episode_name=None if movies else text(item.get("title")),
+                    subtitles=subtitles,
                 )
-                for file in _files(item)
+                for file, subtitles in _files_with_subtitles(item)
             ]
 
         type = _MOVIE if movies else _EPISODE
-        found, self._entries_left_out[library.id] = self._list(library, type, convert)
+        # Not documented. A Plex that does not know it leaves the tracks out, as without it.
+        pages = self._pages(library, type, {"includeElements": "Stream"})
+        found, self._entries_left_out[library.id] = read_list(pages, "ratingKey", convert)
         yield from with_a_title(found)
 
     def sample_files(self, library: Library) -> Iterator[list[str]]:
@@ -126,6 +137,11 @@ class Plex:
     def unaccounted(self, library: Library) -> int:
         titles, entries = self._titles_left_out.get(library.id, 0), self._entries_left_out.get(library.id, 0)
         return count_unaccounted(library, titles, entries)
+
+    def subtitle(self, ref: str) -> bytes:
+        if not _SUBTITLE.fullmatch(ref):
+            raise ServerError("bad_answer", "This subtitle is not from this Plex server.")
+        return self._server.file(ref, {"encoding": "utf-8"}, limit=MAX_BYTES)
 
     def image(self, ref: str, *, width: int) -> bytes:
         if not _IMAGE.fullmatch(ref):
@@ -155,7 +171,7 @@ class Plex:
     ) -> tuple[list[T], int]:
         return read_list(self._pages(library, type), "ratingKey", convert)
 
-    def _pages(self, library: Library, type: int) -> Fetch:
+    def _pages(self, library: Library, type: int, more: Mapping[str, str] = _NOTHING) -> Fetch:
         def fetch(start: int, size: int) -> tuple[list[dict[str, Any]], object]:
             answer, headers = self._server.json_and_headers(
                 f"/library/sections/{quote(library.id, safe='')}/all",
@@ -164,6 +180,7 @@ class Plex:
                     "includeGuids": 1,
                     "X-Plex-Container-Start": start,
                     "X-Plex-Container-Size": size,
+                    **more,
                 },
             )
             container = _media_container(answer)
@@ -179,12 +196,47 @@ def _kind(section: dict[str, Any]) -> MediaKind | None:
 
 
 def _files(item: dict[str, Any]) -> list[str]:
+    return [file for file, _ in _parts(item)]
+
+
+def _parts(item: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     return [
-        file
+        (file, part)
         for media in rows(item, "Media")
         for part in rows(media, "Part")
         if (file := path(part.get("file")))
     ]
+
+
+def _files_with_subtitles(item: dict[str, Any]) -> list[tuple[str, tuple[ServerSubtitle, ...]]]:
+    return [(file, tuple(filter(None, map(_subtitle, rows(part, "Stream"))))) for file, part in _parts(item)]
+
+
+def _subtitle(stream: dict[str, Any]) -> ServerSubtitle | None:
+    """None for one inside the video, a picture, and one that Plex says is a file."""
+    ref = text(stream.get("key"))
+    ending = TEXTS.get(text(stream.get("codec")) or text(stream.get("format")) or "")
+    if whole(stream.get("streamType")) != _TEXT_TRACK or not ref or not ending or stream.get("file"):
+        return None
+    if not _SUBTITLE.fullmatch(ref):
+        return None
+    title = text(stream.get("title"))
+    return ServerSubtitle(
+        ref=ref,
+        tag=text(stream.get("languageTag")) or text(stream.get("languageCode")),
+        title=title,
+        form=form_of(
+            title,
+            forced=_is_set(stream.get("forced")),
+            hearing_impaired=_is_set(stream.get("hearingImpaired")),
+        ),
+        ending=ending,
+        apart=False,
+    )
+
+
+def _is_set(value: object) -> bool:
+    return value is True or value == 1 or value == "1"
 
 
 def _media_container(answer: Any, otherwise: ErrorCode = "bad_answer") -> dict[str, Any]:

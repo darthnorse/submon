@@ -29,6 +29,7 @@ from submon.extensions import VIDEOS
 from submon.kinds import MediaKind
 from submon.library.folders import to_relative
 from submon.library.identity import Group, Known, Offer, Spot, resolve
+from submon.library.server_subtitles import store_listed
 from submon.library.walk import Rules, extras_beside_films
 from submon.names.fold import fold
 from submon.servers.base import (
@@ -37,6 +38,7 @@ from submon.servers.base import (
     Library,
     MediaServer,
     ServerError,
+    ServerSubtitle,
     Title,
     another_server,
     must_be,
@@ -205,6 +207,8 @@ class _Update:
         self._doubtful: set[int] = set()
         """Files of which the server also names a title it did not list."""
         self._episodes: dict[tuple[int, Spot], int] = {}
+        self._subtitles: dict[int, dict[str, ServerSubtitle]] = {}
+        """Those that only the server may have, by file and `ref`."""
         self._joined: dict[int, set[int]] = {}
         """The titles that each file was not at before."""
         self.not_on_disk = 0
@@ -245,6 +249,8 @@ class _Update:
                 return False
             self._store_files(files)
         self._pick_profiles()
+        for files in batched(sorted(self._subtitles), _ROWS_AT_ONCE, strict=False):
+            store_listed(self._db, {id: self._subtitles[id] for id in files})
         # Until a scan has seen the whole folder, most of it is still to be identified for the first time.
         scanned = Root.last_complete_scan.is_not(None)
         read = Root.id.in_(self._roots)
@@ -273,10 +279,13 @@ class _Update:
             for raw_path, id in files.items():
                 self._wanted[id] = set()
                 self._places[id] = place
+                if raw_path in same or not place.waits:
+                    self._subtitles[id] = {}
                 if raw_path in same:
                     file = paths[same[raw_path]]
                     found.add(file)
                     for entry in by_file[file]:
+                        self._subtitles[id] |= {each.ref: each for each in entry.subtitles}
                         if offer := offers.get(entry.title_ref):
                             spot = _spot(entry)
                             self._wanted[id].add((offer, spot))

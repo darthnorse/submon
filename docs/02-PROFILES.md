@@ -12,6 +12,7 @@ A profile contains an ordered list of requirement groups, source/type/quality pr
 - Subtitle kind: full standard, full including SDH/HI, HI only, non-HI only, forced only; never count forced-only tracks as full subtitles.
 - Audio condition: Always; when matching audio exists; when matching audio absent; optional original-language match. For unknown audio, defer conditional evaluation as unknown by default. Use canonical audio tags, not an assumed playback preference; expose whether condition is based on any audio or default audio. Allow user override.
 - Source condition: accepted embedded, external or both; prefer external/extraction versus embedded. Source precedence is not file availability. An image track can satisfy an embedded-only requirement if format accepted, but cannot satisfy a text-SRT requirement.
+- A text subtitle that only the media server has counts as external once its language and timing are right. Until that was checked the language is unknown, and when either is wrong or unconfirmed it is missing.
 - Format preference/allowlist: SRT, ASS/SSA, VTT, PGS, VobSub, etc. Preserve formatting unless conversion explicitly requested. Validate actual parser and playback compatibility.
 - Minimum quality/match threshold, provider allow/deny list, permitted upgrade behavior and sync preference can inherit from profile defaults or override per child.
 - Optional restrictions on release tags, editions, minimum dialogue coverage, or metadata match evidence.

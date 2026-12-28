@@ -6,6 +6,7 @@ import {
   type Lane,
   queryClient,
   type Scan,
+  type ServerSubtitle,
   type SubtitleFile,
   type Title,
   type Track,
@@ -75,6 +76,7 @@ const language = (code: string, values: Partial<FileLanguage>): FileLanguage => 
   choice: null,
   tracks: [],
   subtitles: [],
+  on_server: [],
   ...values,
 });
 const file: VideoFile = {
@@ -105,6 +107,7 @@ const file: VideoFile = {
     track(3, { codec: "hdmv_pgs_subtitle", language: "es-419", tag: "spa", is_text: false }),
   ],
   subtitles: [subtitle(8, "Die Hard (1988)/Die Hard (1988).sv.srt")],
+  on_server: [],
 };
 const title: Title = {
   id: 1,
@@ -247,6 +250,53 @@ test("a subtitle that waits for its check is not called missing", async () => {
   expect(screen.queryByText("Missing")).toBeNull();
 });
 
+const onPlex = (values: Partial<ServerSubtitle> = {}): ServerSubtitle => ({
+  ...{ id: 30, server: "plex", title: null, format: "srt", form: "full", language: "sv", tag: "swe" },
+  state: "right",
+  ...values,
+});
+
+test("a subtitle that only the media server has is shown as such", async () => {
+  open(() =>
+    having({
+      languages: [language("sv", { status: "external", reason: "present", choice: "sv", on_server: [30] })],
+      subtitles: [],
+      on_server: [onPlex()],
+    }),
+  );
+  const lanes = within(await screen.findByRole("list", { name: "Subtitles along the running time" }));
+  expect(lanes.getByText("In Plex only")).toBeTruthy();
+  const row = within(screen.getByRole("table")).getByRole("row", { name: /In Plex only/ });
+  expect(row.textContent).toContain("Swedish");
+  expect(row.textContent).toContain("Plex says “swe”");
+  expect(screen.getByText("Its language and timing are right.")).toBeTruthy();
+});
+
+test.each([
+  [
+    onPlex({ state: "wrong_timing" }),
+    language("sv", { reason: "server_wrong_timing" }),
+    "Your media server has one, but its timing does not fit this video.",
+    "It does not count: its timing does not fit this video.",
+  ],
+  [
+    onPlex({ state: "waiting", server: "jellyfin" }),
+    language("sv", { status: "unknown", reason: "server_waiting" }),
+    "Your media server has one. SubMon still has to check its language and timing.",
+    "Not checked yet.",
+  ],
+  [
+    onPlex({ state: "waiting", server: "emby", language: "da" }),
+    language("sv", {}),
+    "There is none.",
+    "Not checked, as nothing needs it.",
+  ],
+])("why a subtitle on the media server does not count is said", async (held, its, why, news) => {
+  open(() => having({ languages: [its], subtitles: [], on_server: [held] }));
+  expect(await screen.findByText(why)).toBeTruthy();
+  expect(screen.getByText(news)).toBeTruthy();
+});
+
 test("a file name and a text that disagree are told apart", async () => {
   open(() =>
     having({
@@ -269,6 +319,7 @@ test("every version has a section of its own", async () => {
     id: 6,
     path: "Die Hard (1988)/Die Hard (1988) 4K.mkv",
     subtitles: [],
+    on_server: [],
     languages: [],
   };
   open(() => ({ ...title, files: [file, other], file_count: 2 }));

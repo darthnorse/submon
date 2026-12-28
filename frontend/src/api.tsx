@@ -22,6 +22,7 @@ export type Title = Schemas["TitleDetail"];
 export type VideoFile = Schemas["FileItem"];
 export type Track = Schemas["TrackItem"];
 export type SubtitleFile = Schemas["SubtitleItem"];
+export type ServerSubtitle = Schemas["ServerSubtitleItem"];
 export type FileLanguage = Schemas["FileLanguage"];
 export type Lane = Schemas["LaneItem"];
 export type Season = Schemas["SeasonItem"];
@@ -468,6 +469,7 @@ export const isWorking = (progress: Progress | undefined): boolean =>
     progress.probes +
     progress.checks +
     progress.evaluations +
+    progress.on_server +
     progress.subtitles >
     0;
 
@@ -497,7 +499,7 @@ function watched(now: Progress, before: Watched | undefined): Watched {
     (!isAtRest(before) && isAtRest(now)) ||
     (before.waiting > 0 && now.waiting === 0) ||
     (before.subtitles > 0 && now.subtitles === 0);
-  const hasChanged = hasEnded || now.waiting < before.waiting;
+  const hasChanged = hasEnded || now.waiting < before.waiting || now.on_server < before.on_server;
   return {
     ...now,
     changedAt: hasChanged ? Date.now() : before.changedAt,

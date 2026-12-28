@@ -42,6 +42,8 @@ export interface SubMon extends Addresses {
   /** Of those that the subtitle site allows. */
   leaveTwoDownloads: () => Promise<unknown>;
   switchJellyfinOff: () => Promise<unknown>;
+  /** A Spanish one of Winter Light, in its own storage. */
+  keepSubtitleInJellyfin: () => Promise<unknown>;
   /** Thirty days of coverage and events, once everything is read. */
   writeThirtyDays: () => Promise<unknown>;
   /** 100,000 of them, within a year. */
@@ -133,6 +135,7 @@ export const test = base.extend<Fixtures>({
       endSignIns: () => server.ask("end the sign-ins at Jellyfin"),
       makeLibraryAnew: () => server.ask("make the first library anew"),
       leaveTwoDownloads: () => server.ask("leave two downloads"),
+      keepSubtitleInJellyfin: () => server.ask("keep a subtitle in Jellyfin"),
       switchJellyfinOff: () => server.ask("switch Jellyfin off"),
       writeThirtyDays: () => server.ask("write thirty days"),
       writeManyEvents: () => server.ask("write many events"),
@@ -185,11 +188,26 @@ export async function makeLongSeason(page: Page, length: number, seasons = 1) {
       modified: "2026-12-01T00:00:00Z",
     },
     ...{ missing_since: null, duration: 1500, state: "ok", read_before: false, message: null },
-    ...{ profile: { id: 1, name: "Family" }, profile_source: "default", tracks: [], subtitles: [] },
+    ...{
+      profile: { id: 1, name: "Family" },
+      profile_source: "default",
+      tracks: [],
+      subtitles: [],
+      on_server: [],
+    },
     languages: wanted.map((language, place) => {
       const status = statuses(at)[place];
       const reason = status === "missing" ? "none" : "present";
-      return { language, required: true, status, reason, choice: language, tracks: [], subtitles: [] };
+      return {
+        language,
+        required: true,
+        status,
+        reason,
+        choice: language,
+        tracks: [],
+        subtitles: [],
+        on_server: [],
+      };
     }),
   }));
   const episodes = files.map(({ id, languages }, at) => ({

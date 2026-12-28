@@ -6,12 +6,16 @@ from typing import Any, ClassVar
 from urllib.parse import quote
 
 from submon.kinds import MediaKind
+from submon.language import MAX_BYTES
+from submon.names.tags import form_of, normalize
 from submon.servers.base import (
+    TEXTS,
     Entry,
     LeftOut,
     Library,
     ServerError,
     ServerInfo,
+    ServerSubtitle,
     Size,
     Title,
     count_unaccounted,
@@ -115,6 +119,7 @@ class Jellyfin:
                 return None
             files, left_out = self._files(item)
             parts_left_out += left_out
+            subtitles = _subtitles(item, library)
             return [
                 Entry(
                     file=file,
@@ -122,6 +127,7 @@ class Jellyfin:
                     season=None if movies else whole(item.get("ParentIndexNumber")),
                     episode=number,
                     episode_name=name,
+                    subtitles=subtitles.get(file, ()),
                 )
                 for file in files
                 for number, name in ([(None, None)] if movies else _episodes(item))
@@ -144,6 +150,21 @@ class Jellyfin:
     def unaccounted(self, library: Library) -> int:
         titles, entries = self._titles_left_out.get(library.id, 0), self._entries_left_out.get(library.id, 0)
         return count_unaccounted(library, titles, entries)
+
+    def subtitle(self, ref: str) -> bytes:
+        id, source, wanted = _parted(ref)
+        if not id or not source or not wanted:
+            raise ServerError("bad_answer", f"This subtitle is not from this {self._name} server.")
+        # The numbers of the tracks move whenever one comes or goes.
+        answer = self._server.json("/Items", {"Ids": id, "Fields": "MediaSources"})
+        for item in self._rows(answer):
+            for each in rows(item, "MediaSources"):
+                for track in rows(each, "MediaStreams"):
+                    number, ending = whole(track.get("Index")), _ending(track)
+                    if text(each.get("Id")) == source and path(track.get("Path")) == wanted and ending:
+                        address = f"/Videos/{quote(id, safe='')}/{quote(source, safe='')}/Subtitles/{number}"
+                        return self._server.file(f"{address}/Stream.{ending}", limit=MAX_BYTES)
+        raise NotFound("bad_answer", "The media server no longer has this subtitle.")
 
     def image(self, ref: str, *, width: int) -> bytes:
         found = _IMAGE.fullmatch(ref)
@@ -265,6 +286,64 @@ def _source_files(item: Mapping[str, Any]) -> list[str]:
         for source in rows(item, "MediaSources")
         if source.get("Protocol", "File") == "File" and (file := path(source.get("Path")))
     ]
+
+
+def _subtitles(item: Mapping[str, Any], library: Library) -> dict[str, tuple[ServerSubtitle, ...]]:
+    """By video, those that are neither inside nor beside it."""
+    id = text(item.get("Id"))
+    found: dict[str, tuple[ServerSubtitle, ...]] = {}
+    for source in rows(item, "MediaSources"):
+        file, source_id = path(source.get("Path")), text(source.get("Id"))
+        if not id or not file or not source_id or "/" in id + source_id:
+            continue
+        near = [_folder(file), *map(_plain, library.folders)]
+        subtitles = []
+        for track in rows(source, "MediaStreams"):
+            place, ending = path(track.get("Path")), _ending(track)
+            if track.get("Type") != "Subtitle" or not track.get("IsExternal") or not place or not ending:
+                continue
+            if any(_plain(place).startswith(f"{folder}/") for folder in near):
+                continue
+            tag, title = text(track.get("Language")), text(track.get("Title"))
+            if tag is None and title and normalize(title):
+                # Where Jellyfin puts a tag with a region that it does not know, such as es-MX.
+                tag = title
+            subtitles.append(
+                ServerSubtitle(
+                    ref=f"{id}/{source_id}/{place}",
+                    tag=tag,
+                    title=title,
+                    form=form_of(
+                        title,
+                        forced=track.get("IsForced") is True,
+                        hearing_impaired=track.get("IsHearingImpaired") is True,
+                    ),
+                    ending=ending,
+                    apart=True,
+                )
+            )
+        found[file] = tuple(subtitles)
+    return found
+
+
+def _ending(track: Mapping[str, Any]) -> str | None:
+    """That of the file, as asking for another format would have the text converted."""
+    place = path(track.get("Path"))
+    return TEXTS.get(place.rpartition(".")[2].lower()) if place else None
+
+
+def _plain(place: str) -> str:
+    return place.replace("\\", "/").rstrip("/")
+
+
+def _folder(file: str) -> str:
+    return _plain(file).rpartition("/")[0]
+
+
+def _parted(ref: str) -> tuple[str, str, str]:
+    id, _, rest = ref.partition("/")
+    source, _, place = rest.partition("/")
+    return id, source, place
 
 
 def _episodes(item: Mapping[str, Any]) -> list[tuple[int | None, str | None]]:

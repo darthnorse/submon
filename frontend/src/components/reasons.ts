@@ -9,6 +9,7 @@ import type {
   Provider,
   ReviewItem,
   ReviewTab,
+  ServerSubtitle,
   Settings,
   SubtitleFile,
   TimingCheck,
@@ -26,6 +27,11 @@ type RetryAnswer = components["schemas"]["RetryItem"];
 const GAPS: Record<Exclude<FileLanguage["reason"], "audio" | "present">, string> = {
   audio_unknown: "It may not be needed: the language of the audio is not known.",
   not_read: "The video was not read yet, so it may be inside.",
+  server_waiting: "Your media server has one. SubMon still has to check its language and timing.",
+  server_wrong_timing: "Your media server has one, but its timing does not fit this video.",
+  server_unconfirmed: "Your media server has one, but SubMon could not confirm its timing.",
+  server_wrong_language: "Your media server has one, but its text does not seem to be in this language.",
+  server_unreadable: "Your media server has one, but SubMon could not read it.",
   format_unknown: "There is one, but SubMon does not know whether it is text or pictures.",
   language_unknown: "There is a subtitle whose language is not known.",
   region_unknown: "There is one, but it does not say for which region.",
@@ -49,6 +55,27 @@ export const isWaitedFor = ({ reason }: FileLanguage, { state, subtitles }: Vide
   (reason === "not_read" && state === "pending") ||
   (reason === "language_unknown" &&
     subtitles.some((each) => each.match === "exact" && each.state === "pending"));
+
+export const SERVER_NAMES: Record<ServerSubtitle["server"], string> = {
+  plex: "Plex",
+  jellyfin: "Jellyfin",
+  emby: "Emby",
+};
+
+const ON_SERVER: Record<Exclude<ServerSubtitle["state"], "waiting" | "beside">, string> = {
+  right: "Its language and timing are right.",
+  wrong_timing: "It does not count: its timing does not fit this video.",
+  unconfirmed: "It does not count: SubMon could not confirm its timing.",
+  wrong_language: "It does not count: its text does not seem to be in this language.",
+  unreadable: "It does not count: SubMon could not read it.",
+};
+
+/** What SubMon knows of a subtitle that only the media server has. */
+export function onServer({ state }: ServerSubtitle, isNeeded: boolean): string | null {
+  if (state === "beside") return null;
+  if (state !== "waiting") return ON_SERVER[state];
+  return isNeeded ? "Not checked yet." : "Not checked, as nothing needs it.";
+}
 
 /** Why a language is not there. Null when it is, or is not needed. */
 export function whyNot(language: FileLanguage, file: VideoFile): string | null {

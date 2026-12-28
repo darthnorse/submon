@@ -28,6 +28,7 @@ export const idle: Progress = {
   probes: 0,
   checks: 0,
   evaluations: 0,
+  on_server: 0,
   subtitles: 0,
   paused: false,
   running: null,

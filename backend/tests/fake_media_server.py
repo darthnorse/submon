@@ -6,7 +6,7 @@ import socket
 import ssl
 import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -25,6 +25,20 @@ JPEG = b"\xff\xd8\xff\xe0" + b"picture"
 USER_TOKEN = "us3r-T0ken"  # noqa: S105
 """How every token begins that a user gets by signing in."""
 PAGE = b"<!doctype html><html><body>Welcome</body></html>"
+
+
+@dataclass
+class FakeSubtitle:
+    """One outside of the video. `path` is where Jellyfin and Emby say that it is."""
+
+    id: int
+    content: bytes
+    tag: str | None = "swe"
+    title: str | None = None
+    codec: str = "srt"
+    path: str = "/config/metadata/library/98/film.swe.srt"
+    forced: bool = False
+    hearing_impaired: bool = False
 
 
 @dataclass
@@ -103,6 +117,8 @@ class FakeMediaServer:
     prefix: str = ""
     largest_page: int = 1000
     images: dict[str, bytes] = field(default_factory=dict)
+    subtitles: dict[str, list[FakeSubtitle]] = field(default_factory=dict)
+    """By video."""
     old_emby: bool = False
     total_in_header: bool = False
     """Plex may give the length of a list there only."""
@@ -126,7 +142,7 @@ class FakeMediaServer:
             return self._sign_in(asked) if path == "/Users/AuthenticateByName" else Reply(405)
         result = self._plex(path, asked) if self.kind == "plex" else self._emby(path, asked)
         if isinstance(result, bytes):
-            return Reply(body=result, type="image/jpeg")
+            return Reply(body=result, type="image/jpeg" if result.startswith(b"\xff\xd8") else "text/html")
         if isinstance(result, int):
             return Reply(result, PAGE, "text/html")
         headers = {}
@@ -141,6 +157,9 @@ class FakeMediaServer:
             return 401
         if path in self.images:
             return self.images[path]
+        if found := re.fullmatch(r"/library/streams/(\d+)", path):
+            held = (each for some in self.subtitles.values() for each in some)
+            return next((each.content for each in held if each.id == int(found[1])), 404)
         if asked.headers.get("accept") != "application/json" and not path.startswith("/photo/"):
             return 406
         if path == "/":
@@ -160,6 +179,11 @@ class FakeMediaServer:
                 return 404
             render = {"1": _plex_titles, "2": _plex_titles, "4": _plex_episodes}[asked.query["type"]]
             items = render(library)
+            if asked.query.get("includeElements") == "Stream":
+                for part in (
+                    part for item in items for media in item.get("Media", ()) for part in media["Part"]
+                ):
+                    part["Stream"] = _plex_streams(self.subtitles.get(part["file"], ()))
             start = int(asked.query["X-Plex-Container-Start"])
             page = self._page(items, start, int(asked.query["X-Plex-Container-Size"]))
             container = {"size": len(page), "totalSize": len(items), "offset": start}
@@ -180,12 +204,20 @@ class FakeMediaServer:
             return self._folders()
         if path == "/Library/VirtualFolders/Query" and self.kind == "emby" and not self.old_emby:
             return self._items(self._folders(), asked)
+        if path == "/Items" and "Ids" in asked.query:
+            items = [item for library in self.libraries for item in self._videos(library)]
+            items = [item for item in items if item["Id"] in asked.query["Ids"].split(",")]
+            return {"Items": items, "TotalRecordCount": len(items)}
+        if found := re.fullmatch(r"/Videos/([^/]+)/([^/]+)/Subtitles/(\d+)/Stream\.(\w+)", path):
+            return self._text(*found.groups())
         if path == "/Items":
             library = self._library(asked.query["ParentId"])
             if library is None:
                 return 404
-            render = _emby_episodes if asked.query["IncludeItemTypes"] == "Episode" else _emby_titles
-            items = render(library)
+            if asked.query["IncludeItemTypes"] == ("Movie" if library.kind == "movie" else "Episode"):
+                items = self._videos(library)
+            else:
+                items = _emby_titles(library) if library.kind != "movie" else []
             if self.kind == "emby":
                 for name in {"SeriesId", "ProductionYear"} - set(asked.query.get("Fields", "").split(",")):
                     for item in items:
@@ -201,6 +233,23 @@ class FakeMediaServer:
             if (asked.query.get("Format") == "Jpg") != (self.kind == "jellyfin"):
                 return 400
             return self.images.get(f"{found[1]}/{found[2]}/{asked.query['Tag']}", 404)
+        return 404
+
+    def _videos(self, library: FakeLibrary) -> list[dict[str, Any]]:
+        items = _emby_titles(library) if library.kind == "movie" else _emby_episodes(library)
+        for source in (source for item in items for source in item["MediaSources"]):
+            source["MediaStreams"] = _emby_streams(self.subtitles.get(source["Path"], ()))
+        return items
+
+    def _text(self, id: str, source: str, index: str, ending: str) -> bytes | int:
+        for item in (item for library in self.libraries for item in self._videos(library)):
+            for each in item["MediaSources"]:
+                if (item["Id"], each["Id"]) == (id, source):
+                    for track, held in zip(
+                        each["MediaStreams"][2:], self.subtitles.get(each["Path"], ()), strict=True
+                    ):
+                        if track["Index"] == int(index) and held.path.endswith(f".{ending}"):
+                            return held.content
         return 404
 
     def _signed_in(self, headers: dict[str, str]) -> bool:
@@ -311,6 +360,35 @@ def _plex_episodes(library: FakeLibrary) -> list[dict[str, Any]]:
 
 def _emby_media(files: tuple[str, ...]) -> list[dict[str, Any]]:
     return [{"Id": str(n), "Protocol": "File", "Path": file} for n, file in enumerate(files)]
+
+
+def _emby_streams(held: Iterable[FakeSubtitle]) -> list[dict[str, Any]]:
+    inside = [
+        {"Type": "Video", "Index": 0, "Codec": "h264", "IsExternal": False},
+        {"Type": "Subtitle", "Index": 1, "Codec": "subrip", "IsExternal": False, "Language": "eng"},
+    ]
+    return inside + [
+        _given(
+            Type="Subtitle", Index=n, Codec=each.codec, IsExternal=True, Path=each.path, Language=each.tag,
+            Title=each.title, IsForced=each.forced, IsHearingImpaired=each.hearing_impaired,
+        )
+        for n, each in enumerate(held, 2)
+    ]  # fmt: skip
+
+
+def _plex_streams(held: Iterable[FakeSubtitle]) -> list[dict[str, Any]]:
+    inside = [
+        {"id": 900, "streamType": 1, "codec": "h264", "index": 0},
+        {"id": 901, "streamType": 3, "codec": "srt", "index": 1, "languageTag": "en"},
+    ]
+    return inside + [
+        _given(
+            id=each.id, key=f"/library/streams/{each.id}", streamType=3, codec=each.codec, format=each.codec,
+            languageTag=each.tag, languageCode=each.tag, title=each.title,
+            forced=each.forced or None, hearingImpaired=each.hearing_impaired,
+        )
+        for each in held
+    ]  # fmt: skip
 
 
 def _part_count(video: FakeTitle | FakeEpisode) -> int | None:

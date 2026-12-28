@@ -49,10 +49,12 @@ const file: VideoFile = {
       choice: "sv",
       tracks: [],
       subtitles: [8],
+      on_server: [],
     },
   ],
   tracks: [],
   subtitles: [beside(8, "Alien (1979).sv.srt")],
+  on_server: [],
 };
 const TIMING: Timing = {
   verdict: "corrected",

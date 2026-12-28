@@ -21,7 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, validates
 
-from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
+from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, OnServer, ServerKind
 from submon.secrets_store import Encrypted
 from submon.servers.base import ErrorCode, ServerError
 
@@ -468,6 +468,28 @@ class SubtitleVideo(Base):
 
     subtitle_file_id: Mapped[int] = _ref("subtitle_file.id")
     media_file_id: Mapped[int] = _ref("media_file.id", index=True)
+
+
+class ServerSubtitle(Base):
+    """A text that the media server lists for a video and that no scan need have seen beside it."""
+
+    __tablename__ = "server_subtitle"
+    __table_args__ = (UniqueConstraint("media_file_id", "ref"), _NEVER_REUSED)
+
+    media_file_id: Mapped[int] = _ref("media_file.id")
+    ref: Mapped[str]
+    tag: Mapped[str | None]
+    title: Mapped[str | None]
+    form: Mapped[Form] = mapped_column(_one_of(Form))
+    ending: Mapped[str]
+    apart: Mapped[bool]
+    """The server says that it is not beside the video. Plex cannot tell, so it may be an ordinary file."""
+    language: Mapped[str | None]
+    """By its tag and title, and once it was judged by its text."""
+    state: Mapped[OnServer] = mapped_column(_one_of(OnServer), default=OnServer.WAITING)
+    file_version: Mapped[int | None]
+    """The video that it was judged for. It stays with the next one of the same name."""
+    judged_at: Mapped[datetime | None]
 
 
 class Download(Base):

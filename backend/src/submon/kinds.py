@@ -26,6 +26,19 @@ class Match(StrEnum):
     NONE = "none"
 
 
+class OnServer(StrEnum):
+    """What SubMon knows of a subtitle that only the media server has."""
+
+    WAITING = "waiting"
+    RIGHT = "right"
+    WRONG_TIMING = "wrong_timing"
+    UNCONFIRMED = "unconfirmed"
+    WRONG_LANGUAGE = "wrong_language"
+    UNREADABLE = "unreadable"
+    BESIDE = "beside"
+    """The same text is in a file beside the video, so it is that file."""
+
+
 class HearingImpaired(StrEnum):
     ACCEPT = "accept"
     REQUIRE = "require"

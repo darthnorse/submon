@@ -1345,7 +1345,7 @@ export interface components {
          * @description Why a language has its status. When several fit, the first in this order is given.
          * @enum {string}
          */
-        CoverageReason: "audio" | "audio_unknown" | "present" | "not_read" | "format_unknown" | "language_unknown" | "region_unknown" | "other_variant" | "picture_only" | "text_only" | "not_hearing_impaired" | "hearing_impaired_only" | "forced_only" | "none";
+        CoverageReason: "audio" | "audio_unknown" | "present" | "not_read" | "server_waiting" | "format_unknown" | "language_unknown" | "server_wrong_timing" | "server_unconfirmed" | "server_wrong_language" | "server_unreadable" | "region_unknown" | "other_variant" | "picture_only" | "text_only" | "not_hearing_impaired" | "hearing_impaired_only" | "forced_only" | "none";
         /**
          * CoverageStatus
          * @enum {string}
@@ -1526,6 +1526,8 @@ export interface components {
             tracks: components["schemas"]["TrackItem"][];
             /** Subtitles */
             subtitles: components["schemas"]["SubtitleItem"][];
+            /** On Server */
+            on_server: components["schemas"]["ServerSubtitleItem"][];
         };
         /** FileLanguage */
         FileLanguage: {
@@ -1541,6 +1543,8 @@ export interface components {
             tracks: number[];
             /** Subtitles */
             subtitles: number[];
+            /** On Server */
+            on_server: number[];
         };
         /** @enum {string} */
         Fit: "hash" | "file" | "release" | "source" | "other";
@@ -1917,6 +1921,12 @@ export interface components {
             /** Root Id */
             root_id: number;
         };
+        /**
+         * OnServer
+         * @description What SubMon knows of a subtitle that only the media server has.
+         * @enum {string}
+         */
+        OnServer: "waiting" | "right" | "wrong_timing" | "unconfirmed" | "wrong_language" | "unreadable" | "beside";
         /** @enum {string} */
         Outcome: "waiting" | "working" | "asking" | "saved" | "undone" | "refused" | "failed" | "nothing_found" | "unsure" | "settled" | "skipped" | "cancelled";
         /** OverviewItem */
@@ -2288,6 +2298,8 @@ export interface components {
             checks: number;
             /** Evaluations */
             evaluations: number;
+            /** On Server */
+            on_server: number;
             /** Subtitles */
             subtitles: number;
             /** Paused */
@@ -2622,6 +2634,25 @@ export interface components {
          * @enum {string}
          */
         ServerKind: "plex" | "jellyfin" | "emby";
+        /**
+         * ServerSubtitleItem
+         * @description A subtitle that only the media server has, in its own storage.
+         */
+        ServerSubtitleItem: {
+            /** Id */
+            id: number;
+            server: components["schemas"]["ServerKind"];
+            /** Title */
+            title: string | null;
+            /** Format */
+            format: string;
+            form: components["schemas"]["Form"];
+            /** Language */
+            language: string | null;
+            /** Tag */
+            tag: string | null;
+            state: components["schemas"]["OnServer"];
+        };
         /** ServerTest */
         ServerTest: {
             /** Address */
