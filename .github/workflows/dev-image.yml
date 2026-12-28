@@ -1,0 +1,45 @@
+name: Dev image
+on:
+  push:
+    branches: [dev]
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: dev-image
+  cancel-in-progress: true
+env:
+  IMAGE: ghcr.io/darthnorse/submon
+jobs:
+  image:
+    if: github.repository == 'darthnorse/submon'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # Without a cache, so that FFmpeg is the newest of Debian.
+      - run: >
+          docker build --no-cache --pull --platform linux/amd64 --tag "$IMAGE:dev"
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          --label "org.opencontainers.image.revision=$GITHUB_SHA"
+          --label org.opencontainers.image.licenses=MIT
+          --label "org.opencontainers.image.description=SubMon, under the MIT licence. /licenses/README tells about everything else in the image."
+          .
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: uv sync --locked
+        working-directory: backend
+      - run: uv run pytest tests/check_image.py
+        working-directory: backend
+        env:
+          SUBMON_IMAGE: ${{ env.IMAGE }}:dev
+      - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          build="$IMAGE:dev-$(date --utc +%Y%m%d)-${GITHUB_SHA::7}"
+          docker tag "$IMAGE:dev" "$build"
+          docker push "$build"
+          docker push "$IMAGE:dev"

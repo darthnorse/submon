@@ -26,7 +26,7 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY backend/src src
 RUN uv sync --locked --no-dev --no-editable
 COPY docker/health.py /app/
-COPY LICENSE docker/licenses.py ./
+COPY LICENSE docker/licenses.* ./
 RUN /app/.venv/bin/python licenses.py LICENSE /licenses && chmod -R a+rX /app /licenses
 
 FROM python AS app
@@ -49,6 +49,7 @@ RUN apt-get update \
     && mkdir -m 0777 /config
 COPY --from=packages /app /app
 COPY --from=web /web/dist /app/web
+COPY --from=web /web/node_modules/vite/LICENSE.md /licenses/web/vite.md
 # With --read-only, /dev/shm is the only folder for temporary files. It is small, so SQLite does not use it.
 ENV PATH=/app/.venv/bin:$PATH SUBMON_WEB=/app/web TMPDIR=/dev/shm SQLITE_TMPDIR=/config
 USER 99:100
