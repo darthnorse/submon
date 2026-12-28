@@ -96,7 +96,7 @@ class Progress:
     checks: int
     evaluations: int
     on_server: int
-    """Languages of a video for which a subtitle of the media server is to be judged."""
+    """Videos for which subtitles of the media server are to be judged."""
 
 
 class Worker:
