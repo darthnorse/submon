@@ -109,7 +109,7 @@ test("cancelling ends what is left", async () => {
 test("one of them shows each subtitle, and why it was not saved", async () => {
   const asked: Asked["query"][] = [];
   const items = [
-    item(1, "unsure"),
+    item(1, "unsure", { error: "machine_translated" }),
     item(2, "nothing_found"),
     item(3, "skipped", { error: "not_missing" }),
     item(4, "failed", { error: "not_allowed" }),
@@ -126,7 +126,7 @@ test("one of them shows each subtitle, and why it was not saved", async () => {
   });
   const rows = await texts();
   expect(rows[0]).toContain("Show (2015), season 2, episode 1Swedish");
-  expect(rows[0]).toContain("not sure that it fits, so nothing was fetched");
+  expect(rows[0]).toContain("Nothing was fetched. What was found was translated by a machine.");
   expect(rows[1]).toContain("OpenSubtitles.com has none");
   expect(rows[2]).toContain("no longer missing");
   expect(rows[3]).toContain("may not save subtitles in this library folder");

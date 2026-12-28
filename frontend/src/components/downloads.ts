@@ -108,9 +108,10 @@ export function timingSaid({ verdict, reference, suggestion, too_few_lines, ...s
     : against
       ? `SubMon could not confirm that the timing matches ${against}.`
       : "SubMon found nothing in the video to compare the timing with.";
-  return suggestion?.is_used
-    ? `${unsure} You chose to have it ${wasMoved(suggestion)}. ${LIKELY_USED}`
-    : unsure;
+  if (!suggestion?.is_used) return unsure;
+  return suggestion.like_another
+    ? `Timing corrected: ${wasMoved(suggestion)}, as for another episode of the same release.`
+    : `Timing corrected as you chose: ${wasMoved(suggestion)}.`;
 }
 
 /** What the text itself says of its language, where that is not simply the one that was asked for. Related

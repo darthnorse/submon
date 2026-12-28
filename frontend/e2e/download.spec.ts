@@ -139,7 +139,7 @@ test("each question is asked in words, and nothing is saved without an answer", 
   });
   await look(page, "16-question-suggestion");
   await said(page).getByRole("button", { name: "Save with this correction" }).click();
-  await expect(said(page)).toContainText("You chose to have it moved 3.0 seconds later.", {
+  await expect(said(page)).toContainText("Timing corrected as you chose: moved 3.0 seconds later.", {
     timeout: 60_000,
   });
   await said(page).getByRole("button", { name: "Undo" }).click();

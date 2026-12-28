@@ -65,7 +65,7 @@ test("what is not sure is not fetched, and is listed for the owner", async ({ pa
   await page.getByRole("link", { name: /^For you 2/ }).click();
   const items = page.getByRole("list", { name: "Subtitles" }).getByRole("listitem");
   await expect(items).toHaveCount(2);
-  await expect(items.first()).toContainText("not sure that it fits, so nothing was fetched");
+  await expect(items.first()).toContainText("What was found has only the title in common");
   await look(page, "82-several-for-you");
   await page.getByRole("link", { name: /^Not saved 1/ }).click();
   await expect(items).toHaveCount(1);

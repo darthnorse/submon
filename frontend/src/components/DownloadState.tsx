@@ -61,7 +61,7 @@ export function DownloadState({ download, names, isOwn, onTouched, onChanged }: 
     if (isOwn && document.activeElement === document.body) said.current?.focus();
   }, [state, isOwn]);
 
-  return (
+  const all = (
     <div className="download">
       <p role="status" ref={said} tabIndex={-1}>
         <Said download={download} />
@@ -95,7 +95,18 @@ export function DownloadState({ download, names, isOwn, onTouched, onChanged }: 
       )}
     </div>
   );
+  if (!isOldNews(download)) return all;
+  return (
+    <details className="old-news">
+      <summary>Saved by SubMon {download.ended_at && when(download.ended_at)}. Details</summary>
+      {all}
+    </details>
+  );
 }
+
+const A_DAY = 24 * 60 * 60 * 1000;
+const isOldNews = ({ state, ended_at }: Download) =>
+  state === "saved" && ended_at !== null && Date.now() - Date.parse(ended_at) > A_DAY;
 
 function Said({ download }: { download: Download }) {
   const { state, error, retry_at, ended_at, path } = download;

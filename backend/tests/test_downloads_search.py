@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import sleep
 from typing import Any
 
 import pytest
@@ -268,6 +269,18 @@ def test_a_share_that_hangs_does_not_hold_a_search(
     finally:
         answers.set()
     assert site.asked[0][0].fingerprint is None
+
+
+def test_a_batch_waits_longer_for_a_disk_that_wakes_up(
+    world: World, results: Results, site: FakeOpenSubtitles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(search, "_FINGERPRINT_LIMIT", 0.05)
+    monkeypatch.setattr(search, "fingerprint", lambda *_: (sleep(0.4), "0" * 16)[1])
+    film = matrix(world)
+    on_disk(world, film, bytes(131_072))
+    results.search(film.id, "es")
+    results.find(film.id, "es")
+    assert [query.fingerprint for query, _ in site.asked] == [None, "0" * 16]
 
 
 def test_without_a_fingerprint_none_is_for_the_same_file(

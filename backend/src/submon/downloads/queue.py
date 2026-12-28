@@ -43,6 +43,7 @@ from submon.downloads.place import (
 )
 from submon.downloads.run import ChangeProblem, Ended, Files, Outcome, event_detail, told_of, used
 from submon.downloads.search import Found, Results
+from submon.downloads.siblings import confirmed_by_another, confirmed_by_this
 from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
 from submon.library.languages import resolve_language
@@ -431,6 +432,14 @@ class Downloads:
             else None
         )
         question = _question(row.language, detected, timing, must_be_sure=is_automatic)
+        sync = told_of(timing)
+        likely = timing.suggestion if timing else None
+        text = (timing and timing.content) or content
+        if likely and is_automatic and question == "timing_unconfirmed":
+            with self._sessions() as db:
+                if confirmed_by_another(db, _get(db, id), sync):
+                    question, text, likely = None, likely.content, None
+                    sync = used(sync, like_another=True)
         self._store(
             id,
             when=DownloadState.CHECKING,
@@ -438,11 +447,27 @@ class Downloads:
             state=DownloadState.ASKING if question else DownloadState.SAVING,
             question=question,
             ending=ending,
-            content=(timing and timing.content) or content,
+            content=text,
             detected={name: getattr(detected, name) for name in _DETECTED},
-            corrected=timing.suggestion.content if timing and timing.suggestion else None,
-            sync=told_of(timing),
+            corrected=likely.content if likely else None,
+            sync=sync,
         )
+        if timing and timing.verdict is Verdict.CORRECTED:
+            self._settle_others(id)
+
+    def _settle_others(self, id: int) -> None:
+        """Saves what the batches asked the owner about, when this one confirms the same correction."""
+
+        def settle(db: Session) -> None:
+            lock_writes(db)
+            for other in confirmed_by_this(db, _get(db, id)):
+                if other.corrected is None or other.sync is None or batch_of(db, other.id) is None:
+                    continue
+                other.state, other.question = DownloadState.SAVING, None
+                other.content, other.corrected = other.corrected, None
+                other.sync = used(other.sync, like_another=True)
+
+        write_surely(self._sessions, self._stopping, settle)
 
     def _wants_timing(self, row: Download) -> bool:
         with self._sessions() as db:

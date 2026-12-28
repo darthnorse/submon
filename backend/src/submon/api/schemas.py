@@ -31,7 +31,7 @@ from submon.downloads.accounts import AccountProblem
 from submon.downloads.outcomes import Outcome
 from submon.downloads.queue import Answer, Question
 from submon.downloads.run import CheckProblem, Problem
-from submon.downloads.search import Apart, Fit
+from submon.downloads.search import Apart, Doubt, Fit
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
 from submon.language import DetectionReason
 from submon.library.review import Suggestion
@@ -1005,7 +1005,9 @@ class SuggestedTiming(BaseModel):
     """Seconds by which it moves the text."""
     scale: float
     is_used: bool
-    """The owner took it."""
+    """The owner took it, or `like_another`."""
+    like_another: bool = False
+    """It was used without a question, as another episode of the same release confirms it."""
 
 
 class TimingItem(BaseModel):
@@ -1155,6 +1157,6 @@ class BatchItemDetail(BaseModel):
     """Of the video, below its library folder."""
     language: str
     outcome: Outcome
-    error: Problem | Literal["not_missing", "under_way", "none_left"] | None
-    """Why it was skipped or failed, or why it still waits."""
+    error: Problem | Doubt | Literal["not_missing", "under_way", "none_left"] | None
+    """Why it was skipped or failed, why it still waits, or what is doubtful about the best that was found."""
     download: DownloadItem | None

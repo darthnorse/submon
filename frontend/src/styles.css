@@ -1483,9 +1483,13 @@ summary {
   max-width: 44rem;
   overflow-wrap: anywhere;
 }
-.download + * {
+.download + *,
+.old-news + * {
   padding-top: 12px;
   border-top: 1px solid var(--line);
+}
+.old-news[open] > .download {
+  margin-top: 10px;
 }
 .timing > * + * {
   margin-top: 10px;

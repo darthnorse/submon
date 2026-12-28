@@ -39,7 +39,7 @@ from submon.downloads.place import (
     write_surely,
 )
 from submon.downloads.run import Ended, Unusable
-from submon.downloads.search import Found, Results, is_sure, wish_of
+from submon.downloads.search import Found, Results, why_unsure, wish_of
 from submon.providers.base import FailureKind, ProviderFailure
 
 _log = logging.getLogger(__name__)
@@ -265,10 +265,12 @@ class Batches:
             row.error_code = row.retry_at = None
             refused = _no_good(db, item.media_file_id)
             left = [each for each in found if each.candidate.id not in refused]
-            sure = next((each for each in left if is_sure(each, wish)), None)
+            sure = next((each for each in left if why_unsure(each, wish) is None), None)
             if sure is None:
-                row.state = ItemState.UNSURE if left else ItemState.NOTHING_FOUND
-                row.error_code = "none_left" if found and not left else None
+                if left:
+                    row.state, row.error_code = ItemState.UNSURE, why_unsure(left[0], wish)
+                else:
+                    row.state, row.error_code = ItemState.NOTHING_FOUND, "none_left" if found else None
                 return
             row.download_id = self._begin(db, sure).id
             row.state, row.wish = ItemState.TAKEN, wish.stored

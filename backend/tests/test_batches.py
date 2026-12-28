@@ -148,21 +148,36 @@ def test_only_the_languages_that_were_chosen(shelf: Shelf) -> None:
 
 
 @pytest.mark.parametrize(
-    "found",
+    ("found", "why"),
     [
-        {"matches": frozenset({"source"})},
-        {"matches": frozenset()},
-        {"work": Work(title="The Matrix", year=1999)},
-        {"machine_translated": True},
-        {"forced": True},
+        ({"work": Work(title="The Matrix", year=1999)}, "title_only"),
+        ({"machine_translated": True}, "machine_translated"),
+        ({"forced": True}, "forced_only"),
     ],
 )
-def test_what_is_doubtful_is_not_even_fetched(shelf: Shelf, found: dict[str, Any]) -> None:
+def test_what_is_doubtful_is_not_even_fetched(shelf: Shelf, found: dict[str, Any], why: str) -> None:
     offer(shelf, replace(candidate("sv1", matches=GOOD), **found))
     start(shelf, languages=["sv"])
-    assert work(shelf)["sv"]["outcome"] == "unsure"
+    unsure = work(shelf)["sv"]
+    assert (unsure["outcome"], unsure["error"]) == ("unsure", why)
     assert shelf.site.fetched == []
     assert set(items(shelf, "for_you")) == {"sv"}
+
+
+@pytest.mark.parametrize("matches", [frozenset(), frozenset({"source"})])
+def test_one_of_another_release_is_judged_by_its_timing(
+    shelf: Shelf, say: Say, matches: frozenset[str]
+) -> None:
+    offer(shelf, candidate("sv1", matches=matches))
+    start(shelf, languages=["sv"])
+    assert work(shelf)["sv"]["outcome"] == "saved"
+    shelf.ask("POST", f"/downloads/{items(shelf)['sv']['download']['id']}/undo")
+    shelf.settle()
+    offer(shelf, candidate("sv2", matches=matches))
+    say(UNSURE)
+    start(shelf, languages=["sv"])
+    assert work(shelf)["sv"]["outcome"] == "asking"
+    assert shelf.beside == {}
 
 
 def test_a_region_that_the_profile_does_not_take(shelf: Shelf) -> None:
@@ -172,6 +187,7 @@ def test_a_region_that_the_profile_does_not_take(shelf: Shelf) -> None:
         "sv": "nothing_found",
         "es": "unsure",
     }
+    assert items(shelf)["es"]["error"] == "other_region"
     assert shelf.site.fetched == []
 
 
@@ -184,7 +200,8 @@ def test_the_form_that_the_profile_requires(shelf: Shelf, said: bool | None) -> 
         refresh(db)
     offer(shelf, candidate("sv1", matches=GOOD, hearing_impaired=said))
     start(shelf, languages=["sv"])
-    assert work(shelf)["sv"]["outcome"] == "unsure"
+    unsure = work(shelf)["sv"]
+    assert (unsure["outcome"], unsure["error"]) == ("unsure", "other_form")
     assert shelf.site.fetched == []
 
 
@@ -433,15 +450,15 @@ def test_a_site_that_does_not_answer(shelf: Shelf) -> None:
 
 
 def test_a_mistake_of_submon_ends_only_its_own_gap(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
-    real, seen = batches_module.is_sure, list[str]()
+    real, seen = batches_module.why_unsure, list[str]()
 
-    def broken(found: Any, wish: Any) -> bool:
+    def broken(found: Any, wish: Any) -> Any:
         seen.append(found.language)
         if found.language == "sv":
             raise RuntimeError
         return real(found, wish)
 
-    monkeypatch.setattr(batches_module, "is_sure", broken)
+    monkeypatch.setattr(batches_module, "why_unsure", broken)
     start(shelf)
     done = work(shelf)
     assert (done["sv"]["outcome"], done["sv"]["error"], done["es"]["outcome"]) == (
@@ -451,7 +468,7 @@ def test_a_mistake_of_submon_ends_only_its_own_gap(shelf: Shelf, monkeypatch: py
 
 
 def test_an_unsure_one_is_settled_once_the_owner_found_something(shelf: Shelf) -> None:
-    offer(shelf, candidate("sv1"))
+    offer(shelf, candidate("sv1", machine_translated=True))
     start(shelf, languages=["sv"])
     assert work(shelf)["sv"]["outcome"] == "unsure"
     shelf.fetch("sv1")
@@ -647,7 +664,7 @@ def test_an_old_batch_that_waits_for_the_owner_stays_listed(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(batch_routes, "_MOST_SHOWN", 1)
-    offer(shelf, candidate("sv1"))
+    offer(shelf, candidate("sv1", machine_translated=True))
     start(shelf, languages=["sv"])
     work(shelf)
     for _ in range(2):

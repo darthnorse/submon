@@ -89,9 +89,10 @@ Normalize provider-native scores through a documented adapter (unknown is not ze
 When the owner asks for several subtitles at once, one is saved without a question only when all of this holds:
 
 - The provider's ids name the movie or episode, not only its title.
-- It was made for this file, has the same file name, or is of the same release.
 - It was not machine translated, and its language, region and form are those that the profile wants.
 - Its text confirms the language. Languages that are too much alike to tell apart, and those that the detection does not know, are always asked about.
-- Its timing is confirmed, or was corrected with certainty, whatever the setting for the timing says.
+- Its timing is confirmed, or was corrected with certainty, whatever the setting for the timing says. A correction that is only likely is enough when another episode of the season confirms the same one, and both the videos and the subtitles are of the same release.
 
-Where no result is good enough nothing is fetched, and the owner is told to choose. A result that the owner discarded or undid is not taken again for the same video.
+The release that a subtitle was made for only decides which one is tried first. Its timing says more than a name.
+
+Where no result is good enough nothing is fetched, and the owner is told why and asked to choose. A result that the owner discarded or undid is not taken again for the same video.

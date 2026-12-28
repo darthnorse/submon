@@ -219,7 +219,12 @@ def test_a_likely_correction_is_offered_and_named(shelf: Shelf, quick: Callable[
     quick(SUGGESTING)
     done = shelf.fetch()
     assert (done["state"], done["question"]) == ("asking", "timing_unconfirmed")
-    assert done["timing"]["suggestion"] == {"offset": 3.0, "scale": 1.0, "is_used": False}
+    assert done["timing"]["suggestion"] == {
+        "offset": 3.0,
+        "scale": 1.0,
+        "is_used": False,
+        "like_another": False,
+    }
     assert (done["timing"]["verdict"], done["timing"]["offset"]) == ("unconfirmed", None)
     done = shelf.answer(done["id"], "save_corrected")
     assert (done["state"], done["timing"]["verdict"]) == ("saved", "unconfirmed")

@@ -1,3 +1,4 @@
+import logging
 import re
 import secrets
 import threading
@@ -24,18 +25,22 @@ from submon.names.tags import VARIANTS, base_of, normalize, plain_name
 from submon.profiles.model import all_choices
 from submon.providers.base import Candidate, MediaKind, Quota, VideoQuery, Work, base_language
 
+_log = logging.getLogger(__name__)
+
 KEPT_FOR = timedelta(minutes=30)
 _MOST_KEPT = 50
 _LONGEST_NAME = 300
 _FINGERPRINT_LIMIT = 5.0
 """Seconds. A search goes on without it, as on a share that never answers."""
+_FINGERPRINT_LIMIT_ALONE = 20.0
+"""When nobody waits for the answer. A disk that sleeps can take longer than the other limit to wake up."""
 _FINGERPRINTS_AT_ONCE = 2
 _ID = re.compile(r"(?:tt)?([0-9]{1,18})")
 
 type Fit = Literal["hash", "file", "release", "source", "other"]
 type Apart = Literal["region_not_stated", "other_region", "forced_only"]
+type Doubt = Apart | Literal["title_only", "machine_translated", "other_form"]
 _FITS: tuple[Fit, ...] = ("hash", "file", "release", "source", "other")
-_GOOD_FITS: tuple[Fit, ...] = ("hash", "file", "release")
 _APART: tuple[Apart | None, ...] = (None, "region_not_stated", "other_region", "forced_only")
 
 
@@ -104,7 +109,7 @@ class Results:
 
     def search(self, media_file_id: int, language: str) -> Search:
         """Raises Refused or ProviderFailure. An empty result means that the provider has nothing."""
-        found, _, quota = self._ask(media_file_id, language, with_quota=True)
+        found, _, quota = self._ask(media_file_id, language, with_quota=True, patience=_FINGERPRINT_LIMIT)
         id = secrets.token_urlsafe(16)
         now = self._clock()
         with self._changing:
@@ -116,11 +121,13 @@ class Results:
 
     def find(self, media_file_id: int, language: str) -> tuple[list[Found], Wish]:
         """Like `search`, for who takes one at once: nothing is kept."""
-        found, wish, _ = self._ask(media_file_id, language, with_quota=False)
+        found, wish, _ = self._ask(
+            media_file_id, language, with_quota=False, patience=_FINGERPRINT_LIMIT_ALONE
+        )
         return found, wish
 
     def _ask(
-        self, media_file_id: int, language: str, *, with_quota: bool
+        self, media_file_id: int, language: str, *, with_quota: bool, patience: float
     ) -> tuple[list[Found], Wish, Quota | None]:
         with self._sessions() as db:
             query = query_for(db, media_file_id)
@@ -128,20 +135,23 @@ class Results:
             video = Video(file.id, file.version)
             wish = wish_of(db, file, language)
             root = db.get_one(Root, file.root_id).raw_path
-        query = replace(query, fingerprint=self._fingerprint(root, file))
+        query = replace(query, fingerprint=self._fingerprint(root, file, patience))
         candidates, quota = self._accounts.search(query, frozenset(wish.choices), with_quota=with_quota)
         if query.fingerprint is None:
             candidates = [replace(each, same_file=False) for each in candidates]
         return rank(video, query, candidates, wish), wish, quota
 
-    def _fingerprint(self, root: bytes, file: MediaFile) -> str | None:
+    def _fingerprint(self, root: bytes, file: MediaFile, patience: float) -> str | None:
         def read(_: Callable[[], bool]) -> str | None:
             with open_seen(root, file.raw_path, file.size, file.mtime_ns) as video:
                 return fingerprint(video, file.size)
 
         try:
-            return self._looks.run(read, within=_FINGERPRINT_LIMIT)
-        except OSError, NotAsSeen, TooSlow:
+            return self._looks.run(read, within=patience)
+        except (OSError, NotAsSeen, TooSlow) as error:
+            _log.warning(
+                "Video %d is searched for without its fingerprint: %s", file.id, type(error).__name__
+            )
             return None
 
     def take(self, search_id: str, result_id: str) -> Found:
@@ -206,16 +216,18 @@ def rank(video: Video, query: VideoQuery, candidates: list[Candidate], wish: Wis
     return sorted(found, key=lambda each: _place(each, wish))
 
 
-def is_sure(found: Found, wish: Wish) -> bool:
-    """Whether it may be taken without asking the owner. Its text and timing are still to be checked."""
-    candidate = found.candidate
-    return (
-        found.fit in _GOOD_FITS
-        and not found.title_only
-        and found.apart is None
-        and not candidate.machine_translated
-        and _against_wish(candidate.hearing_impaired, wish.hearing_impaired) == 0
-    )
+def why_unsure(found: Found, wish: Wish) -> Doubt | None:
+    """Why it may not be taken without asking the owner. Its text and timing are still to be checked, which
+    tells more than the release it was made for."""
+    if found.title_only:
+        return "title_only"
+    if found.apart:
+        return found.apart
+    if found.candidate.machine_translated:
+        return "machine_translated"
+    if _against_wish(found.candidate.hearing_impaired, wish.hearing_impaired):
+        return "other_form"
+    return None
 
 
 def _place(found: Found, wish: Wish) -> tuple[int, ...]:

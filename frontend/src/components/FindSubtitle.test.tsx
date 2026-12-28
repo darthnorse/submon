@@ -1,5 +1,5 @@
 import { focusManager } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   changeSession,
@@ -457,11 +457,21 @@ test("a likely correction is a choice of its own, which is told as a guess", asy
   fireEvent.click(save);
   await waitFor(() => expect(state()).toContain("Saved"));
   expect(sent[0]?.body).toEqual({ answer: "save_corrected" });
-  expect(state()).toContain("could not confirm that the timing matches the speech in the video");
-  expect(state()).toContain(
-    "You chose to have it moved 3.0 seconds later. This correction is likely, but not certain",
-  );
-  expect(state()).toContain("some lines may stay wrong");
+  expect(state()).toContain("Timing corrected as you chose: moved 3.0 seconds later.");
+  expect(state()).not.toContain("could not confirm");
+});
+
+test("after a day a saved one is a single line, and one that asks is not", async () => {
+  const old = "2026-12-20T12:01:00Z";
+  open({}, { items: [download({ ...SAVED, ended_at: old })] });
+  const line = await screen.findByText(/^Saved by SubMon .*Details$/);
+  const details = line.closest("details");
+  expect(details?.open).toBe(false);
+  expect(details?.textContent).toContain("Undo");
+  cleanup();
+  open({}, { items: [download({ state: "asking", question: "timing_unconfirmed", asked_at: old })] });
+  await button("Discard");
+  expect(document.querySelector("details")).toBeNull();
 });
 
 test("what waits says for what, and can be discarded", async () => {
@@ -736,6 +746,10 @@ test("the timing is told with what it was compared with", () => {
   );
   expect(timingSaid({ ...TIMING, reference: null })).toBe(
     "SubMon found nothing in the video to compare the timing with.",
+  );
+  const suggestion = { offset: -2.41, scale: 0.999, is_used: true, like_another: true };
+  expect(timingSaid({ ...TIMING, suggestion })).toBe(
+    "Timing corrected: moved 2.4 seconds earlier and adjusted to the speed of the video, as for another episode of the same release.",
   );
   expect(timingSaid({ ...TIMING, reference: null, too_few_lines: true })).toBe(
     "The timing could not be confirmed, as this subtitle has too few lines for that.",

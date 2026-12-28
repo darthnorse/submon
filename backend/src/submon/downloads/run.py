@@ -203,9 +203,9 @@ def told_of(timing: SyncResult | None) -> dict[str, Any]:
     }
 
 
-def used(timing: dict[str, Any]) -> dict[str, Any]:
-    """What is kept once the owner took the suggestion."""
-    return timing | {"suggestion": timing["suggestion"] | {"is_used": True}}
+def used(timing: dict[str, Any], *, like_another: bool = False) -> dict[str, Any]:
+    """What is kept once the owner took the suggestion, or another episode confirmed it."""
+    return timing | {"suggestion": timing["suggestion"] | {"is_used": True, "like_another": like_another}}
 
 
 def event_detail(timing: dict[str, Any] | None) -> dict[str, Any]:

@@ -1267,7 +1267,7 @@ export interface components {
             language: string;
             outcome: components["schemas"]["Outcome"];
             /** Error */
-            error: components["schemas"]["Problem"] | ("not_missing" | "under_way" | "none_left") | null;
+            error: components["schemas"]["Problem"] | components["schemas"]["Doubt"] | ("not_missing" | "under_way" | "none_left") | null;
             download: components["schemas"]["DownloadItem"] | null;
         };
         /**
@@ -1329,6 +1329,7 @@ export interface components {
          * @enum {string}
          */
         DetectionReason: "detected" | "too_short" | "low_confidence" | "mixed" | "close_languages" | "unreadable";
+        Doubt: components["schemas"]["Apart"] | ("title_only" | "machine_translated" | "other_form");
         /** DownloadBody */
         DownloadBody: {
             /** Search Id */
@@ -2668,6 +2669,11 @@ export interface components {
             scale: number;
             /** Is Used */
             is_used: boolean;
+            /**
+             * Like Another
+             * @default false
+             */
+            like_another?: boolean;
         };
         /** Suggestion */
         Suggestion: {

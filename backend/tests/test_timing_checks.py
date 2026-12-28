@@ -204,7 +204,12 @@ def test_a_likely_correction_is_said_as_such(shelf: Shelf, quick: Say) -> None:
     quick(likely(FITS))
     done = check(shelf, put(shelf))
     assert (done["timing"]["verdict"], done["can_correct"]) == ("unconfirmed", True)
-    assert done["timing"]["suggestion"] == {"offset": 3.0, "scale": 1.0, "is_used": False}
+    assert done["timing"]["suggestion"] == {
+        "offset": 3.0,
+        "scale": 1.0,
+        "is_used": False,
+        "like_another": False,
+    }
     after = change(shelf, "correct", done["id"])
     assert after["timing"]["suggestion"]["is_used"]
     assert visible(shelf) == {SRT: FITS}
