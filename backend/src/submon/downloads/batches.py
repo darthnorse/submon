@@ -385,7 +385,6 @@ def _no_good(db: Session, media_file_id: int) -> set[str]:
 
 
 def batch_of(db: Session, download_id: int) -> int | None:
-    """The batch that a download was begun for."""
     return db.scalar(select(BatchItem.batch_id).where(BatchItem.download_id == download_id))
 
 

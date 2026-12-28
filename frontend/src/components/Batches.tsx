@@ -40,7 +40,6 @@ function paceOf(batches: readonly Batch[] = []): number | false {
   return active.every(({ held_by, counts }) => held_by && counts.working === 0) ? 30_000 : 3_000;
 }
 
-/** How many wait for the owner. */
 export function useForOwner(): number {
   const { data = [] } = useQuery(batchesQuery);
   return data.reduce((sum, { counts }) => sum + counts.for_you, 0);
@@ -99,7 +98,6 @@ function whyHeld({ held_by, retry_at }: Batch): string | null {
   return `${whyNotSaved(held_by, null)} The rest waits until then.`;
 }
 
-/** What became of it, and the way to end what is left. */
 function State({ batch }: { batch: Batch }) {
   const { id, asked_at, counts, held_by } = batch;
   const left = leftOf(batch);
@@ -144,7 +142,6 @@ const SHOWN: Record<BatchShow, string> = {
 };
 export const isShow = (show: string): show is BatchShow => Object.hasOwn(SHOWN, show);
 
-/** One of them, with each subtitle. */
 export function OneBatch({ id, show }: { id: number; show: BatchShow }) {
   const names = useLanguageNames();
   const {
