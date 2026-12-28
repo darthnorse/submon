@@ -11,6 +11,7 @@ from time import monotonic
 from typing import IO
 
 MAX_OUTPUT_BYTES = 20_000_000
+MOST_SAID = 64_000
 _CANCEL_CHECK = 0.1
 _ADDRESS = re.compile(r" @ 0x[0-9a-f]+")
 
@@ -35,10 +36,11 @@ def run_tool(
     warnings_are_errors: bool = True,
     cancel: threading.Event | None = None,
     memory: int | None = None,
+    longest: int = 500,
 ) -> str:
     """Returns what the tool complained about, without the paths it was given and its memory addresses.
 
-    `memory`: the most bytes for each of its processes."""
+    `memory`: the most bytes for each of its processes. `longest`: how many characters of its end to give."""
     with tempfile.TemporaryFile() as errors:
         limits = [f"--fsize={MAX_OUTPUT_BYTES}"]
         if memory is not None:
@@ -64,12 +66,12 @@ def run_tool(
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
         size = errors.seek(0, os.SEEK_END)
-        errors.seek(max(0, size - 64_000))
+        errors.seek(max(0, size - MOST_SAID))
         output = errors.read()
         for part in command:
             if part.startswith("file:"):
                 output = output.replace(os.fsencode(part.removeprefix("file:")), b"<file>")
-        detail = _ADDRESS.sub("", output.decode(errors="replace")).strip()[-500:]
+        detail = _ADDRESS.sub("", output.decode(errors="replace")).strip()[-longest:]
         # FFmpeg exits 0 after losing data to a truncated or damaged file; only stderr shows it.
         if status or (warnings_are_errors and size):
             raise ToolError(f"{name} failed: {detail}")

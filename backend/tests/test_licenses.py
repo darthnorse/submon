@@ -64,3 +64,18 @@ def test_a_list_of_nothing_that_is_used_does_not_count(
 ) -> None:
     with pytest.raises(SystemExit, match="What does Some 1 contain"):
         licenses.write_bundled(tmp_path / "out", wheel(tmp_path, LIBRARY | skipped))
+
+
+@pytest.mark.parametrize("purl", [LIBRARY["purl"], "pkg:cargo/library"])
+@pytest.mark.parametrize("wrong", [{"name": "../x"}, {"name": "/x"}, {"version": "1/../../x"}])
+def test_a_part_cannot_name_another_folder(
+    licenses: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    purl: str,
+    wrong: dict[str, str],
+) -> None:
+    monkeypatch.setattr(licenses, "from_archive", lambda *_: {"LICENSE": b"text"})
+    monkeypatch.setattr(licenses.Path, "write_bytes", lambda *_: pytest.fail("it was written"))
+    with pytest.raises(SystemExit, match="out of its folder"):
+        licenses.write_bundled(tmp_path / "out", wheel(tmp_path, LIBRARY | {"purl": purl} | wrong))

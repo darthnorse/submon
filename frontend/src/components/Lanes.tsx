@@ -92,7 +92,7 @@ const others = (file: VideoFile, names: Names): Row[] =>
     })
     .map((subtitle) => ({
       key: `file ${subtitle.id}`,
-      name: names.exact(subtitle.language ?? subtitle.language_before ?? null),
+      name: names.exact(subtitle.language ?? subtitle.language_before),
       status: subtitle.language === null ? "unknown" : "external",
       isOptional: false,
       subtitle,

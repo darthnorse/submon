@@ -12,7 +12,8 @@ from typing import Literal
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from submon.db.models import Health, MediaFile, Root
+from submon.db.engine import lock_writes
+from submon.db.models import Download, Health, MediaFile, Root, TimingCheck
 from submon.downloads import run
 from submon.downloads.run import Ended
 from submon.kinds import Form
@@ -115,6 +116,32 @@ def open_place(root: Root) -> bytes:
 def is_still_allowed(root: Root, folder: Path, allowed: Path) -> bool:
     """Whether writing is allowed for the same folder, and where it led."""
     return (root.raw_path, root.allowed_place) == (os.fsencode(folder), os.fsencode(allowed))
+
+
+def begin_undo(
+    sessions: sessionmaker[Session],
+    stopping: threading.Event,
+    look: Callable[[Session], tuple[Download | TimingCheck, Root]],
+    refuse: Callable[[Literal["folder_away", "not_allowed"]], Exception],
+) -> tuple[int, Path, Path, str]:
+    """Notes that an undo begins, and gives what `Files.undo` needs. `look` raises when there is nothing to
+    undo or the folder is not open. It is asked again at the end, as the disk may have taken long."""
+    with sessions() as db:
+        row, root = look(db)
+        known, operation, place = known_files(db, root), row.operation_id or "", open_place(root)
+    if health_of(place, lambda: known)[0] is not Health.OK:
+        raise refuse("folder_away")
+    folder, allowed = Path(os.fsdecode(root.raw_path)), Path(os.fsdecode(place))
+
+    def begin(db: Session) -> None:
+        lock_writes(db)
+        row, root = look(db)
+        if not is_still_allowed(root, folder, allowed):
+            raise refuse("not_allowed")
+        row.undoing = True
+
+    write_surely(sessions, stopping, begin)
+    return root.id, folder, allowed, operation
 
 
 def told[Code: str](problem: Code) -> Code | Literal["not_allowed"]:

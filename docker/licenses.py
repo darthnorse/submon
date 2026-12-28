@@ -69,11 +69,15 @@ def from_archive(url: str, sha256: str) -> dict[str, bytes]:
     return found
 
 
+def below(folder: Path, name: str) -> Path:
+    if PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts:
+        raise SystemExit(f"This leads out of its folder: {name}")
+    return folder / name
+
+
 def write(folder: Path, files: dict[str, bytes]) -> None:
     for name, content in files.items():
-        if PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts:
-            raise SystemExit(f"An archive names a file outside its folder: {name}")
-        target = folder / name
+        target = below(folder, name)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
 
@@ -85,11 +89,12 @@ def write_known(folder: Path, entries: dict[str, dict[str, str]]) -> None:
 
 def write_crate(folder: Path, name: str, version: str, sha256: str) -> None:
     crate = f"{name}-{version}"
+    target = below(folder, crate)
     found = from_archive(f"https://static.crates.io/crates/{name}/{crate}.crate", sha256)
     if not found and crate not in KNOWN["crates"]:
         raise SystemExit(f"{crate} has no licence text. Write where it is into licenses.toml")
-    write(folder / crate, found)
-    write_known(folder / crate, KNOWN["crates"].get(crate, {}))
+    write(target, found)
+    write_known(target, KNOWN["crates"].get(crate, {}))
 
 
 def write_rust(folder: Path, commit: str) -> None:
@@ -121,7 +126,7 @@ def write_components(folder: Path, package: Distribution) -> bool:
         if address.startswith("pkg:cargo/"):
             write_crate(folder, name, version, sha256)
         elif found := from_archive(download, sha256):
-            write(folder / f"{name}-{version}", found)
+            write(below(folder, f"{name}-{version}"), found)
         else:
             raise SystemExit(f"{name} {version} in {package.name} has no licence text")
         accounted = True

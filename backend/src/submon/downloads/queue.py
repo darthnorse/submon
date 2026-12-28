@@ -3,7 +3,7 @@ import os
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from time import monotonic
 from typing import Any, Literal
 
@@ -19,7 +19,6 @@ from submon.db.models import (
     DownloadState,
     Event,
     EventKind,
-    Health,
     MediaFile,
     Root,
     shown,
@@ -29,6 +28,7 @@ from submon.downloads.accounts import Accounts, Refused, wait_after
 from submon.downloads.checks import Checks
 from submon.downloads.place import (
     Place,
+    begin_undo,
     compare_timing,
     folder_problem,
     is_still_allowed,
@@ -44,7 +44,6 @@ from submon.downloads.search import Found, Results
 from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
 from submon.library.languages import resolve_language
-from submon.library.roots import health_of, known_files
 from submon.library.scan import look_into, store_removal, store_subtitles
 from submon.names.tags import form_of, normalize
 from submon.process import Cancelled
@@ -221,24 +220,11 @@ class Downloads:
                 self._undos_running -= 1
 
     def _undo(self, id: int) -> Download:
-        with self._sessions() as db:
-            row, root = _to_undo(db, id)
-            operation, known = row.operation_id or "", known_files(db, root)
-        place = open_place(root)
-        if health_of(place, lambda: known)[0] is not Health.OK:
-            raise NotPossible("folder_away")
-        folder, allowed = (Path(os.fsdecode(path)) for path in (root.raw_path, place))
-
-        def begin(db: Session) -> None:
-            lock_writes(db)
-            row, root = _to_undo(db, id)
-            if not is_still_allowed(root, folder, allowed):
-                raise NotPossible("not_allowed")
-            row.undoing = True
-
-        write_surely(self._sessions, self._stopping, begin)
-        problem = self._files.undo(root.id, folder, allowed, operation)
-        if problem and (outcome := self._files.outcome(root.id, operation)) != "undone":
+        root_id, folder, allowed, operation = begin_undo(
+            self._sessions, self._stopping, lambda db: _to_undo(db, id), NotPossible
+        )
+        problem = self._files.undo(root_id, folder, allowed, operation)
+        if problem and (outcome := self._files.outcome(root_id, operation)) != "undone":
             if outcome != "open":
                 self._store(id, undoing=False)
             raise NotPossible(told(problem))

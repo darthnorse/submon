@@ -46,9 +46,7 @@ from submon.db.models import (
     TrackKind,
 )
 from submon.kinds import CoverageStatus, Form, Match, MediaKind
-from submon.language import DetectionReason
-from submon.language import LanguageResult as Detection
-from submon.library.languages import is_picture, resolve_language
+from submon.library.languages import as_found, is_picture, resolve_language
 from submon.library.titles import common_folders
 from submon.names.tags import base_of
 from submon.profiles.assign import picked_profile
@@ -352,8 +350,7 @@ def _track_item(track: Track) -> TrackItem:
 def _language_before(subtitle: SubtitleFile, found: LanguageResult | None) -> str | None:
     if found is None or subtitle.check_state is not CheckState.PENDING:
         return None
-    text = Detection(found.language, DetectionReason(found.reason), found.confidence, found.runner_up, 0)
-    return resolve_language(subtitle.name_language, text).language
+    return resolve_language(subtitle.name_language, as_found(found)).language
 
 
 def _subtitle_items(db: Session, files: Collection[int]) -> defaultdict[int, list[SubtitleItem]]:

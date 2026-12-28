@@ -19,6 +19,7 @@ const beside = (id: number, name: string, values: Partial<SubtitleFile> = {}): S
   reason: null,
   language_from: "both",
   name_language: "sv",
+  language_before: null,
   detected: null,
   ...values,
 });
@@ -308,6 +309,24 @@ test("a check after a correction leaves its undo", async () => {
   await screen.findByText("The timing fits a text inside the video.");
   fireEvent.click(await button(/^Undo/));
   await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["/timing-checks/3/undo"]));
+});
+
+test.each<[string, Partial<Check>]>([
+  ["a cancelled one", { state: "cancelled" }],
+  ["one that runs", { state: "checking", is_active: true }],
+  ["an answer", { state: "done", timing: { ...TIMING, verdict: "already_synced", offset: null } }],
+  ["another that was cut off", { state: "failed", error: "unfinished_changes" }],
+])("%s hides no correction that was cut off, which is said once", async (_, values) => {
+  open([{ ...check("done"), id: 5, ...values }, { ...CUT_OFF, id: 4 }, CUT_OFF]);
+  await waitFor(() => expect(screen.getAllByText(/in a file with a hidden name/)).toHaveLength(1));
+});
+
+test("while the original is put back, that is said until it is done", async () => {
+  const { now } = open([check("corrected", { timing: TIMING, is_active: true, can_undo: false })]);
+  await screen.findByText(/^Putting the original back/);
+  expect(screen.queryByRole("button", { name: /Undo|Check timing/ })).toBeNull();
+  now.items = [check("undone")];
+  await screen.findByText(/^Undone/);
 });
 
 test.each(Object.entries(CHECK_PROBLEMS))("%s has words of its own", async (error, words) => {

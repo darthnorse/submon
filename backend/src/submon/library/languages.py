@@ -78,6 +78,13 @@ class CheckTask:
         return not self.known and not is_picture(self.file.path)
 
 
+def as_found(stored: models.LanguageResult) -> LanguageResult:
+    """How many characters were read is not stored."""
+    return LanguageResult(
+        stored.language, DetectionReason(stored.reason), stored.confidence, stored.runner_up, 0
+    )
+
+
 def pending_checks(db: Session, limit: int, *, skip: Collection[int] = ()) -> list[CheckTask]:
     """The newest files first. Those an older detector checked come last and keep their language till then."""
     found = models.LanguageResult
@@ -85,7 +92,7 @@ def pending_checks(db: Session, limit: int, *, skip: Collection[int] = ()) -> li
         select(
             *(SubtitleFile.id, SubtitleFile.version, SubtitleFile.root_id, SubtitleFile.raw_path),
             *(SubtitleFile.size, SubtitleFile.mtime_ns, Root.raw_path.label("root")),
-            *(found.language, found.reason, found.confidence, found.runner_up),
+            found,
         )
         .join(Root, Root.id == SubtitleFile.root_id)
         .outerjoin(found, _fits())
@@ -100,9 +107,7 @@ def pending_checks(db: Session, limit: int, *, skip: Collection[int] = ()) -> li
             version=row.version,
             root_id=row.root_id,
             file=Seen(path_in(row.root, row.raw_path), row.size, row.mtime_ns),
-            known=LanguageResult(row.language, DetectionReason(row.reason), row.confidence, row.runner_up, 0)
-            if row.reason
-            else None,
+            known=as_found(row.LanguageResult) if row.LanguageResult else None,
         )
         for row in rows
     ]

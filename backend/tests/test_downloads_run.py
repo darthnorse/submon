@@ -35,7 +35,7 @@ from submon.db.models import (
     SubtitleFile,
 )
 from submon.downloads import accounts as account_module
-from submon.downloads import queue as queue_module
+from submon.downloads import place as place_module
 from submon.downloads import run
 from submon.language import detect_language
 from submon.library.scan import run_scan
@@ -629,14 +629,14 @@ def test_undo_looks_again_after_it_waited_for_the_disk(
 ) -> None:
     id = shelf.fetch()["id"]
     before = shelf.beside
-    real = queue_module.health_of
+    real = place_module.health_of
 
     def look_slowly(*args: Any) -> Any:
         found = real(*args)
         change(shelf)
         return found
 
-    monkeypatch.setattr(queue_module, "health_of", look_slowly)
+    monkeypatch.setattr(place_module, "health_of", look_slowly)
     shelf.refused("POST", f"/downloads/{id}/undo", None, 409, error)
     assert shelf.beside == before
     with sessions_of(shelf.client)() as db:

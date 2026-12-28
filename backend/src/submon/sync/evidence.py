@@ -74,8 +74,9 @@ class Finding:
 
 def spoken(cues: list[Span]) -> list[Span]:
     """What can say where speech is, in order. Styled subtitles draw a line several times at once, which
-    does not make it several lines."""
-    return sorted({cue for cue in cues if 0 < cue[1] - cue[0] <= _LONGEST_LINE})
+    does not make it several lines, also when they differ by less than a frame."""
+    distinct = {(round(start * RATE), round(end * RATE)): (start, end) for start, end in cues}
+    return sorted(cue for (first, last), cue in distinct.items() if 0 < last - first <= _LONGEST_LINE * RATE)
 
 
 def has_enough_lines(cues: list[Span]) -> bool:

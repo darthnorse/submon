@@ -20,6 +20,7 @@ from gen.timing import shift
 from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf
 from submon.db.models import Actor, Event, Health, MediaFile, Root, SubtitleFile, TimingCheck
 from submon.downloads import checks as checks_module
+from submon.downloads import place as place_module
 from submon.downloads import run
 from submon.library.scan import run_scan
 from submon.process import Cancelled
@@ -417,6 +418,7 @@ def test_nothing_is_corrected_when_something_changed(
 @pytest.mark.parametrize(
     ("happens", "error"),
     [
+        (edit_video, "video_changed"),
         (scan_another_video, "video_changed"),
         (miss_video, "video_changed"),
         (scan_another_subtitle, "changed_since"),
@@ -427,7 +429,7 @@ def test_nothing_is_corrected_when_something_changed(
         (mark_away, "folder_away"),
     ],
 )
-def test_nothing_is_corrected_when_a_scan_sees_a_change_just_before(
+def test_nothing_is_corrected_after_a_change_just_before(
     shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch, happens: Callable[[Shelf], None], error: str
 ) -> None:
     """The file service may have waited for a disk before it began."""
@@ -496,19 +498,39 @@ def test_undo_looks_again_after_it_waited_for_the_disk(
     id = check(shelf, put(shelf))["id"]
     change(shelf, "correct", id)
     before = shelf.beside
-    real = checks_module.health_of
+    real = place_module.health_of
 
     def look_slowly(*args: Any) -> Any:
         found = real(*args)
         happens(shelf)
         return found
 
-    monkeypatch.setattr(checks_module, "health_of", look_slowly)
+    monkeypatch.setattr(place_module, "health_of", look_slowly)
     refuse(shelf, "undo", id, error)
     assert shelf.beside == before
     with sessions_of(shelf.client)() as db:
         row = db.get_one(TimingCheck, id)
         assert (row.state, row.undoing) == ("corrected", False)
+
+
+def test_an_undo_that_goes_on_is_told_as_such(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick(corrected(FITS))
+    id = check(shelf, put(shelf))["id"]
+    change(shelf, "correct", id)
+    files = service_of(shelf.client).downloads._files
+    real = files.undo
+    seen = []
+
+    def look_then_undo(*args: Any) -> Any:
+        [now] = checks(shelf)
+        seen.append((now["state"], now["is_active"], now["can_undo"]))
+        return real(*args)
+
+    monkeypatch.setattr(files, "undo", look_then_undo)
+    assert not change(shelf, "undo", id)["is_active"]
+    assert seen == [("corrected", True, False)]
 
 
 def test_a_check_is_asked_for_once(shelf: Shelf, quick: Say) -> None:

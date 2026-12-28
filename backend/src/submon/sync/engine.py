@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from submon.media import CONTAINERS, file_url
-from submon.process import ToolError, ToolTimeout, run_tool
+from submon.process import MOST_SAID, ToolError, ToolTimeout, run_tool
 from submon.sync import hearing
 from submon.sync.evidence import RATE, Mask
 
@@ -29,7 +29,12 @@ def hear(video: Path, audio_track: int, *, timeout: float, cancel: threading.Eve
         command += [file_url(video), str(audio_track), CONTAINERS, str(target)]
         try:
             said = run_tool(
-                command, timeout=timeout, warnings_are_errors=False, cancel=cancel, memory=_MEMORY
+                command,
+                timeout=timeout,
+                warnings_are_errors=False,
+                cancel=cancel,
+                memory=_MEMORY,
+                longest=MOST_SAID,
             )
             # FFmpeg goes on without the memory for a gap, and says so with each piece of sound after it.
             if _GAP_LEFT_OUT in said:

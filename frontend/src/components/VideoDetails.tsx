@@ -185,7 +185,7 @@ function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
 }
 
 function ofFile(subtitle: SubtitleFile, file: VideoFile, names: Names, lanes: Lane[]): Subtitle {
-  const { id, path, language, language_before = null, form, format, is_text, match } = subtitle;
+  const { id, path, language, language_before, form, format, is_text, match } = subtitle;
   const lane = lanes.find(({ subtitle_id }) => subtitle_id === id);
   const countsFor = file.languages
     .filter(({ subtitles }) => subtitles.includes(id))

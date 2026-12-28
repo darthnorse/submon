@@ -61,6 +61,7 @@ const subtitle = (id: number, path: string, values: Partial<SubtitleFile> = {}):
   reason: null,
   language_from: "both",
   name_language: "sv",
+  language_before: null,
   detected: null,
   ...values,
 });

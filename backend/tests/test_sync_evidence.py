@@ -142,6 +142,13 @@ def test_a_line_drawn_several_times_is_one() -> None:
     assert len(look(TRUTH * 3).windows) == len(look(TRUTH).windows)
 
 
+def test_lines_that_differ_by_less_than_a_frame_are_one() -> None:
+    nearly = [Cue(cue.start + n / 10_000, cue.end + n / 10_000, "") for cue in TRUTH[::20] for n in range(5)]
+    windows = look(nearly).windows
+    assert max(window.last for window in windows) < 45
+    assert look([Cue(n, n + 0.004, "") for n in range(200)]).windows == ()
+
+
 @pytest.mark.parametrize("step", [1, 7, 8, 20])
 def test_it_can_be_stopped_before_each_step(step: int) -> None:
     calls: list[int] = []

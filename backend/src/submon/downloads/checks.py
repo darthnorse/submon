@@ -31,6 +31,8 @@ from submon.db.models import (
 )
 from submon.downloads import run
 from submon.downloads.place import (
+    Place,
+    begin_undo,
     compare_timing,
     folder_problem,
     is_still_allowed,
@@ -44,7 +46,6 @@ from submon.downloads.place import (
 from submon.downloads.run import ChangeProblem, CheckProblem, Ended, Files, event_detail, told_of, used
 from submon.language import MAX_BYTES
 from submon.library.languages import is_picture
-from submon.library.roots import health_of, known_files
 from submon.library.scan import look_into, store_subtitles
 from submon.library.walk import NotAsSeen, open_seen
 from submon.process import Cancelled
@@ -159,15 +160,11 @@ class Checks:
                     raise CheckRefused("video_changed")
                 target = PurePosixPath(os.fsdecode(subtitle.raw_path))
                 place = place_of(root, file, open_place(root))
-            try:
-                require_video(self._sessions, place)
-            except Ended as ended:
-                code = ended.code
-                if code != "folder_away" and code != "not_allowed":
-                    code = "video_changed"
-                raise CheckRefused(code) from None
+            self._require_video(place)
 
             def note(operation: str) -> None:
+                # The file service may have waited for a disk, and no scan need have seen the change.
+                self._require_video(place)
                 with self._sessions.begin() as db:
                     lock_writes(db)
                     row, subtitle, file, root = self._open(db, id, CheckOfTiming.DONE, "nothing_to_correct")
@@ -184,26 +181,24 @@ class Checks:
             )
             return self._settled(id, CheckOfTiming.CORRECTED, problem)
 
+    def _require_video(self, place: Place) -> None:
+        try:
+            require_video(self._sessions, place)
+        except Ended as ended:
+            code = ended.code
+            if code != "folder_away" and code != "not_allowed":
+                code = "video_changed"
+            raise CheckRefused(code) from None
+
     def undo(self, id: int) -> TimingCheck:
         """Puts the original back, when the correction was not changed since. It may wait for a disk."""
         with self._claimed(id):
-            with self._sessions() as db:
-                row, _, _, root = self._open(db, id, CheckOfTiming.CORRECTED, "nothing_to_undo")
-                known, operation = known_files(db, root), row.operation_id or ""
-                place = open_place(root)
-            if health_of(place, lambda: known)[0] is not Health.OK:
-                raise CheckRefused("folder_away")
-            folder, allowed = (Path(os.fsdecode(path)) for path in (root.raw_path, place))
 
-            def begin(db: Session) -> None:
-                lock_writes(db)
+            def look(db: Session) -> tuple[TimingCheck, Root]:
                 row, _, _, root = self._open(db, id, CheckOfTiming.CORRECTED, "nothing_to_undo")
-                if not is_still_allowed(root, folder, allowed):
-                    raise CheckRefused("not_allowed")
-                row.undoing = True
+                return row, root
 
-            write_surely(self._sessions, self._stopping, begin)
-            problem = self._files.undo(root.id, folder, allowed, operation)
+            problem = self._files.undo(*begin_undo(self._sessions, self._stopping, look, CheckRefused))
             return self._settled(id, CheckOfTiming.UNDONE, problem)
 
     def step(self) -> bool:
@@ -395,7 +390,7 @@ def told_checks(db: Session, file_id: int) -> Sequence[TimingCheck]:
     """For each subtitle of a video the newest check, unless a file has changed since, and the newest
     correction that can be undone. Also each correction that was cut off. The newest first."""
     of_file = (
-        select(TimingCheck, SubtitleFile.version, MediaFile.version)
+        select(TimingCheck, SubtitleFile.version, MediaFile.version, _CUT_OFF)
         .join(SubtitleFile, SubtitleFile.id == TimingCheck.subtitle_file_id)
         .join(MediaFile, MediaFile.id == TimingCheck.media_file_id)
         .where(TimingCheck.media_file_id == file_id)
@@ -403,8 +398,8 @@ def told_checks(db: Session, file_id: int) -> Sequence[TimingCheck]:
     )
     told: list[TimingCheck] = []
     known: set[tuple[int, bool]] = set()
-    for row, subtitle_version, file_version in db.execute(of_file):
-        if row.state is CheckOfTiming.FAILED and row.error_code == "unfinished_changes":
+    for row, subtitle_version, file_version, is_cut_off in db.execute(of_file):
+        if is_cut_off:
             told.append(row)
             continue
         is_corrected = row.state is CheckOfTiming.CORRECTED

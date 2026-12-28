@@ -69,15 +69,33 @@ def test_a_video_whose_track_cannot_be_heard(film: tuple[Path, list[Cue]]) -> No
         hear(film[0], 7, timeout=60)
 
 
+def fake_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gives silence, $SAID as its messages, and $STATUS."""
+    fake = tmp_path / "bin" / "ffmpeg"
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/sh\nhead -c 3200000 /dev/zero\necho "$SAID" >&2\nexit $STATUS\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    monkeypatch.setenv("SAID", "")
+    monkeypatch.setenv("STATUS", "0")
+
+
+def test_a_gap_that_was_left_out_is_found_among_other_messages(
+    tmp_path: Path, film: tuple[Path, list[Cue]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_ffmpeg(tmp_path, monkeypatch)
+    damage = "Invalid data found when processing input\n" * 500
+    monkeypatch.setenv("SAID", damage)
+    assert len(hear(film[0], 0, timeout=60))
+    monkeypatch.setenv("SAID", f"Failed to compensate for timestamp delta of 3600.000000\n{damage}")
+    with pytest.raises(SyncError, match="listening failed"):
+        hear(film[0], 0, timeout=60)
+
+
 def test_a_sound_that_was_read_in_part_is_not_heard(
     tmp_path: Path, film: tuple[Path, list[Cue]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake = tmp_path / "bin" / "ffmpeg"
-    fake.parent.mkdir()
-    fake.write_text("#!/bin/sh\nhead -c 3200000 /dev/zero\nexit $STATUS\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
-    monkeypatch.setenv("STATUS", "0")
+    fake_ffmpeg(tmp_path, monkeypatch)
     assert len(hear(film[0], 0, timeout=60)) == pytest.approx(10_000, abs=5)
     monkeypatch.setenv("STATUS", "69")
     with pytest.raises(SyncError, match="listening failed"):

@@ -2404,7 +2404,7 @@ export interface components {
             /** Name Language */
             name_language: string | null;
             /** Language Before */
-            language_before?: string | null;
+            language_before: string | null;
             detected: components["schemas"]["Detected"] | null;
         };
         /**

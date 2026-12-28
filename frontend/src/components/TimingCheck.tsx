@@ -67,9 +67,11 @@ export function useTimingChecks(file: VideoFile, onChanged: () => void) {
   };
 }
 
+const wasCutOff = ({ error }: Check) => error === "unfinished_changes";
+
 /** What still matters when its subtitle is not there: where the original is, and what can be undone. */
-const outlasts = ({ state, error }: Check) =>
-  state === "correcting" || state === "corrected" || error === "unfinished_changes";
+const outlasts = (check: Check) =>
+  check.state === "correcting" || check.state === "corrected" || wasCutOff(check);
 
 /** The subtitles that are not listed at the video although something of them still matters. */
 function unlistedOf(checks: Check[], { subtitles }: VideoFile): Checked[] {
@@ -115,6 +117,7 @@ export function TimingCheck({ timing, subtitle, isUnlisted = false }: Props) {
   const [last] = its;
   // A check after a correction does not take its undo away.
   const correction = its.slice(1).find(({ state }) => state === "corrected");
+  const cutOff = last && !wasCutOff(last) && its.find(wasCutOff);
   const name = isolated(parted(subtitle.path)[1]);
 
   const said = useRef<HTMLParagraphElement>(null);
@@ -129,7 +132,7 @@ export function TimingCheck({ timing, subtitle, isUnlisted = false }: Props) {
       throw error;
     }
   });
-  const state = last && `${last.id} ${last.state}`;
+  const state = last && `${last.id} ${last.state} ${last.is_active}`;
   // The button that was pressed goes with the state before.
   // biome-ignore lint/correctness/useExhaustiveDependencies: It is about another state.
   useEffect(() => {
@@ -170,12 +173,17 @@ export function TimingCheck({ timing, subtitle, isUnlisted = false }: Props) {
           </Button>
         )}
       </div>
+      {cutOff && (
+        <p>
+          <Said check={cutOff} />
+        </p>
+      )}
       {correction && (
         <>
           <p>
             <Said check={correction} />
           </p>
-          <Undo check={correction} act={act} name={name} />
+          {correction.can_undo && <Undo check={correction} act={act} name={name} />}
         </>
       )}
     </div>
@@ -205,7 +213,7 @@ const Undo = ({ check, act, name }: UndoProps) => (
   </Button>
 );
 
-function Said({ check: { state, timing, error, ended_at } }: { check: Check }) {
+function Said({ check: { state, timing, error, ended_at, is_active } }: { check: Check }) {
   switch (state) {
     case "waiting":
       return "The timing is checked as soon as its turn comes.";
@@ -214,6 +222,8 @@ function Said({ check: { state, timing, error, ended_at } }: { check: Check }) {
     case "correcting":
       return "Correcting the times. If the folder does not answer now, SubMon goes on by itself once it does.";
     case "corrected":
+      if (is_active)
+        return "Putting the original back. If the folder does not answer now, SubMon goes on by itself once it does.";
       return `Corrected${ended_at ? ` ${when(ended_at)}` : ""}: the text was ${wasMoved(
         timing?.suggestion ?? timing ?? { offset: null, scale: null },
       )}. ${timing?.suggestion ? `${LIKELY_USED} ` : ""}The original is kept.`;

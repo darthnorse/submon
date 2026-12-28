@@ -180,9 +180,9 @@ def _timing_check(db: Session, row: TimingCheck) -> TimingCheckItem:
             "error": row.error_code,
             "asked_at": row.asked_at,
             "ended_at": row.ended_at,
-            "is_active": row.state in ACTIVE_CHECKS,
+            "is_active": row.state in ACTIVE_CHECKS or row.undoing,
             "can_correct": can_correct(row),
-            "can_undo": row.state is CheckOfTiming.CORRECTED,
+            "can_undo": row.state is CheckOfTiming.CORRECTED and not row.undoing,
         }
     )
 

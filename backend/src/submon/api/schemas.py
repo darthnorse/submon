@@ -678,7 +678,7 @@ class SubtitleItem(BaseModel):
     reason: UnknownReason | None
     language_from: LanguageFrom | None
     name_language: str | None
-    language_before: str | None = None
+    language_before: str | None
     """While it is `pending`: the language it had before it changed. It counts for nothing."""
     detected: Detected | None
 
@@ -1030,6 +1030,7 @@ class TimingCheckItem(BaseModel):
     asked_at: datetime
     ended_at: datetime | None
     is_active: bool
+    """Also while its original is put back: it is `corrected` until that is done."""
     can_correct: bool
     """Also with what is likely but not confirmed, which is in `suggestion`."""
     can_undo: bool
