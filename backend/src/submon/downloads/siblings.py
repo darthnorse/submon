@@ -52,6 +52,9 @@ def _agree(likely: dict[str, object] | None, confirmed: dict[str, object] | None
 
 def _of_the_same_release(db: Session, row: Download) -> list[Download]:
     """Those for other episodes of the season, where both video and subtitle are of the same release."""
+    file = db.get_one(MediaFile, row.media_file_id)
+    if file.missing_since is not None or file.version != row.file_version:
+        return []
     its, others = aliased(Episode), aliased(Episode)
     link, same = aliased(MediaFileTitle), aliased(MediaFileTitle)
     of_its_episodes = (
@@ -74,7 +77,7 @@ def _of_the_same_release(db: Session, row: Download) -> list[Download]:
         )
         .distinct()
     ).all()
-    video = _release(db.get_one(MediaFile, row.media_file_id).path)
+    video = _release(file.path)
     subtitle = _release(row.candidate["release"])
     if video is None or subtitle is None:
         return []

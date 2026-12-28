@@ -134,7 +134,7 @@ def test_a_folder_that_names_the_resolution(season: Callable[..., dict[int, Any]
     assert done[1]["outcome"] == "saved"
 
 
-@pytest.mark.parametrize("change", ["nothing", "replaced", "gone", "same episode"])
+@pytest.mark.parametrize("change", ["nothing", "replaced", "gone", "same episode", "own replaced"])
 def test_only_another_episode_that_is_still_there_confirms(
     season: Callable[..., dict[int, Any]], shelf: Shelf, change: str
 ) -> None:
@@ -143,6 +143,8 @@ def test_only_another_episode_that_is_still_there_confirms(
         first, second = (db.get_one(MediaFile, done[number]["file_id"]) for number in (1, 2))
         if change == "replaced":
             second.version += 1
+        elif change == "own replaced":
+            first.version += 1
         elif change == "gone":
             second.missing_since = datetime.now(UTC)
         elif change == "same episode":

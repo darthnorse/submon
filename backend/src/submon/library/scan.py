@@ -1,7 +1,7 @@
 import logging
 import os
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import batched
@@ -31,7 +31,7 @@ from submon.db.models import (
 from submon.kinds import Match
 from submon.library.folders import SAMPLE, enough
 from submon.library.roots import check_health, known_files, look_for, set_health
-from submon.library.sidecars import attach, inside, join_pairs, links_of, mark_stale
+from submon.library.sidecars import attach, below, inside, join_pairs, links_of, mark_stale
 from submon.library.walk import Folder, Found, Rules, SecondLook, position_of, walk
 
 _log = logging.getLogger(__name__)
@@ -155,7 +155,12 @@ class _Run:
         if lost_meanwhile and len(known_before) > SAMPLE and (gone or self._first):
             return self._end(ScanState.FAILED, _WENT_AWAY)
         lost = sum(reason == "not_found" for files in gone.values() for reason in files.values())
-        is_expected = self._accept_changes or (self._within is not None and self._is_of_one_title(gone))
+        lost_videos = {file.id for files in gone.values() for file in files if file.model is MediaFile}
+        # Who has a single title looked at knows what became of its files, but not of others beside them.
+        is_expected = self._accept_changes or (
+            self._within is not None
+            and all(self._is_of_one_title(folder, lost_videos) for folder in self._within)
+        )
         if not is_expected and _is_sharp_drop(lost, known):
             said = f"{lost} of {known} known files were not found."
             if self._within is not None:
@@ -289,21 +294,23 @@ class _Run:
                         by_folder[path.parent].append(_File(model, file, raw_path))
         return known, by_folder
 
-    def _is_of_one_title(self, gone: Mapping[PurePosixPath, Mapping[_File, str]]) -> bool:
-        """Who has a single title looked at knows what became of its files, but not of others beside them."""
-        lost = {
-            file.id
-            for files in gone.values()
-            for file, reason in files.items()
-            if file.model is MediaFile and reason == "not_found"
-        }
-        titles: defaultdict[int, set[int]] = defaultdict(set)
+    def _is_of_one_title(self, folder: PurePosixPath, lost: Collection[int]) -> bool:
+        """Whether a folder has, or had until this scan, nothing of another title. A new video that nobody
+        knows yet does not count."""
+        videos = (
+            select(MediaFile.id, MediaFileTitle.title_id)
+            .outerjoin(MediaFileTitle, MediaFileTitle.media_file_id == MediaFile.id)
+            .where(below(MediaFile, self._root_id, _raw(folder)), MediaFile.missing_since.is_(None))
+        )
         with self._sessions() as db:
-            links = select(MediaFileTitle.media_file_id, MediaFileTitle.title_id)
-            for ids in batched(lost, _BATCH, strict=False):
-                for file, title in db.execute(links.where(MediaFileTitle.media_file_id.in_(ids))):
-                    titles[file].add(title)
-        return not lost or bool(set.intersection(*(titles[file] for file in lost)))
+            rows = db.execute(videos).all()
+        titles: defaultdict[int, set[int]] = defaultdict(set)
+        for file, title in rows:
+            if title is not None:
+                titles[file].add(title)
+            elif file in lost:
+                return False
+        return bool(titles) and bool(set.intersection(*titles.values()))
 
     def _covers(self, path: PurePosixPath) -> bool:
         return self._within is None or any(path.is_relative_to(folder) for folder in self._within)

@@ -486,11 +486,11 @@ class Downloads:
         return heard
 
     def _forget_heard(self) -> None:
-        """The oldest, but never the last one."""
-        sizes = {video: _size_of(heard) for video, heard in self._heard.items()}
-        while len(self._heard) > 1 and sum(sizes.values()) > _MOST_HEARD:
-            video, _ = self._heard.popitem(last=False)
-            del sizes[video]
+        """The oldest, but never the last one. And the last one if nothing was heard."""
+        if self._heard and not _size_of(next(reversed(self._heard.values()))):
+            self._heard.popitem()
+        while len(self._heard) > 1 and sum(map(_size_of, self._heard.values())) > _MOST_HEARD:
+            self._heard.popitem(last=False)
 
     def _settle_others(self, id: int) -> None:
         """Saves what the batches asked the owner about, when this one confirms the same correction."""
@@ -655,8 +655,10 @@ def _size_of(heard: Heard) -> int:
 
 def _another_may_be_better(question: Question | None, timing: SyncResult | None) -> bool:
     """Not when the video cannot be compared with, as no other subtitle would be confirmed either."""
+    if question and timing and timing.bad_subtitle:
+        return True
     if question == "timing_unconfirmed":
-        return timing is not None and (timing.confidence is not None or timing.bad_subtitle)
+        return timing is not None and timing.confidence is not None
     return question in ("other_language", "mixed_languages")
 
 

@@ -380,12 +380,20 @@ def test_the_tries_outlive_a_restart(shelf: Shelf, say: Say) -> None:
     assert shelf.site.fetched == ["sv1", "sv2"]
 
 
+@pytest.mark.parametrize("says_little", [False, True])
 def test_a_subtitle_that_cannot_be_compared_with_anything_is_followed_by_the_next(
-    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, says_little: bool
 ) -> None:
     bad = SyncResult(Verdict.REFUSED, None, TOO_FEW_LINES, bad_subtitle=True)
     offer(shelf, *several(2))
     timings(monkeypatch, shelf, {"sv1": bad, "sv2": IN_SYNC})
+    if says_little:
+        fetch = shelf.site.fetch
+        numbers = "".join(f"{n}\n00:00:{n:02},000 --> 00:00:{n:02},900\n{n}\n\n" for n in range(1, 9))
+        shelf.site.fetch = lambda found, *, timeout: (  # type: ignore[method-assign]
+            fetch(found, timeout=timeout),
+            numbers.encode() if found.id == "sv1" else to_srt(SWEDISH).encode(),
+        )[1]
     start(shelf, languages=["sv"])
     assert work(shelf)["sv"]["outcome"] == "saved"
     assert shelf.site.fetched == ["sv1", "sv2"]
@@ -465,6 +473,9 @@ def test_what_was_heard_is_forgotten_when_it_takes_too_much(
     monkeypatch.setattr(queue_module, "_MOST_HEARD", 1)
     downloads._forget_heard()
     assert len(downloads._heard) == 1
+    downloads._heard[Seen(shelf.video, 9, 0)] = {None: Reference(shelf.video, ReferenceKind.AUDIO)}
+    downloads._forget_heard()
+    assert [video.size for video in downloads._heard] == [3]
 
 
 def test_each_gap_has_its_first_try_before_one_has_its_second(shelf: Shelf, say: Say) -> None:

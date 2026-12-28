@@ -1633,6 +1633,20 @@ def test_a_folder_with_files_of_others_may_be_a_lost_disk(
     assert paths(sessions, missing=True) == []
 
 
+def test_one_title_may_be_scanned_where_only_another_lost_its_files(films: Path, sessions: Sessions) -> None:
+    root_id = show_and_others(films, sessions, titles=2)
+    make_library(films, {f"Show/{n}.mkv": b"1" for n in range(0, 30, 2)})
+    done = scan_of(sessions, root_id, "Show")
+    assert (done.state, done.missing) == (ScanState.NEEDS_CONFIRMATION, 0)
+
+
+def test_a_title_whose_files_were_replaced_by_others(films: Path, sessions: Sessions) -> None:
+    root_id = show_and_others(films, sessions, titles=1)
+    make_library(films, {f"Show/New {n}.mkv": b"1" for n in range(5)})
+    done = scan_of(sessions, root_id, "Show")
+    assert (done.state, done.added, done.missing) == (ScanState.DONE, 5, 30)
+
+
 def show_and_others(films: Path, sessions: Sessions, *, titles: int) -> int:
     """A folder with 30 files that are gone after a scan, of so many titles. With none, nobody knows them."""
     make_library(films, {f"Show/{n}.mkv": b"1" for n in range(30)} | {f"O/{n}.mkv": b"1" for n in range(40)})
