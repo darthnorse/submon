@@ -180,20 +180,19 @@ number, the language, and a fingerprint of the file: 16 characters worked out fr
 last 64 KB. By that, the site can tell which subtitles were made for exactly this file. No part of the video and no
 name of a file or folder is sent.
 
-### 1. A key and an account
+### 1. An account
 
-You need two things from [OpenSubtitles.com](https://www.opensubtitles.com), and a free account is enough:
+You need an account at [OpenSubtitles.com](https://www.opensubtitles.com), and a free one is enough. You enter its user
+name and password in SubMon in step 3. The site counts your downloads each day, and a free account has only a few.
 
-- **An API key**, which tells the site which program asks. The site wants one key for a program, not one for each user,
-  but SubMon has none to give you yet. Until then, sign in there, open *API consumers* in your profile, and make one.
-- **Your user name and password**, which you enter in SubMon in step 3. The site counts your downloads each day, and a
-  free account has only a few.
+**Only if you build SubMon yourself:** the site also wants a key that says which program asks. The ready image has the
+one of SubMon in it. For your own build, sign in at the site, open *API consumers* in your profile, and make one.
 
-### 2. Start SubMon with the key, and with write access
+### 2. Start SubMon with write access
 
 SubMon can only save where Docker lets it write. Each share that you leave read-only stays safe from any change.
 
-**unRAID, with the command:** add the line with the key, and take `,readonly` away at the shares. Then
+**unRAID, with the command:** add the line with your key, and take `,readonly` away at the shares. Then
 run `docker stop submon && docker rm submon`, and the whole command again. Keep it for the next update:
 
 ```sh
@@ -202,7 +201,8 @@ run `docker stop submon && docker rm submon`, and the whole command again. Keep 
   --mount type=bind,src=/mnt/user/TVShows,dst=/media/TVShows \
 ```
 
-**unRAID, with a Compose file:** the same two changes, with `read_only: false` at the shares. Then recreate the container:
+**unRAID, with a Compose file:** write `read_only: false` at the shares. The line with the key is only for your own build.
+Then recreate the container:
 
 ```yaml
     environment:

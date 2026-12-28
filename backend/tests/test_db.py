@@ -789,6 +789,17 @@ def test_the_app_key_is_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
     assert load_config().opensubtitles_key is None
 
 
+def test_the_app_key_of_a_published_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    built_in = tmp_path / "opensubtitles.key"
+    monkeypatch.setenv("SUBMON_OPENSUBTITLES_KEY_FILE", str(built_in))
+    monkeypatch.setenv("SUBMON_OPENSUBTITLES_KEY", "")
+    assert load_config().opensubtitles_key is None
+    built_in.write_text("built1n\n")
+    assert load_config().opensubtitles_key == "built1n"
+    monkeypatch.setenv("SUBMON_OPENSUBTITLES_KEY", "own")
+    assert load_config().opensubtitles_key == "own"
+
+
 @pytest.mark.parametrize("port", ["web", "0", "65536", "8383.5"])
 def test_port_that_is_not_a_port(config: Config, monkeypatch: pytest.MonkeyPatch, port: str) -> None:
     monkeypatch.setenv("SUBMON_CONFIG", str(config.folder))

@@ -28,6 +28,10 @@ RUN uv sync --locked --no-dev --no-editable
 COPY docker/health.py /app/
 COPY LICENSE docker/licenses.* ./
 RUN /app/.venv/bin/python licenses.py LICENSE /licenses && chmod -R a+rX /app /licenses
+# SubMon's own key for OpenSubtitles.com, which only the published image has. Without the secret there is no file.
+RUN --mount=type=secret,id=opensubtitles_key \
+    if [ -s /run/secrets/opensubtitles_key ]; then \
+        install -m 0444 /run/secrets/opensubtitles_key /app/opensubtitles.key; fi
 
 FROM python AS app
 LABEL org.opencontainers.image.title="SubMon" \
@@ -51,7 +55,8 @@ COPY --from=packages /app /app
 COPY --from=web /web/dist /app/web
 COPY --from=web /web/node_modules/vite/LICENSE.md /licenses/web/vite.md
 # With --read-only, /dev/shm is the only folder for temporary files. It is small, so SQLite does not use it.
-ENV PATH=/app/.venv/bin:$PATH SUBMON_WEB=/app/web TMPDIR=/dev/shm SQLITE_TMPDIR=/config
+ENV PATH=/app/.venv/bin:$PATH SUBMON_WEB=/app/web TMPDIR=/dev/shm SQLITE_TMPDIR=/config \
+    SUBMON_OPENSUBTITLES_KEY_FILE=/app/opensubtitles.key
 USER 99:100
 EXPOSE 8383
 HEALTHCHECK --interval=60s --timeout=10s --start-period=5m --start-interval=2s CMD ["python", "/app/health.py"]

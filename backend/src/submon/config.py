@@ -1,5 +1,6 @@
 import os
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from ipaddress import ip_network
 from pathlib import Path
@@ -62,7 +63,12 @@ def load_config(*, serving: bool = True) -> Config:
 
 
 def _opensubtitles_key() -> str | None:
+    """The one that was given, or else the one that a published image has in a file."""
     key = os.environ.get("SUBMON_OPENSUBTITLES_KEY", "").strip()
+    built_in = os.environ.get("SUBMON_OPENSUBTITLES_KEY_FILE")
+    if not key and built_in:
+        with suppress(FileNotFoundError):
+            key = Path(built_in).read_text(encoding="utf-8", errors="replace").strip()
     if not re.fullmatch(r"[!-~]*", key):
         # Without the value, which is a secret.
         raise ConfigError("submon: SUBMON_OPENSUBTITLES_KEY has characters that no key has")
