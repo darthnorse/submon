@@ -14,6 +14,7 @@ const file = {
   state: "ok",
   missing_since: null,
   languages: [language, { ...language, language: "en", status: "embedded" }],
+  subtitles: [] as unknown[],
 };
 const count = { embedded: 0, external: 0, unknown: 0, not_needed: 0, percent: null };
 const title = {
@@ -43,6 +44,7 @@ function open(values: Partial<ListedTitle> = {}, now = { files: [file] }) {
     "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
     "GET /roots": () => page({ id: 1, may_write: true }),
     "GET /downloads": () => page(),
+    "GET /timing-checks": () => page(),
     "POST /files/5/searches": () => [201, { id: "s", downloads_left: null, items: [] }],
   });
   show(<Inspector title={{ ...title, ...values }} names={{ of, exact: of }} whyEmpty={() => ""} isListed />);
@@ -81,4 +83,12 @@ test("nothing is searched for once there is a second file", async () => {
   await waitFor(() => expect(asked).toEqual(["title"]));
   await new Promise((done) => setTimeout(done, 100));
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("the timing of each text beside the video can be checked", async () => {
+  const beside = (id: number, path: string, is_text = true) => ({ id, path, is_text });
+  const subtitles = [beside(8, "Alien/Alien.sv.srt"), beside(9, "Alien/Alien.sv.sup", false)];
+  open({}, { files: [{ ...file, subtitles }] });
+  expect(await screen.findByRole("button", { name: /Check timing of .*Alien\.sv\.srt/ })).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: /Check timing/ })).toHaveLength(1);
 });

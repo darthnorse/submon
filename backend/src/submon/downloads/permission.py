@@ -2,17 +2,20 @@ import errno
 import logging
 import os
 import threading
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path, PurePath
 
-from submon.downloads.run import Outcome, SaveProblem, UndoProblem
+from submon.downloads.run import Outcome, ReplaceProblem, SaveProblem, UndoProblem
 from submon.files.journal import FINISHED, Journal, JournalUnusable, Operation, State
 from submon.files.primitives import (
     CannotWrite,
     FileOpError,
+    Fingerprint,
+    FingerprintMismatch,
     OutsideRoot,
     RollbackConflict,
     TargetExists,
+    UnsafeName,
     UnsupportedFilesystem,
 )
 from submon.files.service import FileService
@@ -108,19 +111,56 @@ class LibraryFiles:
     ) -> SaveProblem | None:
         """`target` is below the library folder. After a problem, `outcome` says whether anything is left
         to be done."""
+        return self._change(
+            *(root_id, folder, allowed, target, tell),
+            lambda service: service.create(allowed / target, content),
+            {TargetExists: "name_taken"},
+        )
+
+    def replace(
+        self,
+        root_id: int,
+        folder: Path,
+        allowed: Path,
+        target: PurePath,
+        content: bytes,
+        before: tuple[int, str],
+        tell: Callable[[str], None],
+    ) -> ReplaceProblem | None:
+        """Like `save`, but in the place of a file, which stays beside it under a private name.
+
+        `before` is the size and the SHA-256 of the only content that may be replaced."""
+        return self._change(
+            *(root_id, folder, allowed, target, tell),
+            lambda service: service.replace(allowed / target, content, Fingerprint(*before)),
+            {
+                FingerprintMismatch: "changed_since",
+                TargetExists: "changed_since",
+                UnsafeName: "changed_since",
+            },
+        )
+
+    def _change[Conflict: str](
+        self,
+        root_id: int,
+        folder: Path,
+        allowed: Path,
+        target: PurePath,
+        tell: Callable[[str], None],
+        change: Callable[[FileService], object],
+        conflicts: Mapping[type[Exception], Conflict],
+    ) -> WriteProblem | Conflict | None:
         try:
             service = self.service(root_id, folder, allowed, tell)
             if not _is_plain(allowed / target.parent):
                 return "folder_elsewhere"
-            service.create(allowed / target, content)
+            change(service)
         except NotAllowed as refused:
             return refused.problem
         except OutsideRoot:
             return "folder_elsewhere"
-        except TargetExists:
-            return "name_taken"
         except _UNREADABLE as error:
-            return _problem(root_id, error)
+            return conflicts.get(type(error)) or _problem(root_id, error)
         return None
 
     def outcome(self, root_id: int, op_id: str) -> Outcome:
@@ -142,8 +182,8 @@ class LibraryFiles:
         return "open" if op_id in unfinished else "given_up"
 
     def undo(self, root_id: int, folder: Path, allowed: Path, op_id: str) -> UndoProblem | None:
-        """Removes a file that was saved, unless it was changed since. Once it is removed, again does
-        nothing."""
+        """Removes a file that was saved, or puts back the one that was replaced, unless it was changed
+        since. Once that is done, again does nothing."""
         try:
             service = self.service(root_id, folder, allowed)
             state = self._journal(root_id).get(op_id).state

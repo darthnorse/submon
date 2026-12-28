@@ -1,4 +1,5 @@
-"""Kills SubMon at every step of a download and of its undo, and checks what a new start makes of it."""
+"""Kills SubMon at every step of a download, of a correction by hand and of the undo of both, and checks what
+a new start makes of it."""
 
 import os
 import shutil
@@ -17,15 +18,29 @@ from sqlalchemy.orm import Session
 from crash_child import Fuse, burn_inside_moves
 from gen.subtitles import make_cues, to_srt, translate_cues
 from library_db import add_root, opened
-from submon.db.models import Download, DownloadState, Event, EventKind, MediaFile, Root, SubtitleFile
+from submon.db.models import (
+    CheckOfTiming,
+    Download,
+    DownloadState,
+    Event,
+    EventKind,
+    Match,
+    MediaFile,
+    Root,
+    SubtitleFile,
+    SubtitleVideo,
+    TimingCheck,
+)
 from submon.downloads import run
 from submon.downloads.accounts import Accounts
 from submon.downloads.permission import LibraryFiles
 from submon.downloads.queue import Downloads
 from submon.downloads.search import Found, Results, Video
+from submon.files import primitives
 from submon.files.journal import Journal
 from submon.language import detect_language
 from submon.providers.base import Candidate, MediaKind, Work
+from submon.sync.cues import with_times_of
 from submon.sync.service import ReferenceKind, Suggestion, SyncResult, Verdict
 from submon.worker.checkers import Checkers
 
@@ -152,6 +167,18 @@ def copied(folder: Path, to: Path) -> Place:
     return place
 
 
+def burn_around_moves(fuse: Fuse) -> None:
+    """The usual way to move a file is one call, which `burn_inside_moves` leaves alone."""
+    move = primitives._rename_no_replace
+
+    def burn_then_move(*args: object) -> None:
+        fuse()
+        move(*args)  # type: ignore[arg-type]
+        fuse()
+
+    primitives._rename_no_replace = burn_then_move
+
+
 def killed(place: Place, act: Act, steps: int) -> bool:
     """False when it was finished before that step."""
     child = os.fork()
@@ -160,6 +187,7 @@ def killed(place: Place, act: Act, steps: int) -> bool:
         try:
             fuse = Fuse(steps)
             burn_inside_moves(fuse)
+            burn_around_moves(fuse)
             event.listen(Session, "before_commit", lambda _: fuse())
             event.listen(Session, "after_commit", lambda _: fuse())
             with place.submon(fuse) as downloads:
@@ -276,3 +304,90 @@ def test_killed_while_undoing(tmp_path: Path, timing: str, again: bool) -> None:
         assert place.fetched == 1
         shutil.rmtree(place.folder)
     assert ends == {DownloadState.SAVED, DownloadState.UNDONE}
+
+
+def with_a_check(folder: Path) -> Path:
+    """The subtitle is there already, and was found to come too early."""
+    prepared(folder)
+    path = "Film/" + TARGET
+    file = folder / "films" / path
+    file.write_bytes(SUBTITLE)
+    seen = file.stat()
+    with opened(folder / "config") as sessions, sessions.begin() as db:
+        row = SubtitleFile(
+            root_id=db.scalars(select(Root.id)).one(),
+            raw_path=path.encode(),
+            path=path,
+            size=seen.st_size,
+            mtime_ns=seen.st_mtime_ns,
+            match=Match.EXACT,
+        )
+        db.add(row)
+        db.flush()
+        db.add(SubtitleVideo(subtitle_file_id=row.id, media_file_id=1))
+    # The library is found by its place, which the copies have to share.
+    return copied(folder, folder.with_name("ready")).folder
+
+
+def one_check(place: Place) -> tuple[TimingCheck, list[EventKind]]:
+    with opened(place.folder / "config") as sessions, sessions() as db:
+        row = db.scalars(select(TimingCheck)).one()
+        db.refresh(row, ["content"])
+        return row, [event.kind for event in db.scalars(select(Event))]
+
+
+def original_survives(place: Place, *, corrected: bytes) -> dict[str, bytes]:
+    """In its place or beside it. Nothing but it and the correction is ever seen under a name."""
+    beside = place.beside
+    assert SUBTITLE in beside.values()
+    seen = {name: content for name, content in beside.items() if not name.startswith(".")}
+    assert seen in ({}, {TARGET: SUBTITLE}, {TARGET: corrected})
+    return seen
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["once", "also-while-recovering"])
+@pytest.mark.parametrize("act", ["correct", "undo"])
+def test_killed_while_changing_what_is_there(tmp_path: Path, timing: str, act: str, again: bool) -> None:
+    if timing == "asks":
+        pytest.skip("there is nothing to correct")
+    ready = Place(with_a_check(tmp_path / "start"))
+    with ready.submon() as downloads:
+        downloads.checks.request(1, 1)
+        downloads.work_off()
+        if act == "undo":
+            downloads.checks.correct(1)
+    kept = ready.folder.rename(tmp_path / "kept")
+    before, after = {
+        "correct": (CheckOfTiming.DONE, CheckOfTiming.CORRECTED),
+        "undo": (CheckOfTiming.CORRECTED, CheckOfTiming.UNDONE),
+    }[act]
+    kinds = [EventKind.SUBTITLE_RETIMED, EventKind.SUBTITLE_RESTORED]
+    noted = {CheckOfTiming.DONE: [], CheckOfTiming.CORRECTED: kinds[:1], CheckOfTiming.UNDONE: kinds}
+    ends = set()
+    # Its digits alone, so each other byte is as before.
+    new = with_times_of(CORRECTED, SUBTITLE)
+    for steps in range(1, 200):
+        place = Place(Path(shutil.copytree(kept, ready.folder)))
+        if not killed(place, lambda downloads: getattr(downloads.checks, act)(1), steps):
+            assert steps > 8
+            break
+        original_survives(place, corrected=new)
+        if again:
+            killed(place, go_on, steps % 7 + 1)
+            original_survives(place, corrected=new)
+        with place.submon() as downloads:
+            go_on(downloads)
+        seen = original_survives(place, corrected=new)
+        row, events = one_check(place)
+        ends.add(row.state)
+        assert not row.undoing
+        assert events == noted[row.state]
+        assert seen == {TARGET: new if row.state is CheckOfTiming.CORRECTED else SUBTITLE}
+        assert (row.content is None) == (row.state is not CheckOfTiming.DONE)
+        if row.state is before:
+            with place.submon() as downloads:
+                getattr(downloads.checks, act)(1)
+            assert one_check(place)[0].state is after
+            original_survives(place, corrected=new)
+        shutil.rmtree(place.folder)
+    assert ends == {before, after}

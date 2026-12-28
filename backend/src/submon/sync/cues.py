@@ -79,6 +79,17 @@ class TimedText:
         return "".join(pieces)
 
 
+def with_times_of(corrected: bytes, original: bytes) -> bytes:
+    """`original` with the times of `corrected`, its new version in UTF-8, and each other byte as it was.
+
+    Gives `corrected` itself where the times are not in ASCII, as in UTF-16."""
+    new = TimedText.parse(corrected.decode())
+    # Each byte becomes one character and the same byte again, whatever it means.
+    old = TimedText(original.decode("latin-1"), new.kind)
+    spans = new.spans()
+    return old.with_spans(spans).encode("latin-1") if len(old.spans()) == len(spans) else corrected
+
+
 def _move_words(body: str, start: float, end: float, new: Span, write: Callable[[float], str]) -> str:
     stretch = (new[1] - new[0]) / (end - start) if end > start else 1.0
     return _WORD_TIME.sub(lambda m: f"<{write(max(0.0, new[0] + (_seconds(m[1]) - start) * stretch))}>", body)

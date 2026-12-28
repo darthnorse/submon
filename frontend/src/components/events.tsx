@@ -69,6 +69,8 @@ const SENTENCES: Record<EventKind, (event: HistoryEvent) => string> = {
   settings_changed: () => "Settings changed",
   subtitle_saved: () => "Subtitle downloaded and saved",
   subtitle_undone: () => "Downloaded subtitle removed again",
+  subtitle_retimed: () => "Timing of a subtitle corrected",
+  subtitle_restored: () => "Original subtitle put back",
 };
 
 export const happened = (event: HistoryEvent) => SENTENCES[event.kind](event);
@@ -229,6 +231,7 @@ function changes({ kind, detail }: HistoryEvent, names: Names): Row[] {
       return settingRows((from ?? {}) as Partial<Settings>, (to ?? {}) as Partial<Settings>);
     case "subtitle_saved":
     case "subtitle_undone":
+    case "subtitle_retimed":
       return savedRows(detail as Saved, names);
     default:
       return [];

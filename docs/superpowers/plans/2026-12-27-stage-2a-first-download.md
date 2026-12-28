@@ -10,14 +10,14 @@
 
 **Spec:** `docs/05-DELIVERY-PLAN.md` (stage 2), `docs/03-ARCHITECTURE.md` (file service, provider pipeline, sync), `docs/decisions/0001-technical-spike.md`, `docs/decisions/provider-capabilities.md`.
 
-**Not in 2A:** other providers, several titles at once, automatic search, replacing or re-timing subtitles that are there, taking text out of a video, statistics, telling the media server. The delivery plan's stage 2 keeps them; each comes as its own small plan after this one.
+**Not in 2A:** other providers, several titles at once, automatic search, replacing subtitles that are there with others, re-timing them without being asked, taking text out of a video, statistics, telling the media server. The delivery plan's stage 2 keeps them; each comes as its own small plan after this one.
 
 ## Global Constraints
 
 The constraints of `2026-12-25-stage-1-library.md` stay in force, except that these replace what they say on writing and on the network:
 
-- SubMon writes only new subtitle files, only through `submon.files.service.FileService`, and only in a library folder for which the owner turned on "SubMon may save subtitles here". It is off for every folder until then.
-- Never overwrite, never change a video, never delete a file that SubMon did not make. A taken name is a refusal, not a second name.
+- SubMon writes new subtitle files. The one exception is a correction of the timing that the owner asks for by hand: it may replace a subtitle file, whose original is kept. Both only through `submon.files.service.FileService`, and only in a library folder for which the owner turned on "SubMon may save subtitles here". It is off for every folder until then.
+- Apart from that correction never overwrite, and never change a video or delete a file that SubMon did not make. A taken name is a refusal, not a second name.
 - `submon.downloads` alone may import `submon.files`. `submon.api`, `submon.library` and `submon.worker` get it injected at start.
 - The only new address is that of OpenSubtitles.com, and only after the owner stored an account there and pressed a button.
 - One app key for SubMon, from `SUBMON_OPENSUBTITLES_KEY`. No page asks for a key: OpenSubtitles.com wants one key for each app, not one for each user.
@@ -43,6 +43,8 @@ backend/src/submon/
   downloads/search.py               a query from a stored video, ranking, results kept for 30 minutes
   downloads/run.py                  fetch, check, sync, save, undo
   downloads/queue.py                rows, the thread, recovery after a start
+  downloads/checks.py               the timing of subtitles that are there: check, correct, undo
+  downloads/place.py                what both need of the place of a video
   api/routes/{providers,downloads}.py
   db/migrations/versions/0002_save_subtitles.py
 frontend/src/

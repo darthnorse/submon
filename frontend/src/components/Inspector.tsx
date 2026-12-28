@@ -14,8 +14,9 @@ import { LanguageMark, type LanguageState, type Names } from "./LanguageTag";
 import { Path } from "./Path";
 import { isAway } from "./reasons";
 import { useSettled } from "./settled";
+import { ChecksUnread, isCheckable, TimingCheck, useTimingChecks } from "./TimingCheck";
 import { pageOf, statesOf } from "./TitleTable";
-import { count, plural, runningTime } from "./text";
+import { count, parted, plural, runningTime } from "./text";
 
 /** Whoever goes through the list with an arrow key asks nothing of the titles on the way. */
 const RESTS = 250;
@@ -159,9 +160,12 @@ interface SearchableProps extends Omit<MovieProps, "title" | "isResting"> {
 
 /** What it has is told as its file knows it, as the list can have left the movie out meanwhile. */
 function Searchable({ file, names, children }: SearchableProps) {
-  const finder = useSubtitleFinder(file, () => {
+  const lookAgain = () => {
     for (const wait of SETTLES) setTimeout(forgetCoverage, wait);
-  });
+  };
+  const finder = useSubtitleFinder(file, lookAgain);
+  const timing = useTimingChecks(file, lookAgain);
+  const checkable = file.subtitles.filter(isCheckable);
   return (
     <>
       <dl className="facts">
@@ -182,6 +186,20 @@ function Searchable({ file, names, children }: SearchableProps) {
           <FindSubtitle finder={finder} language={language} names={names} />
         </div>
       ))}
+      {checkable.length > 0 && (
+        <section className="checked-files">
+          <h3>Subtitles beside the video</h3>
+          <ul>
+            {checkable.map((subtitle) => (
+              <li key={subtitle.id}>
+                <Path>{parted(subtitle.path)[1]}</Path>
+                <TimingCheck timing={timing} subtitle={subtitle} />
+              </li>
+            ))}
+          </ul>
+          <ChecksUnread timing={timing} />
+        </section>
+      )}
     </>
   );
 }

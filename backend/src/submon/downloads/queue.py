@@ -1,9 +1,7 @@
 import logging
 import os
 import threading
-import traceback
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from time import monotonic
@@ -28,21 +26,30 @@ from submon.db.models import (
 )
 from submon.downloads import run
 from submon.downloads.accounts import Accounts, Refused, wait_after
-from submon.downloads.run import Ended, Files, Outcome, UndoProblem
+from submon.downloads.checks import Checks
+from submon.downloads.place import (
+    Place,
+    compare_timing,
+    folder_problem,
+    log_error,
+    open_place,
+    require_video,
+    told,
+    write_surely,
+)
+from submon.downloads.run import Ended, Files, Outcome, UndoProblem, told_of
 from submon.downloads.search import Found, Results
-from submon.kinds import Form
 from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
 from submon.library.languages import resolve_language
 from submon.library.roots import health_of, known_files
 from submon.library.scan import look_into, store_removal, store_subtitles
 from submon.library.tracks import path_in
-from submon.library.walk import NotAsSeen, Seen
-from submon.names.subtitle import suggest_name
+from submon.library.walk import Seen
 from submon.names.tags import form_of, normalize
 from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
-from submon.sync.service import TOO_FEW_LINES, SyncResult, Verdict, time_limit
+from submon.sync.service import SyncResult, Verdict
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import read_settings
 
@@ -54,7 +61,6 @@ _FOLDER_AWAY_LIMIT = timedelta(hours=24)
 """From the moment the owner asked. What was fetched is kept that long for a folder that is away."""
 _TRY_AGAIN = 30.0
 """Seconds before SubMon looks again whether an interrupted change of a file can be finished."""
-_WRITE_AGAIN = 1.0
 _LONGEST_NAME = 255
 """Bytes, on the usual filesystems."""
 
@@ -80,20 +86,6 @@ class NotPossible(Exception):
     def __init__(self, code: Impossible) -> None:
         super().__init__(code)
         self.code = code
-
-
-@dataclass(frozen=True)
-class _Place:
-    """Where a subtitle goes. Every look and change is where the folder led when that was allowed."""
-
-    root_id: int
-    folder: Path
-    allowed: Path
-    video: PurePosixPath
-    seen: Seen
-
-    def named(self, language: str, form: Form, ending: str) -> PurePosixPath:
-        return self.video.with_name(suggest_name(self.video.name, language, form, f".{ending}"))
 
 
 class _Later(Exception):
@@ -126,6 +118,8 @@ class Downloads:
         self._stopping = threading.Event()
         self._wake = threading.Event()
         self._checkers = Checkers(self._stopping)
+        self.checks = Checks(sessions, files, self._stopping, wake=self._wake.set, on_change=on_change)
+        """Of subtitles that are there already. They wait for the downloads."""
         self._found: dict[int, Found] = {}
         self._not_before: dict[int, float] = {}
         self._undoing = threading.Lock()
@@ -140,6 +134,7 @@ class Downloads:
     def stop(self, timeout: float) -> None:
         """Ends a check. What is being fetched or saved is waited for."""
         self._stopping.set()
+        self.checks.stop()
         self._wake.set()
         if self._thread.is_alive():
             self._thread.join(timeout)
@@ -225,10 +220,10 @@ class Downloads:
             if row.state is not DownloadState.SAVED or row.operation_id is None:
                 raise NotPossible("nothing_to_undo")
             root = db.get_one(Root, db.get_one(MediaFile, row.media_file_id).root_id)
-            if refusal := _folder_problem(root):
+            if refusal := folder_problem(root):
                 raise NotPossible(refusal)
             operation, known = row.operation_id, known_files(db, root)
-        place = _open_place(root)
+        place = open_place(root)
         if health_of(place, lambda: known)[0] is not Health.OK:
             raise NotPossible("folder_away")
         self._store(id, undoing=True)
@@ -237,7 +232,7 @@ class Downloads:
         if problem and (outcome := self._files.outcome(root.id, operation)) != "undone":
             if outcome != "open":
                 self._store(id, undoing=False)
-            raise NotPossible(_told(problem))
+            raise NotPossible(told(problem))
         self._note_undone(id)
         self._on_change()
         with self._sessions() as db:
@@ -245,7 +240,7 @@ class Downloads:
 
     def work_off(self) -> None:
         """Does all that waits. For tests, which have no thread."""
-        while self._step():
+        while self._step() or self.checks.step():
             pass
         self._tidy()
 
@@ -259,9 +254,11 @@ class Downloads:
                     # Whether the provider counted one that was being fetched is not known.
                     _end(row, DownloadState.FAILED, "interrupted")
         self._settle_undos()
+        self.checks.recover()
 
     def _tidy(self) -> None:
         self._settle_undos()
+        self.checks.settle()
         self._forget_handles()
 
     def _forget_handles(self) -> None:
@@ -307,14 +304,14 @@ class Downloads:
                 if not recovered:
                     self.recover()
                     recovered = True
-                if self._step():
+                if self._step() or self.checks.step():
                     continue
                 self._tidy()
             except Exception as error:
                 if isinstance(error, OperationalError | CheckerFailed):
                     _log.warning("A download is tried again later: %s", type(error).__name__)
                 else:
-                    _log_error("The downloads failed", error)
+                    log_error("The downloads failed", error)
                 self._stopping.wait(_AFTER_ERROR)
             else:
                 self._checkers.close_idle()
@@ -349,7 +346,7 @@ class Downloads:
         except OperationalError, CheckerFailed:
             raise
         except Exception as error:
-            _log_error(f"Download {id} failed", error)
+            log_error(f"Download {id} failed", error)
             self._end(id, Ended("unexpected", failed=True))
         return True
 
@@ -371,11 +368,11 @@ class Downloads:
         if found is None:
             raise Ended("interrupted", failed=True)
         row, place = self._read(id)
-        self._require_video(place)
+        require_video(self._sessions, place)
         # The ending is known only later, but it is nearly always this one.
         target = self._free_name(place, row, "srt")
         if problem := self._files.why_not_savable(place.root_id, place.folder, place.allowed, target):
-            raise Ended(_told(problem))
+            raise Ended(told(problem))
         self._found.pop(id, None)
         if not self._store(id, when=DownloadState.WAITING, state=DownloadState.FETCHING, retry_at=None):
             return
@@ -388,11 +385,13 @@ class Downloads:
             if failure.kind is FailureKind.RATE_LIMIT:
                 retry_at = _in(wait_after(failure))
                 others = update(Download).where(Download.state == DownloadState.WAITING)
-                self._write(lambda db: db.execute(others.values(retry_at=retry_at)))
+                write_surely(
+                    self._sessions, self._stopping, lambda db: db.execute(others.values(retry_at=retry_at))
+                )
             raise Ended(failure.kind.value, failed=True, retry_at=retry_at) from None
         except OperationalError as error:
             # The provider's handle is used up, so this one cannot be tried again.
-            _log_error(f"Download {id} could not use the stored account", error)
+            log_error(f"Download {id} could not use the stored account", error)
             raise Ended("unexpected", failed=True) from None
         if len(content) > MAX_BYTES:
             raise Ended("too_large")
@@ -402,12 +401,16 @@ class Downloads:
         row, place = self._read(id)
         content = row.content or b""
         ending = run.read_subtitle(content).kind
-        self._require_video(place)
+        require_video(self._sessions, place)
         detected = self._checkers.detect(content)
         if detected.reason is DetectionReason.UNREADABLE:
             raise Ended("not_subtitle")
 
-        timing = self._compare(place, content, ending) if self._wants_timing(row) else None
+        timing = (
+            compare_timing(self._sessions, place, content, ending, cancel=self._stopping)
+            if self._wants_timing(row)
+            else None
+        )
         question = _question(row.language, detected, timing)
         self._store(
             id,
@@ -419,26 +422,13 @@ class Downloads:
             content=(timing and timing.content) or content,
             detected={name: getattr(detected, name) for name in _DETECTED},
             corrected=timing.suggestion.content if timing and timing.suggestion else None,
-            sync=_told_of(timing),
+            sync=told_of(timing),
         )
 
     def _wants_timing(self, row: Download) -> bool:
         with self._sessions() as db:
             wanted = read_settings(db).timing_check
         return wanted == "always" or (wanted == "unless_exact_file" and not row.candidate.get("same_file"))
-
-    def _compare(self, place: _Place, content: bytes, ending: str) -> SyncResult:
-        # Two texts in the video and its sound are a pass over the file each.
-        limit = 3 * time_limit(place.seen.size)
-
-        def compare(video: Path) -> SyncResult:
-            return run.check_timing(video, content, ending, cancel=self._stopping, limit=limit)
-
-        try:
-            return place.seen.read(compare)
-        except NotAsSeen:
-            self._require_video(place)
-            raise Ended("video_changed") from None
 
     def _save(self, id: int) -> None:
         with self._sessions() as db:
@@ -447,7 +437,7 @@ class Downloads:
         if row.operation_id and self._is_saved(id, root_id, row.operation_id):
             return
         row, place = self._read(id)
-        self._require_video(place)
+        require_video(self._sessions, place)
         target = self._free_name(place, row, row.ending or "srt")
         reserved: list[str] = []
 
@@ -462,7 +452,7 @@ class Downloads:
                     raise Ended("not_allowed")
                 now.operation_id, now.saved_path = operation, str(target)
 
-            self._write(note)
+            write_surely(self._sessions, self._stopping, note)
             reserved.append(operation)
 
         problem = self._files.save(
@@ -472,9 +462,9 @@ class Downloads:
             return
         if problem == "folder_not_writable":
             # It may have gone away just now, which is worth waiting for.
-            self._require_video(place)
+            require_video(self._sessions, place)
         if problem:
-            raise Ended(_told(problem))
+            raise Ended(told(problem))
         raise Ended("unexpected", failed=True)
 
     def _is_saved(self, id: int, root_id: int, operation: str) -> bool:
@@ -492,7 +482,7 @@ class Downloads:
                 raise
             except Exception as error:
                 # It must not end as failed: the file is there, and the owner must be able to undo it.
-                _log_error(f"What download {id} saved could not be recorded", error)
+                log_error(f"What download {id} saved could not be recorded", error)
                 raise _Later from None
             return True
         self._store(id, when=DownloadState.SAVING, operation_id=None)
@@ -535,13 +525,13 @@ class Downloads:
             root_id = db.get_one(MediaFile, row.media_file_id).root_id
             store_removal(db, root_id, os.fsencode(row.saved_path or ""))
 
-    def _read(self, id: int) -> tuple[Download, _Place]:
+    def _read(self, id: int) -> tuple[Download, Place]:
         """The download and where it goes, if that is still as it was when the owner searched."""
         with self._sessions() as db:
             row, file, root = _rows(db, id)
             db.refresh(row, ["content"])
-        allowed = _open_place(root)
-        return row, _Place(
+        allowed = open_place(root)
+        return row, Place(
             root_id=root.id,
             folder=Path(os.fsdecode(root.raw_path)),
             allowed=Path(os.fsdecode(allowed)),
@@ -549,24 +539,7 @@ class Downloads:
             seen=Seen(path_in(allowed, file.raw_path), file.size, file.mtime_ns),
         )
 
-    def _require_video(self, place: _Place) -> None:
-        if not place.folder.exists():
-            raise Ended("folder_away")
-        if place.folder.resolve() != place.allowed:
-            raise Ended("not_allowed")
-        try:
-            place.seen.read(lambda path: None)
-        except NotAsSeen as error:
-            if not error.gone:
-                raise Ended("video_changed") from None
-        else:
-            return
-        with self._sessions() as db:
-            root = db.get_one(Root, place.root_id)
-            health, _ = health_of(os.fsencode(place.allowed), lambda: known_files(db, root))
-        raise Ended("video_changed" if health is Health.OK else "folder_away")
-
-    def _free_name(self, place: _Place, row: Download, ending: str) -> PurePosixPath:
+    def _free_name(self, place: Place, row: Download, ending: str) -> PurePosixPath:
         target = place.named(row.language, row.form, ending)
         if len(os.fsencode(target.name)) > _LONGEST_NAME:
             raise Ended("name_too_long")
@@ -580,14 +553,17 @@ class Downloads:
         fetched = Download.state.in_((DownloadState.CHECKING, DownloadState.SAVING))
         recent = Download.asked_at > datetime.now(UTC) - _FOLDER_AWAY_LIMIT
         wait = update(Download).where(Download.id == id, fetched, recent).values(error_code="folder_away")
-        return self._write(lambda db: db.scalar(wait.returning(Download.id))) is not None
+        return (
+            write_surely(self._sessions, self._stopping, lambda db: db.scalar(wait.returning(Download.id)))
+            is not None
+        )
 
     def _store(self, id: int, *, when: DownloadState | None = None, **values: Any) -> bool:
         """With `when`, only while it is still in that state: the owner can discard it at any time."""
         change = update(Download).where(Download.id == id).values(**values).returning(Download.id)
         if when:
             change = change.where(Download.state == when)
-        return self._write(lambda db: db.scalar(change)) is not None
+        return write_surely(self._sessions, self._stopping, lambda db: db.scalar(change)) is not None
 
     def _end(self, id: int, ended: Ended) -> None:
         def end(db: Session) -> None:
@@ -597,35 +573,10 @@ class Downloads:
                 state = DownloadState.FAILED if ended.failed else DownloadState.REFUSED
                 _end(row, state, ended.code, ended.retry_at)
 
-        self._write(end)
-
-    def _write[Answer](self, write: Callable[[Session], Answer]) -> Answer:
-        """Waits as long as the database cannot store it: what was fetched must not be lost for that."""
-        while True:
-            try:
-                with self._sessions.begin() as db:
-                    return write(db)
-            except OperationalError as error:
-                _log.warning("What a download has reached cannot be stored yet: %s", type(error).__name__)
-                if self._stopping.wait(_WRITE_AGAIN):
-                    raise
+        write_surely(self._sessions, self._stopping, end)
 
 
 _DETECTED = ("language", "reason", "confidence", "runner_up")
-_TIMING = ("reference", "reason", "confidence", "offset", "scale")
-
-
-def _told_of(timing: SyncResult | None) -> dict[str, Any]:
-    """What is kept of a comparison, without the texts. None: there was none."""
-    if timing is None:
-        nothing = dict.fromkeys((*_TIMING, "suggestion"))
-        return nothing | {"verdict": "not_checked", "too_few_lines": False}
-    likely = timing.suggestion
-    return {name: getattr(timing, name) for name in _TIMING} | {
-        "verdict": "unconfirmed" if timing.verdict is Verdict.REFUSED else timing.verdict,
-        "suggestion": likely and {"offset": likely.offset, "scale": likely.scale, "is_used": False},
-        "too_few_lines": timing.reason == TOO_FEW_LINES,
-    }
 
 
 def can_discard(row: Download) -> bool:
@@ -647,41 +598,15 @@ def _rows(db: Session, id: int) -> tuple[Download, MediaFile, Root]:
     row = _get(db, id)
     file = db.get_one(MediaFile, row.media_file_id)
     root = db.get_one(Root, file.root_id)
-    if problem := _folder_problem(root):
+    if problem := folder_problem(root):
         raise Ended(problem)
     if file.missing_since is not None or file.version != row.file_version:
         raise Ended("video_changed")
     return row, file, root
 
 
-def _folder_problem(root: Root) -> Literal["folder_away", "not_allowed"] | None:
-    if root.health is not Health.OK:
-        return "folder_away"
-    return "not_allowed" if root.allowed_place is None else None
-
-
-def _open_place(root: Root) -> bytes:
-    """Only after `_folder_problem` found nothing."""
-    if root.allowed_place is None:
-        raise ValueError("the library folder is not open for writing")
-    return root.allowed_place
-
-
-def _told[Code: str](problem: Code) -> Code | Literal["not_allowed"]:
-    return "not_allowed" if problem == "folder_elsewhere" else problem
-
-
 def _in(seconds: float) -> datetime:
     return datetime.now(UTC) + timedelta(seconds=seconds)
-
-
-def _log_error(what: str, error: BaseException) -> None:
-    """Without the text of the error, which can have a path in it."""
-    frames = [
-        f"{Path(frame.f_code.co_filename).name}:{line} {frame.f_code.co_name}"
-        for frame, line in traceback.walk_tb(error.__traceback__)
-    ]
-    _log.error("%s: %s in %s", what, type(error).__name__, ", ".join(frames))
 
 
 def _end(

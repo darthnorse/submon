@@ -104,6 +104,7 @@ b {
 main:focus,
 .reason:focus,
 .download > :focus,
+.timing > :focus,
 .titles:focus,
 .picks:focus,
 h1:focus,
@@ -696,6 +697,9 @@ input[type="radio"] {
 }
 .rows-of-fields .field > span {
   color: inherit;
+}
+.rows-of-fields select {
+  max-width: 100%;
 }
 .rows-of-fields .hinted {
   padding-bottom: 12px;
@@ -1462,6 +1466,36 @@ summary {
 .download + * {
   padding-top: 12px;
   border-top: 1px solid var(--line);
+}
+.timing > * + * {
+  margin-top: 10px;
+}
+.timing > .buttons:first-child {
+  margin-top: 0;
+}
+.timing p {
+  max-width: 44rem;
+  overflow-wrap: anywhere;
+}
+tbody .below {
+  border-top: 0;
+}
+.below > td {
+  padding-top: 0;
+  padding-bottom: 12px;
+}
+.checked-files h3 {
+  margin-block: 18px 0;
+  font-size: 1rem;
+}
+.checked-files li {
+  padding: 9px 0;
+}
+.checked-files li + li {
+  border-top: 1px solid var(--line);
+}
+.checked-files li > .timing {
+  margin-top: 8px;
 }
 .results {
   border-block: 1px solid var(--line);

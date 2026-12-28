@@ -109,6 +109,7 @@ def test_migrate_creates_schema_matching_models(sessions: sessionmaker[Session])
         "subtitle_file", "subtitle_video", "language_result", "track_facts", "profile", "profile_rule",
         "profile_assignment", "media_server", "coverage", "coverage_day", "scan", "event",
         "setting", "account", "session", "provider_account", "download",
+            "timing_check",
     }  # fmt: skip
 
 
@@ -118,7 +119,16 @@ def test_ids_that_are_held_while_working_are_never_used_again(sessions: sessionm
         found = set(db.scalars(text(query)))
     declared = models.Base.metadata.tables.values()
     assert found == {table.name for table in declared if table.dialect_options["sqlite"]["autoincrement"]}
-    assert found == {"root", "scan", "media_file", "subtitle_file", "media_title", "profile", "download"}
+    assert found == {
+        "root",
+        "scan",
+        "media_file",
+        "subtitle_file",
+        "media_title",
+        "profile",
+        "download",
+        "timing_check",
+    }
     with sessions.begin() as db:
         first = add_root(db)
         first_id = first.id

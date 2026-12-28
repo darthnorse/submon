@@ -155,6 +155,7 @@ function open(now: () => Title, more: Answers = {}) {
     "GET /providers/opensubtitles": () => [200, { problem: null, user_name: null, vip: false }],
     "GET /roots": () => page(),
     "GET /downloads": () => page(),
+    "GET /timing-checks": () => page(),
     ...more,
   });
   show(
@@ -571,7 +572,7 @@ test.each([
   now = having({ state: "pending", read_before: true, tracks: [] });
   await act(async () => asked.give([200, { state, reason }]));
   expect(await screen.findByRole("button", { name: words })).toBeTruthy();
-  expect(screen.getAllByRole("button")).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: /^(?!Check timing)/ })).toHaveLength(1);
 });
 
 test("the few newest events lead to all of this title", async () => {

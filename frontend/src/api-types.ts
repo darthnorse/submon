@@ -762,6 +762,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/files/{id}/timing-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Timing Check
+         * @description Gives the one there is while it goes on. Only reads, also where SubMon may not save.
+         */
+        post: operations["add_timing_check_api_v1_files__id__timing_checks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/timing-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Timing Checks
+         * @description The last one for each subtitle of a video, and the last correction. The newest first.
+         */
+        get: operations["list_timing_checks_api_v1_timing_checks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/timing-checks/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Timing Check
+         * @description Does nothing to one that has ended.
+         */
+        post: operations["cancel_timing_check_api_v1_timing_checks__id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/timing-checks/{id}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Correct Timing
+         * @description Changes the times in the subtitle file, unless it is another than was checked. Its original is kept.
+         */
+        post: operations["correct_timing_api_v1_timing_checks__id__correct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/timing-checks/{id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Correction
+         * @description Puts the original back, unless the file was changed after SubMon corrected it.
+         */
+        post: operations["undo_correction_api_v1_timing_checks__id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/downloads": {
         parameters: {
             query?: never;
@@ -979,6 +1079,13 @@ export interface components {
             since?: string | null;
         };
         /**
+         * CheckOfTiming
+         * @description Where a check of the timing that the owner asked for is.
+         * @enum {string}
+         */
+        CheckOfTiming: "waiting" | "checking" | "done" | "failed" | "cancelled" | "correcting" | "corrected" | "undone";
+        CheckProblem: components["schemas"]["Unusable"] | ("picture" | "subtitle_changed" | "subtitle_unreadable" | "video_changed" | "folder_away") | ("interrupted" | "unexpected" | "unfinished_changes");
+        /**
          * CheckState
          * @enum {string}
          */
@@ -1148,7 +1255,7 @@ export interface components {
          * EventKind
          * @enum {string}
          */
-        EventKind: "added" | "back" | "replaced" | "gone" | "identified" | "moved" | "unidentified" | "renamed" | "corrected" | "profile_picked" | "profile_created" | "profile_changed" | "profile_folders_changed" | "profile_deleted" | "settings_changed" | "subtitle_saved" | "subtitle_undone";
+        EventKind: "added" | "back" | "replaced" | "gone" | "identified" | "moved" | "unidentified" | "renamed" | "corrected" | "profile_picked" | "profile_created" | "profile_changed" | "profile_folders_changed" | "profile_deleted" | "settings_changed" | "subtitle_saved" | "subtitle_undone" | "subtitle_retimed" | "subtitle_restored";
         /** FileItem */
         FileItem: {
             /** Id */
@@ -1605,6 +1712,13 @@ export interface components {
         Page_ServerItem_: {
             /** Items */
             items: components["schemas"]["ServerItem"][];
+            /** Total */
+            total: number;
+        };
+        /** Page[TimingCheckItem] */
+        Page_TimingCheckItem_: {
+            /** Items */
+            items: components["schemas"]["TimingCheckItem"][];
             /** Total */
             total: number;
         };
@@ -2312,6 +2426,39 @@ export interface components {
         };
         /** @enum {string} */
         TimingCheck: "always" | "unless_exact_file" | "never";
+        /** TimingCheckBody */
+        TimingCheckBody: {
+            /** Subtitle Id */
+            subtitle_id: number;
+        };
+        /**
+         * TimingCheckItem
+         * @description A subtitle file compared with a video, as the owner asked for.
+         */
+        TimingCheckItem: {
+            /** Id */
+            id: number;
+            /** File Id */
+            file_id: number;
+            /** Subtitle Id */
+            subtitle_id: number;
+            state: components["schemas"]["CheckOfTiming"];
+            timing: components["schemas"]["TimingItem"] | null;
+            error: components["schemas"]["CheckProblem"] | null;
+            /**
+             * Asked At
+             * Format: date-time
+             */
+            asked_at: string;
+            /** Ended At */
+            ended_at: string | null;
+            /** Is Active */
+            is_active: boolean;
+            /** Can Correct */
+            can_correct: boolean;
+            /** Can Undo */
+            can_undo: boolean;
+        };
         /** TimingItem */
         TimingItem: {
             /**
@@ -4217,6 +4364,165 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SearchItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_timing_check_api_v1_files__id__timing_checks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TimingCheckBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimingCheckItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_timing_checks_api_v1_timing_checks_get: {
+        parameters: {
+            query: {
+                file: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_TimingCheckItem_"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancel_timing_check_api_v1_timing_checks__id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimingCheckItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    correct_timing_api_v1_timing_checks__id__correct_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimingCheckItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    undo_correction_api_v1_timing_checks__id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimingCheckItem"];
                 };
             };
             /** @description Default Response */

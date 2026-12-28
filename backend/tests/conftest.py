@@ -6,6 +6,7 @@ from sqlalchemy import update
 
 from api import config_in, sessions_of, signed_in
 from home import Owner
+from shelf import film, quick, shelf, site  # noqa: F401
 from submon.db.models import Profile
 from submon.kinds import MediaKind
 from submon.profiles.model import Policy

@@ -20,10 +20,22 @@ from submon.api.schemas import (
     Page,
     SearchBody,
     SearchItem,
+    TimingCheckBody,
+    TimingCheckItem,
     TimingItem,
 )
 from submon.api.service import Service, Snapshot
-from submon.db.models import ACTIVE_DOWNLOADS, Download, DownloadState, MediaFile, shown
+from submon.db.models import (
+    ACTIVE_CHECKS,
+    ACTIVE_DOWNLOADS,
+    CheckOfTiming,
+    Download,
+    DownloadState,
+    MediaFile,
+    TimingCheck,
+    shown,
+)
+from submon.downloads.checks import CheckRefusal, CheckRefused, can_correct, told_checks
 from submon.downloads.queue import Downloads, Impossible, NotPossible, can_discard
 from submon.downloads.search import Found, Results
 from submon.names.tags import plain_name
@@ -39,6 +51,17 @@ _IMPOSSIBLE: dict[Impossible, str] = {
     "changed_since": "The file was changed or removed after SubMon saved it, so it stays as it is.",
     "not_allowed": "SubMon may not change files in this library folder. Allow it in the settings.",
     "folder_away": "The library folder is not available. Is its disk or share mounted?",
+}
+_CHECK_REFUSALS: dict[CheckRefusal, str] = {
+    **dict(WRITE_PROBLEMS.items()),
+    "nothing_to_correct": "There is no correction for this subtitle. Check its timing again.",
+    "nothing_to_undo": "This correction was undone already.",
+    "in_progress": "SubMon is changing this file at the moment.",
+    "changed_since": "This file, or the original that SubMon kept, was changed or removed meanwhile. "
+    "So it stays as it is.",
+    "video_changed": "The video was changed or removed since the check. Check the timing again.",
+    "not_allowed": _IMPOSSIBLE["not_allowed"],
+    "folder_away": _IMPOSSIBLE["folder_away"],
 }
 
 router = APIRouter()
@@ -80,6 +103,70 @@ def _possible() -> Iterator[None]:
         if problem.code == "unknown_download":
             raise not_found("download") from None
         raise ApiError(409, problem.code, _IMPOSSIBLE[problem.code]) from None
+
+
+@contextmanager
+def _checking() -> Iterator[None]:
+    try:
+        yield
+    except CheckRefused as refused:
+        if refused.code in ("unknown_check", "unknown_subtitle"):
+            raise not_found(refused.code.removeprefix("unknown_")) from None
+        raise ApiError(409, refused.code, _CHECK_REFUSALS[refused.code]) from None
+
+
+@router.post("/files/{id}/timing-checks", status_code=202)
+def add_timing_check(id: Id, body: TimingCheckBody, downloads: Queue) -> TimingCheckItem:
+    """Gives the one there is while it goes on. Only reads, also where SubMon may not save."""
+    with _checking():
+        return _timing_check(downloads.checks.request(id, body.subtitle_id))
+
+
+@router.get("/timing-checks")
+def list_timing_checks(file: Id, db: Snapshot) -> Page[TimingCheckItem]:
+    """The last one for each subtitle of a video, and the last correction. The newest first."""
+    if db.get(MediaFile, file) is None:
+        raise not_found("file")
+    return Page.whole([_timing_check(row) for row in told_checks(db, file)])
+
+
+@router.post("/timing-checks/{id}/cancel")
+def cancel_timing_check(id: Id, downloads: Queue) -> TimingCheckItem:
+    """Does nothing to one that has ended."""
+    with _checking():
+        return _timing_check(downloads.checks.cancel(id))
+
+
+@router.post("/timing-checks/{id}/correct")
+def correct_timing(id: Id, downloads: Queue, looks: Looking) -> TimingCheckItem:
+    """Changes the times in the subtitle file, unless it is another than was checked. Its original is kept."""
+    with _checking():
+        return _timing_check(look(looks, lambda: downloads.checks.correct(id), within=_UNDO_LIMIT))
+
+
+@router.post("/timing-checks/{id}/undo")
+def undo_correction(id: Id, downloads: Queue, looks: Looking) -> TimingCheckItem:
+    """Puts the original back, unless the file was changed after SubMon corrected it."""
+    with _checking():
+        return _timing_check(look(looks, lambda: downloads.checks.undo(id), within=_UNDO_LIMIT))
+
+
+def _timing_check(row: TimingCheck) -> TimingCheckItem:
+    return TimingCheckItem.model_validate(
+        {
+            "id": row.id,
+            "file_id": row.media_file_id,
+            "subtitle_id": row.subtitle_file_id,
+            "state": row.state,
+            "timing": row.sync and TimingItem.model_validate(row.sync),
+            "error": row.error_code,
+            "asked_at": row.asked_at,
+            "ended_at": row.ended_at,
+            "is_active": row.state in ACTIVE_CHECKS,
+            "can_correct": can_correct(row),
+            "can_undo": row.state is CheckOfTiming.CORRECTED,
+        }
+    )
 
 
 @router.post("/downloads", status_code=202)

@@ -1,0 +1,280 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { TimingCheck as Check, SubtitleFile, VideoFile } from "../api";
+import { type Answers, page, pass, refusal, serve, show } from "../test-api";
+import type { Timing } from "./downloads";
+import { isOff } from "./downloads";
+import { CHECK_PROBLEMS } from "./reasons";
+import { VideoDetails } from "./VideoDetails";
+
+const beside = (id: number, name: string, values: Partial<SubtitleFile> = {}): SubtitleFile => ({
+  id,
+  path: `Alien (1979)/${name}`,
+  format: "srt",
+  is_text: true,
+  match: "exact",
+  form: "full",
+  state: "done",
+  language: "sv",
+  reason: null,
+  language_from: "both",
+  name_language: "sv",
+  detected: null,
+  ...values,
+});
+const file: VideoFile = {
+  id: 5,
+  root_id: 1,
+  root_name: "Films",
+  root_path: "/media/films",
+  root_health: "ok",
+  path: "Alien (1979)/Alien (1979).mkv",
+  size: 24_800_000_000,
+  modified: "2026-12-01T00:00:00Z",
+  missing_since: null,
+  duration: 7020,
+  state: "ok",
+  read_before: false,
+  message: null,
+  profile: { id: 1, name: "Family" },
+  profile_source: "default",
+  languages: [
+    {
+      language: "sv",
+      required: true,
+      status: "external",
+      reason: "present",
+      choice: "sv",
+      tracks: [],
+      subtitles: [8],
+    },
+  ],
+  tracks: [],
+  subtitles: [beside(8, "Alien (1979).sv.srt")],
+};
+const TIMING: Timing = {
+  verdict: "corrected",
+  reference: "subtitle",
+  offset: 3,
+  scale: 1,
+  suggestion: null,
+  too_few_lines: false,
+};
+const LIKELY: Timing = {
+  ...TIMING,
+  verdict: "unconfirmed",
+  reference: "audio",
+  offset: null,
+  scale: null,
+  suggestion: { offset: -2, scale: 1, is_used: false },
+};
+const check = (state: Check["state"], values: Partial<Check> = {}): Check => ({
+  id: 3,
+  file_id: 5,
+  subtitle_id: 8,
+  state,
+  timing: null,
+  error: null,
+  asked_at: "2026-12-27T12:00:00Z",
+  ended_at: null,
+  is_active: ["waiting", "checking", "correcting"].includes(state),
+  can_correct: false,
+  can_undo: state === "corrected",
+  ...values,
+});
+const off = (values: Partial<Check> = {}) => check("done", { timing: TIMING, can_correct: true, ...values });
+
+function open(items: Check[], answers: Answers = {}, values: Partial<VideoFile> = {}, may_write = true) {
+  const now = { items };
+  const onAsked = vi.fn(async () => {});
+  const sent = serve({
+    "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
+    "GET /roots": () => page({ id: 1, may_write }),
+    "GET /profiles": () => page(),
+    "GET /downloads": () => page(),
+    "GET /timing-checks": () => page(...now.items),
+    ...answers,
+  });
+  const nameOf = (code: string | null) => (code === "sv" ? "Swedish" : `${code}`);
+  const lanes = { data: { items: [], total: 0 }, error: null, isFetching: false, refetch: vi.fn() };
+  show(
+    <VideoDetails
+      file={{ ...file, ...values }}
+      names={{ of: nameOf, exact: nameOf }}
+      lanes={lanes}
+      isNamed={false}
+      onAsked={onAsked}
+    />,
+  );
+  return { now, sent, onAsked };
+}
+const button = (name: RegExp) => screen.findByRole("button", { name });
+const plain = (text: string | null | undefined) => text?.replace(/[\u2068\u2069]/g, "").replace(/\s+/g, " ");
+const said = () => plain(document.querySelector(".timing")?.textContent);
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date("2026-12-27T12:02:00Z") });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test("each text beside the video has a button that names its file, and nothing else has", async () => {
+  const subtitles = [
+    beside(8, "Alien (1979).sv.srt"),
+    beside(9, "Alien (1979).en.srt", { match: "uncertain" as SubtitleFile["match"] }),
+    beside(10, "Alien (1979).sv.sup", { is_text: false }),
+  ];
+  open([], {}, { subtitles });
+  await screen.findAllByRole("button", { name: /Check timing of/ });
+  expect(
+    screen.getAllByRole("button", { name: /Check timing/ }).map((each) => plain(each.textContent)),
+  ).toEqual(["Check timing of Alien (1979).sv.srt", "Check timing of Alien (1979).en.srt"]);
+});
+
+test("a video with nothing to check does not ask", async () => {
+  const asked = vi.fn(() => page());
+  open([], { "GET /timing-checks": asked }, { subtitles: [] });
+  await screen.findByText("There are none.");
+  await pass(1);
+  expect(asked).not.toHaveBeenCalled();
+});
+
+test("from the button to a corrected file and back", async () => {
+  const { now, sent, onAsked } = open([], {
+    "POST /files/5/timing-checks": () => {
+      now.items = [check("waiting")];
+      return [202, check("waiting")];
+    },
+    "POST /timing-checks/3/correct": () => {
+      now.items = [check("corrected", { timing: TIMING, ended_at: "2026-12-27T12:01:00Z" })];
+      return [200, now.items[0]];
+    },
+    "POST /timing-checks/3/undo": () => {
+      now.items = [check("undone", { ended_at: "2026-12-27T12:01:00Z" })];
+      return [200, now.items[0]];
+    },
+  });
+  fireEvent.click(await button(/Check timing/));
+  await screen.findByText(/as soon as its turn comes/);
+  expect(sent).toEqual([{ method: "POST", path: "/files/5/timing-checks", body: { subtitle_id: 8 } }]);
+  expect(screen.queryByRole("button", { name: /Check timing/ })).toBeNull();
+  now.items = [check("checking")];
+  await screen.findByText(/takes minutes for a large one/);
+  now.items = [off()];
+  await screen.findByText("The text comes 3.0 seconds too early, compared with a text inside the video.");
+  expect(said()).toContain(
+    "A correction moves the text 3.0 seconds later. Only the times change. SubMon keeps the original, so you can undo it.",
+  );
+  expect(onAsked).not.toHaveBeenCalled();
+  fireEvent.click(await button(/^Correct it/));
+  await screen.findByText(/^Corrected .*: the text was moved 3\.0 seconds later\. The original is kept\.$/);
+  await waitFor(() => expect(onAsked).toHaveBeenCalledTimes(1));
+  fireEvent.click(await button(/^Undo/));
+  await screen.findByText(/^Undone today at .*\. The original subtitle is back\.$/);
+  await waitFor(() => expect(onAsked).toHaveBeenCalledTimes(2));
+  await button(/Check timing/);
+});
+
+test.each<[string, Partial<Timing>, string]>([
+  ["fits", { verdict: "already_synced", offset: null }, "The timing fits a text inside the video."],
+  [
+    "no clear answer",
+    { verdict: "unconfirmed", reference: "audio", offset: null },
+    "SubMon could not confirm that the timing fits the sound of the video.",
+  ],
+  [
+    "nothing to compare with",
+    { verdict: "unconfirmed", reference: null, offset: null },
+    "SubMon found nothing in the video to compare the timing with.",
+  ],
+  [
+    "too few lines",
+    { verdict: "unconfirmed", reference: null, offset: null, too_few_lines: true },
+    "The timing could not be confirmed, as that takes at least 100 lines, and this subtitle has fewer.",
+  ],
+])("%s: that is said, and nothing can be corrected", async (_, timing, words) => {
+  open([check("done", { timing: { ...TIMING, ...timing } })]);
+  await screen.findByText(words);
+  await button(/Check timing/);
+  expect(screen.queryByRole("button", { name: /Correct it|Use this/ })).toBeNull();
+});
+
+test("a likely correction is offered as likely", async () => {
+  open([off({ timing: LIKELY })]);
+  await button(/^Use this correction/);
+  expect(said()).toContain("SubMon could not confirm that the timing fits the sound of the video.");
+  expect(said()).toContain("likely, but not certain: it moves the text 2.0 seconds earlier.");
+  expect(screen.queryByRole("button", { name: /^Correct it/ })).toBeNull();
+});
+
+test("where SubMon may not save, the setting is one tap away", async () => {
+  open([off()], {}, {}, false);
+  expect((await screen.findByRole("link", { name: "Allow it" })).getAttribute("href")).toBe(
+    "/settings/libraries",
+  );
+  expect(screen.queryByRole("button", { name: /^Correct it/ })).toBeNull();
+});
+
+test("a check that waits or runs can be cancelled", async () => {
+  const { now, sent } = open([check("checking")], {
+    "POST /timing-checks/3/cancel": () => {
+      now.items = [check("cancelled")];
+      return [200, now.items[0]];
+    },
+  });
+  fireEvent.click(await button(/^Cancel/));
+  await button(/Check timing/);
+  expect(sent.map(({ path }) => path)).toEqual(["/timing-checks/3/cancel"]);
+  expect(said()).toBe("Check timing of Alien (1979).sv.srt");
+});
+
+test("a refusal is said, and what is known is asked for again", async () => {
+  const { now } = open([off()], {
+    "POST /timing-checks/3/correct": () => {
+      now.items = [];
+      return refusal(409, "changed_since", "This file was changed meanwhile.");
+    },
+  });
+  fireEvent.click(await button(/^Correct it/));
+  await screen.findByText("This file was changed meanwhile.");
+  await waitFor(() => expect(screen.queryByRole("button", { name: /^Correct it/ })).toBeNull());
+});
+
+test("a check after a correction leaves its undo", async () => {
+  const again = check("done", { id: 4, timing: { ...TIMING, verdict: "already_synced", offset: null } });
+  const { sent } = open([again, check("corrected", { timing: TIMING })], {
+    "POST /timing-checks/3/undo": () => [200, check("undone")],
+  });
+  await screen.findByText("The timing fits a text inside the video.");
+  fireEvent.click(await button(/^Undo/));
+  await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["/timing-checks/3/undo"]));
+});
+
+test.each(Object.entries(CHECK_PROBLEMS))("%s has words of its own", async (error, words) => {
+  open([check("failed", { error: error as NonNullable<Check["error"]> })]);
+  await screen.findByText(words);
+  await button(/Check timing/);
+});
+
+test("what cannot be read is said, with a way to try again", async () => {
+  open([], { "GET /timing-checks": () => refusal(500, "internal_error", "Something went wrong.") });
+  await waitFor(() => expect(screen.getByText(/could not tell what it knows of the timing/)).toBeTruthy(), {
+    timeout: 10_000,
+  });
+  expect(screen.queryByRole("button", { name: /Check timing/ })).toBeNull();
+});
+
+test.each<[Partial<Timing>, string]>([
+  [{ offset: -1.26 }, "The text comes 1.3 seconds too late, compared with a text inside the video."],
+  [
+    { offset: 0.01, scale: 25 / 23.976, reference: "audio" },
+    "The timing drifts away from the sound of the video, as it was made for another speed.",
+  ],
+  [
+    { offset: 4, scale: 0.959 },
+    "The timing drifts away from a text inside the video, as it was made for another speed. At the start, it is 4.0 seconds too early.",
+  ],
+])("how far it is off", (timing, words) => {
+  expect(isOff({ ...TIMING, ...timing })).toBe(words);
+});

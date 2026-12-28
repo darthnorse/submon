@@ -71,9 +71,24 @@ export const wasMoved = (shift: Shift) => shiftSaid(shift, "moved", "adjusted to
 export const moves = (shift: Shift) =>
   shiftSaid(shift, "moves the text", "adjusts it to") || "changes the times of the text";
 
+/** What is wrong with the times of a subtitle that a correction is known for. */
+export function isOff({ offset, scale, reference }: Pick<Timing, "offset" | "scale" | "reference">): string {
+  const against = reference ? REFERENCES[reference] : "the video";
+  const drifts = scale !== null && Math.abs(scale - 1) >= LEAST_DRIFT;
+  const seconds = offset !== null && Math.abs(offset) >= LEAST_SHIFT ? Math.abs(offset).toFixed(1) : null;
+  const shifted = seconds && `${seconds} seconds too ${(offset ?? 0) > 0 ? "early" : "late"}`;
+  if (drifts)
+    return `The timing drifts away from ${against}, as it was made for another speed${
+      shifted ? `. At the start, it is ${shifted}` : ""
+    }.`;
+  return shifted
+    ? `The text comes ${shifted}, compared with ${against}.`
+    : `The timing does not fit ${against}.`;
+}
+
 /** What was done to the timing, and what it was compared with. */
 export function timingSaid({ verdict, reference, suggestion, too_few_lines, ...shift }: Timing): string {
-  if (verdict === "not_checked") return "Timing not checked.";
+  if (verdict === "not_checked") return "Timing not checked when it was saved.";
   const against = reference && REFERENCES[reference];
   if (verdict === "already_synced") return `The timing fits ${against}.`;
   if (verdict === "corrected") return `The timing was ${wasMoved(shift)}, and now fits ${against}.`;

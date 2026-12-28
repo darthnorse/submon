@@ -684,7 +684,9 @@ test("the timing is told with what it was compared with", () => {
   expect(timingSaid({ ...timing, verdict: "already_synced" })).toBe(
     "The timing fits a text inside the video.",
   );
-  expect(timingSaid({ ...TIMING, reference: null, verdict: "not_checked" })).toBe("Timing not checked.");
+  expect(timingSaid({ ...TIMING, reference: null, verdict: "not_checked" })).toBe(
+    "Timing not checked when it was saved.",
+  );
   expect(timingSaid({ ...TIMING, reference: null })).toBe(
     "SubMon found nothing in the video to compare the timing with.",
   );

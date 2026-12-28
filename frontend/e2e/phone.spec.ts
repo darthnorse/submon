@@ -213,7 +213,7 @@ test.describe("with the example library", () => {
     const danish = page.getByRole("listitem").filter({ hasText: "Danish" });
     await expect(danish).toContainText("Missing");
     await expect(danish).toContainText("There is none.");
-    await expect(page.getByRole("img", { name: /^Swedish: 120 lines/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /^Swedish: 40 lines/ })).toBeVisible();
     await look(page, "21-movie");
     await page.goBack();
     await expect(page.getByRole("button", { name: "Search: die h" })).toBeVisible();
@@ -273,7 +273,7 @@ test.describe("with the example library", () => {
     await allowDownloads(page, "movie");
     await page.goto(`/library/${film.id}`);
     await tap(page.getByRole("button", { name: "Search for Spanish" }));
-    await expect(page.getByText("16 subtitles found.")).toBeVisible();
+    await expect(page.getByText("17 subtitles found.")).toBeVisible();
     await look(page, "28-found");
     const get = (group: string) =>
       tap(page.locator(".results li").filter({ hasText: group }).getByRole("button", { name: "Get" }));
@@ -285,6 +285,12 @@ test.describe("with the example library", () => {
     await get("3-SECONDS-EARLY");
     await expect(page.getByText("moved 3.0 seconds later")).toBeVisible({ timeout: 60_000 });
     await look(page, "28-saved");
+    const timing = page.locator(".timing").first();
+    const check = timing.getByRole("button", { name: "Check timing" });
+    expect((await check.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await tap(check);
+    await expect(timing).toContainText("The timing fits a text inside the video.", { timeout: 60_000 });
+    await look(page, "28-checked");
     await tap(page.getByRole("button", { name: "Undo" }));
     await expect(page.getByText(/^Undone\./)).toBeVisible();
   });

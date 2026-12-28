@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path, PurePath
 from time import monotonic
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from submon.downloads.accounts import RefusalCode
 from submon.kinds import Form
@@ -20,12 +20,13 @@ from submon.sync.cues import CueError, TimedText
 from submon.sync.evidence import FEWEST_LINES
 from submon.sync.service import TOO_FEW_LINES, Reference, ReferenceKind, SyncResult, Verdict, check_sync
 
-__all__ = ["Cancelled", "Ended", "Files", "check_timing", "read_subtitle"]
+__all__ = ["Cancelled", "Ended", "Files", "check_timing", "read_subtitle", "told_of"]
 
 type Unusable = Literal["too_large", "web_page", "archive", "empty", "not_subtitle", "too_few_lines"]
 """Why what was fetched is no subtitle."""
 type SaveProblem = WriteProblem | Literal["name_taken"]
 type UndoProblem = WriteProblem | Literal["changed_since"]
+type ReplaceProblem = WriteProblem | Literal["changed_since"]
 type Outcome = Literal["saved", "undone", "failed", "open", "given_up"]
 """`open`: it could not be finished yet. `given_up`: the owner does not want it finished."""
 type Problem = (
@@ -36,6 +37,12 @@ type Problem = (
     | Literal["interrupted", "unexpected", "transient", "rate_limit", "permanent"]
 )
 """Why a download ended without a file. `auth` is one of `RefusalCode`."""
+type CheckProblem = (
+    Unusable
+    | Literal["picture", "subtitle_changed", "subtitle_unreadable", "video_changed", "folder_away"]
+    | Literal["interrupted", "unexpected", "unfinished_changes"]
+)
+"""Why a check of the timing that the owner asked for ended without an answer."""
 
 _LONGEST_LINE = 5_000
 _MOST_CUES = 20_000
@@ -73,15 +80,29 @@ class Files(Protocol):
         tell: Callable[[str], None],
     ) -> SaveProblem | None: ...
 
+    def replace(
+        self,
+        root_id: int,
+        folder: Path,
+        allowed: Path,
+        target: PurePath,
+        content: bytes,
+        before: tuple[int, str],
+        tell: Callable[[str], None],
+    ) -> ReplaceProblem | None: ...
+
     def outcome(self, root_id: int, op_id: str) -> Outcome: ...
 
     def undo(self, root_id: int, folder: Path, allowed: Path, op_id: str) -> UndoProblem | None: ...
 
 
 class Ended(Exception):
-    """A download ends without a file. `failed`: not because of the file, the video or the folder."""
+    """A download ends without a file, or a check without an answer. `failed`: not because of the file, the
+    video or the folder."""
 
-    def __init__(self, code: Problem, *, failed: bool = False, retry_at: datetime | None = None) -> None:
+    def __init__(
+        self, code: Problem | CheckProblem, *, failed: bool = False, retry_at: datetime | None = None
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.failed = failed
@@ -168,3 +189,19 @@ def _texts(info: MediaInfo) -> list[SubtitleTrack]:
         if track.is_text
         and form_of(track.title, forced=track.forced, hearing_impaired=track.hearing_impaired) != Form.FORCED
     ][:_MOST_TRACKS]
+
+
+_TIMING = ("reference", "reason", "confidence", "offset", "scale")
+
+
+def told_of(timing: SyncResult | None) -> dict[str, Any]:
+    """What is kept of a comparison, without the texts. None: there was none."""
+    if timing is None:
+        nothing = dict.fromkeys((*_TIMING, "suggestion"))
+        return nothing | {"verdict": "not_checked", "too_few_lines": False}
+    likely = timing.suggestion
+    return {name: getattr(timing, name) for name in _TIMING} | {
+        "verdict": "unconfirmed" if timing.verdict is Verdict.REFUSED else timing.verdict,
+        "suggestion": likely and {"offset": likely.offset, "scale": likely.scale, "is_used": False},
+        "too_few_lines": timing.reason == TOO_FEW_LINES,
+    }

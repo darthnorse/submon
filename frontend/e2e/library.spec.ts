@@ -60,10 +60,12 @@ test("a movie is found, and shows what it has and what is missing", async ({ pag
 
   await expect(lane(page, "English")).toContainText("Inside the video");
   await expect(lane(page, "Latin American Spanish")).toContainText("Inside the video, as pictures");
-  await expect(lane(page, "Swedish").getByRole("img")).toHaveAccessibleName(/^Swedish: 120 lines from 0:05/);
+  await expect(lane(page, "Swedish").getByRole("img")).toHaveAccessibleName(/^Swedish: 40 lines from 0:05/);
   await expect(lane(page, "Danish")).toContainText("Missing");
   const rows = page.getByRole("table").getByRole("row");
-  await expect(rows).toHaveCount(4);
+  // Below the file is one for its timing.
+  await expect(rows).toHaveCount(5);
+  await expect(rows.nth(4)).toContainText("Check timing");
   await expect(rows.nth(1)).toContainText("English");
   await expect(rows.nth(2)).toContainText("Latin American SpanishSpanish (Latin America)");
   await expect(rows.nth(2)).toContainText("PGS, pictures");

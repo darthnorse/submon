@@ -15,6 +15,7 @@ from pydantic import (
 
 from submon.db.models import (
     Actor,
+    CheckOfTiming,
     CheckState,
     DownloadState,
     EventKind,
@@ -28,7 +29,7 @@ from submon.db.models import (
 )
 from submon.downloads.accounts import AccountProblem
 from submon.downloads.queue import Answer, Question
-from submon.downloads.run import Problem
+from submon.downloads.run import CheckProblem, Problem
 from submon.downloads.search import Apart, Fit
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, ServerKind
 from submon.language import DetectionReason
@@ -1005,6 +1006,29 @@ class TimingItem(BaseModel):
     suggestion: SuggestedTiming | None
     too_few_lines: bool
     """It has fewer lines than SubMon needs to confirm a timing."""
+
+
+class TimingCheckBody(BaseModel):
+    subtitle_id: Id
+
+
+class TimingCheckItem(BaseModel):
+    """A subtitle file compared with a video, as the owner asked for."""
+
+    id: int
+    file_id: int
+    subtitle_id: int
+    state: CheckOfTiming
+    timing: TimingItem | None
+    """Once it is `done`. Nothing was moved then: `corrected` says what a correction would do."""
+    error: CheckProblem | None
+    """Why it `failed`."""
+    asked_at: datetime
+    ended_at: datetime | None
+    is_active: bool
+    can_correct: bool
+    """Also with what is likely but not confirmed, which is in `suggestion`."""
+    can_undo: bool
 
 
 class DownloadItem(BaseModel):

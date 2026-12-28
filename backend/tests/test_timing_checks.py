@@ -1,0 +1,590 @@
+"""The timing of a subtitle that is there already: checked, corrected by hand, and put back."""
+
+import os
+import re
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import select, update
+
+from api import service_of, sessions_of
+from gen.files import snapshot
+from gen.subtitles import to_ass, to_srt
+from gen.timing import shift
+from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf
+from submon.db.models import Actor, Event, Health, MediaFile, Root, SubtitleFile, TimingCheck
+from submon.downloads import run
+from submon.library.scan import run_scan
+from submon.process import Cancelled
+from submon.sync.service import ReferenceKind, Suggestion, SyncResult, Verdict
+from submon.worker.schedule import request_scan
+
+SRT = f"{NAME}.sv.srt"
+EARLY = to_srt(shift(SWEDISH, -3)).encode()
+FITS = to_srt(SWEDISH).encode()
+
+type Say = Callable[[SyncResult], None]
+
+
+def scan(shelf: Shelf) -> None:
+    sessions = sessions_of(shelf.client)
+    with sessions.begin() as db:
+        root = db.scalars(select(Root.id)).one()
+        id = request_scan(db, root, Actor.OWNER).id
+    run_scan(sessions, id, stop=lambda: False)
+    shelf.settle()
+
+
+def put(shelf: Shelf, content: bytes = EARLY, name: str = SRT) -> int:
+    """A subtitle that SubMon did not save, as it is known after a scan."""
+    (shelf.folder / name).write_bytes(content)
+    scan(shelf)
+    return subtitle(shelf, name)
+
+
+def subtitle(shelf: Shelf, name: str = SRT) -> int:
+    with sessions_of(shelf.client)() as db:
+        return db.scalars(select(SubtitleFile.id).where(SubtitleFile.path.endswith(name))).one()
+
+
+def ask(shelf: Shelf, id: int, *, status: int = 202) -> Any:
+    return shelf.ask("POST", f"/files/{shelf.file}/timing-checks", {"subtitle_id": id}, status=status)
+
+
+def checks(shelf: Shelf) -> list[Any]:
+    return list(shelf.get("/timing-checks", file=shelf.file)["items"])
+
+
+def check(shelf: Shelf, id: int) -> Any:
+    ask(shelf, id)
+    service_of(shelf.client).downloads.work_off()
+    return checks(shelf)[0]
+
+
+def change(shelf: Shelf, what: str, id: int) -> Any:
+    return shelf.ask("POST", f"/timing-checks/{id}/{what}")
+
+
+def refuse(shelf: Shelf, what: str, id: int, code: str, status: int = 409) -> None:
+    shelf.refused("POST", f"/timing-checks/{id}/{what}", None, status, code)
+
+
+def visible(shelf: Shelf) -> dict[str, bytes]:
+    return {name: content for name, content in shelf.beside.items() if not name.startswith(".")}
+
+
+def corrected(content: bytes, offset: float = 3.0) -> SyncResult:
+    return SyncResult(
+        Verdict.CORRECTED, ReferenceKind.SUBTITLE, "corrected", 0.9, offset, 1.0, content=content
+    )
+
+
+def likely(content: bytes) -> SyncResult:
+    return SyncResult(
+        Verdict.REFUSED, ReferenceKind.AUDIO, "some", 0.4, suggestion=Suggestion(3.0, 1.0, content)
+    )
+
+
+def test_the_way_through(shelf: Shelf) -> None:
+    before = snapshot(shelf.video)
+    id = put(shelf)
+    asked = ask(shelf, id)
+    assert (asked["state"], asked["subtitle_id"], asked["is_active"]) == ("waiting", id, True)
+    assert (asked["timing"], asked["can_correct"], asked["can_undo"]) == (None, False, False)
+    service_of(shelf.client).downloads.work_off()
+    [done] = checks(shelf)
+    assert (done["id"], done["state"], done["error"]) == (asked["id"], "done", None)
+    assert (done["is_active"], done["can_correct"]) == (False, True)
+    assert (done["timing"]["verdict"], done["timing"]["reference"]) == ("corrected", "subtitle")
+    assert done["timing"]["offset"] == pytest.approx(3.0, abs=0.1)
+    assert shelf.beside == {SRT: EARLY}
+
+    after = change(shelf, "correct", done["id"])
+    assert (after["state"], after["can_correct"], after["can_undo"]) == ("corrected", False, True)
+    [(_, now)] = visible(shelf).items()
+    assert now != EARLY
+    assert re.sub(rb"\d", b"", now) == re.sub(rb"\d", b"", EARLY)
+    [kept] = [name for name in shelf.beside if name.startswith(".")]
+    assert kept.startswith(".submon-")
+    assert kept.endswith(".bak")
+    assert shelf.beside[kept] == EARLY
+    scan(shelf)
+    assert subtitle(shelf) == id
+    assert check(shelf, id)["timing"]["verdict"] == "already_synced"
+    assert [each["state"] for each in checks(shelf)] == ["done", "corrected"]
+
+    back = change(shelf, "undo", done["id"])
+    assert (back["state"], back["can_undo"]) == ("undone", False)
+    assert shelf.beside == {SRT: EARLY}
+    # The check after the correction was of what is gone now.
+    assert [(each["id"], each["state"]) for each in checks(shelf)] == [(done["id"], "undone")]
+    refuse(shelf, "undo", done["id"], "nothing_to_undo")
+    refuse(shelf, "correct", done["id"], "nothing_to_correct")
+    assert [each for each in shelf.events() if "retimed" in each[0] or "restored" in each[0]] == [
+        ("subtitle_retimed", f"{NAME}/{SRT}"),
+        ("subtitle_restored", f"{NAME}/{SRT}"),
+    ]
+    scan(shelf)
+    assert check(shelf, id)["can_correct"]
+    assert snapshot(shelf.video) == before
+
+
+def test_the_change_is_known_without_a_scan(shelf: Shelf, quick: Say) -> None:
+    id = put(shelf)
+    quick(corrected(FITS))
+    done = check(shelf, id)
+    changed: list[None] = []
+    service_of(shelf.client).downloads.checks._on_change = lambda: changed.append(None)
+
+    def version() -> int:
+        with sessions_of(shelf.client)() as db:
+            return db.get_one(SubtitleFile, id).version
+
+    first = version()
+    change(shelf, "correct", done["id"])
+    assert version() == first + 1
+    change(shelf, "undo", done["id"])
+    assert version() == first + 2
+    assert len(changed) == 2
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252"])
+def test_only_the_digits_of_the_times_change(shelf: Shelf, encoding: str) -> None:
+    text = EARLY.decode().replace("\n", "\r\n")
+    content = text.encode(encoding)
+    done = check(shelf, put(shelf, content))
+    change(shelf, "correct", done["id"])
+    now = visible(shelf)[SRT]
+    assert now != content
+    assert len(now) == len(content)
+    changed = {old for old, new in zip(content, now, strict=True) if old != new}
+    assert changed <= set(b"0123456789")
+
+
+def test_utf16_is_corrected_as_well(shelf: Shelf) -> None:
+    done = check(shelf, put(shelf, EARLY.decode().encode("utf-16")))
+    change(shelf, "correct", done["id"])
+    assert re.sub(rb"\d", b"", visible(shelf)[SRT]) == re.sub(rb"\d", b"", EARLY)
+
+
+def test_another_format_keeps_all_but_its_times(shelf: Shelf) -> None:
+    name = f"{NAME}.sv.ass"
+    content = to_ass(shift(SWEDISH, -3)).encode()
+    done = check(shelf, put(shelf, content, name))
+    change(shelf, "correct", done["id"])
+    now = visible(shelf)[name]
+    assert now != content
+    assert re.sub(rb"\d", b"", now) == re.sub(rb"\d", b"", content)
+
+
+def test_one_that_fits_has_nothing_to_correct(shelf: Shelf, quick: Say) -> None:
+    quick(IN_SYNC)
+    done = check(shelf, put(shelf, FITS))
+    assert (done["timing"]["verdict"], done["can_correct"]) == ("already_synced", False)
+    refuse(shelf, "correct", done["id"], "nothing_to_correct")
+    assert shelf.beside == {SRT: FITS}
+
+
+def test_without_a_clear_answer(shelf: Shelf, quick: Say) -> None:
+    quick(UNSURE)
+    done = check(shelf, put(shelf))
+    assert (done["timing"]["verdict"], done["timing"]["suggestion"]) == ("unconfirmed", None)
+    refuse(shelf, "correct", done["id"], "nothing_to_correct")
+
+
+def test_a_likely_correction_is_said_as_such(shelf: Shelf, quick: Say) -> None:
+    quick(likely(FITS))
+    done = check(shelf, put(shelf))
+    assert (done["timing"]["verdict"], done["can_correct"]) == ("unconfirmed", True)
+    assert done["timing"]["suggestion"] == {"offset": 3.0, "scale": 1.0, "is_used": False}
+    after = change(shelf, "correct", done["id"])
+    assert after["timing"]["suggestion"]["is_used"]
+    assert visible(shelf) == {SRT: FITS}
+    with sessions_of(shelf.client)() as db:
+        detail = db.scalars(select(Event).where(Event.kind == "subtitle_retimed")).one().detail
+    assert detail["suggestion"]["is_used"]
+
+
+def test_the_setting_is_for_downloads_only(shelf: Shelf, quick: Say) -> None:
+    shelf.ask("PATCH", "/settings", {"timing_check": "never"})
+    quick(corrected(FITS))
+    assert check(shelf, put(shelf))["timing"]["verdict"] == "corrected"
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "error"),
+    [
+        (f"{NAME}.sv.sup", b"PG" * 500, "picture"),
+        (SRT, b"", "empty"),
+        (SRT, b"nothing with times\n" * 20, "not_subtitle"),
+        (SRT, bytes(range(256)) * 20, "not_subtitle"),
+        (SRT, b"x" * 30_000_000, "too_large"),
+    ],
+)
+def test_what_cannot_be_compared(shelf: Shelf, name: str, content: bytes, error: str) -> None:
+    done = check(shelf, put(shelf, content, name))
+    assert (done["state"], done["error"], done["can_correct"]) == ("failed", error, False)
+
+
+def test_too_few_lines(shelf: Shelf) -> None:
+    done = check(shelf, put(shelf, to_srt(SWEDISH[:20]).encode()))
+    assert (done["state"], done["timing"]["too_few_lines"]) == ("done", True)
+
+
+def edit(shelf: Shelf) -> None:
+    file = shelf.folder / SRT
+    file.write_bytes(file.read_bytes() + b"\n")
+
+
+def edit_quietly(shelf: Shelf) -> None:
+    """With the same size and time."""
+    file = shelf.folder / SRT
+    before = file.stat()
+    file.write_bytes(file.read_bytes().swapcase())
+    os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+def remove(shelf: Shelf) -> None:
+    (shelf.folder / SRT).unlink()
+
+
+def link_elsewhere(shelf: Shelf) -> None:
+    file = shelf.folder / SRT
+    file.symlink_to(file.rename(shelf.films.with_name("elsewhere.srt")))
+
+
+def edit_video(shelf: Shelf) -> None:
+    with shelf.video.open("ab") as file:
+        file.write(b"1")
+
+
+def forbid(shelf: Shelf) -> None:
+    shelf.change_root(allowed_place=None)
+
+
+def mark_away(shelf: Shelf) -> None:
+    shelf.change_root(health=Health.UNAVAILABLE)
+
+
+def take_folder_away(shelf: Shelf) -> None:
+    shelf.films.rename(shelf.films.with_name("away"))
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    ("happens", "error"),
+    [
+        (edit, "subtitle_changed"),
+        (remove, "subtitle_changed"),
+        (link_elsewhere, "subtitle_changed"),
+        (edit_video, "video_changed"),
+        (mark_away, "folder_away"),
+        (take_folder_away, "folder_away"),
+        (forbid, None),
+    ],
+)
+def test_what_changed_before_the_check(
+    shelf: Shelf, happens: Callable[[Shelf], None], error: str | None
+) -> None:
+    id = put(shelf)
+    happens(shelf)
+    done = check(shelf, id)
+    assert (done["state"], done["error"]) == ("failed" if error else "done", error)
+
+
+@pytest.mark.parametrize(
+    ("happens", "error"),
+    [
+        (edit, "changed_since"),
+        (edit_quietly, "changed_since"),
+        (remove, "changed_since"),
+        (link_elsewhere, "changed_since"),
+        (edit_video, "video_changed"),
+        (forbid, "not_allowed"),
+        (mark_away, "folder_away"),
+        (take_folder_away, "folder_away"),
+    ],
+)
+def test_nothing_is_corrected_when_something_changed(
+    shelf: Shelf, quick: Say, happens: Callable[[Shelf], None], error: str
+) -> None:
+    quick(corrected(FITS))
+    done = check(shelf, put(shelf))
+    happens(shelf)
+    before = shelf.beside if shelf.folder.exists() else {}
+    refuse(shelf, "correct", done["id"], error)
+    assert (shelf.beside if shelf.folder.exists() else {}) == before
+    assert "subtitle_retimed" not in {kind for kind, _ in shelf.events()}
+
+
+def test_after_a_refusal_it_can_be_tried_again(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    done = check(shelf, put(shelf))
+    kept = shelf.films.with_name("kept.srt")
+    (shelf.folder / SRT).rename(kept)
+    refuse(shelf, "correct", done["id"], "changed_since")
+    kept.rename(shelf.folder / SRT)
+    assert change(shelf, "correct", done["id"])["state"] == "corrected"
+
+
+def remove_original(shelf: Shelf) -> None:
+    [kept] = shelf.folder.glob(".submon-*.bak")
+    kept.unlink()
+
+
+@pytest.mark.parametrize(
+    ("happens", "error"),
+    [
+        (edit, "changed_since"),
+        (remove, "changed_since"),
+        (remove_original, "changed_since"),
+        (forbid, "not_allowed"),
+        (mark_away, "folder_away"),
+    ],
+)
+def test_undo_leaves_what_changed(
+    shelf: Shelf, quick: Say, happens: Callable[[Shelf], None], error: str
+) -> None:
+    quick(corrected(FITS))
+    id = check(shelf, put(shelf))["id"]
+    change(shelf, "correct", id)
+    happens(shelf)
+    before = shelf.beside
+    refuse(shelf, "undo", id, error)
+    assert shelf.beside == before
+    assert checks(shelf)[0]["state"] == "corrected"
+
+
+def test_a_check_is_asked_for_once(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    first = ask(shelf, id)
+    assert ask(shelf, id)["id"] == first["id"]
+    service_of(shelf.client).downloads.work_off()
+    second = check(shelf, id)
+    assert second["id"] != first["id"]
+    assert [each["id"] for each in checks(shelf)] == [second["id"]]
+
+
+def test_an_answer_about_another_version_is_not_told(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    check(shelf, id)
+    edit(shelf)
+    scan(shelf)
+    assert checks(shelf) == []
+    check(shelf, id)
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(MediaFile).values(version=MediaFile.version + 1))
+    assert checks(shelf) == []
+
+
+@pytest.mark.usefixtures("quick")
+def test_only_subtitles_of_this_video(shelf: Shelf) -> None:
+    put(shelf)
+    with sessions_of(shelf.client).begin() as db:
+        root = db.scalars(select(Root.id)).one()
+        other = SubtitleFile(root_id=root, raw_path=b"b.srt", path="b.srt", size=1, mtime_ns=1, match="none")
+        db.add(other)
+        db.flush()
+        strange = other.id
+    for id in (strange, 999):
+        shelf.refused("POST", f"/files/{shelf.file}/timing-checks", {"subtitle_id": id}, 404, "not_found")
+    shelf.refused("POST", "/files/999/timing-checks", {"subtitle_id": subtitle(shelf)}, 404, "not_found")
+    shelf.refused("GET", "/timing-checks", None, 404, "not_found", file=999)
+    for what in ("cancel", "correct", "undo"):
+        refuse(shelf, what, 999, "not_found", 404)
+
+
+def test_one_that_waits_can_be_cancelled(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    id = ask(shelf, put(shelf))["id"]
+    monkeypatch.setattr(run, "check_timing", lambda *_, **__: pytest.fail("it was read"))
+    assert change(shelf, "cancel", id)["state"] == "cancelled"
+    service_of(shelf.client).downloads.work_off()
+    assert checks(shelf)[0]["state"] == "cancelled"
+    assert change(shelf, "cancel", id)["state"] == "cancelled"
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """A check that takes until it is cancelled. Set once it has begun."""
+    begun = threading.Event()
+
+    def wait(*_: Any, cancel: threading.Event, **__: Any) -> SyncResult:
+        begun.set()
+        assert cancel.wait(20)
+        raise Cancelled
+
+    monkeypatch.setattr(run, "check_timing", wait)
+    return begun
+
+
+def test_one_that_runs_can_be_cancelled_and_the_next_goes_on(
+    shelf: Shelf, held: threading.Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    id = put(shelf)
+    downloads = service_of(shelf.client).downloads
+    downloads.start()
+    try:
+        first = ask(shelf, id)["id"]
+        assert held.wait(20)
+        assert checks(shelf)[0]["state"] == "checking"
+        monkeypatch.setattr(run, "check_timing", lambda *_, **__: IN_SYNC)
+        assert change(shelf, "cancel", first)["state"] == "cancelled"
+        ask(shelf, id)
+        for _ in range(400):
+            if checks(shelf)[0]["state"] == "done":
+                break
+            threading.Event().wait(0.05)
+        assert checks(shelf)[0]["state"] == "done"
+    finally:
+        downloads.stop(20)
+
+
+def test_stopping_ends_a_check_and_a_new_start_says_so(shelf: Shelf, held: threading.Event) -> None:
+    id = put(shelf)
+    downloads = service_of(shelf.client).downloads
+    downloads.start()
+    ask(shelf, id)
+    assert held.wait(20)
+    downloads.stop(20)
+    assert not downloads._thread.is_alive()
+    with sessions_of(shelf.client)() as db:
+        assert db.scalars(select(TimingCheck.state)).one() == "checking"
+    downloads.checks._cancels.clear()
+    downloads.recover()
+    [ended] = checks(shelf)
+    assert (ended["state"], ended["error"]) == ("failed", "interrupted")
+
+
+def test_recovery_leaves_what_was_just_asked_for(shelf: Shelf, quick: Say) -> None:
+    quick(IN_SYNC)
+    ask(shelf, put(shelf))
+    downloads = service_of(shelf.client).downloads
+    downloads.recover()
+    downloads.work_off()
+    assert checks(shelf)[0]["state"] == "done"
+
+
+def test_an_unexpected_error_ends_only_this_check(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail(video: Path, *_: Any, **__: Any) -> SyncResult:
+        raise RuntimeError(str(video))
+
+    monkeypatch.setattr(run, "check_timing", fail)
+    done = check(shelf, put(shelf))
+    assert (done["state"], done["error"]) == ("failed", "unexpected")
+    assert "RuntimeError" in caplog.text
+
+
+def test_a_removed_folder_ends_its_checks(shelf: Shelf, quick: Say) -> None:
+    quick(IN_SYNC)
+    ask(shelf, put(shelf))
+    with sessions_of(shelf.client).begin() as db:
+        db.delete(db.scalars(select(Root)).one())
+    service_of(shelf.client).downloads.work_off()
+    with sessions_of(shelf.client)() as db:
+        assert db.scalars(select(TimingCheck)).all() == []
+
+
+def test_one_change_at_a_time(shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch) -> None:
+    quick(corrected(FITS))
+    id = check(shelf, put(shelf))["id"]
+    downloads = service_of(shelf.client).downloads
+    real = downloads._files.replace
+    seen = []
+
+    def meanwhile(*args: Any) -> Any:
+        refuse(shelf, "correct", id, "in_progress")
+        refuse(shelf, "undo", id, "in_progress")
+        problem = real(*args)
+        downloads.work_off()
+        seen.append(checks(shelf)[0]["state"])
+        return problem
+
+    monkeypatch.setattr(downloads._files, "replace", meanwhile)
+    assert change(shelf, "correct", id)["state"] == "corrected"
+    assert seen == ["correcting"]
+    assert [kind for kind, _ in shelf.events()].count("subtitle_retimed") == 1
+
+
+@pytest.mark.parametrize("outcome", ["saved", "undone", "given_up"])
+def test_a_correction_that_was_held_up_is_noted_later(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    quick(corrected(FITS))
+    id = check(shelf, put(shelf))["id"]
+    downloads = service_of(shelf.client).downloads
+    with monkeypatch.context() as patch:
+
+        def replace(*args: Any) -> str:
+            args[-1]("0" * 32)
+            return "folder_not_writable"
+
+        patch.setattr(downloads._files, "replace", replace)
+        patch.setattr(downloads._files, "outcome", lambda *_: "open")
+        refuse(shelf, "correct", id, "folder_not_writable")
+        downloads.work_off()
+        [now] = checks(shelf)
+        assert (now["state"], now["is_active"]) == ("correcting", True)
+        assert ask(shelf, now["subtitle_id"])["id"] == id
+    monkeypatch.setattr(downloads._files, "outcome", lambda *_: outcome)
+    downloads.work_off()
+    [now] = checks(shelf)
+    expected = {
+        "saved": ("corrected", None),
+        "undone": ("done", None),
+        "given_up": ("failed", "unfinished_changes"),
+    }
+    assert (now["state"], now["error"]) == expected[outcome]
+
+
+def test_an_undo_that_was_held_up_is_noted_later(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick(corrected(FITS))
+    id = check(shelf, put(shelf))["id"]
+    change(shelf, "correct", id)
+    downloads = service_of(shelf.client).downloads
+    with monkeypatch.context() as patch:
+        patch.setattr(downloads._files, "undo", lambda *_: "unfinished_changes")
+        patch.setattr(downloads._files, "outcome", lambda *_: "open")
+        refuse(shelf, "undo", id, "unfinished_changes")
+        downloads.work_off()
+    assert checks(shelf)[0]["state"] == "corrected"
+    with sessions_of(shelf.client)() as db:
+        operation = db.get_one(TimingCheck, id).operation_id or ""
+    assert downloads._files.undo(1, shelf.films, shelf.films.resolve(), operation) is None
+    downloads.work_off()
+    assert checks(shelf)[0]["state"] == "undone"
+
+
+def test_a_download_can_be_undone_once_its_correction_is(shelf: Shelf, quick: Say) -> None:
+    shelf.site.content = EARLY
+    download = shelf.fetch()
+    shelf.settle()
+    quick(corrected(FITS))
+    id = check(shelf, subtitle(shelf))["id"]
+    change(shelf, "correct", id)
+    shelf.refused("POST", f"/downloads/{download['id']}/undo", None, 409, "changed_since")
+    change(shelf, "undo", id)
+    assert shelf.ask("POST", f"/downloads/{download['id']}/undo")["state"] == "undone"
+    assert shelf.beside == {}
+
+
+def test_a_download_comes_before_a_check(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    order = []
+
+    def note(video: Path, content: bytes, *_: Any, **__: Any) -> SyncResult:
+        order.append("check" if content == to_srt(TRUTH).encode() else "download")
+        return IN_SYNC
+
+    monkeypatch.setattr(run, "check_timing", note)
+    ask(shelf, put(shelf, to_srt(TRUTH).encode(), f"{NAME}.en.srt"))
+    shelf.request()
+    service_of(shelf.client).downloads.work_off()
+    assert order == ["download", "check"]

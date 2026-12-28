@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import {
   allowDownloads,
@@ -216,12 +216,77 @@ test("without a check of the timing, that is said and nothing is asked", async (
   await spanish(page).click();
   await get(page, "OTHER-DIALOGUE");
   await expect(said(page)).toContainText(`${FILM}.es.srt`, { timeout: 60_000 });
-  await expect(said(page)).toContainText("Timing not checked.");
+  await expect(said(page)).toContainText("Timing not checked when it was saved.");
   await expect(said(page)).not.toContainText("fits");
   await look(page, "21-not-checked");
   await page.goto("/settings/reading");
   await expect(page.getByLabel("Check the timing of downloads")).toHaveValue("never");
   await look(page, "22-setting");
+});
+
+const timing = (page: Page) => page.locator(".timing").first();
+
+test("the timing of a subtitle that is there is checked, corrected and put back", async ({
+  page,
+  submon,
+}) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "movie");
+  await send(page, "PATCH", "/settings", { timing_check: "never" });
+  await open(page);
+  await spanish(page).click();
+  await get(page, "3-SECONDS-EARLY");
+  await expect(said(page)).toContainText("Timing not checked when it was saved.", { timeout: 60_000 });
+  const path = `${submon.files}/films/${FILM}/${FILM}.es.srt`;
+  const original = readFileSync(path);
+  await expect(timing(page)).toBeVisible({ timeout: 20_000 });
+  await look(page, "70-can-be-checked");
+  await timing(page).getByRole("button", { name: "Check timing" }).click();
+  await expect(timing(page)).toContainText("The text comes 3.0 seconds too early", { timeout: 60_000 });
+  await expect(timing(page).getByRole("status")).toBeFocused();
+  await look(page, "71-off");
+  await page.reload();
+  await timing(page).getByRole("button", { name: "Correct it" }).click();
+  await expect(timing(page)).toContainText("the text was moved 3.0 seconds later. The original is kept.");
+  expect(readFileSync(path).equals(original)).toBe(false);
+  await expect(page.getByText(/bak/)).toHaveCount(0);
+  await look(page, "72-corrected");
+  await timing(page).getByRole("button", { name: "Check timing" }).click();
+  await expect(timing(page)).toContainText("The timing fits a text inside the video.", { timeout: 60_000 });
+  await look(page, "73-fits-after-a-correction");
+  await timing(page).getByRole("button", { name: "Undo" }).click();
+  await expect(timing(page)).toContainText("The original subtitle is back.", { timeout: 20_000 });
+  expect(readFileSync(path).equals(original)).toBe(true);
+  await look(page, "74-put-back");
+  await page.goto("/activity?tab=history");
+  await page.getByRole("button", { name: /Timing of a subtitle corrected/ }).click();
+  await expect(page.getByText("The timing was moved 3.0 seconds later")).toBeVisible();
+  await expect(page.getByText("Original subtitle put back")).toBeVisible();
+  await look(page, "75-history");
+});
+
+test("the inspector checks the timing too, and a likely correction is said to be one", async ({
+  page,
+  submon,
+}) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "movie");
+  await send(page, "PATCH", "/settings", { timing_check: "never" });
+  await open(page);
+  await spanish(page).click();
+  await get(page, "LIKELY-CORRECTION");
+  await expect(said(page)).toContainText("Timing not checked when it was saved.", { timeout: 60_000 });
+  await untilIdle(page);
+  await page.goto("/library?q=winter");
+  await page.getByRole("row", { name: /Winter Light 1980/ }).click();
+  await timing(page).getByRole("button", { name: "Check timing" }).click();
+  await expect(timing(page)).toContainText("likely, but not certain: it moves the text 3.0 seconds later", {
+    timeout: 60_000,
+  });
+  await look(page, "76-inspector-likely", BESIDE);
+  await timing(page).getByRole("button", { name: "Use this correction" }).click();
+  await expect(timing(page)).toContainText("The original is kept.");
+  await look(page, "77-inspector-corrected", BESIDE);
 });
 
 test("a profile that wants a region sets those without one apart", async ({ page, submon }) => {

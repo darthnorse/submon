@@ -158,8 +158,8 @@ These lines can be added to `.env`. Run `docker compose up --detach` after a cha
 
 ## Get missing subtitles
 
-SubMon finds subtitles on OpenSubtitles.com and saves one beside its video when you tap *Get*. It never changes a video
-and never replaces a file that is there. *Undo* removes what it saved. This takes four steps, in this order.
+SubMon finds subtitles on OpenSubtitles.com and saves one beside its video when you tap *Get*. It never changes a video,
+and a download never replaces a file that is there. *Undo* removes what it saved. This takes four steps, in this order.
 
 When you search, SubMon sends the site what your media server says the video is, such as its title, year and IMDb
 number, the language, and a fingerprint of the file: 16 characters worked out from its size, its first 64 KB and its
@@ -232,7 +232,17 @@ A film or an episode with a missing subtitle now has the button *Search*.
 SubMon compares each subtitle it downloads with the video and moves the text when it comes too early or too late. For
 that it can read the whole video, which takes minutes for a large one on a slow disk. In *Settings*, then *Reading*, you
 can turn that off for all downloads, or only for those that the site knows for exactly your file. A subtitle that was
-saved without it says *Timing not checked*. Its language is checked in any case.
+saved without it says *Timing not checked when it was saved*. Its language is checked in any case.
+
+### Check the timing of any subtitle
+
+Every text subtitle beside a video has the button *Check timing* on the page of the title, also those that SubMon did
+not save. The check only reads, and says whether the text fits, or by how much it is off. When it is off, *Correct it*
+changes the times in the file and nothing else. This is the only case in which SubMon replaces a file that is there.
+
+SubMon keeps the original beside the new file, under a hidden name such as `.submon-0123abcd.bak`, which media servers
+do not list. *Undo the correction* puts it back, unless the corrected file was changed meanwhile. SubMon never deletes
+an original. You can delete it yourself when you are happy with the correction, which then can no longer be undone.
 
 If your media server does not show a new subtitle at once, let it scan its library.
 

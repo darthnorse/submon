@@ -1,9 +1,10 @@
 import errno
+import hashlib
 import logging
 import os
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 import pytest
@@ -248,3 +249,18 @@ def test_a_recovery_that_hangs_changes_nothing_once_it_was_given_up(
     assert {path.name: path.read_bytes() for path in root.iterdir()} == before
     assert journal.unfinished() == []
     assert len(journal.unfinished(with_given_up=True)) == 1
+
+
+def test_a_replaced_file_stays_beside_the_new_one(library_files: LibraryFiles, root: Path) -> None:
+    told: list[str] = []
+    before = len(b"old"), hashlib.sha256(b"old").hexdigest()
+    place = 1, root, root.resolve(), PurePath("film.srt")
+    assert library_files.replace(*place, b"new", (3, "0" * 64), told.append) == "changed_since"
+    assert (root / "film.srt").read_bytes() == b"old"
+    assert library_files.replace(*place, b"new", before, told.append) is None
+    assert (root / "film.srt").read_bytes() == b"new"
+    [kept] = root.glob(".submon-*")
+    assert kept.read_bytes() == b"old"
+    assert library_files.outcome(1, told[-1]) == "saved"
+    assert library_files.undo(1, root, root.resolve(), told[-1]) is None
+    assert {path.name: path.read_bytes() for path in root.iterdir()} == {"film.srt": b"old"}

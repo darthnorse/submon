@@ -11,6 +11,7 @@ import type {
   ReviewTab,
   Settings,
   SubtitleFile,
+  TimingCheck,
   VideoFile,
 } from "../api";
 import type { components } from "../api-types";
@@ -298,6 +299,26 @@ export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
   rate_limit: "OpenSubtitles.com allows no more for now. Try again later.",
   permanent: "OpenSubtitles.com gave an answer that SubMon cannot use. Take another result.",
 };
+/** Why the timing of a subtitle that is there could not be checked. */
+export const CHECK_PROBLEMS: Record<NonNullable<TimingCheck["error"]>, string> = {
+  too_large: "This file is too large for a subtitle, so its timing cannot be checked.",
+  web_page: "This file is a web page and not a subtitle.",
+  archive: "This file is an archive and not a subtitle.",
+  empty: "This file is empty.",
+  not_subtitle: "SubMon cannot read this file as a subtitle with times, so its timing cannot be checked.",
+  too_few_lines: "This file has fewer than five lines, too few to compare them with the video.",
+  picture: "This subtitle holds pictures and no text, so its timing cannot be checked.",
+  subtitle_changed:
+    "The subtitle was changed or removed since SubMon last looked. Scan its folder, then check it again.",
+  subtitle_unreadable: "SubMon cannot read this file. Check its permissions, then try again.",
+  video_changed:
+    "The video was changed or removed since SubMon last looked. Scan its folder, then try again.",
+  folder_away: "The folder of this video was not available. Bring its disk or share back, then try again.",
+  interrupted: "SubMon ended before the check did. Check the timing again.",
+  unexpected: DOWNLOAD_PROBLEMS.unexpected,
+  unfinished_changes:
+    "The correction was not finished, and its library folder no longer waits for that. If the subtitle is missing, its original is beside the video, in a file with a hidden name that starts with .submon-",
+};
 /** In the settings, beside the account itself. */
 export const ACCOUNT_PROBLEMS: Record<NonNullable<Provider["problem"]>, string> = {
   no_app_key:
@@ -502,6 +523,8 @@ export const EVENT_KINDS: Record<EventKind, string> = {
   settings_changed: "Settings",
   subtitle_saved: "Subtitle downloaded",
   subtitle_undone: "Download undone",
+  subtitle_retimed: "Timing corrected",
+  subtitle_restored: "Correction undone",
 };
 
 /** Why something is in the history. The API does not list these codes, so an unknown one is not told. */

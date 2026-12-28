@@ -101,6 +101,23 @@ ACTIVE_DOWNLOADS = (
 )  # fmt: skip
 
 
+class CheckOfTiming(StrEnum):
+    """Where a check of the timing that the owner asked for is."""
+
+    WAITING = "waiting"
+    CHECKING = "checking"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    CORRECTING = "correcting"
+    """The change of the file began and its end was not stored yet."""
+    CORRECTED = "corrected"
+    UNDONE = "undone"
+
+
+ACTIVE_CHECKS = (CheckOfTiming.WAITING, CheckOfTiming.CHECKING, CheckOfTiming.CORRECTING)
+
+
 class Actor(StrEnum):
     """Who started something."""
 
@@ -127,6 +144,8 @@ class EventKind(StrEnum):
     SETTINGS_CHANGED = "settings_changed"
     SUBTITLE_SAVED = "subtitle_saved"
     SUBTITLE_UNDONE = "subtitle_undone"
+    SUBTITLE_RETIMED = "subtitle_retimed"
+    SUBTITLE_RESTORED = "subtitle_restored"
 
 
 class UTCDateTime(TypeDecorator[datetime]):
@@ -470,6 +489,32 @@ class Download(Base):
     """An undo began and its end was not stored yet."""
     error_code: Mapped[str | None]
     retry_at: Mapped[datetime | None]
+    asked_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+
+
+class TimingCheck(Base):
+    """A subtitle file that the owner wants compared with a video. Kept while a correction can be undone."""
+
+    __tablename__ = "timing_check"
+    __table_args__ = (Index(None, "state"), _NEVER_REUSED)
+
+    subtitle_file_id: Mapped[int] = _ref("subtitle_file.id", index=True)
+    subtitle_version: Mapped[int]
+    media_file_id: Mapped[int] = _ref("media_file.id", index=True)
+    file_version: Mapped[int]
+    state: Mapped[CheckOfTiming] = mapped_column(_one_of(CheckOfTiming), default=CheckOfTiming.WAITING)
+    sync: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    content: Mapped[bytes | None] = mapped_column(deferred=True)
+    """The subtitle with its times corrected, until that is saved."""
+    size: Mapped[int | None]
+    sha256: Mapped[str | None]
+    """Of the subtitle as it was compared. Nothing else is ever replaced."""
+    operation_id: Mapped[str | None]
+    """In the journal of the library folder. Set before the first change there."""
+    undoing: Mapped[bool] = mapped_column(default=False)
+    """An undo began and its end was not stored yet."""
+    error_code: Mapped[str | None]
     asked_at: Mapped[datetime]
     ended_at: Mapped[datetime | None]
 

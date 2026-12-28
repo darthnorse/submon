@@ -76,6 +76,7 @@ export type Provider = Schemas["ProviderItem"];
 export type Search = Schemas["SearchItem"];
 export type FoundSubtitle = Schemas["FoundItem"];
 export type Download = Schemas["DownloadItem"];
+export type TimingCheck = Schemas["TimingCheckItem"];
 export type PlexSignInState = Schemas["PlexSignInState"];
 
 /** What went wrong, in words for the owner. */
@@ -235,6 +236,24 @@ export async function noteDownload(download: Download) {
   queryClient.setQueryData(queryKey, (before = []) =>
     [download, ...before.filter(({ id }) => id !== download.id)].sort((one, other) => other.id - one.id),
   );
+}
+
+/** Of the subtitles beside one video, the newest first. */
+export const timingChecksQuery = (file: number) =>
+  queryOptions({
+    queryKey: ["timing checks", file],
+    queryFn: async ({ signal }) =>
+      (await ok(api.GET("/api/v1/timing-checks", { params: { query: { file } }, signal }))).items,
+  });
+
+/** As for a download. The next look says what else the change ended. */
+export async function noteTimingCheck(check: TimingCheck) {
+  const { queryKey } = timingChecksQuery(check.file_id);
+  await queryClient.cancelQueries({ queryKey });
+  queryClient.setQueryData(queryKey, (before = []) =>
+    [check, ...before.filter(({ id }) => id !== check.id)].sort((one, other) => other.id - one.id),
+  );
+  queryClient.invalidateQueries({ queryKey });
 }
 
 /** The default one first. */

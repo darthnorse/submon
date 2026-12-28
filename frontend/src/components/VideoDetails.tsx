@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { type Lane, profilesQuery, type SubtitleFile, type Track, type VideoFile } from "../api";
 import { FileState } from "./FileState";
 import { useSubtitleFinder } from "./FindSubtitle";
@@ -9,6 +9,7 @@ import { Mark } from "./Mark";
 import { useIsNarrow } from "./narrow";
 import { Path } from "./Path";
 import { FORMS, isAway, languageFrom, WANTS_NONE, whyNoLanguages } from "./reasons";
+import { ChecksUnread, isCheckable, TimingCheck, type TimingChecks, useTimingChecks } from "./TimingCheck";
 import { count, parted, runningTime, size } from "./text";
 
 interface Props {
@@ -25,10 +26,12 @@ export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
   const [folder, name] = parted(file.path);
   const audio = file.tracks.filter(({ kind }) => kind === "audio");
   const { data: profiles = [] } = useQuery(profilesQuery);
-  const finder = useSubtitleFinder(file, () => {
-    // What is on the page stays, and the next look follows.
+  // What is on the page stays, and the next look follows.
+  const lookAgain = () => {
     onAsked().catch(() => {});
-  });
+  };
+  const finder = useSubtitleFinder(file, lookAgain);
+  const timing = useTimingChecks(file, lookAgain);
   // Its coverage is not kept while its folder is away, and nor is that of a file that is gone.
   const isThere = !isAway(file);
   const whyEmpty = whyNoLanguages(!isThere, file.profile ? [file.profile.id] : [], profiles);
@@ -56,7 +59,9 @@ export function VideoDetails({ file, names, lanes, isNamed, onAsked }: Props) {
             lanes={lanes.data?.items ?? []}
             hasCounts={isThere}
             isWorkedOut={file.languages.length > 0 || wantsNone}
+            timing={timing}
           />
+          <ChecksUnread timing={timing} />
         </section>
         <aside>
           <h3>File</h3>
@@ -131,6 +136,8 @@ interface Subtitle {
   /** The languages of the profile that it satisfies. */
   countsFor: string[];
   mayBeOfAnother: boolean;
+  /** Its file, when its times can be compared with the video. */
+  checkable: SubtitleFile | undefined;
 }
 
 /** Whether a label names this language and no variant of it. Labels of SubMon's own, such as "pob", do not. */
@@ -165,6 +172,7 @@ function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
     knownFrom: language === null ? label : isTold ? "Track label and title" : "Track label",
     countsFor,
     mayBeOfAnother: false,
+    checkable: undefined,
   };
 }
 
@@ -185,6 +193,7 @@ function ofFile(subtitle: SubtitleFile, file: VideoFile, names: Names, lanes: La
     knownFrom: languageFrom(subtitle, names.exact),
     countsFor,
     mayBeOfAnother: match !== "exact",
+    checkable: isCheckable(subtitle) ? subtitle : undefined,
   };
 }
 
@@ -194,9 +203,10 @@ interface SubtitlesProps {
   lanes: Lane[];
   hasCounts: boolean;
   isWorkedOut: boolean;
+  timing: TimingChecks;
 }
 
-function Subtitles({ file, names, lanes, hasCounts, isWorkedOut }: SubtitlesProps) {
+function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: SubtitlesProps) {
   const isNarrow = useIsNarrow();
   const found = [
     ...file.tracks.filter(({ kind }) => kind === "subtitle").map((track) => ofTrack(track, file, names)),
@@ -208,6 +218,7 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut }: SubtitlesProp
         {file.state === "ok" ? "There are none." : "None are beside it. What is inside is not known yet."}
       </p>
     );
+  const columns = (isNarrow ? 1 : 5) + (hasCounts ? 1 : 0);
   return (
     <table>
       <thead>
@@ -234,34 +245,43 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut }: SubtitlesProp
           );
           const form = each.form && FORMS[each.form];
           return (
-            <tr key={each.key}>
-              <th scope="row">
-                <bdi>{each.language}</bdi>
-                {form && <span className="quiet">, {form.toLowerCase()}</span>}
-                {each.title && <span className="quiet block">{each.title}</span>}
-                {isNarrow && (
-                  <span className="quiet block">
-                    {where} <span className="block">{each.format}</span>
-                    <span className="block">{each.knownFrom}</span>
-                  </span>
+            <Fragment key={each.key}>
+              <tr>
+                <th scope="row">
+                  <bdi>{each.language}</bdi>
+                  {form && <span className="quiet">, {form.toLowerCase()}</span>}
+                  {each.title && <span className="quiet block">{each.title}</span>}
+                  {isNarrow && (
+                    <span className="quiet block">
+                      {where} <span className="block">{each.format}</span>
+                      <span className="block">{each.knownFrom}</span>
+                    </span>
+                  )}
+                </th>
+                {!isNarrow && (
+                  <>
+                    <td>{where}</td>
+                    <td>{each.format}</td>
+                    <td className="num-facts">{each.lines !== undefined && count(each.lines)}</td>
+                    <td className="quiet">{each.knownFrom}</td>
+                  </>
                 )}
-              </th>
-              {!isNarrow && (
-                <>
-                  <td>{where}</td>
-                  <td>{each.format}</td>
-                  <td className="num-facts">{each.lines !== undefined && count(each.lines)}</td>
-                  <td className="quiet">{each.knownFrom}</td>
-                </>
+                {hasCounts && (
+                  <td className="quiet">
+                    {each.mayBeOfAnother
+                      ? "Nothing: it may belong to another video"
+                      : each.countsFor.join(", ") || (isWorkedOut ? "Nothing" : "Not checked yet")}
+                  </td>
+                )}
+              </tr>
+              {each.checkable && hasCounts && (
+                <tr className="below">
+                  <td colSpan={columns}>
+                    <TimingCheck timing={timing} subtitle={each.checkable} />
+                  </td>
+                </tr>
               )}
-              {hasCounts && (
-                <td className="quiet">
-                  {each.mayBeOfAnother
-                    ? "Nothing: it may belong to another video"
-                    : each.countsFor.join(", ") || (isWorkedOut ? "Nothing" : "Not checked yet")}
-                </td>
-              )}
-            </tr>
+            </Fragment>
           );
         })}
       </tbody>
