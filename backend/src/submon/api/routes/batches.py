@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import Session
 
 from submon.api.errors import ApiError, not_found
@@ -25,10 +25,11 @@ from submon.api.service import Snapshot
 from submon.db.models import Batch, BatchItem, Download, MediaFile
 from submon.downloads.batches import MoreMissing, NothingMissing
 from submon.downloads.gaps import find_gaps
-from submon.downloads.outcomes import GROUPS, OUTCOME
+from submon.downloads.outcomes import GROUPS, OUTCOME, Group
 from submon.library.titles import places_of
 
 _MOST_SHOWN = 100
+_OPEN: tuple[Group, ...] = ("waiting", "working", "for_you")
 
 router = APIRouter()
 
@@ -67,8 +68,16 @@ def start_batch(body: BatchBody, sessions: FreeSessions, downloads: Queue) -> Ba
 
 @router.get("/batches")
 def list_batches(db: Snapshot) -> Page[BatchDetail]:
-    """The newest first."""
-    rows = db.scalars(select(Batch).order_by(Batch.id.desc()).limit(_MOST_SHOWN)).all()
+    """The newest first. Older ones are left out unless something of them goes on or waits for the owner."""
+    newest = select(Batch.id).order_by(Batch.id.desc()).limit(_MOST_SHOWN)
+    open_ones = (
+        select(BatchItem.batch_id)
+        .outerjoin(Download, Download.id == BatchItem.download_id)
+        .where(OUTCOME.in_([each for group in _OPEN for each in GROUPS[group]]))
+    )
+    rows = db.scalars(
+        select(Batch).where(or_(Batch.id.in_(newest), Batch.id.in_(open_ones))).order_by(Batch.id.desc())
+    ).all()
     return Page.whole(_details(db, rows))
 
 

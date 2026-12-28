@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { type Language, type Profile, profilesQuery, queryClient, type Rule } from "../api";
-import { later, page, refusal, serve, show } from "../test-api";
+import { idle, later, page, refusal, serve, show } from "../test-api";
 import { foundFirst, inOrder, Languages, matching, moved, rulesFor } from "./Languages";
 
 const language = (code: string, name: string, files = 0, variants: string[] = [code]): Language => ({
@@ -75,10 +75,7 @@ function showPage(change: Parameters<typeof serve>[0][string], onSaved = vi.fn()
   const sent = serve({
     "GET /languages": () => page(...all),
     "GET /profiles": () => page(stored.now),
-    "GET /progress": () => [
-      200,
-      { scans: 0, waiting: 0, probes: 0, checks: 0, evaluations: 0, subtitles: 0 },
-    ],
+    "GET /progress": () => [200, idle],
     "PUT /profiles/1": change,
   });
   return { ...show(<Languages onSaved={onSaved} />), sent, stored, onSaved };

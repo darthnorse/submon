@@ -49,8 +49,8 @@ export function PickBar({ selected, titles, profiles, names, others, onClear, on
   const bar = useRef<HTMLElement>(null);
   const [chosen, setChosen] = useState("");
   const [asked, setAsked] = useState<Asked | null>(null);
-  // The last title can go from the library while the dialog is open.
   const [lacking, setLacking] = useState<Omit<Asked, "profile"> | null>(null);
+  // The last title can go from the library while the dialog is open.
   const isShown = selected > 0 || asked !== null || lacking !== null;
   useAboveKeyboard(bar, isShown);
   const profile = profiles.find(({ id }) => `${id}` === chosen) ?? null;

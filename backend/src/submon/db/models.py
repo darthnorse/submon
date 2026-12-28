@@ -521,6 +521,8 @@ class Batch(Base):
     season: Mapped[int | None]
     titles: Mapped[int]
     asked_at: Mapped[datetime]
+    is_cancelled: Mapped[bool] = mapped_column(default=False)
+    """What was handed over and not fetched then does not wait again."""
     held_by: Mapped[str | None]
     """Why the whole batch waits, until `retry_at`."""
     retry_at: Mapped[datetime | None]
@@ -543,8 +545,10 @@ class BatchItem(Base):
     state: Mapped[ItemState] = mapped_column(_one_of(ItemState), default=ItemState.WAITING)
     error_code: Mapped[str | None]
     tries: Mapped[int] = mapped_column(default=0)
-    """Searches to which no answer came."""
+    """Searches and downloads to which no answer came."""
     retry_at: Mapped[datetime | None]
+    wish: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """What the profile asked for when its download was chosen."""
     download_id: Mapped[int | None] = _ref("download.id", ondelete="SET NULL", index=True)
 
 

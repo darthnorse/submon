@@ -19,8 +19,8 @@ interface Props {
     place: number;
     onSelect: (id: number) => void;
   };
-  /** With them each row begins with a box, and only that ticks it. */
-  ticks?: {
+  /** Each row begins with a box, and only that ticks it. */
+  ticks: {
     isOn: (id: number) => boolean;
     onTick: (ids: number[], isOn: boolean) => void;
     /** All from one title to another, of which some are not loaded. */
@@ -61,7 +61,7 @@ export function TitleTable(props: Props) {
     toShow.current = id;
   }
   function tick(title: ListedTitle) {
-    ticks?.onTick([title.id], !ticks.isOn(title.id));
+    ticks.onTick([title.id], !ticks.isOn(title.id));
     ticked(title.id);
   }
   function tickRange(from: number, to: number) {
@@ -69,9 +69,9 @@ export function TitleTable(props: Props) {
       number,
       number,
     ];
-    if (first < 0 || last < 0) ticks?.onTickRange(from, to);
+    if (first < 0 || last < 0) ticks.onTickRange(from, to);
     else
-      ticks?.onTick(
+      ticks.onTick(
         titles.slice(Math.min(first, last), Math.max(first, last) + 1).map(({ id }) => id),
         true,
       );
@@ -81,7 +81,7 @@ export function TitleTable(props: Props) {
   function onClick(event: MouseEvent<HTMLTableRowElement>, title: ListedTitle) {
     const isOn = (selector: string) => event.target instanceof Element && event.target.closest(selector);
     if (isOn("a")) return;
-    if (ticks && isOn(".tick-box")) {
+    if (isOn(".tick-box")) {
       const from = lastTicked.current;
       if (event.shiftKey && from !== null && ticks.isOn(from)) tickRange(from, title.id);
       else tick(title);
@@ -95,12 +95,12 @@ export function TitleTable(props: Props) {
     const { target, currentTarget, key } = event;
     const row = target instanceof HTMLElement && target.matches("tr[data-row]") ? target : null;
     if (!selection || !(row || target === currentTarget)) return;
-    if (event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && !ticks)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     // The table has the focus when its row is too far away to be drawn, or none had it yet.
     const known = list.focusedPlace();
     const place = known ?? list.firstPlace();
     const title = titles[place - skip];
-    if (row && title && ticks && key === " ") {
+    if (row && title && key === " ") {
       event.preventDefault();
       return tick(title);
     }
@@ -133,12 +133,10 @@ export function TitleTable(props: Props) {
     >
       <thead>
         <tr aria-rowindex={1}>
-          {ticks && (
-            <th scope="col" className="tick-box">
-              <AllBox id={allBox} {...ticks} />
-            </th>
-          )}
-          {ticks && !selection ? (
+          <th scope="col" className="tick-box">
+            <AllBox id={allBox} {...ticks} />
+          </th>
+          {!selection ? (
             <th scope="col" aria-label="Title">
               <label htmlFor={allBox}>Select all</label>
             </th>
@@ -174,22 +172,20 @@ export function TitleTable(props: Props) {
               })}
               onClick={(event) => onClick(event, title)}
             >
-              {ticks && (
-                <td
-                  className="tick-box"
-                  // Shift and a click would mark the text in between.
-                  onMouseDown={(event) => event.shiftKey && event.preventDefault()}
-                >
-                  {/* The click goes on to the row, so that all of the cell ticks. */}
-                  <input
-                    type="checkbox"
-                    aria-label={title.name}
-                    checked={ticks.isOn(title.id)}
-                    readOnly
-                    tabIndex={selection && -1}
-                  />
-                </td>
-              )}
+              <td
+                className="tick-box"
+                // Shift and a click would mark the text in between.
+                onMouseDown={(event) => event.shiftKey && event.preventDefault()}
+              >
+                {/* The click goes on to the row, so that all of the cell ticks. */}
+                <input
+                  type="checkbox"
+                  aria-label={title.name}
+                  checked={ticks.isOn(title.id)}
+                  readOnly
+                  tabIndex={selection && -1}
+                />
+              </td>
               <th scope="row">
                 <Link to={pageOf(title)} tabIndex={selection && -1}>
                   <bdi>{title.name}</bdi>
@@ -258,7 +254,7 @@ function AllBox({ id, reach, onTickAll }: { id: string } & Pick<Ticks, "reach" |
     </label>
   );
 }
-type Ticks = NonNullable<Props["ticks"]>;
+type Ticks = Props["ticks"];
 
 function Cell({ title, language }: { title: ListedTitle; language: string }) {
   const state = statesOf(title).find((each) => each.language === language);

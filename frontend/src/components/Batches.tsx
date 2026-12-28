@@ -20,7 +20,7 @@ import { Button } from "./Button";
 import { DownloadState } from "./DownloadState";
 import { Empty } from "./Empty";
 import { Failure } from "./Failure";
-import { DOWNLOADS, toBatch } from "./GetMissing";
+import { DOWNLOADS, sumOf, toBatch } from "./GetMissing";
 import { type Names, useLanguageNames } from "./LanguageTag";
 import { Gap, LongList } from "./LongList";
 import { Path } from "./Path";
@@ -182,7 +182,7 @@ export function OneBatch({ id, show }: { id: number; show: BatchShow }) {
   if (!batch || !names) return null;
   const { counts } = batch;
   const { data } = list;
-  const numbers = { ...counts, all: Object.values(counts).reduce((sum, each) => sum + each, 0) };
+  const numbers = { ...counts, all: sumOf(counts) };
   return (
     <>
       {back}
@@ -195,7 +195,7 @@ export function OneBatch({ id, show }: { id: number; show: BatchShow }) {
       <Tabs
         label="Subtitles"
         tabs={(Object.keys(SHOWN) as BatchShow[]).map((each) => ({
-          to: `?tab=downloads&batch=${id}${each === "all" ? "" : `&show=${each}`}`,
+          to: `${toBatch(id)}${each === "all" ? "" : `&show=${each}`}`,
           text: SHOWN[each],
           count: numbers[each],
           current: each === show,
@@ -272,7 +272,9 @@ function outcomeSaid({ outcome, error }: BatchItem): string {
     case "unsure":
       return "Something was found, but SubMon is not sure that it fits, so nothing was fetched. Open the title and search there to choose one.";
     case "nothing_found":
-      return "OpenSubtitles.com has none for this video. New ones are added every day.";
+      return error === "none_left"
+        ? "OpenSubtitles.com has only those that you did not keep, or that could not be used."
+        : "OpenSubtitles.com has none for this video. New ones are added every day.";
     case "settled":
       return "SubMon was not sure of what it found. The video has one by now.";
     case "skipped":

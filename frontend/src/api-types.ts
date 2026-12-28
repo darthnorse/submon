@@ -975,7 +975,7 @@ export interface paths {
         };
         /**
          * List Batches
-         * @description The newest first.
+         * @description The newest first. Older ones are left out unless something of them goes on or waits for the owner.
          */
         get: operations["list_batches_api_v1_batches_get"];
         put?: never;
@@ -1267,7 +1267,7 @@ export interface components {
             language: string;
             outcome: components["schemas"]["Outcome"];
             /** Error */
-            error: components["schemas"]["Problem"] | ("not_missing" | "under_way") | null;
+            error: components["schemas"]["Problem"] | ("not_missing" | "under_way" | "none_left") | null;
             download: components["schemas"]["DownloadItem"] | null;
         };
         /**

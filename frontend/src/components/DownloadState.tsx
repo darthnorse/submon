@@ -26,7 +26,7 @@ interface Props {
   /** The owner has just asked for it, so that the focus goes along with it. */
   isOwn: boolean;
   onTouched: () => void;
-  /** After an answer or Undo. */
+  /** After an answer or Undo, also one that came from elsewhere. */
   onChanged?: () => void;
 }
 
@@ -48,8 +48,10 @@ export function DownloadState({ download, names, isOwn, onTouched, onChanged }: 
       onChanged?.();
     } catch (error) {
       // It can have gone on meanwhile, here or from another device.
-      if (error instanceof ApiProblem && error.code.startsWith("nothing_"))
+      if (error instanceof ApiProblem && error.code.startsWith("nothing_")) {
+        onChanged?.();
         await askAgain(downloadsQuery(file_id));
+      }
       throw error;
     }
   });

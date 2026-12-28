@@ -1,47 +1,25 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import type { Batch, BatchItem, Download } from "../api";
+import type { BatchItem, Download } from "../api";
 import Activity from "../pages/Activity";
-import { type Answers, type Asked, address, idle, page, serve, show } from "../test-api";
+import {
+  type Answers,
+  type Asked,
+  address,
+  batch,
+  download,
+  idle,
+  page,
+  refusal,
+  serve,
+  show,
+} from "../test-api";
 
-const batch = (
-  values: Partial<Omit<Batch, "counts">> = {},
-  counts: Partial<Batch["counts"]> = {},
-): Batch => ({
-  id: 7,
-  title_id: 4,
-  name: "Show",
-  season: 2,
-  titles: 1,
-  asked_at: "2026-12-28T01:00:00Z",
-  held_by: null,
-  retry_at: null,
-  ...values,
-  counts: { waiting: 0, working: 0, for_you: 0, saved: 0, not_saved: 0, ...counts },
-});
-const download = (values: Partial<Download>): Download => ({
-  id: 3,
-  file_id: 5,
-  language: "sv",
-  language_name: "Swedish",
-  form: "full",
-  release: "Release.a",
-  machine_translated: false,
-  same_file: false,
+const question: Partial<Download> = {
   state: "asking",
   question: "language_unconfirmed",
   detected: { language: "sv", runner_up: "nb", reason: "close_languages" } as Download["detected"],
-  timing: null,
-  path: null,
-  error: null,
-  retry_at: null,
-  asked_at: "2026-12-28T01:00:00Z",
-  ended_at: null,
-  is_active: true,
-  can_discard: true,
-  can_undo: false,
-  ...values,
-});
+};
 const item = (id: number, outcome: BatchItem["outcome"], values: Partial<BatchItem> = {}): BatchItem => ({
   id,
   file_id: id,
@@ -164,21 +142,21 @@ test("one of them shows each subtitle, and why it was not saved", async () => {
 });
 
 test("a question is answered in the list", async () => {
-  let now = item(1, "asking", { download: download({}) });
+  let now = item(1, "asking", { download: download(question) });
   const sent = open("?tab=downloads&batch=7", {
     "GET /batches": () => page(batch()),
     "GET /batches/7": () => [200, batch({}, now.outcome === "asking" ? { for_you: 1 } : { saved: 1 })],
     "GET /batches/7/items": () => page(now),
     "POST /downloads/3/answer": () => {
       const saved = download({
-        ...{ state: "saved", question: null, is_active: false, can_discard: false, can_undo: true },
+        ...{ state: "saved", can_undo: true },
         ...{ path: "Show/1.sv.srt", ended_at: "2026-12-28T01:02:00Z" },
       });
       now = item(1, "saved", { download: saved });
       return [200, saved];
     },
   });
-  await screen.findByText(/cannot tell from the text for certain that it is .Swedish/);
+  await screen.findByText(/cannot tell from the text for certain that it is .Spanish/);
   fireEvent.click(screen.getByRole("button", { name: "Save it anyway" }));
   await screen.findByText("1.sv.srt");
   expect(sent.map(({ path, body }) => [path, body])).toEqual([["/downloads/3/answer", { answer: "save" }]]);
@@ -188,4 +166,29 @@ test("a question is answered in the list", async () => {
 test("one that is gone says so", async () => {
   open("?tab=downloads&batch=70", { "GET /batches": () => page() });
   await screen.findByText("These downloads are not known any more.");
+});
+
+test("a question that was answered elsewhere goes when the answer is refused", async () => {
+  let now = item(1, "asking", { download: download(question) });
+  open("?tab=downloads&batch=7", {
+    "GET /batches": () => page(batch()),
+    "GET /batches/7": () => [200, batch({}, { for_you: 1 })],
+    "GET /batches/7/items": () => page(now),
+    "POST /downloads/3/answer": () => {
+      now = item(1, "refused", { download: download({ state: "refused", error: "discarded" }) });
+      return refusal(409, "nothing_asked", "It asks nothing any more.");
+    },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Save it anyway" }));
+  await screen.findByText(/You discarded it/);
+  expect(screen.queryByRole("button", { name: "Save it anyway" })).toBeNull();
+});
+
+test("a result that was not kept is not said to be missing at the site", async () => {
+  open("?tab=downloads&batch=7", {
+    "GET /batches": () => page(batch()),
+    "GET /batches/7": () => [200, batch({}, { not_saved: 1 })],
+    "GET /batches/7/items": () => page(item(1, "nothing_found", { error: "none_left" })),
+  });
+  await screen.findByText(/has only those that you did not keep/);
 });

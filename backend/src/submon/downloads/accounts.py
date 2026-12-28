@@ -116,8 +116,11 @@ class Accounts:
                 self._open = None
             db.execute(delete(ProviderAccount).where(ProviderAccount.provider == PROVIDER))
 
-    def search(self, video: VideoQuery, languages: frozenset[str]) -> tuple[list[Candidate], Quota | None]:
-        """What was found, and what is left of the allowance if that can be learned."""
+    def search(
+        self, video: VideoQuery, languages: frozenset[str], *, with_quota: bool = True
+    ) -> tuple[list[Candidate], Quota | None]:
+        """What was found, and what is left of the allowance if that can be learned, which can take a request
+        of its own."""
 
         def ask(adapter: ProviderAdapter, within: float) -> tuple[list[Candidate], Quota | None]:
             offered = {base_language(tag) for tag in adapter.capabilities.languages}
@@ -125,7 +128,7 @@ class Accounts:
                 raise Refused("language_not_offered", "OpenSubtitles.com does not have this language.")
             end = monotonic() + within
             found = self._unless_paused("search", lambda: adapter.search(video, languages, timeout=within))
-            return found, _quota(adapter, end - monotonic())
+            return found, _quota(adapter, end - monotonic()) if with_quota else None
 
         return self.use(ask, within=SEARCH_LIMIT)
 

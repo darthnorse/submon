@@ -1,20 +1,9 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import type { Batch, Gaps } from "../api";
-import { type Answers, idle, page, refusal, serve, show } from "../test-api";
+import type { Gaps } from "../api";
+import { type Answers, batch, idle, page, refusal, serve, show } from "../test-api";
 import { GetMissing } from "./GetMissing";
 
-const batch: Batch = {
-  id: 7,
-  title_id: 4,
-  name: "Show",
-  season: null,
-  titles: 1,
-  asked_at: "2026-12-28T01:00:00Z",
-  counts: { waiting: 12, working: 0, for_you: 0, saved: 0, not_saved: 0 },
-  held_by: null,
-  retry_at: null,
-};
 const gaps = (values: Partial<Gaps> = {}): [number, Gaps] => [
   200,
   {
@@ -36,7 +25,7 @@ async function ask(more: Answers = {}) {
     "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
     "GET /providers/opensubtitles/allowance": () => [200, { left: 978, limit: 1000, resets_at: null }],
     "POST /batches/preview": () => gaps(),
-    "POST /batches": () => [202, batch],
+    "POST /batches": () => [202, batch({}, { waiting: 12 })],
     ...more,
   });
   show(<GetMissing titles={[4]} of="Show" />);
@@ -76,10 +65,12 @@ test("without a language nothing can begin", async () => {
   expect(sent.map(({ path }) => path)).toEqual(["/batches/preview"]);
 });
 
-test("when all are optional they are all ticked", async () => {
-  const { text } = await ask({
+test("when all are optional none is ticked, and the owner chooses", async () => {
+  const { text, dialog } = await ask({
     "POST /batches/preview": () => gaps({ languages: [{ language: "da", missing: 1, required: false }] }),
   });
+  expect(text()).toContain("Choose at least one language.");
+  fireEvent.click(dialog.getByRole("checkbox", { name: /Danish/ }));
   expect(text()).toContain("This uses at most 1 download.");
 });
 

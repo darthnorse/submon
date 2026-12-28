@@ -58,7 +58,7 @@ export function GetMissing({ titles, of }: Props) {
   );
 }
 
-const sumOf = (counts: Batch["counts"]) => Object.values(counts).reduce((sum, each) => sum + each, 0);
+export const sumOf = (counts: Batch["counts"]) => Object.values(counts).reduce((sum, each) => sum + each, 0);
 
 export const Begun = ({ batch: { id, counts } }: { batch: Batch }) => (
   <>
@@ -88,7 +88,7 @@ export function MissingQuestion({ titles, season = null, of, onClose, onBegun }:
     (one, other) => Number(other.required) - Number(one.required) || other.missing - one.missing,
   );
   const isOn = ({ language, required }: Gaps["languages"][number]) =>
-    chosen ? chosen.has(language) : required || offered.every((each) => !each.required);
+    chosen ? chosen.has(language) : required;
   const wanted = offered.filter(isOn);
   const most = wanted.reduce((sum, { missing }) => sum + missing, 0);
 

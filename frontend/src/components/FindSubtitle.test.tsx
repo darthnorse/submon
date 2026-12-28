@@ -11,7 +11,7 @@ import {
   type Search,
   type VideoFile,
 } from "../api";
-import { type Answer, type Answers, later, page, pass, refusal, serve, show } from "../test-api";
+import { type Answer, type Answers, download, later, page, pass, refusal, serve, show } from "../test-api";
 import { baseOf, isRarelyKnown, type Timing, timingSaid } from "./downloads";
 import type { LaneAnswer } from "./Lanes";
 import { DOWNLOAD_PROBLEMS, whyNotSaved } from "./reasons";
@@ -75,30 +75,6 @@ const found = (items: FoundSubtitle[], values: Partial<Search> = {}): Answer => 
     ...values,
   },
 ];
-const GOES_ON = ["waiting", "fetching", "checking", "asking", "saving"];
-const download = (values: Partial<Download> = {}): Download => ({
-  id: 3,
-  file_id: 5,
-  language: "es",
-  language_name: "Spanish",
-  form: "full",
-  release: "Release.a",
-  machine_translated: false,
-  same_file: false,
-  state: "waiting",
-  question: null,
-  detected: null,
-  timing: null,
-  path: null,
-  error: null,
-  retry_at: null,
-  asked_at: "2026-12-27T12:00:00Z",
-  ended_at: null,
-  is_active: GOES_ON.includes(values.state ?? "waiting"),
-  can_discard: ["waiting", "checking", "asking"].includes(values.state ?? "waiting"),
-  can_undo: false,
-  ...values,
-});
 const TIMING: Timing = {
   verdict: "unconfirmed",
   reference: "audio",

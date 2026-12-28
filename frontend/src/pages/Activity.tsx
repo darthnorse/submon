@@ -17,6 +17,7 @@ import { EventList } from "../components/EventList";
 import { Failure } from "../components/Failure";
 import { Folded } from "../components/Folded";
 import { useFilters, useTyped } from "../components/filters";
+import { DOWNLOADS } from "../components/GetMissing";
 import { Heading } from "../components/Heading";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Gap, LongList } from "../components/LongList";
@@ -37,8 +38,6 @@ const TYPES: Record<NonNullable<EventFilters["type"]>, string> = {
   profile: "Profiles",
   settings: "Settings",
 };
-
-const DOWNLOADS_TAB = "?tab=downloads";
 
 export default function Activity() {
   const [filters, change] = useFilters(FILTERS);
@@ -71,7 +70,7 @@ export default function Activity() {
         tabs={[
           { to: "?tab=scans", text: "Scans", current: !isHistory && !isDownloads },
           {
-            to: DOWNLOADS_TAB,
+            to: DOWNLOADS,
             text: "Downloads",
             current: isDownloads,
             ...(forOwner > 0 && { count: forOwner }),

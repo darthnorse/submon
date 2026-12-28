@@ -26,9 +26,8 @@ from submon.db.models import (
 )
 from submon.downloads import run
 from submon.downloads.accounts import Accounts, Refused, wait_after
-from submon.downloads.batches import Batches, batch_of
+from submon.downloads.batches import Batches, batch_of, still_wanted
 from submon.downloads.checks import Checks
-from submon.downloads.gaps import is_gap
 from submon.downloads.place import (
     Place,
     begin_undo,
@@ -48,7 +47,7 @@ from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
 from submon.library.languages import resolve_language
 from submon.library.scan import look_into, store_removal, store_subtitles
-from submon.names.tags import base_of, form_of, normalize
+from submon.names.tags import form_of, normalize
 from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
 from submon.sync.service import SyncResult, Verdict
@@ -317,6 +316,7 @@ class Downloads:
                 if self._step() or self.checks.step() or self.batches.step():
                     continue
                 self._tidy()
+                pause = self.batches.seconds_until_next(_TRY_AGAIN)
             except Exception as error:
                 if isinstance(error, OperationalError | CheckerFailed):
                     _log.warning("A download is tried again later: %s", type(error).__name__)
@@ -325,7 +325,7 @@ class Downloads:
                 self._stopping.wait(_AFTER_ERROR)
             else:
                 self._checkers.close_idle()
-                self._wake.wait(self.batches.seconds_until_next(_TRY_AGAIN))
+                self._wake.wait(pause)
 
     def _step(self) -> bool:
         """Takes one download as far as it goes. False when there is none."""
@@ -410,6 +410,7 @@ class Downloads:
         if len(content) > MAX_BYTES:
             raise Ended("too_large")
         self._store(id, state=DownloadState.CHECKING, content=content)
+        self.batches.note_fetched()
 
     def _check(self, id: int) -> None:
         row, place = self._read(id)
@@ -465,8 +466,9 @@ class Downloads:
                     raise NotPossible("nothing_asked")
                 if not is_still_allowed(root, place.folder, place.allowed):
                     raise Ended("not_allowed")
+                # An answer of the owner is a choice, as for a download by hand.
                 if now.question is None and batch_of(db, id) is not None:
-                    is_wanted = is_gap(db, file.id, base_of(now.language))
+                    is_wanted = still_wanted(db, id, file)
                     if is_wanted is None:
                         raise _Later
                     if not is_wanted:

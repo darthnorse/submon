@@ -7,6 +7,7 @@ import {
   type Answers,
   type Asked,
   address,
+  batch,
   idle,
   later,
   page,
@@ -783,19 +784,6 @@ const press = (key: string, more = {}) =>
   fireEvent.keyDown(document.activeElement as HTMLElement, { key, ...more });
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
-const batch = (values: object = {}) => ({
-  id: 7,
-  title_id: null,
-  name: null,
-  season: null,
-  titles: 2,
-  asked_at: "2026-12-28T01:00:00Z",
-  counts: { waiting: 3, working: 0, for_you: 0, saved: 0, not_saved: 0 },
-  held_by: null,
-  retry_at: null,
-  ...values,
-});
-
 test("with one profile, titles are selected to get what they lack", async () => {
   const bodies: unknown[] = [];
   const keep =
@@ -811,7 +799,7 @@ test("with one profile, titles are selected to get what they lack", async () => 
       200,
       { languages: [{ language: "en", missing: 3, required: true }], not_allowed: 0, under_way: 0 },
     ]),
-    "POST /batches": keep([202, batch()]),
+    "POST /batches": keep([202, batch({ season: null }, { waiting: 3 })]),
   });
   await screen.findByRole("grid");
   fireEvent.click(box("Alien"));

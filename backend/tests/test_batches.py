@@ -7,10 +7,12 @@ from typing import Any
 
 import pytest
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import OperationalError
 
 from api import service_of, sessions_of
 from gen.subtitles import make_cues, to_srt, translate_cues
 from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf, candidate
+from submon.api.routes import batches as batch_routes
 from submon.db.models import (
     Actor,
     Batch,
@@ -31,7 +33,7 @@ from submon.downloads import batches as batches_module
 from submon.kinds import MediaKind as TitleKind
 from submon.library.scan import run_scan
 from submon.profiles.coverage import refresh, save_policy
-from submon.profiles.model import Policy, Rule
+from submon.profiles.model import HearingImpaired, Policy, Rule
 from submon.providers.base import FailureKind, ProviderFailure, Quota, Work
 from submon.sync.service import SyncResult
 from submon.worker.schedule import request_scan
@@ -353,7 +355,8 @@ def test_what_the_owner_did_not_keep_is_not_fetched_again(shelf: Shelf, say: Say
     shelf.ask("POST", f"/downloads/{work(shelf)['sv']['download']['id']}/undo")
     shelf.settle()
     start(shelf, languages=["sv"])
-    assert work(shelf)["sv"]["outcome"] == "nothing_found"
+    none = work(shelf)["sv"]
+    assert (none["outcome"], none["error"]) == ("nothing_found", "none_left")
 
     offer(shelf, candidate("sv1", matches=GOOD), candidate("sv2", matches=GOOD))
     say(UNSURE)
@@ -522,3 +525,168 @@ def test_the_thread_wakes_up_when_something_was_put_off(shelf: Shelf) -> None:
     with sessions_of(shelf.client).begin() as db:
         db.execute(update(BatchItem).values(retry_at=datetime.now(UTC) + timedelta(seconds=5)))
     assert 0 < batches.seconds_until_next(30) <= 5
+
+
+def refuse(shelf: Shelf, kind: FailureKind, *, times: int) -> list[str]:
+    """The first downloads fail. Gives those that were tried."""
+    fetch, tried = shelf.site.fetch, list[str]()
+
+    def refused(found: Any, *, timeout: float) -> bytes:
+        tried.append(found.id)
+        if len(tried) <= times:
+            raise ProviderFailure(kind, "no", retry_after=3600 if kind is FailureKind.RATE_LIMIT else None)
+        return fetch(found, timeout=timeout)
+
+    shelf.site.fetch = refused  # type: ignore[method-assign]
+    return tried
+
+
+def test_a_download_that_gets_no_answer_is_tried_again_later(shelf: Shelf) -> None:
+    tried = refuse(shelf, FailureKind.TRANSIENT, times=2)
+    start(shelf)
+    waits = []
+    for number in (1, 2):
+        service_of(shelf.client).downloads.work_off()
+        batch = newest(shelf)
+        # The next gap does not use up a download as well.
+        assert tried == ["sv1"] * number
+        assert (batch["held_by"], batch["counts"]["waiting"]) == ("transient", 2)
+        waits.append(datetime.fromisoformat(batch["retry_at"]) - datetime.now(UTC))
+        again(shelf)
+    assert waits[1] > 1.5 * waits[0]
+    work(shelf)
+    assert outcomes(shelf) == {"sv": "saved", "es": "saved"}
+
+
+def test_after_three_tries_a_download_has_failed(shelf: Shelf) -> None:
+    tried = refuse(shelf, FailureKind.TRANSIENT, times=3)
+    start(shelf)
+    for _ in range(5):
+        work(shelf)
+        again(shelf)
+    done = items(shelf)
+    assert (done["sv"]["outcome"], done["sv"]["download"]["error"]) == ("failed", "transient")
+    assert done["es"]["outcome"] == "saved"
+    assert tried == ["sv1"] * 3 + ["es1"]
+
+
+@pytest.mark.parametrize("is_restarted", [False, True])
+def test_what_was_cancelled_does_not_come_back(shelf: Shelf, is_restarted: bool) -> None:
+    downloads = service_of(shelf.client).downloads
+    tried = refuse(shelf, FailureKind.RATE_LIMIT, times=1)
+    batch = start(shelf)
+    assert downloads.batches.step()
+    shelf.ask("POST", f"/batches/{batch['id']}/cancel")
+    if is_restarted:
+        downloads._found.clear()
+        downloads.recover()
+    for _ in range(2):
+        work(shelf)
+        again(shelf)
+    assert outcomes(shelf) == {"sv": "cancelled", "es": "cancelled"}
+    assert tried == ([] if is_restarted else ["sv1"])
+
+
+def test_one_by_hand_during_the_search_is_not_fetched_twice(shelf: Shelf) -> None:
+    downloads, search = service_of(shelf.client).downloads, shelf.site.search
+    offer(shelf, candidate("sv1", matches=GOOD), candidate("sv2"))
+    by_hand = shelf.ask("POST", f"/files/{shelf.file}/searches", {"language": "sv"}, status=201)
+    start(shelf, languages=["sv"])
+
+    def meanwhile(*args: Any, **kwargs: Any) -> Any:
+        shelf.ask("POST", "/downloads", {"search_id": by_hand["id"], "result_id": "sv2"}, status=202)
+        return search(*args, **kwargs)
+
+    shelf.site.search = meanwhile  # type: ignore[method-assign]
+    assert downloads.batches.step()
+    done = work(shelf)["sv"]
+    assert (done["outcome"], done["error"]) == ("skipped", "under_way")
+    assert shelf.site.fetched == ["sv2"]
+
+
+def test_a_hold_is_told_of_every_batch(shelf: Shelf) -> None:
+    shelf.site.accepted = "another"
+    start(shelf, languages=["sv"])
+    start(shelf, languages=["es"])
+    work(shelf)
+    assert [each["held_by"] for each in shelf.get("/batches")["items"]] == ["auth", "auth"]
+    assert shelf.get("/progress")["subtitles"] == 0
+
+
+def test_a_disk_that_went_away_before_submon_noticed(shelf: Shelf) -> None:
+    start(shelf, languages=["sv"])
+    away = shelf.films.with_name("away")
+    shelf.films.rename(away)
+    service_of(shelf.client).downloads.work_off()
+    waiting = items(shelf)["sv"]
+    assert (waiting["outcome"], waiting["error"], shelf.site.asked) == ("waiting", "folder_away", [])
+    assert shelf.get("/progress")["subtitles"] == 0
+    away.rename(shelf.films)
+    assert work(shelf)["sv"]["outcome"] == "saved"
+
+
+def test_a_profile_that_asks_for_another_form_before_it_is_saved(shelf: Shelf) -> None:
+    downloads, fetch = service_of(shelf.client).downloads, shelf.site.fetch
+    start(shelf, languages=["sv"])
+
+    def changed(found: Any, *, timeout: float) -> bytes:
+        with sessions_of(shelf.client).begin() as db:
+            profile = db.scalars(select(Profile)).one()
+            policy = Policy((Rule("sv", ("sv",)),), hearing_impaired=HearingImpaired.REQUIRE)
+            save_policy(db, profile.id, policy, version=profile.version)
+            refresh(db)
+        return fetch(found, timeout=timeout)
+
+    shelf.site.fetch = changed  # type: ignore[method-assign]
+    downloads.work_off()
+    done = items(shelf)["sv"]
+    assert (done["outcome"], done["download"]["error"], shelf.beside) == ("refused", "not_wanted", {})
+
+
+def test_a_text_is_no_gap_where_only_pictures_count(shelf: Shelf) -> None:
+    with sessions_of(shelf.client).begin() as db:
+        profile = db.scalars(select(Profile)).one()
+        policy = Policy((Rule("sv", ("sv",)),), count_text=False)
+        save_policy(db, profile.id, policy, version=profile.version)
+        refresh(db)
+    assert shelf.ask("POST", "/batches/preview", {"titles": [title(shelf)]})["languages"] == []
+
+
+def test_an_old_batch_that_waits_for_the_owner_stays_listed(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(batch_routes, "_MOST_SHOWN", 1)
+    offer(shelf, candidate("sv1"))
+    start(shelf, languages=["sv"])
+    work(shelf)
+    for _ in range(2):
+        start(shelf, languages=["es"])
+        work(shelf)
+    assert [each["id"] for each in shelf.get("/batches")["items"]] == [3, 1]
+
+
+def test_a_search_of_a_batch_does_not_ask_for_the_allowance(shelf: Shelf) -> None:
+    shelf.site.allowance = Quota(12, 1000, None)
+    results = service_of(shelf.client).downloads.batches._results
+    asked = []
+    quota = shelf.site.quota
+    shelf.site.quota = lambda **about: (asked.append(1), quota(**about))[1]  # type: ignore[method-assign]
+    results.find(shelf.file, "sv")
+    assert asked == []
+    results.search(shelf.file, "sv")
+    assert asked == [1]
+
+
+def test_the_thread_outlives_an_error_while_it_works_out_its_pause(shelf: Shelf) -> None:
+    downloads = service_of(shelf.client).downloads
+    calls = []
+
+    def broken(most: float) -> float:
+        calls.append(most)
+        downloads._stopping.set()
+        raise OperationalError("select", {}, Exception("disk I/O error"))
+
+    downloads.batches.seconds_until_next = broken  # type: ignore[method-assign]
+    downloads._stopping.clear()
+    downloads._run()
+    assert len(calls) == 1

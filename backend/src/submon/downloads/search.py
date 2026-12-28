@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePath
 from time import monotonic
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -82,6 +82,12 @@ class Wish:
     choices: tuple[str, ...]
     hearing_impaired: HearingImpaired = HearingImpaired.ACCEPT
 
+    @property
+    def stored(self) -> dict[str, Any]:
+        """For telling later whether the profile still asks for the same. The order of the choices does not
+        matter for that."""
+        return {"choices": sorted(self.choices), "hearing_impaired": self.hearing_impaired.value}
+
 
 class Results:
     """Searches, and what they found for as long as the owner may choose from it."""
@@ -98,7 +104,7 @@ class Results:
 
     def search(self, media_file_id: int, language: str) -> Search:
         """Raises Refused or ProviderFailure. An empty result means that the provider has nothing."""
-        found, _, quota = self.find(media_file_id, language)
+        found, _, quota = self._ask(media_file_id, language, with_quota=True)
         id = secrets.token_urlsafe(16)
         now = self._clock()
         with self._changing:
@@ -108,16 +114,22 @@ class Results:
             self._kept[id] = now + KEPT_FOR.total_seconds(), {each.candidate.id: each for each in found}
         return Search(id, datetime.now(UTC) + KEPT_FOR, tuple(found), quota)
 
-    def find(self, media_file_id: int, language: str) -> tuple[list[Found], Wish, Quota | None]:
+    def find(self, media_file_id: int, language: str) -> tuple[list[Found], Wish]:
         """Like `search`, for who takes one at once: nothing is kept."""
+        found, wish, _ = self._ask(media_file_id, language, with_quota=False)
+        return found, wish
+
+    def _ask(
+        self, media_file_id: int, language: str, *, with_quota: bool
+    ) -> tuple[list[Found], Wish, Quota | None]:
         with self._sessions() as db:
             query = query_for(db, media_file_id)
             file = db.get_one(MediaFile, media_file_id)
             video = Video(file.id, file.version)
-            wish = _wish(db, file, language)
+            wish = wish_of(db, file, language)
             root = db.get_one(Root, file.root_id).raw_path
         query = replace(query, fingerprint=self._fingerprint(root, file))
-        candidates, quota = self._accounts.search(query, frozenset(wish.choices))
+        candidates, quota = self._accounts.search(query, frozenset(wish.choices), with_quota=with_quota)
         if query.fingerprint is None:
             candidates = [replace(each, same_file=False) for each in candidates]
         return rank(video, query, candidates, wish), wish, quota
@@ -288,7 +300,7 @@ def _apart(language: str, candidate: Candidate, wish: Wish) -> Apart | None:
     return "region_not_stated" if language in VARIANTS else "other_region"
 
 
-def _wish(db: Session, file: MediaFile, language: str) -> Wish:
+def wish_of(db: Session, file: MediaFile, language: str) -> Wish:
     """Without a rule for the language, every variant of it is as good."""
     profile = db.get(Profile, file.profile_id) if file.profile_id else None
     if profile is None:

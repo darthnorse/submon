@@ -495,7 +495,7 @@ interface TitlesProps {
   profiles: Profile[];
   isNarrow: boolean;
   selected: string;
-  ticks: NonNullable<ComponentProps<typeof TitleTable>["ticks"]>;
+  ticks: ComponentProps<typeof TitleTable>["ticks"];
   ticked: number;
   onSelect: (id: string) => void;
 }

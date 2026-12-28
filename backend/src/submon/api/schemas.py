@@ -1155,6 +1155,6 @@ class BatchItemDetail(BaseModel):
     """Of the video, below its library folder."""
     language: str
     outcome: Outcome
-    error: Problem | Literal["not_missing", "under_way"] | None
+    error: Problem | Literal["not_missing", "under_way", "none_left"] | None
     """Why it was skipped or failed, or why it still waits."""
     download: DownloadItem | None

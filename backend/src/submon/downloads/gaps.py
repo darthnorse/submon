@@ -1,9 +1,12 @@
-"""Which subtitles are missing, as far as SubMon may and can get them."""
+"""Which subtitles are missing, as far as SubMon may and can get them.
+
+It can get texts only, so nothing is a gap for a profile that counts none.
+"""
 
 from collections.abc import Collection
 from dataclasses import dataclass
 
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.orm import Session
 
 from submon.db.engine import among
@@ -18,6 +21,7 @@ from submon.db.models import (
     MediaFile,
     MediaFileTitle,
     MediaTitle,
+    Profile,
     ProfileRule,
     Root,
 )
@@ -57,10 +61,12 @@ def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -
         .join(MediaFileTitle, MediaFileTitle.media_file_id == MediaFile.id)
         .join(MediaTitle, MediaTitle.id == MediaFileTitle.title_id)
         .join(ProfileRule, ProfileRule.id == Coverage.rule_id)
+        .join(Profile, Profile.id == ProfileRule.profile_id)
         .outerjoin(Episode, Episode.id == MediaFileTitle.episode_id)
         .where(
             among(MediaTitle.id, titles),
             Coverage.status == CoverageStatus.MISSING,
+            Profile.count_text,
             MediaFile.missing_since.is_(None),
             Root.health == Health.OK,
             is_known,
@@ -86,15 +92,18 @@ def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -
 
 def _under_way(db: Session) -> set[tuple[int, str]]:
     waiting = select(BatchItem.media_file_id, BatchItem.language).where(BatchItem.state == ItemState.WAITING)
-    active = select(Download.media_file_id, Download.language).where(Download.state.in_(ACTIVE_DOWNLOADS))
-    return {(file, base_of(language)) for each in (waiting, active) for file, language in db.execute(each)}
+    return {(file, language) for file, language in db.execute(waiting)} | _downloading(db)
+
+
+def _downloading(db: Session, *where: ColumnElement[bool]) -> set[tuple[int, str]]:
+    active = Download.state.in_(ACTIVE_DOWNLOADS)
+    rows = db.execute(select(Download.media_file_id, Download.language).where(active, *where))
+    return {(file, base_of(language)) for file, language in rows}
 
 
 def is_under_way(db: Session, media_file_id: int, language: str) -> bool:
     """Whether a download for it goes on or asks something."""
-    active = Download.state.in_(ACTIVE_DOWNLOADS)
-    rows = db.scalars(select(Download.language).where(Download.media_file_id == media_file_id, active))
-    return language in map(base_of, rows)
+    return (media_file_id, language) in _downloading(db, Download.media_file_id == media_file_id)
 
 
 def is_gap(db: Session, media_file_id: int, language: str) -> bool | None:
@@ -104,5 +113,8 @@ def is_gap(db: Session, media_file_id: int, language: str) -> bool | None:
         return False
     if file.coverage_stale:
         return None
+    profile = db.get(Profile, file.profile_id) if file.profile_id else None
+    if profile is None or not profile.count_text:
+        return False
     its = Coverage.media_file_id == file.id, Coverage.language == language
     return db.scalar(select(Coverage.id).where(*its, Coverage.status == CoverageStatus.MISSING)) is not None

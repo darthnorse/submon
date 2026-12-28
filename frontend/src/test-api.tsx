@@ -3,7 +3,7 @@ import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { vi } from "vitest";
-import { type Progress, queryClient } from "./api";
+import { type Batch, type Download, type Progress, queryClient } from "./api";
 
 /** `query` is only for the one who answers. */
 export type Asked = Sent & { query: Record<string, string> };
@@ -33,6 +33,46 @@ export const idle: Progress = {
   running: null,
 };
 
+export const batch = (
+  values: Partial<Omit<Batch, "counts">> = {},
+  counts: Partial<Batch["counts"]> = {},
+): Batch => ({
+  id: 7,
+  title_id: 4,
+  name: "Show",
+  season: 2,
+  titles: 1,
+  asked_at: "2026-12-28T01:00:00Z",
+  held_by: null,
+  retry_at: null,
+  ...values,
+  counts: { waiting: 0, working: 0, for_you: 0, saved: 0, not_saved: 0, ...counts },
+});
+
+const GOES_ON = ["waiting", "fetching", "checking", "asking", "saving"];
+export const download = (values: Partial<Download> = {}): Download => ({
+  id: 3,
+  file_id: 5,
+  language: "es",
+  language_name: "Spanish",
+  form: "full",
+  release: "Release.a",
+  machine_translated: false,
+  same_file: false,
+  state: "waiting",
+  question: null,
+  detected: null,
+  timing: null,
+  path: null,
+  error: null,
+  retry_at: null,
+  asked_at: "2026-12-27T12:00:00Z",
+  ended_at: null,
+  is_active: GOES_ON.includes(values.state ?? "waiting"),
+  can_discard: ["waiting", "checking", "asking"].includes(values.state ?? "waiting"),
+  can_undo: false,
+  ...values,
+});
 /** An API that answers by "GET /servers" and the like. What was sent to change something is returned. */
 export function serve(answers: Answers): Sent[] {
   const changes: Sent[] = [];

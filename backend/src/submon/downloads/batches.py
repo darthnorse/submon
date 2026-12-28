@@ -30,9 +30,16 @@ from submon.db.models import (
 )
 from submon.downloads.accounts import Accounts, RefusalCode, Refused, wait_after
 from submon.downloads.gaps import find_gaps, is_gap, is_under_way
-from submon.downloads.place import folder_problem, log_error, write_surely
-from submon.downloads.run import Unusable
-from submon.downloads.search import Found, Results, is_sure
+from submon.downloads.place import (
+    folder_problem,
+    log_error,
+    open_place,
+    place_of,
+    require_video,
+    write_surely,
+)
+from submon.downloads.run import Ended, Unusable
+from submon.downloads.search import Found, Results, is_sure, wish_of
 from submon.providers.base import FailureKind, ProviderFailure
 
 _log = logging.getLogger(__name__)
@@ -91,6 +98,8 @@ class Batches:
         self._wake = wake
         self._unanswered = 0
         """How many searches in a row got no answer."""
+        self._unfetched = 0
+        """The same for downloads."""
 
     def start(
         self, titles: Collection[int], season: int | None, languages: Collection[str], most: int
@@ -125,11 +134,10 @@ class Batches:
 
     def cancel(self, id: int) -> None:
         """Ends what waits. The one that is worked on is finished."""
-        waiting = update(BatchItem).where(BatchItem.batch_id == id, BatchItem.state == ItemState.WAITING)
         with self._sessions.begin() as db:
             lock_writes(db)
+            db.execute(update(Batch).where(Batch.id == id).values(is_cancelled=True))
             self._put_back(db)
-            db.execute(waiting.values(state=ItemState.CANCELLED, retry_at=None))
         self._wake()
 
     def recover(self, db: Session) -> None:
@@ -161,7 +169,10 @@ class Batches:
                 db.execute(free.values(held_by="rate_limit", retry_at=now + timedelta(seconds=wait)))
                 return False
             # The account is one for all of them.
-            if db.scalar(select(Batch.id).where(waits, Batch.retry_at > now).limit(1)):
+            held = select(Batch.held_by, Batch.retry_at).where(waits, Batch.retry_at > now)
+            if hold := db.execute(held.limit(1)).first():
+                others = update(Batch).where(waits, Batch.held_by.is_(None))
+                db.execute(others.values(held_by=hold.held_by, retry_at=hold.retry_at))
                 return False
             row = db.execute(_ready(now).limit(1)).first()
         if row is None:
@@ -176,6 +187,11 @@ class Batches:
                 self._end(item, ItemState.FAILED, refused.code)
         except ProviderFailure as failure:
             self._note_failure(item, failure)
+        except Ended as ended:
+            if ended.code == "folder_away":
+                self._put_off(item, _AWAY_AGAIN, ended.code)
+            else:
+                self._end(item, ItemState.FAILED, ended.code)
         except OperationalError:
             raise
         except Exception as error:
@@ -186,10 +202,15 @@ class Batches:
     def left(self, db: Session) -> int:
         """How many gaps are still to be worked on or are being. Not those that are held up."""
         goes_on = set(ACTIVE_DOWNLOADS) - {DownloadState.ASKING}
-        waits = and_(BatchItem.state == ItemState.WAITING, Batch.held_by.is_(None))
+        waits = and_(
+            *(BatchItem.state == ItemState.WAITING, Batch.held_by.is_(None), Root.health == Health.OK),
+            BatchItem.error_code.is_distinct_from("folder_away"),
+        )
         left = (
             select(func.count(BatchItem.id))
             .join(Batch, Batch.id == BatchItem.batch_id)
+            .join(MediaFile, MediaFile.id == BatchItem.media_file_id)
+            .join(Root, Root.id == MediaFile.root_id)
             .outerjoin(Download, Download.id == BatchItem.download_id)
             .where(
                 BatchItem.state.in_((ItemState.WAITING, ItemState.TAKEN)),
@@ -207,17 +228,30 @@ class Batches:
             held = db.scalar(select(func.min(Batch.retry_at)).where(Batch.retry_at > now))
         return min([most, *((at - now).total_seconds() for at in (put_off, held) if at)])
 
+    def note_fetched(self) -> None:
+        """The site gives files again."""
+        self._unfetched = 0
+
     def _work(self, item: _Next) -> None:
-        if not self._is_still_open(item):
-            return
-        found, wish, _ = self._results.find(item.media_file_id, item.language)
+        with self._sessions.begin() as db:
+            lock_writes(db)
+            if _still_open(db, item) is None:
+                return
+            file = db.get_one(MediaFile, item.media_file_id)
+            root = db.get_one(Root, file.root_id)
+            if problem := folder_problem(root):
+                raise Ended(problem)
+            place = place_of(root, file, open_place(root))
+        # What is stored of a disk can be older than what became of it.
+        require_video(self._sessions, place)
+        found, wish = self._results.find(item.media_file_id, item.language)
         self._unanswered = 0
         with self._sessions.begin() as db:
             lock_writes(db)
             _let_go(db)
-            row = db.get(BatchItem, item.id)
-            # It can have been cancelled during the search.
-            if row is None or row.state is not ItemState.WAITING:
+            # The owner can have cancelled it during the search, or got one by hand.
+            row = _still_open(db, item)
+            if row is None:
                 return
             row.error_code = row.retry_at = None
             refused = _no_good(db, item.media_file_id)
@@ -225,29 +259,10 @@ class Batches:
             sure = next((each for each in left if is_sure(each, wish)), None)
             if sure is None:
                 row.state = ItemState.UNSURE if left else ItemState.NOTHING_FOUND
+                row.error_code = "none_left" if found and not left else None
                 return
             row.download_id = self._begin(db, sure).id
-            row.state = ItemState.TAKEN
-
-    def _is_still_open(self, item: _Next) -> bool:
-        """Ends or puts off a gap that cannot be searched for now."""
-        with self._sessions() as db:
-            missing = is_gap(db, item.media_file_id, item.language)
-            under_way = is_under_way(db, item.media_file_id, item.language)
-            problem = folder_problem(db.get_one(Root, db.get_one(MediaFile, item.media_file_id).root_id))
-        if missing is None:
-            self._put_off(item, _WORKED_OUT_AGAIN)
-        elif not missing:
-            self._end(item, ItemState.SKIPPED, "not_missing")
-        elif under_way:
-            self._end(item, ItemState.SKIPPED, "under_way")
-        elif problem == "folder_away":
-            self._put_off(item, _AWAY_AGAIN, problem)
-        elif problem:
-            self._end(item, ItemState.FAILED, problem)
-        else:
-            return True
-        return False
+            row.state, row.wish = ItemState.TAKEN, wish.stored
 
     def _note_failure(self, item: _Next, failure: ProviderFailure) -> None:
         if failure.kind is FailureKind.RATE_LIMIT:
@@ -255,7 +270,7 @@ class Batches:
         elif failure.kind is FailureKind.AUTH:
             self._hold(item, "auth", _ACCOUNT_AGAIN)
         elif failure.kind is FailureKind.TRANSIENT:
-            wait = min(_NO_ANSWER * 2 ** min(self._unanswered, 10), _LONGEST_NO_ANSWER)
+            wait = _wait_after(self._unanswered)
             self._unanswered += 1
             self._hold(item, "transient", wait, is_a_try=True)
         else:
@@ -285,25 +300,59 @@ class Batches:
         write_surely(self._sessions, self._stopping, lambda db: db.execute(change.values(**values)))
 
     def _put_back(self, db: Session) -> None:
-        """What the account kept from being fetched waits again, and so does what lost its download."""
+        """What was not fetched waits again, unless its batch was cancelled: what the account or the site kept
+        from being fetched, and what lost its download."""
         failed = (
-            select(BatchItem, Download)
+            select(BatchItem, Download, Batch)
             .join(Download, Download.id == BatchItem.download_id)
+            .join(Batch, Batch.id == BatchItem.batch_id)
             .where(
                 *(BatchItem.state == ItemState.TAKEN, Download.state == DownloadState.FAILED),
-                Download.error_code.in_(_PUT_BACK),
+                or_(
+                    Download.error_code.in_(_PUT_BACK),
+                    and_(Download.error_code == "transient", BatchItem.tries < _MOST_TRIES),
+                ),
             )
         )
-        for item, download in db.execute(failed).all():
-            its = update(Batch).where(Batch.id == item.batch_id)
+        for item, download, batch in db.execute(failed).all():
             again = download.retry_at or datetime.now(UTC) + _ACCOUNT_AGAIN
-            db.execute(its.values(held_by=download.error_code, retry_at=again))
+            if download.error_code == "transient":
+                again = datetime.now(UTC) + _wait_after(self._unfetched)
+                self._unfetched += 1
+                item.tries += 1
+            batch.held_by, batch.retry_at = download.error_code, again
+            if download.error_code == "transient" and item.tries >= _MOST_TRIES:
+                continue
             item.state, item.download_id = ItemState.WAITING, None
             db.flush()
             db.delete(download)
         db.flush()
         lost = and_(BatchItem.state == ItemState.TAKEN, BatchItem.download_id.is_(None))
         db.execute(update(BatchItem).where(lost).values(state=ItemState.WAITING))
+        cancelled = BatchItem.batch_id.in_(select(Batch.id).where(Batch.is_cancelled))
+        waiting = update(BatchItem).where(BatchItem.state == ItemState.WAITING, cancelled)
+        db.execute(waiting.values(state=ItemState.CANCELLED, retry_at=None))
+
+
+def _wait_after(unanswered: int) -> timedelta:
+    return min(_NO_ANSWER * 2 ** min(unanswered, 10), _LONGEST_NO_ANSWER)
+
+
+def _still_open(db: Session, item: _Next) -> BatchItem | None:
+    """Its row, if it is still to be fetched. If not, it is ended here, or put off."""
+    row = db.get(BatchItem, item.id)
+    if row is None or row.state is not ItemState.WAITING:
+        return None
+    is_missing = is_gap(db, item.media_file_id, item.language)
+    if is_missing is None:
+        row.retry_at = datetime.now(UTC) + _WORKED_OUT_AGAIN
+    elif not is_missing:
+        row.state, row.error_code, row.retry_at = ItemState.SKIPPED, "not_missing", None
+    elif is_under_way(db, item.media_file_id, item.language):
+        row.state, row.error_code, row.retry_at = ItemState.SKIPPED, "under_way", None
+    else:
+        return row
+    return None
 
 
 def _let_go(db: Session) -> None:
@@ -338,3 +387,12 @@ def _no_good(db: Session, media_file_id: int) -> set[str]:
 def batch_of(db: Session, download_id: int) -> int | None:
     """The batch that a download was begun for."""
     return db.scalar(select(BatchItem.batch_id).where(BatchItem.download_id == download_id))
+
+
+def still_wanted(db: Session, download_id: int, file: MediaFile) -> bool | None:
+    """Whether the profile asks for the same as when a batch chose this download, and the video lacks it. None
+    while that is being worked out."""
+    item = db.scalars(select(BatchItem).where(BatchItem.download_id == download_id)).one()
+    if wish_of(db, file, item.language).stored != item.wish:
+        return False
+    return is_gap(db, file.id, item.language)
