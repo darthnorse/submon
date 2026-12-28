@@ -2665,7 +2665,16 @@ dialog > * + * {
     gap: 0 12px;
   }
 }
-@media (max-width: 40rem) {
+@media (max-width: 64rem) {
+  .bar {
+    column-gap: 6px;
+  }
+  .bar nav a {
+    padding: 0 7px;
+  }
+}
+
+@media (max-width: 44rem) {
   .bar {
     gap: 0 12px;
   }

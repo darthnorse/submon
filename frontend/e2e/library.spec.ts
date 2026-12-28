@@ -35,6 +35,8 @@ const lane = (page: Page, name: string) =>
       has: page.getByText(name, { exact: true }),
     });
 
+const middleOf = (box?: { y: number; height: number } | null) => (box ? box.y + box.height / 2 : Number.NaN);
+
 async function openTitle(page: Page, query: string, name = query) {
   await page.goto(`/library?q=${encodeURIComponent(query)}`);
   await page.getByRole("link", { name, exact: true }).first().click();
@@ -117,8 +119,14 @@ test("a title is found from every page, with the keyboard", async ({ page, submo
   await page.keyboard.press("Enter");
   await expect(titled(page, "Die Hard")).toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
-  for (const width of [1440, 1010, 900, 640, 320]) {
+  for (const width of [1440, 1030, 1020, 900, 840, 710, 700, 640, 320]) {
     await page.setViewportSize({ width, height: 800 });
+    const [brand, settings] = await Promise.all(
+      [page.locator(".brand"), page.locator('.bar nav[aria-label="Settings"]')].map((each) =>
+        each.boundingBox(),
+      ),
+    );
+    expect(Math.abs(middleOf(brand) - middleOf(settings)), `at ${width}`).toBeLessThan(2);
     await expectNoSidewaysScrolling(page);
     if (PICTURES) await photograph(page, `${PICTURES}/51-bar-${width}.png`, false);
   }

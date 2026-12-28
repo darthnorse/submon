@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { BrowserRouter } from "react-router";
 import { expect, test } from "vitest";
-import { useFilters } from "./filters";
+import { useFilters, useTyped } from "./filters";
 
 const DEFAULTS = { show: "all", language: "", row: "" };
 
@@ -47,4 +47,23 @@ test("a chosen row goes with its list", () => {
   filters.change({ show: "all" });
   expect(location.search).toBe("");
   expect(history.length).toBe(before);
+});
+
+test("what was sent and comes back late does not replace what was typed since", () => {
+  const { result, rerender } = renderHook(({ value }) => useTyped(value, () => {}), {
+    initialProps: { value: "" },
+  });
+  const type = (text: string) =>
+    act(() => {
+      result.current.setTyped(text);
+      result.current.send(text);
+    });
+  type("a");
+  type("ab");
+  rerender({ value: "a" });
+  expect(result.current).toMatchObject({ typed: "ab", replaced: 0 });
+  rerender({ value: "ab" });
+  expect(result.current).toMatchObject({ typed: "ab", replaced: 0 });
+  rerender({ value: "a" });
+  expect(result.current).toMatchObject({ typed: "a", replaced: 1 });
 });

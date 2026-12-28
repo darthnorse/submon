@@ -240,7 +240,7 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: Subti
               <th scope="col">Language known from</th>
             </>
           )}
-          {hasCounts && <th scope="col">Counts for</th>}
+          {hasCounts && <th scope="col">Covers</th>}
         </tr>
       </thead>
       <tbody>
@@ -277,8 +277,9 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: Subti
                 {hasCounts && (
                   <td className="quiet">
                     {each.mayBeOfAnother
-                      ? "Nothing: it may belong to another video"
-                      : each.countsFor.join(", ") || (isWorkedOut ? "Nothing" : "Not checked yet")}
+                      ? "Nothing in your profile: it may belong to another video"
+                      : each.countsFor.join(", ") ||
+                        (isWorkedOut ? "Nothing in your profile" : "Not checked yet")}
                   </td>
                 )}
               </tr>

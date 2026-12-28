@@ -457,14 +457,15 @@ function write(writing: Writing) {
 }
 
 function useChosen(selected: string, onSelect: (selected: string) => void) {
-  const { typed, setTyped, send } = useTyped(selected, onSelect);
+  const { typed, setTyped, send, replaced } = useTyped(selected, onSelect);
   const { current: writing } = useRef<Writing>({ sentAt: 0, id: null, send });
   useEffect(() => {
     writing.send = send;
   });
-  // Another choice, such as none after a filter was changed, is not undone.
+  // Another choice, such as none after a filter was changed, is not undone. What was written here can come back
+  // after the next choice, which must stay.
   // biome-ignore lint/correctness/useExhaustiveDependencies: It is about the change alone.
-  useEffect(() => () => drop(writing), [writing, selected]);
+  useEffect(() => () => drop(writing), [writing, replaced]);
   // It is written before anything that can lead to another page, and never once the page is another.
   useEffect(() => {
     const settle = (event: Event) => {

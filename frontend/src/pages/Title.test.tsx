@@ -411,8 +411,8 @@ test("while its folder is away a movie keeps what is known, and nothing is made 
   expect(await screen.findByText(/The folder of this video is not available now./)).toBeTruthy();
   const table = within(screen.getByRole("table"));
   expect(table.getByText("Swedish")).toBeTruthy();
-  expect(table.queryByText("Counts for")).toBeNull();
-  expect(table.queryByText("Nothing")).toBeNull();
+  expect(table.queryByText("Covers")).toBeNull();
+  expect(table.queryByText("Nothing in your profile")).toBeNull();
   expect(screen.queryByText(/went away/)).toBeNull();
   expect(screen.queryByRole("list", { name: "Subtitles along the running time" })).toBeNull();
   expect(asked).toBe(0);
@@ -427,7 +427,7 @@ test("a profile without languages is said to want none", async () => {
 test("what a subtitle counts for is not said before it is worked out", async () => {
   open(() => having({ languages: [] }));
   const table = within(await screen.findByRole("table"));
-  expect(table.queryByText("Nothing")).toBeNull();
+  expect(table.queryByText("Nothing in your profile")).toBeNull();
   expect(table.getAllByText("Not checked yet")).toHaveLength(3);
 });
 

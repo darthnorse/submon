@@ -34,16 +34,27 @@ export function useTyped(value: string, onChange: (value: string) => void) {
   const [typed, setTyped] = useState(value);
   const [seen, setSeen] = useState(value);
   const [sent, setSent] = useState(value);
+  /** Sent and not come back yet. On a slow machine that takes until after the next one is typed. */
+  const [awaited, setAwaited] = useState<readonly string[]>([]);
+  const [replaced, setReplaced] = useState(0);
   if (value !== seen) {
     setSeen(value);
-    if (value !== sent) {
+    const own = awaited.indexOf(value);
+    setAwaited(own < 0 ? [] : awaited.slice(own + 1));
+    if (own < 0 && value !== sent) {
       setTyped(value);
       setSent(value);
+      setReplaced(replaced + 1);
     }
   }
   function send(next: string) {
     setSent(next);
+    setAwaited((now) => ((now.at(-1) ?? value) === next ? now : [...now, next]));
     onChange(next);
   }
-  return { typed, setTyped, sent, send };
+  return {
+    ...{ typed, setTyped, sent, send },
+    /** How often somebody else put something in its place. */
+    replaced,
+  };
 }
