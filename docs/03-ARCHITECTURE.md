@@ -92,10 +92,10 @@ Initial providers: OpenSubtitles.com, SubVault (formerly Gestdown; Subliminal's 
 
 ## Subtitle sync
 
-ffsubsync (MIT) is the engine, behind a thin adapter. It decides the timing only; SubMon rewrites the timestamps in the original text. Its GPL dependency auditok is excluded.
+SubMon compares when lines are shown with when somebody speaks, and rewrites the timestamps in the original text. Speech is found with the weights of Silero VAD (MIT), computed with numpy. How it decides and how well: [decision 0001](decisions/0001-technical-spike.md#3-sync).
 - Reference order: embedded text track in the same video (any language), then audio analysis. Another external subtitle is a reference only if its own sync was verified.
-- Check before changing: already aligned subtitles are left alone. Support constant offset, framerate drift and mid-file cuts.
-- Below the confidence threshold keep the original and report sync as unconfirmed. Never present a match score as verified sync.
+- Check before changing: already aligned subtitles are left alone. Support constant offset and framerate drift. Cuts are recognized and not confirmed, never repaired.
+- When not enough of the film agrees, keep the original and report sync as unconfirmed, with a suggestion where one is likely. Never present a match score as verified sync.
 - A corrected new download is published once, in corrected form. Correcting an existing file goes through the safe file service with a recoverable original.
 - Record reference used, correction applied and confidence. Audio analysis has its own low concurrency limit and never runs library-wide without an explicit request.
 

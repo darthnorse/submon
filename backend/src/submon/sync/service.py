@@ -4,15 +4,15 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-import numpy as np
-
 from submon.language import MAX_BYTES, decode
 from submon.media import MediaError, probe
-from submon.sync.confidence import RATE, Mask, agreement, delayed, shared_window, speech_mask
 from submon.sync.cues import CueError, Span, TimedText
-from submon.sync.engine import SyncError, align, hear
+from submon.sync.engine import SyncError, hear
+from submon.sync.evidence import FEWEST_LINES, RATE, Limits, Mask, delayed, examine, speech_mask
 
 MAX_SECONDS = 24 * 3600
+_SLOWEST_READ = 25_000_000
+"""Bytes a second."""
 
 
 class ReferenceKind(StrEnum):
@@ -32,20 +32,23 @@ class Reference:
     kind: ReferenceKind
 
 
-@dataclass(frozen=True)
-class SyncThresholds:
-    min_confidence: float
-    tolerance: float
-    min_cues: int = 20
-    min_coverage: float = 0.5
-    split_gain: float = 0.05
-    split_section_gain: float = 0.3
-
-
-DEFAULTS = {
-    ReferenceKind.SUBTITLE: SyncThresholds(min_confidence=0.61, tolerance=0.1),
-    ReferenceKind.AUDIO: SyncThresholds(min_confidence=0.62, tolerance=0.3),
+LIMITS = {
+    ReferenceKind.SUBTITLE: Limits(window=50, tolerance=0.6, clear=1.0, agreeing=0.7, silent=0.25),
+    ReferenceKind.AUDIO: Limits(window=80, tolerance=0.6, clear=0.75, agreeing=0.7, silent=0.25),
 }
+"""Chosen on the six films of `spike/bench_sync_real.py`. How they did on others is in decision 0001."""
+
+LEFT_ALONE = {ReferenceKind.SUBTITLE: 0.3, ReferenceKind.AUDIO: 0.5}
+"""Seconds. Subtitles that fit come up to 0.5 s before the speech, so moving by less makes none better."""
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    """The most likely correction of a subtitle that could not be confirmed. Some lines may stay wrong."""
+
+    offset: float
+    scale: float
+    content: bytes
 
 
 @dataclass(frozen=True)
@@ -54,67 +57,66 @@ class SyncResult:
     reference: ReferenceKind
     reason: str
     confidence: float | None = None
+    """Share of the lines in stretches that want the same shift."""
     offset: float | None = None
     scale: float | None = None
     split: bool = False
+    """Always False: parts are no longer moved differently."""
     content: bytes | None = None
+    """Only of a confirmed correction, so that nobody saves a guess by mistake."""
+    suggestion: Suggestion | None = None
+
+
+def time_limit(size: int) -> float:
+    """Seconds for one pass over a video of `size` bytes, as FFmpeg reads all of it."""
+    return 300 + size / _SLOWEST_READ
 
 
 def check_sync(
     subtitle: Path,
     reference: Reference,
     *,
-    thresholds: SyncThresholds | None = None,
-    timeout: float = 600,
+    timeout: float | None = None,
     cancel: threading.Event | None = None,
 ) -> SyncResult:
-    """Raises Cancelled once `cancel` is set."""
-    limits = thresholds or DEFAULTS[reference.kind]
-    deadline = time.monotonic() + timeout
-
-    def refuse(reason: str, confidence: float | None = None) -> SyncResult:
-        return SyncResult(Verdict.REFUSED, reference.kind, reason, confidence)
-
+    """Raises Cancelled once `cancel` is set. Without `timeout`, `time_limit` decides."""
+    kind = reference.kind
     try:
+        deadline = time.monotonic() + (time_limit(_size(reference.path)) if timeout is None else timeout)
         original = _read(subtitle, exact=True)
-        before = _usable_spans(original, "subtitle", limits)
-        if reference.kind is ReferenceKind.SUBTITLE:
-            spoken = _usable_spans(_read(reference.path), "reference", limits)
-            speech = speech_mask(spoken)
+        before = _usable_spans(original, "subtitle")
+        if kind is ReferenceKind.SUBTITLE:
+            speech = speech_mask(_usable_spans(_read(reference.path), "reference"))
         else:
             speech = _listen(reference.path, deadline, cancel)
-
-        best = align(before, speech, split=False, timeout=_left(deadline), cancel=cancel)
-        pieces = align(before, speech, split=True, timeout=_left(deadline), cancel=cancel)
+        _left(deadline)
     except SyncError as error:
-        return refuse(str(error))
+        return SyncResult(Verdict.REFUSED, kind, str(error))
 
-    split = _split_is_better(best, pieces, speech, limits)
-    if split:
-        best = pieces
-    window = shared_window(speech_mask(best), speech)
-    usable = _with_length(best)
-    # The window is rounded to whole frames, so allow one frame at each edge.
-    first, last = window[0] - 1 / RATE, window[1] + 1 / RATE
-    covered = sum(first <= start and end <= last for start, end in usable)
-    if covered < max(limits.min_cues, limits.min_coverage * len(usable)):
-        return refuse("the reference covers too little of the subtitle")
-    confidence = agreement(speech_mask(best), speech, window)
-    if confidence < limits.min_confidence:
-        return refuse("the match is too weak", confidence)
-    if np.abs(np.array(best) - np.array(before)).max() <= limits.tolerance:
-        return SyncResult(Verdict.ALREADY_SYNCED, reference.kind, "already in sync", confidence)
-    scale, offset = np.polyfit([start for start, _ in before], [start for start, _ in best], 1)
+    found = examine(before, speech, LIMITS[kind])
+    after = [_moved(span, found.scale, found.offset) for span in before]
+    moves = max(abs(new[0] - old[0]) for new, old in zip(after, before, strict=True)) > LEFT_ALONE[kind]
+    content = original.with_spans(after).encode() if moves and (found.confirmed or found.likely) else None
+    if not found.confirmed:
+        suggestion = content and Suggestion(found.offset, found.scale, content)
+        reason = "only a part of the lines agree" if found.likely else "the lines do not agree on a shift"
+        return SyncResult(Verdict.REFUSED, kind, reason, found.share, suggestion=suggestion or None)
+    if content is None:
+        return SyncResult(Verdict.ALREADY_SYNCED, kind, "already in sync", found.share)
     return SyncResult(
-        Verdict.CORRECTED,
-        reference.kind,
-        "corrected",
-        confidence,
-        offset=None if split else float(offset),
-        scale=None if split else float(scale),
-        split=split,
-        content=original.with_spans(best).encode(),
+        Verdict.CORRECTED, kind, "corrected", found.share, found.offset, found.scale, content=content
     )
+
+
+def _moved(span: Span, scale: float, offset: float) -> Span:
+    return max(0.0, span[0] * scale + offset), max(0.0, span[1] * scale + offset)
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        raise SyncError(f"{path.name} cannot be read") from None
 
 
 def _read(path: Path, *, exact: bool = False) -> TimedText:
@@ -134,7 +136,7 @@ def _read(path: Path, *, exact: bool = False) -> TimedText:
         raise SyncError(f"{path.name} {error}") from None
 
 
-def _usable_spans(timed: TimedText, name: str, limits: SyncThresholds) -> list[Span]:
+def _usable_spans(timed: TimedText, name: str) -> list[Span]:
     impossible = SyncError(f"the {name} has impossible timestamps")
     try:
         spans = timed.spans()
@@ -142,13 +144,9 @@ def _usable_spans(timed: TimedText, name: str, limits: SyncThresholds) -> list[S
         raise impossible from None
     if spans and max(map(max, spans)) > MAX_SECONDS:
         raise impossible
-    if len(_with_length(spans)) < limits.min_cues:
+    if sum(end > start for start, end in spans) < FEWEST_LINES:
         raise SyncError(f"the {name} has too few cues")
     return spans
-
-
-def _with_length(spans: list[Span]) -> list[Span]:
-    return [(start, end) for start, end in spans if end > start]
 
 
 def _listen(video: Path, deadline: float, cancel: threading.Event | None) -> Mask:
@@ -174,17 +172,3 @@ def _left(deadline: float) -> float:
     if remaining <= 0:
         raise SyncError("the sync check timed out")
     return remaining
-
-
-def _split_is_better(whole: list[Span], pieces: list[Span], speech: Mask, limits: SyncThresholds) -> bool:
-    """Also judge the moved part alone, because a cut near the end barely changes the whole-file agreement."""
-    pairs = zip(whole, pieces, strict=True)
-    moved = [pair for pair in pairs if abs(pair[0][0] - pair[1][0]) > limits.tolerance]
-    if not moved:
-        return False
-    before, after = speech_mask(whole), speech_mask(pieces)
-    section = min(start for pair in moved for start, _ in pair), max(end for pair in moved for _, end in pair)
-    gain = agreement(after, speech, section) - agreement(before, speech, section)
-    total = agreement(after, speech, shared_window(after, speech))
-    total -= agreement(before, speech, shared_window(before, speech))
-    return total >= limits.split_gain or (total > 0 and gain >= limits.split_section_gain)

@@ -1,6 +1,6 @@
 # 0001: Technical spike
 
-Date: 2026-12-24, updated 2026-12-25 and 2026-12-27 after the checks on unRAID. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
+Date: 2026-12-24, updated 2026-12-25 and 2026-12-27 after the checks on unRAID, and with sync on real films. Design: [stage 0 technical spike](../superpowers/specs/2026-12-24-stage-0-spike-design.md).
 
 ## Outcome
 
@@ -10,8 +10,8 @@ not tested at all.
 
 ### Not proven yet
 
-1. **Sync on real films.** All sync tests used generated dialogue, and the audio was computer speech without music or
-   effects. Real audio is harder.
+1. **Sync against modern surround sound, with real cuts between releases, and from a real network share.** The film with
+   six channels that was tested is from 1946 and was not confirmed. See "Sync" below.
 2. **SubDL downloads.** The daily limit was used up, so no SubDL file was opened.
 3. **SubVault downloads and Swedish.** The request budget ran out first.
 4. **Regional Spanish from OpenSubtitles.com.** The codes exist, but no result under them was seen.
@@ -27,7 +27,7 @@ Folder swaps during a file change were on this list, too. SubMon now holds the f
 | --- | --- | --- | --- |
 | 1 | Read tracks and extract text subtitles? | Yes | Met |
 | 2 | Recognize subtitle language safely? | Yes, and it says "unknown" when unsure | Met |
-| 3 | Sync, and refuse when it should? | Yes, on generated data | Met |
+| 3 | Sync, and refuse when it should? | Yes, also against the sound of films that were not used to choose the limits | Met on 11 films, see what they do not show |
 | 4 | Use the owner's providers? | Search works on all four; downloads work on two and are unproven on two | Recorded per provider |
 | 5 | Write without ever overwriting? | Yes on ZFS, tmpfs and an unRAID share | Met, after a third way to move files was added |
 
@@ -63,27 +63,74 @@ Swedish, Danish, Norwegian Bokmål, Portuguese, Italian, French and German.
 
 ### 3. Sync
 
-Source: [sync.json](../../spike/results/sync.json). Each subtitle cell has 40 files and each audio cell has 10.
+Source: [sync_real.json](../../spike/results/sync_real.json), made by `spike/bench_sync_real.py`, which lists the films,
+addresses and licences. First built on ffsubsync, which passed on generated speech but refused 125 of 126 fitting
+subtitles against real film sound and accepted 9 of 136 wrong ones against a text track. It was replaced.
 
-| Case | Subtitle reference: median error (worst file) | Audio reference: median error (worst file) |
+**How it decides.** One shift and one speed are looked for over the whole film. Then every stretch of 80 lines (50 against
+a text track) looks for a shift of its own within a minute of that. A subtitle is confirmed only if:
+
+- it has at least 100 lines;
+- stretches holding 70% of the lines want the same shift, within 0.6 s;
+- no stretch clearly wants another one;
+- the first 25 and the last 25 lines, each looked at alone, want it too;
+- at most a quarter of the lines in a row says nothing, as during songs.
+
+There is no search for cuts: on real films it found pieces that fit by chance and moved good lines by minutes. When 80% of
+the lines agree but something above fails, the correction is only offered as a suggestion.
+
+The limits are `LIMITS` in `backend/src/submon/sync/service.py` and the constants in `evidence.py`. They were chosen on six
+films (`tuning` in the results) and committed before any film of the test was looked for.
+
+**Test on other films, run once.** Twelve titles of 32 to 101 minutes: eight films, one documentary and three episodes of
+one series; spoken English, Swedish, Mandarin and Hindi. Which subtitle fits which copy was decided before, and without the
+engine, by where the sound rises after line starts. For Neecha Nagar none did, so it only counts under other releases.
+Right means the median line of every part is within 0.5 s.
+
+| | Against the sound, 11 titles | Against a text track, 4 titles |
 | --- | --- | --- |
-| Constant offset | 0.000 s (0.010 s) | 0.000 s (0.010 s) |
-| Frame rate drift | 0.001 s (0.011 s) | 0.001 s (0.010 s) |
-| Cut in the middle | 0.010 s (0.020 s) | 0.010 s (0.010 s) |
-| Cut near the end | 0.030 s (0.070 s) | 0.010 s (0.010 s) |
-| Short file | 0.020 s (0.054 s) | 0.000 s (0.010 s) |
-| Already in sync | None moved | None moved |
+| Fitting, as published | 10 of 11 confirmed right | 4 of 4 |
+| Shifted by 0.5 to 60 s | 80 of 88 | 32 of 32 |
+| 25/23.976 drift, both ways | 20 of 22 | 8 of 8 |
+| **Together** | **110 of 121 (91%)** | **44 of 44** |
+| Cut in the middle, by 1.5 or 8 s | 0 of 44 confirmed | 0 of 16 |
+| Cut at the last 25 lines | 0 of 44 | 0 of 16 |
+| Cut at the first 25 lines | 0 of 44 | 0 of 16 |
+| Other film | 0 of 489 | 0 of 165 |
+| Other episode of the same series | 0 of 24 | 0 of 24 |
+| Second half from another film | 0 of 123 | 0 of 56 |
+| Excerpt of 30 lines, right or wrong film | 0 of 193 | 0 of 71 |
+| Right film, 300 s off, out of reach | 0 of 11 | 0 of 4 |
 
-All 300 matching files were fixed or correctly left alone. All 190 others were refused: wrong episode, short wrong
-file, barely overlapping, and a matching file whose reference is too short to prove it.
+- **Nothing wrong was confirmed**, and no part of a confirmed one was more than 0.5 s off. The cases are not independent:
+  they are made from the subtitles of twelve titles.
+- **All 11 misses are one title:** The Stranger, the only one with six channels. Its last 25 lines did not agree. The only
+  subtitle that fits this copy was written by speech recognition from that very sound. All other stretches agreed within
+  0.02 s, and all nine suggestions made for it were right. Without this title it is 110 of 110.
+- **Subtitles of other releases, six:** one was corrected rightly (His Girl Friday, French), five were refused.
+- **A suggestion can be wrong.** Neecha Nagar got one that leaves lines up to 2.5 s off. After a cut of 1.5 s in the middle,
+  54% to 74% of the lines are right; after one near the start, at least 93%. It must never be saved unasked.
+- **Lines missing** make it say less: with every second line gone 7 of 11 are still confirmed, with four of five gone 3.
+- **A text track passes on its own error,** as the subtitle is matched to it and not to the film.
 
-- Audio sync is not exactly repeatable. In other runs a file or two came out 0.05 to 0.06 s off instead of 0.01 s. The
-  cause was not traced.
+**The ear.** Speech is found by Silero VAD 6.3 (MIT), computed with numpy from its published weights (1 MB,
+`silero.npz`, made by `spike/silero_weights.py`; the licence is beside it). The webrtc detector, with the same rule,
+confirmed 1 of 66 fitting subtitles of the tuning films where Silero confirmed 65. Running it with onnxruntime gives the
+same answers but would add about 41 MB and more packages.
+
+**Time and memory.** An episode takes 2 to 3 s and a film 6 to 13 s when the file is in memory. The tools use up to
+350 MB. FFmpeg reads the whole video file, so a slow share decides the time: 7.7 GB at 100 MB/s took 77 s for FFmpeg
+alone. The time limit therefore grows with the file: 5 minutes and 40 s for each GB, 45 minutes for 60 GB, for one pass
+over the file. Reading each text track is a pass of its own.
+
+Other facts:
+
 - A subtitle with damaged text is refused, because rewriting it would lose the damaged letters for good.
-- The lowest accepted confidence is 0.61 for a subtitle reference and 0.62 for audio. Real releases may agree less than
-  generated ones, so these limits may refuse good matches.
-- ffsubsync decides the timing only. SubMon rewrites the times in the original text, because ffsubsync fails on some
-  ASS files and shortens lines longer than 10 seconds.
+- SubMon rewrites the times in the original text and leaves everything else in it alone.
+
+Not shown by this: modern surround mixes, animation and music films beyond one, languages other than those above and
+Polish, real cuts between releases beyond these six, text tracks inside a video (another language's subtitle of the
+same film stood in for them), and a real network share.
 
 ### 4. Providers
 
@@ -141,7 +188,8 @@ standalone check that also runs on unRAID, with results in [filesystems.json](..
 2. Show a Spanish region only when the provider or an existing tag states it.
 3. Treat a used-up allowance as "try later", never as "nothing found", and show what is left.
 4. Write the SubDL adapter ourselves. Its links contain the user's key and must never be stored, logged or shown.
-5. Keep confidence limits as settings. Check the defaults on real files in stage 2 before anything runs automatically.
+5. Confirm timing by many stretches that agree, not by one confidence number. Whatever is not confirmed is a suggestion
+   that a person has to accept.
 6. Hold folders open during a file change, and pass the unRAID check, before writes to a real library are allowed.
    Both were done on 2026-12-27. Each library folder still needs its own yes in the settings.
 7. Ignore names that start with `.submon-` when scanning.
@@ -196,8 +244,9 @@ licences are as stated in each package's own metadata.
 | urllib3 | 2.8.1 | MIT |
 | webrtcvad-wheels | 2.0.14.post1 | MIT |
 
-- **auditok (GPL-3.0) is excluded.** ffsubsync lists it for an optional voice detector that SubMon never selects. The
-  exclusion works for installs with uv; the Docker image must be built that way.
+- **ffsubsync is no longer used** and can be removed, with webrtcvad-wheels and the exclusion of auditok (GPL-3.0) that it
+  needs. Until then, the Docker image must be built with uv, where that exclusion works.
+- **Silero VAD's weights** (MIT) are part of SubMon's own package. Their licence text has to be in the image.
 - guessit is LGPL-3.0-or-later and faust-cchardet offers MPL, GPL or LGPL. Both are used unmodified as separate
   packages. Include their licence texts in the image.
 
