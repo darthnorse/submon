@@ -1,6 +1,6 @@
-import { screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
-import type { ListedTitle } from "../api";
+import { type ListedTitle, queryClient } from "../api";
 import { page, serve, show } from "../test-api";
 import { Inspector } from "./Inspector";
 
@@ -32,16 +32,18 @@ const title = {
   languages: [{ ...count, ...language, missing: 1 }],
 } as unknown as ListedTitle;
 
-function open(values: Partial<ListedTitle> = {}) {
+/** `now` is what the API knows of the files. */
+function open(values: Partial<ListedTitle> = {}, now = { files: [file] }) {
   const asked: string[] = [];
   serve({
     "GET /titles/7": () => {
       asked.push("title");
-      return [200, { ...title, files: [file] }];
+      return [200, { ...title, files: now.files }];
     },
     "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
     "GET /roots": () => page({ id: 1, may_write: true }),
     "GET /downloads": () => page(),
+    "POST /files/5/searches": () => [201, { id: "s", downloads_left: null, items: [] }],
   });
   show(<Inspector title={{ ...title, ...values }} names={{ of, exact: of }} whyEmpty={() => ""} isListed />);
   return asked;
@@ -59,5 +61,24 @@ test("a movie with several files leads to its page, where each has its own searc
   expect(screen.getByRole("link", { name: "Open it" }).getAttribute("href")).toBe("/library/7");
   await new Promise((done) => setTimeout(done, 400));
   expect(asked).toEqual([]);
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("what was found for a file goes when another one is in its place", async () => {
+  const now = { files: [file] };
+  open({}, now);
+  fireEvent.click(await screen.findByRole("button", { name: "Search for Swedish" }));
+  await screen.findByText(/OpenSubtitles.com has no/);
+  now.files = [{ ...file, id: 6 }];
+  await act(() => queryClient.refetchQueries({ queryKey: ["title", 7] }));
+  await screen.findByRole("button", { name: "Search for Swedish" });
+  expect(screen.queryByText(/OpenSubtitles.com has no/)).toBeNull();
+});
+
+test("nothing is searched for once there is a second file", async () => {
+  const now = { files: [file, { ...file, id: 6 }] };
+  const asked = open({}, now);
+  await waitFor(() => expect(asked).toEqual(["title"]));
+  await new Promise((done) => setTimeout(done, 100));
   expect(screen.queryByRole("button")).toBeNull();
 });

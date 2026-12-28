@@ -103,7 +103,12 @@ interface Fixtures {
 const REFUSED_STYLE = "Refused to apply a stylesheet because";
 let photographs = 0;
 
-export async function photograph(page: Page, path: string, fullPage = true) {
+/** WebKit can draw no picture that is higher, in pixels of the screen. */
+const HIGHEST = 32_000;
+
+export async function photograph(page: Page, path: string, isWhole = true) {
+  const height = await page.evaluate(() => document.documentElement.scrollHeight * devicePixelRatio);
+  const fullPage = isWhole && height < HIGHEST;
   if (page.context().browser()?.browserType().name() === "webkit") photographs += 1;
   await page.screenshot({ path, fullPage });
 }
@@ -397,16 +402,6 @@ export async function allowDownloads(page: Page, ...kinds: ("movie" | "series")[
   for (const { id, kind, path } of items)
     if (kinds.includes(kind))
       await send(page, "PATCH", `/roots/${id}`, { may_write: true, shown_path: path });
-}
-
-/** The map draws a show when it is near the window, and a picture shows the whole page. */
-export async function drawAll(page: Page) {
-  const bands = page.locator(".band");
-  for (let place = 0; place < (await bands.count()); place += 1) {
-    await bands.nth(place).scrollIntoViewIfNeeded();
-    await expect(bands.nth(place).locator(".squares").first()).toBeVisible();
-  }
-  await page.evaluate(() => scrollTo(0, 0));
 }
 
 /** The folder of the films or the series is gone, as when its disk is not mounted, and SubMon knows. */

@@ -129,7 +129,11 @@ const refusals: Middleware = {
     askedIn.set(request, sessions);
   },
   async onResponse({ request, response }) {
-    if (response.ok) return;
+    if (response.ok) {
+      // Nor is what it changed for somebody who has signed out to be kept for whoever signs in next.
+      if (askedIn.get(request) === sessions) return;
+      throw new ApiProblem("signed_out", "You signed out before SubMon answered.");
+    }
     const problem = await problemIn(response);
     if (problem.code === "signed_out") {
       if (askedIn.get(request) === sessions)
@@ -207,8 +211,14 @@ export const settingsQuery = queryOptions({
 /** The account at OpenSubtitles.com. */
 export const providerQuery = queryOptions({
   queryKey: ["provider"],
-  queryFn: () => ok(api.GET("/api/v1/providers/opensubtitles")),
+  queryFn: ({ signal }) => ok(api.GET("/api/v1/providers/opensubtitles", { signal })),
 });
+
+/** Keeps what a change of the account answered, whatever is still on its way. */
+export async function noteProvider(provider: Provider) {
+  await queryClient.cancelQueries(providerQuery);
+  queryClient.setQueryData(providerQuery.queryKey, provider);
+}
 
 /** The last ones for one video, the newest first. */
 export const downloadsQuery = (file: number) =>

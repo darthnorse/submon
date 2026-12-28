@@ -267,3 +267,36 @@ test.each([
   });
   expect(screen.queryByText(keys)).toBeNull();
 });
+
+test("the titles of the search before stay in sight, and cannot be opened", async () => {
+  const slow = later();
+  open(({ query }) => (query.q === "alien" ? found(ALIENS) : (slow.answer as Promise<never>)));
+  const input = await field();
+  input.focus();
+  type("alien");
+  await waitFor(() => expect(options()).toHaveLength(3));
+  type("brazil");
+  const [first] = options() as [HTMLElement];
+  expect(first.textContent).toContain("Alien");
+  fireEvent.click(first);
+  expect(address.all).toBe("/");
+  expect(first.hasAttribute("inert")).toBe(true);
+  press("ArrowDown");
+  expect(chosen().map((each) => each.textContent)).toEqual(["Show all in the Library"]);
+  press("ArrowDown");
+  press("ArrowUp");
+  expect(chosen().map((each) => each.textContent)).toEqual(["Show all in the Library"]);
+});
+
+test("the matches below the bar end above a keyboard on the screen", async () => {
+  const view = Object.assign(new EventTarget(), { scale: 1, height: 800, offsetTop: 0 });
+  vi.stubGlobal("visualViewport", view);
+  open(() => found(ALIENS));
+  const input = await field();
+  input.focus();
+  const finder = input.closest<HTMLElement>(".finder");
+  expect(finder?.style.getPropertyValue("--seen")).toBe("800px");
+  view.height = 420;
+  act(() => void view.dispatchEvent(new Event("resize")));
+  expect(finder?.style.getPropertyValue("--seen")).toBe("420px");
+});

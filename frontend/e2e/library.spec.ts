@@ -556,6 +556,8 @@ test("5,000 movies are one list that stays fast", async ({ page, submon }) => {
   test.setTimeout(400_000);
   await makeExample(page, submon);
   await submon.writeManyTitles();
+  // A row grows by a few pixels once the coverage of its title is known.
+  await untilIdle(page);
   const session = await slowDown(page, 4);
   const asked: string[] = [];
   page.on("request", (request) => {
@@ -617,8 +619,6 @@ test("5,000 movies are one list that stays fast", async ({ page, submon }) => {
   await page.keyboard.press("ArrowUp");
   await expect(chosen(page)).toHaveAttribute("aria-rowindex", "5046");
 
-  // Until then the coverage has not all of them.
-  await untilIdle(page);
   for (const address of [
     "/coverage?kind=series&lang=en",
     "/coverage?kind=movie&lang=en",

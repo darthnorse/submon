@@ -4,6 +4,7 @@ import mimetypes
 import os
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePath
@@ -90,18 +91,32 @@ def _artwork(request: Request) -> Path:
 Artwork = Annotated[Path, Depends(_artwork)]
 
 
-@router.get("/titles")
-def list_titles(
-    db: Snapshot,
-    asked: Asked,
+@dataclass(frozen=True)
+class _Listing:
+    """Which titles are listed, and in which order."""
+
+    filters: Filters
+    kind: MediaKind | None
+    sort: Sort
+
+
+def _listing(
     kind: MediaKind | None = None,
     show: Show = "all",
     lang: Language | None = None,
     profile: Id | None = None,
     q: SearchText = "",
     sort: Sort = "name",
-) -> TitlePage:
-    filters = Filters(show, lang, profile, q)
+) -> _Listing:
+    return _Listing(Filters(show, lang, profile, q), kind, sort)
+
+
+Listing = Annotated[_Listing, Depends(_listing)]
+
+
+@router.get("/titles")
+def list_titles(db: Snapshot, asked: Asked, listing: Listing) -> TitlePage:
+    filters, kind, sort = listing.filters, listing.kind, listing.sort
     counts = count_titles(db, filters)
     total, videos = map(sum, zip(*(counts[each] for each in MediaKind if kind in (None, each)), strict=True))
     skip = asked.start(total, lambda id: _places(find_titles(db, filters, kind=kind, sort=sort)).get(id))
@@ -109,7 +124,7 @@ def list_titles(
     return TitlePage(
         items=[
             ListedTitle(**vars(item), matching=found[item.id])
-            for item in title_items(db, list(found), profile)
+            for item in title_items(db, list(found), filters.profile_id)
         ],
         total=total,
         skip=skip,
@@ -125,19 +140,9 @@ def _places(titles: Iterable[int]) -> dict[int, int]:
 
 
 @router.get("/titles/between")
-def list_ids_between(
-    db: Snapshot,
-    first: Id,
-    last: Id,
-    kind: MediaKind | None = None,
-    show: Show = "all",
-    lang: Language | None = None,
-    profile: Id | None = None,
-    q: SearchText = "",
-    sort: Sort = "name",
-) -> Page[int]:
+def list_ids_between(db: Snapshot, first: Id, last: Id, listing: Listing) -> Page[int]:
     """Those of `GET /titles` from one title to another, with both. None when one of them is not listed."""
-    ids = list(find_titles(db, Filters(show, lang, profile, q), kind=kind, sort=sort))
+    ids = list(find_titles(db, listing.filters, kind=listing.kind, sort=listing.sort))
     places = _places(ids)
     if first not in places or last not in places:
         return Page.whole([])

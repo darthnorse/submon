@@ -13,6 +13,9 @@ const SETTLES = 3_000;
 const REST = 100;
 const RETRY = 5_000;
 
+/** With what it answers, so that nothing is asked again that was just answered. */
+type Answering<Answer extends Part> = Answer & { range: Range };
+
 interface Seen {
   /** Null for a row that is not loaded. */
   id: number | null;
@@ -23,6 +26,17 @@ interface Seen {
 }
 
 export type Side = "before" | "after";
+
+/** Whether rows are not loaded on this side. */
+export const isShort = ({ skip, total, items }: Part, side: Side) =>
+  side === "before" ? skip > 0 : skip + items.length < total;
+
+/** For the element of a row. `place` is its number in the whole list, from 0. */
+export const rowOf = (id: number, place: number, total: number) => ({
+  "data-row": id,
+  "aria-setsize": total,
+  "aria-posinset": place + 1,
+});
 
 const rowsIn = (box: Element) => [...box.querySelectorAll<HTMLElement>("[data-row]")];
 const idOf = (row: HTMLElement) => Number(row.dataset.row);
@@ -38,6 +52,8 @@ class View {
   /** Where the room begins that is not filled yet, if any of it is in the window. */
   side: Side | null = null;
   asked: Range | null = null;
+  /** The row of a link, until an answer to a question for it is there. */
+  linked: number | null = null;
   /** A row that gets the focus as soon as it is loaded. */
   aim: number | null = null;
   onAim: (id: number) => void = () => {};
@@ -63,6 +79,7 @@ class View {
   begin(key: string, box: Element, start: Seen | null, isFirst: boolean) {
     Object.assign(this, { key, aim: null, focused: null, above: 0, row: 0, asked: null });
     this.seen = start ? [start] : [];
+    this.linked = start?.top === null ? start.id : null;
     this.heldUntil = start && start.top !== null ? Date.now() + SETTLES : 0;
     const { top } = box.getBoundingClientRect();
     if (!start && !isFirst && top < 0) scrollBy(0, top);
@@ -73,6 +90,18 @@ class View {
   }
   release() {
     this.heldUntil = 0;
+    this.linked = null;
+  }
+
+  /** Whether this answer, such as one that was kept from an earlier visit, leaves out the row of the link. */
+  awaitsLinked({ items, range }: Answering<Part>) {
+    if (range.at === this.linked || items.some(({ id }) => id === this.linked)) this.linked = null;
+    return this.linked !== null;
+  }
+
+  /** The list can have become shorter since the last row was asked for. */
+  clampAim(total: number) {
+    if (this.aim !== null) this.aim = total > 0 ? Math.min(this.aim, total - 1) : null;
   }
 
   /** The part to ask for: what is in the window and around it, with more of it where the owner scrolls to. */
@@ -151,12 +180,17 @@ class View {
     const known =
       this.seen.find(({ id }) => id !== null && places.has(id)) ??
       this.seen.find(({ place }) => place >= skip && place < skip + items.length);
+    const moved = known && known.id !== null ? places.get(known.id) : undefined;
+    if (known && moved !== undefined) {
+      const by = skip + moved - known.place;
+      this.seen = this.seen.map((each) => ({ ...each, place: each.place + by }));
+    }
     const guess = skip * this.row;
     if (skip === 0) this.above = 0;
     else if (!isMeasured || this.above === 0 || !known || known.id === null) this.above = guess;
     this.give(box, part);
 
-    const row = known && rows[places.get(known.id ?? 0) ?? known.place - skip];
+    const row = known && rows[moved ?? known.place - skip];
     if (row && known.top === null) row.scrollIntoView({ block: "nearest" });
     else if (row) {
       const off = row.getBoundingClientRect().top - this.due(known, box.getBoundingClientRect().top);
@@ -245,15 +279,16 @@ export function useLongList<Answer extends Part>(
   if (began.key !== key) setBegan({ key, start: startOf(visit, linked) });
   const { start } = began;
 
-  const query = useQuery<Answer>({
+  const query = useQuery<Answering<Answer>>({
     queryKey: queryKey as QueryKey,
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       const range = view.key === key ? view.wanted() : new View(size).wanted(start);
       view.asked = range;
-      return ask(range, signal);
+      return { ...(await ask(range, signal)), range };
     },
     // The same rows stay the same objects, wherever they are in the next part.
-    structuralSharing: (before, now) => sameRows(before as Answer | undefined, now as Answer),
+    structuralSharing: (before, now) =>
+      sameRows(before as Answering<Answer> | undefined, now as Answering<Answer>),
     enabled,
     placeholderData: keepPreviousData,
     refetchInterval,
@@ -266,15 +301,18 @@ export function useLongList<Answer extends Part>(
     clearTimeout(timer.current);
     if (!isCurrent || view.key !== key) return;
     const isOut =
-      view.aim !== null
+      view.linked !== null ||
+      (view.aim !== null
         ? view.aim < data.skip || view.aim >= data.skip + data.items.length
-        : view.lacks(data) !== null;
+        : view.lacks(data) !== null);
     if (!isOut || (isFetching && view.willCover())) return;
     const mayRetry =
       view.aim !== null ? !view.willCover() : isScrolling && Date.now() - errorUpdatedAt > RETRY;
     if (error && !isFetching && !mayRetry) return;
-    const { skip, limit } = view.wanted();
-    if (!error && !isFetching && skip === data.skip && data.items.length === limit) return;
+    const range = view.wanted();
+    const isAnswered = JSON.stringify(range) === JSON.stringify(data.range);
+    const isSame = view.linked === null && range.skip === data.skip && data.items.length === range.limit;
+    if (!error && !isFetching && (isAnswered || isSame)) return;
     if (view.side && view.aim === null) timer.current = setTimeout(refetch, REST);
     else refetch();
   }
@@ -286,8 +324,12 @@ export function useLongList<Answer extends Part>(
   }
 
   function settle() {
-    if (!box.current || !isCurrent) return;
+    if (!isCurrent) return;
+    if (view.key === key) view.clampAim(data.total);
+    if (!box.current) return;
     if (view.key !== key) view.begin(key, box.current, start, view.key === "");
+    if (error) view.linked = null;
+    if (view.awaitsLinked(data)) return;
     view.settle(box.current, data);
     if (view.aim !== null) {
       const row = rowsIn(box.current)[view.aim - data.skip];
@@ -310,7 +352,7 @@ export function useLongList<Answer extends Part>(
   }
 
   function onScroll() {
-    if (!box.current || !isCurrent || view.key !== key) return;
+    if (!box.current || !isCurrent || view.key !== key || view.linked !== null) return;
     if (view.isHeld) view.settle(box.current, data);
     else view.look(box.current, data);
     tell();

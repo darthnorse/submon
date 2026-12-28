@@ -1,7 +1,16 @@
 import { focusManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Download, FileLanguage, FoundSubtitle, Provider, Search, VideoFile } from "../api";
+import {
+  changeSession,
+  type Download,
+  type FileLanguage,
+  type FoundSubtitle,
+  type Provider,
+  queryClient,
+  type Search,
+  type VideoFile,
+} from "../api";
 import { type Answer, type Answers, later, page, pass, refusal, serve, show } from "../test-api";
 import { baseOf, isRarelyKnown, timingSaid } from "./downloads";
 import type { LaneAnswer } from "./Lanes";
@@ -57,6 +66,7 @@ const found = (items: FoundSubtitle[], values: Partial<Search> = {}): Answer => 
   201,
   { id: "s1", expires_at: "2026-12-27T13:00:00Z", downloads_left: 7, items, ...values },
 ];
+const GOES_ON = ["waiting", "fetching", "checking", "asking", "saving"];
 const download = (values: Partial<Download> = {}): Download => ({
   id: 3,
   file_id: 5,
@@ -74,6 +84,8 @@ const download = (values: Partial<Download> = {}): Download => ({
   retry_at: null,
   asked_at: "2026-12-27T12:00:00Z",
   ended_at: null,
+  is_active: GOES_ON.includes(values.state ?? "waiting"),
+  can_discard: ["waiting", "checking", "asking"].includes(values.state ?? "waiting"),
   can_undo: false,
   ...values,
 });
@@ -111,7 +123,7 @@ function open(
     },
     ...answers,
   });
-  show(
+  const { unmount } = show(
     <VideoDetails
       file={{ ...file, ...values }}
       names={names}
@@ -120,7 +132,7 @@ function open(
       onAsked={onAsked}
     />,
   );
-  return { sent, now, onAsked };
+  return { sent, now, onAsked, unmount };
 }
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 const search = async (language = "Spanish") => fireEvent.click(await button(`Search for ${language}`));
@@ -383,7 +395,7 @@ test("what waits says for what, and can be discarded", async () => {
   open({}, now);
   await waitFor(() => expect(state()).toMatch(/goes on by itself .* at \d\d:\d\d\./));
   expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
-  now.items = [download({ state: "saving", error: "folder_away" })];
+  now.items = [download({ state: "saving", error: "folder_away", can_discard: true })];
   await pass(5.1);
   expect(state()).toContain("keeps the Spanish subtitle for a day");
   expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
@@ -446,6 +458,151 @@ test("only the last download of a language is told, and none that failed once it
   open({}, { items }, { languages: [lacking("es"), there] });
   await waitFor(() => expect(state()).toContain("Saved"));
   expect(document.querySelectorAll(".download")).toHaveLength(1);
+});
+
+test("a newer download hides neither an open question nor the undo of what was saved", async () => {
+  const items = [
+    download({ id: 9, state: "refused", error: "name_taken" }),
+    download({ id: 8, ...SAVED }),
+    download({ id: 7, state: "asking", question: "timing_unconfirmed", timing: unsure }),
+    download({ id: 6, ...SAVED }),
+    download({ id: 5, state: "failed", error: "unexpected" }),
+  ];
+  open({}, { items });
+  await waitFor(() => expect(document.querySelectorAll(".download")).toHaveLength(3));
+  expect(state()).toContain("There is a file with the name");
+  // Of two with the same name, only the last one can still be there.
+  expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Save it anyway" })).toBeTruthy();
+});
+
+const results = () => plain(document.querySelector(".results")?.textContent);
+const bySearch = ({ body }: { body: Record<string, unknown> }) =>
+  found([item(`${body.language}`)], { id: `${body.language}` });
+
+test("a language that is saved leaves the results of another open", async () => {
+  const now = { items: [download({ state: "checking" })] };
+  open({ "POST /files/5/searches": bySearch }, now);
+  await search("Swedish");
+  await waitFor(() => expect(results()).toContain("Release.sv"));
+  now.items = [download(SAVED)];
+  await pass(1.1);
+  expect(state()).toContain("Saved");
+  expect(results()).toContain("Release.sv");
+});
+
+test("why one was not fetched is told at its own language", async () => {
+  const { answer, give } = later();
+  open({ "POST /files/5/searches": bySearch, "POST /downloads": () => answer });
+  await search();
+  fireEvent.click(await button("Get"));
+  await search("Swedish");
+  await waitFor(() => expect(results()).toContain("Release.sv"));
+  await act(async () => give(refusal(410, "search_again", "m")));
+  const alert = await screen.findByRole("alert");
+  expect(alert.closest("li")?.querySelector(".results")).toBeNull();
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(results()).toContain("Release.es"));
+});
+
+test("when the answer to Get is lost, what became of it is looked at before the next", async () => {
+  const looked = later();
+  const now = { items: [] as Download[] };
+  let isLost = false;
+  const { sent } = open(
+    {
+      "GET /downloads": () => (isLost ? looked.answer : page(...now.items)),
+      "POST /downloads": () => {
+        isLost = true;
+        throw new TypeError("network");
+      },
+    },
+    now,
+  );
+  await search();
+  const [get] = await screen.findAllByRole("button", { name: "Get" });
+  if (!get) throw new Error("no result");
+  fireEvent.click(get);
+  await pass(1);
+  fireEvent.click(get);
+  await act(async () => looked.give(page(download())));
+  expect(state()).toContain("fetched as soon as its turn comes");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(sent.filter(({ path }) => path === "/downloads")).toHaveLength(1);
+});
+
+test("while the downloads cannot be read, that is said and none can be begun", async () => {
+  let answer: Answer = refusal(500, "unexpected", "SubMon had a problem.");
+  const { sent } = open({ "GET /downloads": () => answer });
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("SubMon had a problem.");
+  expect(screen.queryByRole("button", { name: "Search for Spanish" })).toBeNull();
+  answer = page();
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+  await search();
+  await screen.findAllByRole("button", { name: "Get" });
+  answer = refusal(500, "unexpected", "SubMon had a problem.");
+  await act(() => queryClient.refetchQueries({ queryKey: ["downloads", 5] }));
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getAllByRole("button", { name: "Get" })[0] as HTMLElement);
+  await pass(0.1);
+  expect(sent.map(({ path }) => path)).toEqual(["/files/5/searches"]);
+});
+
+test("an answer about a download that comes after signing out is not kept", async () => {
+  const { answer, give } = later();
+  open({ "POST /downloads": () => answer });
+  await search();
+  fireEvent.click((await screen.findAllByRole("button", { name: "Get" }))[0] as HTMLElement);
+  await pass(0.1);
+  act(() => changeSession({ state: "signed_out" }));
+  await act(async () => give([202, download({ path: "secret" })]));
+  await pass(0.1);
+  expect(
+    JSON.stringify(
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .map(({ state }) => state.data),
+    ),
+  ).not.toContain("secret");
+});
+
+test("a related language is only told where SubMon asked about it", async () => {
+  const its = {
+    language: "hr",
+    language_name: "Croatian",
+    detected: { ...looksLike(null, "close_languages"), runner_up: "bs" },
+  };
+  const now = { items: [download({ ...SAVED, ...its })] };
+  const { unmount } = open({}, now);
+  await waitFor(() => expect(state()).toContain("Saved"));
+  expect(state()).not.toContain("looks like");
+  unmount();
+  open({}, { items: [download({ ...SAVED, ...its, question: "other_language" })] });
+  await waitFor(() => expect(state()).toContain("The text looks like bs, not Croatian."));
+});
+
+test("a file in an unknown language takes the search from no language that is not there", async () => {
+  const unknown = (code: string, reason: FileLanguage["reason"]): FileLanguage => ({
+    ...lacking(code),
+    status: "unknown",
+    reason,
+  });
+  open(
+    {},
+    { items: [] },
+    { languages: [unknown("es", "language_unknown"), unknown("sv", "language_unknown")] },
+  );
+  expect(await button("Search for Spanish")).toBeTruthy();
+  expect(await button("Search for Swedish")).toBeTruthy();
+});
+
+test("what SubMon still has to read is not searched for", async () => {
+  const unread: FileLanguage = { ...lacking("sv"), status: "unknown", reason: "not_read" };
+  open({}, { items: [] }, { state: "pending", languages: [lacking("es"), unread] });
+  await button("Search for Spanish");
+  expect(screen.queryByRole("button", { name: "Search for Swedish" })).toBeNull();
 });
 
 test("every way to end has a sentence that ends", () => {

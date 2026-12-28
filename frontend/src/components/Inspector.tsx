@@ -1,13 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useState } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router";
 import { forgetCoverage, type ListedTitle, titleQuery, type VideoFile } from "../api";
-import { FindSubtitle, newsOf, SearchButton, SearchObstacle, useSubtitleFinder } from "./FindSubtitle";
+import {
+  DownloadsUnread,
+  FindSubtitle,
+  newsOf,
+  SearchButton,
+  SearchObstacle,
+  useSubtitleFinder,
+} from "./FindSubtitle";
 import { LanguageMark, type LanguageState, type Names } from "./LanguageTag";
 import { Path } from "./Path";
 import { isAway } from "./reasons";
+import { useSettled } from "./settled";
 import { pageOf, statesOf } from "./TitleTable";
 import { count, plural, runningTime } from "./text";
+
+/** Whoever goes through the list with an arrow key asks nothing of the titles on the way. */
+const RESTS = 250;
 
 interface Props {
   title: ListedTitle;
@@ -20,6 +31,7 @@ interface Props {
 /** What the list knows of the chosen title. */
 export function Inspector({ title, names, whyEmpty, isListed }: Props) {
   const { kind, year, videos, unread, away, duration, audio, languages, folders, matching } = title;
+  const isResting = useSettled(title.id, RESTS) === title.id;
   const length = kind === "series" ? plural(videos, "episode") : duration && runningTime(duration);
   const audioRows = audio.length > 0 && (
     <>
@@ -56,7 +68,7 @@ export function Inspector({ title, names, whyEmpty, isListed }: Props) {
           </p>
         )}
         {kind === "movie" && title.file_count === 1 && away === 0 && languages.length > 0 ? (
-          <Movie key={title.id} title={title} names={names}>
+          <Movie key={title.id} title={title} names={names} isResting={isResting}>
             {audioRows}
           </Movie>
         ) : (
@@ -110,32 +122,21 @@ const LanguageRow = ({ state, names, children }: RowProps) => (
   </>
 );
 
-/** Whoever goes through the list with an arrow key asks nothing of the titles on the way. */
-const RESTS = 250;
-
-function useIsResting() {
-  const [isResting, setIsResting] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setIsResting(true), RESTS);
-    return () => clearTimeout(timer);
-  }, []);
-  return isResting;
-}
-
 interface MovieProps {
   title: ListedTitle;
   names: Names;
+  /** The owner stays with it. */
+  isResting: boolean;
   children: ReactNode;
 }
 
 /** The languages of a movie with one file, once that is loaded with the search for what it lacks. */
-function Movie({ title, names, children }: MovieProps) {
-  const isResting = useIsResting();
+function Movie({ title, names, isResting, children }: MovieProps) {
   const { data } = useQuery({ ...titleQuery(title.id), enabled: isResting });
-  const [file] = data?.files ?? [];
-  if (file && !isAway(file) && file.languages.length > 0)
+  const [file, ...others] = data?.files ?? [];
+  if (file && others.length === 0 && !isAway(file) && file.languages.length > 0)
     return (
-      <Searchable file={file} names={names}>
+      <Searchable key={file.id} file={file} names={names}>
         {children}
       </Searchable>
     );
@@ -152,7 +153,7 @@ function Movie({ title, names, children }: MovieProps) {
 /** Coverage is worked out soon after a file has come or gone, and nothing tells when. */
 const SETTLES = [1_500, 5_000];
 
-interface SearchableProps extends Omit<MovieProps, "title"> {
+interface SearchableProps extends Omit<MovieProps, "title" | "isResting"> {
   file: VideoFile;
 }
 
@@ -168,13 +169,14 @@ function Searchable({ file, names, children }: SearchableProps) {
           const state = { language, required, status, isUnread: file.state === "pending" };
           return (
             <LanguageRow key={rowKey(state)} state={state} names={names}>
-              {status === "missing" && <SearchButton finder={finder} language={language} names={names} />}
+              <SearchButton finder={finder} language={language} names={names} />
             </LanguageRow>
           );
         })}
         {children}
       </dl>
       <SearchObstacle finder={finder} />
+      <DownloadsUnread finder={finder} />
       {newsOf(finder).map((language) => (
         <div className="finding" key={language}>
           <FindSubtitle finder={finder} language={language} names={names} />

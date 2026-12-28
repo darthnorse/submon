@@ -2,7 +2,6 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import {
   connect,
-  drawAll,
   expect,
   expectAccessible,
   expectNoSidewaysScrolling,
@@ -428,13 +427,11 @@ test.describe("with the example library", () => {
     await want(page, ["en", "es", "sv", "da", "ar", "pt", "zh", "he"]);
     await untilIdle(page);
     await page.goto("/coverage?kind=series");
-    await drawAll(page);
     await look(page, "108-coverage-series", ALL);
     await page.locator(".square.shape-missing").first().click();
     await expect(page.getByRole("dialog").locator("dt")).toHaveCount(8);
     await look(page, "109-coverage-episode", ALL);
     await page.goto("/coverage?kind=movie&lang=es");
-    await drawAll(page);
     await look(page, "110-coverage-movies", ALL);
     await page.goto("/profiles");
     await expect(page.locator(".numbers-of")).toHaveAttribute("aria-busy", "false");
@@ -498,7 +495,6 @@ test.describe("as at home", () => {
       await page.goto(address);
       await expect(page.locator(ready).first()).toBeVisible();
       await page.waitForLoadState("networkidle");
-      if (ready === ".band") await drawAll(page);
       await look(page, `home-${name}`, ALL);
     };
     const idOf = async (name: string, kind: string) =>

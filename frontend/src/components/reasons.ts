@@ -6,6 +6,7 @@ import type {
   FoundSubtitle,
   Lane,
   Profile,
+  Provider,
   ReviewItem,
   ReviewTab,
   Settings,
@@ -42,15 +43,23 @@ export const whyGap = ({ status, reason }: Pick<TitlePreview, "status" | "reason
     ? GAPS[reason]
     : null;
 
+/** Whether SubMon still has to read what tells it. */
+export const isWaitedFor = ({ reason }: FileLanguage, { state, subtitles }: VideoFile): boolean =>
+  (reason === "not_read" && state === "pending") ||
+  (reason === "language_unknown" &&
+    subtitles.some((each) => each.match === "exact" && each.state === "pending"));
+
 /** Why a language is not there. Null when it is, or is not needed. */
-export function whyNot({ status, reason }: FileLanguage, { state, subtitles }: VideoFile): string | null {
-  const gap = whyGap({ status, reason });
+export function whyNot(language: FileLanguage, file: VideoFile): string | null {
+  const { reason } = language;
+  const { state } = file;
+  const gap = whyGap(language);
   if (gap === null) return null;
   if (reason === "not_read" && state === "failed") return "The video could not be read, so it may be inside.";
   if (reason === "not_read" && state === "partial")
     return "The video could only be read in part, so it may be inside.";
-  const waits = subtitles.some((each) => each.match === "exact" && each.state === "pending");
-  if (reason === "language_unknown" && waits) return "There is a subtitle that was not checked yet.";
+  if (reason === "language_unknown" && isWaitedFor(language, file))
+    return "There is a subtitle that was not checked yet.";
   return gap;
 }
 
@@ -267,7 +276,7 @@ export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
     "There is a file with the name that this subtitle needs, and SubMon replaces none. Move it or give it another name, then try again.",
   no_app_key: "This SubMon has no key for OpenSubtitles.com. The settings say what to do.",
   no_account: "SubMon needs your account at OpenSubtitles.com. Enter it in the settings.",
-  auth: "OpenSubtitles.com refused your account. Enter it again in the settings.",
+  auth: "OpenSubtitles.com refused your account. Enter it again.",
   password_lost: "SubMon can no longer read the stored password for OpenSubtitles.com. Enter it again.",
   language_not_offered:
     "OpenSubtitles.com has no subtitles in this language, so another search will not help.",
@@ -288,6 +297,13 @@ export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
   transient: "OpenSubtitles.com did not answer as it should. Try again in a moment.",
   rate_limit: "OpenSubtitles.com allows no more for now. Try again later.",
   permanent: "OpenSubtitles.com gave an answer that SubMon cannot use. Take another result.",
+};
+/** In the settings, beside the account itself. */
+export const ACCOUNT_PROBLEMS: Record<NonNullable<Provider["problem"]>, string> = {
+  no_app_key:
+    "This SubMon has no key for OpenSubtitles.com, so it cannot search there. Set SUBMON_OPENSUBTITLES_KEY where you start SubMon, as its install guide shows, and start it again.",
+  auth: DOWNLOAD_PROBLEMS.auth,
+  password_lost: DOWNLOAD_PROBLEMS.password_lost,
 };
 const isDownloadProblem = (code: string): code is DownloadProblem => Object.hasOwn(DOWNLOAD_PROBLEMS, code);
 

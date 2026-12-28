@@ -23,8 +23,8 @@ from submon.api.schemas import (
     TimingItem,
 )
 from submon.api.service import Service, Snapshot
-from submon.db.models import Download, DownloadState, MediaFile, shown
-from submon.downloads.queue import Downloads, Impossible, NotPossible
+from submon.db.models import ACTIVE_DOWNLOADS, Download, DownloadState, MediaFile, shown
+from submon.downloads.queue import Downloads, Impossible, NotPossible, can_discard
 from submon.downloads.search import Found, Results
 from submon.names.tags import plain_name
 
@@ -113,7 +113,7 @@ def undo_download(id: Id, downloads: Queue, looks: Looking) -> DownloadItem:
 
 
 def _download(row: Download) -> DownloadItem:
-    asking, saved = row.state is DownloadState.ASKING, row.state is DownloadState.SAVED
+    saved = row.state is DownloadState.SAVED
     has_file = saved or row.state is DownloadState.UNDONE
     return DownloadItem.model_validate(
         {
@@ -125,7 +125,7 @@ def _download(row: Download) -> DownloadItem:
             "release": row.candidate["release"],
             "machine_translated": row.candidate["machine_translated"],
             "state": row.state,
-            "question": row.question if asking else None,
+            "question": row.question,
             "detected": row.detected and Detected.model_validate(row.detected),
             "timing": row.sync and TimingItem.model_validate(row.sync),
             "path": shown(os.fsencode(row.saved_path)) if has_file and row.saved_path else None,
@@ -133,6 +133,8 @@ def _download(row: Download) -> DownloadItem:
             "retry_at": row.retry_at,
             "asked_at": row.asked_at,
             "ended_at": row.ended_at,
+            "is_active": row.state in ACTIVE_DOWNLOADS,
+            "can_discard": can_discard(row),
             "can_undo": saved,
         }
     )

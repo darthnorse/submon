@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { Part } from "../api";
 import { Failure } from "./Failure";
-import type { LongList as List, Side } from "./parts";
+import { isShort, type LongList as List, type Side } from "./parts";
 
 interface Props<Answer extends Part> {
   list: List<Answer>;
@@ -36,8 +36,5 @@ function Awaited<Answer extends Part>({ list, side }: { list: List<Answer>; side
 }
 
 /** The room of the rows that are not loaded. */
-export function Gap({ list, side }: { list: Part; side: Side }) {
-  const { skip, total, items } = list;
-  const isNeeded = side === "before" ? skip > 0 : skip + items.length < total;
-  return isNeeded && <li className="gap" data-gap={side} aria-hidden="true" />;
-}
+export const Gap = ({ list, side }: { list: Part; side: Side }) =>
+  isShort(list, side) && <li className="gap" data-gap={side} aria-hidden="true" />;

@@ -20,7 +20,7 @@ import { Heading } from "../components/Heading";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Gap, LongList } from "../components/LongList";
 import { Progress, ScanNow } from "../components/Progress";
-import { useLongList } from "../components/parts";
+import { rowOf, useLongList } from "../components/parts";
 import { EVENT_KINDS } from "../components/reasons";
 import { Search } from "../components/Search";
 import { optionsOf, Select } from "../components/Select";
@@ -232,12 +232,7 @@ function Scans({ isBusy }: { isBusy: boolean }) {
           <ul className="scans" aria-label="Scans" {...list.of<HTMLUListElement>()}>
             <Gap list={data} side="before" />
             {data.items.map((scan, index) => (
-              <li
-                key={scan.id}
-                data-row={scan.id}
-                aria-setsize={data.total}
-                aria-posinset={data.skip + index + 1}
-              >
+              <li key={scan.id} {...rowOf(scan.id, data.skip + index, data.total)}>
                 <ScanRow scan={scan} />
               </li>
             ))}

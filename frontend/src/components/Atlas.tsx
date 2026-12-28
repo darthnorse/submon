@@ -1,5 +1,4 @@
 import {
-  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -15,18 +14,12 @@ import type { AtlasList } from "../api";
 import { type Names, SPOKEN } from "./LanguageTag";
 import { Gap } from "./LongList";
 import { useIsTouched } from "./narrow";
-import type { LongList } from "./parts";
+import { type LongList, rowOf } from "./parts";
 import { RunSheet } from "./RunSheet";
 import { SquareDetails } from "./SquareDetails";
 import { useSize } from "./size";
 import { type Band, bandOf, calledBy, headingOf, type Run, type Square } from "./squares";
 import { count, isolated } from "./text";
-
-/** In pixels: a square, the room beside it, and between two seasons. */
-const MEASURES = {
-  mouse: { square: 20, between: 4, apart: 22 },
-  finger: { square: 12, between: 4, apart: 22 },
-};
 
 interface Props {
   list: LongList<AtlasList>;
@@ -38,14 +31,8 @@ interface Props {
 /** A square for each video, beside the name of its show or decade. */
 export function Atlas({ list, part, language, names }: Props) {
   const isTouched = useIsTouched();
-  const { square, between, apart } = MEASURES[isTouched ? "finger" : "mouse"];
-  const style = {
-    "--square": `${square}px`,
-    "--between": `${between}px`,
-    "--apart": `${apart}px`,
-  } as CSSProperties;
   return (
-    <ul className="atlas" style={style} aria-label="Coverage" {...list.of<HTMLUListElement>()}>
+    <ul className="atlas" aria-label="Coverage" {...list.of<HTMLUListElement>()}>
       <Gap list={part} side="before" />
       {part.items.map((item, index) => (
         <Row
@@ -75,7 +62,7 @@ interface RowProps {
 const Row = memo(function Row({ band, place, total, language, names, isTouched }: RowProps) {
   const { id, name, to, note, share } = band;
   return (
-    <li className="band" data-row={id} aria-setsize={total} aria-posinset={place + 1}>
+    <li className="band" {...rowOf(id, place, total)}>
       <div className="band-name">
         <h2>
           {to ? (

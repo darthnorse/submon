@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { Link } from "react-router";
 import {
   ApiProblem,
   api,
@@ -11,11 +10,12 @@ import {
   useAction,
 } from "../api";
 import { Button } from "./Button";
-import { isActive, isRarelyKnown, languageSaid, RARELY_KNOWN, timingSaid } from "./downloads";
+import { isRarelyKnown, languageSaid, RARELY_KNOWN, timingSaid } from "./downloads";
 import { Failure } from "./Failure";
 import type { Names } from "./LanguageTag";
 import { Path } from "./Path";
-import { repairOf, whyNotSaved } from "./reasons";
+import { Repair } from "./Repair";
+import { whyNotSaved } from "./reasons";
 import { isolated, parted, when } from "./text";
 
 type Answer = "save" | "discard";
@@ -69,7 +69,7 @@ export function DownloadState({ download, names, isOwn, onTouched }: Props) {
           {isRarelyKnown(language) && <p>{RARELY_KNOWN}</p>}
         </>
       )}
-      <Repair download={download} />
+      {(state === "refused" || state === "failed") && <Repair code={download.error} />}
       {release && !(download.error === "discarded") && (
         <p className="quiet">
           From <bdi>{release}</bdi>
@@ -77,7 +77,7 @@ export function DownloadState({ download, names, isOwn, onTouched }: Props) {
         </p>
       )}
       {change.problem && <Failure problem={change.problem} />}
-      {canDiscard(download) && (
+      {download.can_discard && state !== "asking" && (
         <Button busy={change.busy} waiting="One moment…" onClick={() => change.start("discard")}>
           Discard
         </Button>
@@ -91,14 +91,10 @@ export function DownloadState({ download, names, isOwn, onTouched }: Props) {
   );
 }
 
-/** Its question has a button of its own. While it is fetched or saved, the API refuses. */
-const canDiscard = ({ state, error }: Download) =>
-  state === "waiting" || state === "checking" || (state === "saving" && error === "folder_away");
-
 function Said({ download }: { download: Download }) {
   const { state, error, retry_at, ended_at, path } = download;
   const name = isolated(download.language_name);
-  if (isActive(download) && error === "folder_away")
+  if (download.is_active && error === "folder_away")
     return `The folder of this video is not available now. SubMon keeps the ${name} subtitle for a day and goes on
       by itself once the disk or share is back.`;
   switch (state) {
@@ -125,17 +121,6 @@ function Said({ download }: { download: Download }) {
     default:
       return `No ${name} subtitle was saved. ${error ? whyNotSaved(error, retry_at) : ""}`;
   }
-}
-
-function Repair({ download: { state, error } }: { download: Download }) {
-  const repair = (state === "refused" || state === "failed") && error ? repairOf(error) : undefined;
-  return (
-    repair && (
-      <p>
-        <Link to={repair[0]}>{repair[1]}</Link>
-      </p>
-    )
-  );
 }
 
 interface QuestionProps {

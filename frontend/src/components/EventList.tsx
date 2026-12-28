@@ -4,7 +4,7 @@ import { explained, happened } from "./events";
 import type { Names } from "./LanguageTag";
 import { Gap } from "./LongList";
 import { PlaceName } from "./PlaceName";
-import type { LongList } from "./parts";
+import { type LongList, rowOf } from "./parts";
 import { dayName, parted, timeOn, when } from "./text";
 
 /** What it is about, as it is called now. Null when what happened says it all. */
@@ -49,7 +49,7 @@ export function EventList({ list, part, names }: ListProps) {
           event={event}
           names={names}
           isFirstOfDay={items[index - 1]?.day !== event.day}
-          place={{ "data-row": event.id, "aria-setsize": total, "aria-posinset": skip + index + 1 }}
+          place={rowOf(event.id, skip + index, total)}
           isOpen={opened.has(event.id)}
           onToggle={() =>
             setOpened((now) => {

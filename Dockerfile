@@ -29,7 +29,7 @@ COPY docker/health.py /app/
 COPY LICENSE docker/licenses.py ./
 RUN /app/.venv/bin/python licenses.py LICENSE /licenses && chmod -R a+rX /app /licenses
 
-FROM python
+FROM python AS app
 LABEL org.opencontainers.image.title="SubMon" \
       org.opencontainers.image.source="https://github.com/darthnorse/submon"
 COPY --from=packages /licenses /licenses

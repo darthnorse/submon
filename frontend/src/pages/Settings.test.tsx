@@ -701,8 +701,8 @@ test("the account at the provider is stored once it works, and what was typed st
 });
 
 test.each<[string, Partial<Provider>, string, boolean]>([
-  ["refused", { problem: "auth" }, "OpenSubtitles.com refused this account. Enter it again.", true],
-  ["lost", { problem: "password_lost" }, "SubMon can no longer read the stored password.", true],
+  ["refused", { problem: "auth" }, "OpenSubtitles.com refused your account. Enter it again.", true],
+  ["lost", { problem: "password_lost" }, "SubMon can no longer read the stored password for", true],
   ["without a key", { problem: "no_app_key", user_name: null }, "SUBMON_OPENSUBTITLES_KEY", false],
 ])("an account that is %s says what to do", async (_, values, words, hasForm) => {
   open("providers", { "GET /providers/opensubtitles": () => [200, { ...stored, ...values }] });
@@ -726,4 +726,42 @@ test("a stored account is changed or removed", async () => {
   await press("Remove");
   expect(await screen.findByText("The account was removed.")).toBe(document.activeElement);
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("");
+});
+
+test("an account that was read before a change does not come back", async () => {
+  const { answer, give } = later();
+  let isLate = false;
+  open("providers", {
+    "GET /providers/opensubtitles": () => (isLate ? answer : [200, stored]),
+    "DELETE /providers/opensubtitles": () => [204, null],
+  });
+  await screen.findByRole("button", { name: "Remove" });
+  isLate = true;
+  const reading = queryClient.refetchQueries({ queryKey: ["provider"] });
+  await press("Remove");
+  await screen.findByText("The account was removed.");
+  await act(async () => {
+    give([200, stored]);
+    await reading;
+  });
+  expect(queryClient.getQueryData<Provider>(["provider"])?.user_name).toBeNull();
+});
+
+test("an account is not removed while it is being stored, nor stored while it is removed", async () => {
+  const { answer, give } = later();
+  const sent = open("providers", {
+    "GET /providers/opensubtitles": () => [200, { ...stored, problem: "auth" }],
+    "PUT /providers/opensubtitles": () => answer,
+    "DELETE /providers/opensubtitles": () => [204, null],
+  });
+  await screen.findByLabelText("Password");
+  type("Password", "s3cret");
+  await press("Save");
+  await press("Remove");
+  expect(sent.map(({ method }) => method)).toEqual(["PUT"]);
+  await act(async () => give(refusal(424, "auth", "No.")));
+  await press("Remove");
+  await screen.findByText("The account was removed.");
+  expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("");
+  expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe("");
 });

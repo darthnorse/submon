@@ -315,7 +315,7 @@ def test_another_language_is_asked_about(shelf: Shelf) -> None:
     assert done["detected"]["language"] == "en"
     assert shelf.beside == {}
     done = shelf.answer(done["id"], "save")
-    assert (done["state"], done["question"]) == ("saved", None)
+    assert (done["state"], done["question"]) == ("saved", "other_language")
     assert shelf.beside == {f"{NAME}.sv.srt": shelf.site.content}
 
 
@@ -703,9 +703,11 @@ def test_what_waits_for_a_folder_can_be_discarded(shelf: Shelf, quick: Callable[
     quick(UNSURE)
     id = shelf.fetch()["id"]
     take_folder_away(shelf)
-    shelf.answer(id, "save")
+    waiting = shelf.answer(id, "save")
+    assert (waiting["is_active"], waiting["can_discard"]) == (True, True)
     done = shelf.answer(id, "discard")
     assert (done["state"], done["error"]) == ("refused", "discarded")
+    assert (done["is_active"], done["can_discard"]) == (False, False)
     put_back(shelf)
     assert go_on(shelf)["error"] == "discarded"
     assert shelf.beside == {}

@@ -65,9 +65,11 @@ function Rows() {
   const list = useLongList(query(params.get("name") ?? ""), {
     size: 60,
     stopIn: (row) => row.querySelector("button"),
+    linked: Number(params.get("linked")) || undefined,
   });
   const { data } = list;
   if (!data) return null;
+  if (data.total === 0) return <p>Nothing</p>;
   return (
     <LongList list={list} total={data.total}>
       <button type="button" onClick={() => list.goTo(data.total - 1, () => {})}>
@@ -88,11 +90,18 @@ function Rows() {
   );
 }
 
+const Again = () => (
+  <>
+    <Link to="/?name=">Again</Link>
+    <Link to="/?name=&linked=700">To one of them</Link>
+  </>
+);
+
 const open = (at = "/") =>
   show(
     <Routes>
       <Route path="/" element={<Rows />} />
-      <Route path="/away" element={<Link to="/?name=">Again</Link>} />
+      <Route path="/away" element={<Again />} />
     </Routes>,
     at,
   );
@@ -319,4 +328,54 @@ test("nothing is asked for again when all is there", async () => {
   await wheelTo(50);
   cleanup();
   expect(asked).toEqual([{ skip: 0, limit: 60 }]);
+});
+
+const rest = () => act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+
+test.each([500, 30, 0])("a list that has only %i rows left when its end is asked for", async (left) => {
+  open();
+  await loaded();
+  ids = ids.slice(0, left);
+  fireEvent.click(screen.getByRole("button", { name: "To the end" }));
+  await waitFor(() => expect(asked.length).toBeGreaterThan(1));
+  await rest();
+  expect(asked.length).toBeLessThan(4);
+  if (left) expect(visible().at(-1)?.id).toBe(left);
+  else expect(screen.getByText("Nothing")).toBeTruthy();
+});
+
+test("a link to a row counts, also when another part of the list is still known", async () => {
+  open();
+  await loaded();
+  fireEvent.click(screen.getByRole("link", { name: "Away" }));
+  layout.scrolled = 0;
+  fireEvent.click(screen.getByRole("link", { name: "To one of them" }));
+  await waitFor(() => expect(rows().map((row) => row.dataset.row)).toContain("700"));
+  expect(asked.at(-1)?.at).toBe(700);
+});
+
+test("a link to a row that is gone is asked for once", async () => {
+  ids = ids.filter((id) => id !== 700);
+  open("/?name=&linked=700");
+  await loaded();
+  await rest();
+  expect(asked).toHaveLength(1);
+});
+
+test("whoever comes back to rows that have moved far asks for them once", async () => {
+  open();
+  await loaded();
+  await wheelTo(20_010);
+  await waitFor(() => expect(isFull()).toBe(true));
+  const before = visible();
+  fireEvent.click(screen.getByRole("link", { name: "Away" }));
+  layout.scrolled = 0;
+  queryClient.clear();
+  asked = [];
+  ids = [...Array.from({ length: 300 }, (_, place) => -1 - place), ...ids];
+  await act(async () => address.back());
+  await loaded();
+  await rest();
+  expect(visible().map(({ id, top }) => [id, top])).toEqual(before.map(({ id, top }) => [id, top]));
+  expect(asked).toHaveLength(1);
 });

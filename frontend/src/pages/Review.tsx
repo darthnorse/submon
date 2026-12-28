@@ -24,7 +24,7 @@ import { type Names, useLanguageNames } from "../components/LanguageTag";
 import { Gap, LongList } from "../components/LongList";
 import { Path } from "../components/Path";
 import { PlaceName } from "../components/PlaceName";
-import { useLongList } from "../components/parts";
+import { rowOf, useLongList } from "../components/parts";
 import { ROOT_PROBLEMS, retried, reviewed } from "../components/reasons";
 import { Tabs } from "../components/Tabs";
 import { parted, plural } from "../components/text";
@@ -113,12 +113,7 @@ export default function Review() {
           <ul className="review" aria-label={TABS[tab]} {...list.of<HTMLUListElement>()}>
             <Gap list={data} side="before" />
             {data.items.map((item, index) => (
-              <li
-                key={item.id}
-                data-row={item.id}
-                aria-setsize={data.total}
-                aria-posinset={data.skip + index + 1}
-              >
+              <li key={item.id} {...rowOf(item.id, data.skip + index, data.total)}>
                 <Item item={item} tab={tab} names={names} server={servers?.[0]?.name} onAnswer={setAnswer} />
               </li>
             ))}

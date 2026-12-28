@@ -184,10 +184,7 @@ class Downloads:
         with self._sessions(expire_on_commit=False) as db:
             lock_writes(db)
             row = _get(db, id)
-            free = row.state in (DownloadState.WAITING, DownloadState.CHECKING) or (
-                row.state is DownloadState.SAVING and row.operation_id is None
-            )
-            if row.state is not DownloadState.ASKING and not (free and answer == "discard"):
+            if not (row.state is DownloadState.ASKING if answer == "save" else can_discard(row)):
                 raise NotPossible("nothing_asked")
             if answer == "save":
                 row.state = DownloadState.SAVING
@@ -591,6 +588,13 @@ class Downloads:
 
 _DETECTED = ("language", "reason", "confidence", "runner_up")
 _TIMING = ("reference", "reason", "confidence", "offset", "scale", "split")
+
+
+def can_discard(row: Download) -> bool:
+    """Not while it is being fetched, nor once the change of a file has begun."""
+    if row.state is DownloadState.SAVING:
+        return row.operation_id is None
+    return row.state in (DownloadState.WAITING, DownloadState.CHECKING, DownloadState.ASKING)
 
 
 def _get(db: Session, id: int) -> Download:

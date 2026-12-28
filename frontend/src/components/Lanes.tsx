@@ -1,9 +1,15 @@
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { type FileLanguage, type Lane, lanesQuery, type SubtitleFile, type VideoFile } from "../api";
 import { Button } from "./Button";
-import { isActive } from "./downloads";
 import { Failure } from "./Failure";
-import { FindSubtitle, newsOf, SearchButton, SearchObstacle, type SubtitleFinder } from "./FindSubtitle";
+import {
+  DownloadsUnread,
+  FindSubtitle,
+  newsOf,
+  SearchButton,
+  SearchObstacle,
+  type SubtitleFinder,
+} from "./FindSubtitle";
 import { countedName, type Names } from "./LanguageTag";
 import { Mark, type Status } from "./Mark";
 import { FORMS, isAway, LANE_PROBLEMS, whyNot } from "./reasons";
@@ -145,9 +151,7 @@ export function Lanes({ file, names, lanes, finder }: Props) {
                   <div className={`hole is-${isOptional && status === "missing" ? "optional" : status}`}>
                     {text}
                   </div>
-                  {status === "missing" && wanted && (
-                    <SearchButton finder={finder} language={wanted} names={names} />
-                  )}
+                  {wanted && <SearchButton finder={finder} language={wanted} names={names} />}
                 </div>
               )}
             </li>,
@@ -158,16 +162,22 @@ export function Lanes({ file, names, lanes, finder }: Props) {
       </ul>
       {isDrawn && <Axis end={end} />}
       <SearchObstacle finder={finder} />
+      <DownloadsUnread finder={finder} />
     </div>
   );
 }
 
 /** Of a video whose folder is away, where nothing else is told of its languages. */
 export function DownloadsUnderWay({ finder, names }: Pick<Props, "finder" | "names">) {
-  const active = [...finder.last].filter(([, download]) => isActive(download));
-  return active.map(([language]) => (
-    <FindSubtitle key={language} finder={finder} language={language} names={names} />
-  ));
+  const active = [...finder.told].filter(([, downloads]) => downloads.some(({ is_active }) => is_active));
+  return (
+    <>
+      {active.map(([language]) => (
+        <FindSubtitle key={language} finder={finder} language={language} names={names} />
+      ))}
+      <DownloadsUnread finder={finder} />
+    </>
+  );
 }
 
 interface DrawnProps {

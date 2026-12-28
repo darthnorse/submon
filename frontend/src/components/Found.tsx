@@ -7,7 +7,7 @@ import { count, isolated, plural } from "./text";
 
 /** So many are shown before the owner asks for the rest. */
 const FIRST = 10;
-const GROUPS = [null, "region_not_stated", "other_region", "forced_only"] as const;
+const GROUPS = [null, ...(Object.keys(APART) as (keyof typeof APART)[])];
 
 interface Props {
   search: Search;
@@ -16,11 +16,13 @@ interface Props {
   name: string;
   /** The result that was tapped and is being asked for. */
   taken: string | null;
+  /** None can be taken for now. */
+  held: boolean;
   onGet: (id: string) => void;
 }
 
 /** What a search found, the best first. What the profile would not count comes last, under a heading. */
-export function Found({ search, language, name, taken, onGet }: Props) {
+export function Found({ search, language, name, taken, held, onGet }: Props) {
   const { items, downloads_left } = search;
   // When it is so for all of them, that need not stand at each.
   const isByTitle = items.length > 0 && items.every(({ title_only }) => title_only);
@@ -40,7 +42,14 @@ export function Found({ search, language, name, taken, onGet }: Props) {
         const its = items.filter(({ apart }) => apart === group);
         if (its.length === 0) return null;
         const results = (
-          <Results items={its} language={language} isByTitle={isByTitle} taken={taken} onGet={onGet} />
+          <Results
+            items={its}
+            language={language}
+            isByTitle={isByTitle}
+            taken={taken}
+            held={held}
+            onGet={onGet}
+          />
         );
         if (group === null) return <div key="wanted">{results}</div>;
         const [heading, why] = APART[group];
@@ -58,12 +67,12 @@ export function Found({ search, language, name, taken, onGet }: Props) {
   );
 }
 
-interface ResultsProps extends Pick<Props, "language" | "taken" | "onGet"> {
+interface ResultsProps extends Pick<Props, "language" | "taken" | "held" | "onGet"> {
   items: FoundSubtitle[];
   isByTitle: boolean;
 }
 
-function Results({ items, language, isByTitle, taken, onGet }: ResultsProps) {
+function Results({ items, language, isByTitle, taken, held, onGet }: ResultsProps) {
   const [isWhole, setIsWhole] = useState(false);
   const list = useRef<HTMLUListElement>(null);
   // The button for the rest goes, and the focus with it.
@@ -79,7 +88,7 @@ function Results({ items, language, isByTitle, taken, onGet }: ResultsProps) {
               <bdi>{item.release ?? "Without a release name"}</bdi>
               <span className="quiet block">{about(item, language, isByTitle)}</span>
             </div>
-            <Button busy={taken === item.id} held={taken !== null} onClick={() => onGet(item.id)}>
+            <Button busy={taken === item.id} held={held} onClick={() => onGet(item.id)}>
               Get
             </Button>
           </li>

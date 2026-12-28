@@ -42,6 +42,7 @@ import {
   type Found,
   filtersOf,
   isTicked,
+  MOST_PICKED,
   NO_PICKS,
   type Picks,
   reachOf,
@@ -164,9 +165,15 @@ function Library() {
 
   const offered = languagesOf(profilesFor(asked, profiles), { isRequired: true });
   const canPick = profiles.length > 1;
-  const picking = usePicking({ filters: filtersOf(asked), total: data?.total ?? 0 });
+  // While the list from before is still shown, its boxes are about that one.
+  const found: Found = {
+    filters: filtersOf(data?.asked ?? asked),
+    total: data?.total ?? 0,
+    whole: data && data.items.length === data.total ? new Set(data.items.map(({ id }) => id)) : null,
+  };
+  const picking = usePicking(found);
   const { picks, said } = picking;
-  const number = countOf(picks, data?.total ?? 0);
+  const number = countOf(picks, found);
   // Only now is the dialog closed, which lets nothing behind it have the focus.
   useEffect(() => {
     if (said.isDone) focusList();
@@ -265,9 +272,9 @@ function Library() {
                   isOn: (id: number) => isTicked(picks, id),
                   onTick: picking.tick,
                   onTickRange: (first: number, last: number) =>
-                    idsBetween(asked, first, last).then(
-                      (ids) => picking.tick(ids, true),
-                      (problem) => picking.say(problem.message),
+                    picking.tickAwaited(
+                      // The first is not in this list when it was ticked in another one.
+                      idsBetween(data.asked, first, last).then((ids) => (ids.length > 0 ? ids : [last])),
                     ),
                   reach: picking.reach,
                   onTickAll: picking.tickAll,
@@ -322,38 +329,71 @@ function Searched({ query, onEnd }: { query: string; onEnd: () => void }) {
   );
 }
 
+interface Picking {
+  picks: Picks;
+  /** What was done with the last ones that were ticked, or became of them. */
+  said: { text: string; isDone: boolean };
+}
 const NOTHING = { text: "", isDone: false };
 
-/** Which titles are ticked. `found` is what the list that is asked for has. */
+/** Which titles are ticked. */
 function usePicking(found: Found) {
   const { filters } = found;
-  const [picks, setPicks] = useState(NO_PICKS);
-  const [said, setSaid] = useState(NOTHING);
-  if (picks.all && picks.all.filters !== filters) {
-    setPicks({ ...picks, all: null });
-    setSaid({
-      text: "All that matched were selected. With other filters they no longer are.",
-      isDone: false,
+  const [{ picks, said }, setPicking] = useState<Picking>({ picks: NO_PICKS, said: NOTHING });
+  if (picks.all && picks.all.filters !== filters)
+    setPicking({
+      picks: { ...picks, all: null },
+      said: {
+        text: "All that matched were selected. With other filters they no longer are.",
+        isDone: false,
+      },
     });
-  }
-  function change(next: (now: Picks) => Picks) {
-    setPicks(next);
-    setSaid(NOTHING);
-  }
+  /** What is still awaited when it changes is for a selection that there is no longer. */
+  const awaited = useRef({});
+  // biome-ignore lint/correctness/useExhaustiveDependencies: It is about the change alone.
+  useEffect(() => {
+    awaited.current = {};
+  }, [filters]);
+
+  const change = (next: (now: Picks) => Picks) =>
+    setPicking((now) => ({ picks: next(now.picks), said: NOTHING }));
+  const end = (next: Picking) => {
+    awaited.current = {};
+    setPicking(next);
+  };
+  const add = (ids: readonly number[]) =>
+    setPicking((now) => {
+      const next = tick(now.picks, ids, true, found);
+      if (next.ids.size <= MOST_PICKED) return { picks: next, said: NOTHING };
+      if (ids.length === found.total) return { picks: tickAll(now.picks, true, filters), said: NOTHING };
+      const text = `Only ${count(MOST_PICKED)} titles can be selected one by one. The box above the list selects all that match.`;
+      return { ...now, said: { text, isDone: false } };
+    });
   return {
     picks,
-    /** What was done with the last ones that were ticked, or became of them. */
     said,
-    say: (text: string) => setSaid({ text, isDone: false }),
     reach: reachOf(picks, found),
     others: picks.all ? [...picks.ids.values()].filter((each) => each !== filters).length : 0,
-    clear: () => change(() => NO_PICKS),
-    finish: (text: string) => {
-      setPicks(NO_PICKS);
-      setSaid({ text, isDone: true });
+    clear: () => end({ picks: NO_PICKS, said: NOTHING }),
+    finish: (text: string) => end({ picks: NO_PICKS, said: { text, isDone: true } }),
+    tick(ids: number[], isOn: boolean) {
+      if (isOn) return add(ids);
+      awaited.current = {};
+      change((now) => tick(now, ids, false, found));
     },
-    tick: (ids: number[], isOn: boolean) => change((now) => tick(now, ids, isOn, found)),
-    tickAll: (isOn: boolean) => change((now) => tickAll(now, isOn, filters)),
+    tickAll(isOn: boolean) {
+      awaited.current = {};
+      change((now) => tickAll(now, isOn, filters));
+    },
+    tickAwaited(ids: Promise<number[]>) {
+      const begun = awaited.current;
+      const ifStill = (then: () => void) => begun === awaited.current && then();
+      ids.then(
+        (them) => ifStill(() => add(them)),
+        ({ message }) =>
+          ifStill(() => setPicking((now) => ({ ...now, said: { text: message, isDone: false } }))),
+      );
+    },
   };
 }
 
@@ -395,28 +435,57 @@ function useCurrent({ asked, items, skip, total }: TitleList, selected: string, 
 /** As long as an arrow key is held, the choice is not written into the address: Safari allows that only 100 times
  * in 30 seconds. */
 const LEAST_BETWEEN = 350;
+const MOVES = ["ArrowDown", "ArrowUp", "Home", "End", "Shift"];
+
+interface Writing {
+  sentAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+  /** What is chosen and not in the address yet. */
+  id: string | null;
+  send: (id: string) => void;
+}
+function drop(writing: Writing) {
+  clearTimeout(writing.timer);
+  writing.id = null;
+}
+function write(writing: Writing) {
+  const { id, send } = writing;
+  drop(writing);
+  if (id === null) return;
+  writing.sentAt = Date.now();
+  send(id);
+}
 
 function useChosen(selected: string, onSelect: (selected: string) => void) {
   const { typed, setTyped, send } = useTyped(selected, onSelect);
-  const sentAt = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const latest = useRef(send);
+  const { current: writing } = useRef<Writing>({ sentAt: 0, id: null, send });
   useEffect(() => {
-    latest.current = send;
+    writing.send = send;
   });
   // Another choice, such as none after a filter was changed, is not undone.
   // biome-ignore lint/correctness/useExhaustiveDependencies: It is about the change alone.
-  useEffect(() => () => clearTimeout(timer.current), [selected]);
+  useEffect(() => () => drop(writing), [writing, selected]);
+  // It is written before anything that can lead to another page, and never once the page is another.
+  useEffect(() => {
+    const settle = (event: Event) => {
+      if (!(event instanceof KeyboardEvent && MOVES.includes(event.key))) write(writing);
+    };
+    const forget = () => drop(writing);
+    const leaving = ["keydown", "pointerdown", "click"] as const;
+    for (const each of leaving) addEventListener(each, settle, { capture: true });
+    addEventListener("popstate", forget);
+    return () => {
+      for (const each of leaving) removeEventListener(each, settle, { capture: true });
+      removeEventListener("popstate", forget);
+    };
+  }, [writing]);
   function choose(id: number) {
     setTyped(`${id}`);
-    clearTimeout(timer.current);
-    const write = () => {
-      sentAt.current = Date.now();
-      latest.current(`${id}`);
-    };
-    const left = sentAt.current + LEAST_BETWEEN - Date.now();
-    if (left <= 0) write();
-    else timer.current = setTimeout(write, left);
+    drop(writing);
+    writing.id = `${id}`;
+    const left = writing.sentAt + LEAST_BETWEEN - Date.now();
+    if (left <= 0) write(writing);
+    else writing.timer = setTimeout(() => write(writing), left);
   }
   return [typed, choose] as const;
 }

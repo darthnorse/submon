@@ -135,6 +135,12 @@ test("each question is asked in words, and nothing is saved without an answer", 
   await look(page, "14-question-language");
   await said(page).getByRole("button", { name: "Save it anyway" }).click();
   await expect(said(page)).toContainText(`${FILM}.es.srt`, { timeout: 60_000 });
+  // The library does not count it, so that all that is lacked can still be searched for.
+  await expect(said(page)).toContainText(/The text looks like .English., not .Spanish./);
+  for (const language of ["Spanish", "Swedish", "Danish"])
+    await expect(page.getByRole("button", { name: `Search for ${language}` })).toBeVisible({
+      timeout: 20_000,
+    });
   await look(page, "15-saved-anyway");
 });
 

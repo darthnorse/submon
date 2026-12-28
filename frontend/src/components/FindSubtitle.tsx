@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import {
   ApiProblem,
   api,
+  askAgain,
   type Download,
   downloadsQuery,
   forgetCoverage,
@@ -19,29 +20,37 @@ import {
 } from "../api";
 import { Button } from "./Button";
 import { DownloadState } from "./DownloadState";
-import { isActive, lastOf, missingIn, paceOf } from "./downloads";
+import { baseOf, lackedBy, paceOf, toldOf } from "./downloads";
 import { Failure } from "./Failure";
 import { Found } from "./Found";
 import type { Names } from "./LanguageTag";
-import { repairOf, whyNotSaved } from "./reasons";
+import { Repair } from "./Repair";
+import { whyNotSaved } from "./reasons";
 
 export type SubtitleFinder = ReturnType<typeof useSubtitleFinder>;
 
 const NONE: Download[] = [];
 
+interface Taken {
+  language: string;
+  search: string;
+  result: string;
+}
+
 /** The search for what a video lacks, and its downloads. `onChanged` is called when a subtitle was saved or
  * removed. */
 export function useSubtitleFinder(file: VideoFile, onChanged: () => void) {
-  const lacks = missingIn(file).length > 0;
+  const lacked = lackedBy(file);
+  const lacks = lacked.length > 0;
   const provider = useQuery({ ...providerQuery, enabled: lacks });
   const roots = useQuery({ ...rootsQuery, enabled: lacks });
-  const { data } = useQuery({
+  const { data, error, refetch } = useQuery({
     ...downloadsQuery(file.id),
     refetchInterval: ({ state }) => paceOf(state.data),
   });
   const [opened, setOpened] = useState<{ language: string; found?: Search } | null>(null);
   const [own, setOwn] = useState<number | null>(null);
-  const [taken, setTaken] = useState<string | null>(null);
+  const [taken, setTaken] = useState<Taken | null>(null);
 
   const searching = useAction(async (language: string) => {
     getting.forgive();
@@ -50,14 +59,20 @@ export function useSubtitleFinder(file: VideoFile, onChanged: () => void) {
     const found = await ok(api.POST("/api/v1/files/{id}/searches", { params, body: { language } }));
     setOpened({ language, found });
   });
-  const getting = useAction(async (search_id: string, result_id: string) => {
-    setTaken(result_id);
+  const getting = useAction(async (language: string, search: string, result: string) => {
+    setTaken({ language, search, result });
+    const known = data?.map(({ id }) => id) ?? [];
     try {
-      const download = await ok(api.POST("/api/v1/downloads", { body: { search_id, result_id } }));
+      const body = { search_id: search, result_id: result };
+      const download = await ok(api.POST("/api/v1/downloads", { body }));
       setOwn(download.id);
       await noteDownload(download);
-    } finally {
-      setTaken(null);
+    } catch (problem) {
+      // It can have begun although no answer came, and another try could use up one more of the allowance.
+      const now = await askAgain(downloadsQuery(file.id)).catch(() => []);
+      const its = now.find((each) => !known.includes(each.id) && baseOf(each.language) === language);
+      if (!its) throw problem;
+      setOwn(its.id);
     }
   });
 
@@ -71,7 +86,8 @@ export function useSubtitleFinder(file: VideoFile, onChanged: () => void) {
     const known = before.current;
     before.current = new Map(data.map(({ id, state }) => [id, state]));
     const changed = known ? data.filter(({ id, state }) => known.get(id) !== state) : [];
-    if (changed.some(({ state }) => state === "saved")) setOpened(null);
+    const saved = changed.filter(({ state }) => state === "saved").map(({ language }) => baseOf(language));
+    setOpened((now) => (now && saved.includes(now.language) ? null : now));
     if (changed.some(({ state }) => state === "saved" || state === "undone")) {
       forgetCoverage();
       latest.current();
@@ -80,10 +96,12 @@ export function useSubtitleFinder(file: VideoFile, onChanged: () => void) {
 
   const root = roots.data?.find(({ id }) => id === file.root_id);
   return {
-    last: lastOf(data ?? NONE, file),
-    /** What was asked cannot be told, and the API refuses if it has to. */
-    isKnown: !provider.isPending && !roots.isPending,
-    lacks,
+    told: toldOf(data ?? NONE, lacked),
+    /** What of the account and the folder cannot be read is not told, as the API refuses if it has to. */
+    isKnown: data !== undefined && !provider.isPending && !roots.isPending,
+    /** Why it is not known which downloads there are. Until it is, none is begun. */
+    unread: error && { problem: error, retry: () => refetch() },
+    lacked,
     obstacle: obstacleTo(provider.data, root),
     ...{ opened, own, taken, searching, getting },
     close: () => {
@@ -119,13 +137,20 @@ function obstacleTo(provider: Provider | undefined, root: Root | undefined): Obs
 }
 
 /** Once for a video, however many languages it lacks. */
-export function SearchObstacle({ finder: { lacks, isKnown, obstacle } }: { finder: SubtitleFinder }) {
-  if (!lacks || !isKnown || !obstacle) return null;
+export function SearchObstacle({ finder: { lacked, isKnown, obstacle } }: { finder: SubtitleFinder }) {
+  if (lacked.length === 0 || !isKnown || !obstacle) return null;
   return (
     <p className="obstacle">
       {obstacle.text} <Link to={obstacle.to}>{obstacle.link}</Link>
     </p>
   );
+}
+
+/** Once for a video, too. */
+export function DownloadsUnread({ finder: { unread } }: { finder: SubtitleFinder }) {
+  if (!unread) return null;
+  const text = `SubMon could not tell which subtitles were downloaded for this video. ${unread.problem.message}`;
+  return <Failure problem={new Error(text)} onRetry={unread.retry} />;
 }
 
 interface Props {
@@ -135,11 +160,11 @@ interface Props {
   names: Names;
 }
 
-/** For a language that is missing. It also closes what was found. */
+/** For a language that is lacked. It also closes what was found. */
 export function SearchButton({ finder, language, names }: Props) {
-  const { isKnown, obstacle, last, opened, searching } = finder;
-  const download = last.get(language);
-  if (!isKnown || obstacle || (download && isActive(download))) return null;
+  const { isKnown, unread, obstacle, lacked, opened, searching } = finder;
+  if (!lacked.includes(language) || !isKnown || unread || obstacle || isUnderWay(finder, language))
+    return null;
   const isIts = opened?.language === language;
   const isOpen = isIts && !searching.busy && opened.found !== undefined;
   return (
@@ -158,20 +183,26 @@ export function SearchButton({ finder, language, names }: Props) {
   );
 }
 
+const isUnderWay = ({ told }: SubtitleFinder, language: string) =>
+  told.get(language)?.some(({ is_active }) => is_active) ?? false;
+
 /** The languages with something to tell below them. */
-export const newsOf = ({ last, opened }: SubtitleFinder): string[] => [
-  ...new Set([...last.keys(), ...(opened ? [opened.language] : [])]),
+export const newsOf = ({ told, opened, taken, getting }: SubtitleFinder): string[] => [
+  ...new Set([
+    ...told.keys(),
+    ...(opened ? [opened.language] : []),
+    ...(taken && getting.problem ? [taken.language] : []),
+  ]),
 ];
 
 /** What was found for a language, and what became of the one that was taken. */
 export function FindSubtitle({ finder, language, names }: Props) {
-  const { last, opened, own, taken, searching, getting, touch } = finder;
-  const download = last.get(language);
-  const isOpen = opened?.language === language && !(download && isActive(download));
+  const { told, unread, opened, own, taken, searching, getting, touch } = finder;
+  const isOpen = opened?.language === language && !isUnderWay(finder, language);
   const again = () => searching.start(language);
   return (
     <>
-      {download && (
+      {told.get(language)?.map((download) => (
         <DownloadState
           key={download.id}
           download={download}
@@ -179,9 +210,9 @@ export function FindSubtitle({ finder, language, names }: Props) {
           isOwn={own === download.id}
           onTouched={() => touch(download.id)}
         />
-      )}
+      ))}
       {isOpen && searching.problem && <Refusal problem={searching.problem} />}
-      {isOpen && getting.problem && (
+      {getting.problem && taken?.language === language && (
         <Refusal
           problem={getting.problem}
           {...(getting.problem.code === "search_again" && { onRetry: again })}
@@ -193,8 +224,9 @@ export function FindSubtitle({ finder, language, names }: Props) {
           search={opened.found}
           language={language}
           name={names.of(language)}
-          taken={taken}
-          onGet={(id) => opened.found && getting.start(opened.found.id, id)}
+          taken={getting.busy && taken?.search === opened.found.id ? taken.result : null}
+          held={getting.busy || unread !== null}
+          onGet={(id) => opened.found && getting.start(language, opened.found.id, id)}
         />
       )}
     </>
@@ -203,18 +235,13 @@ export function FindSubtitle({ finder, language, names }: Props) {
 
 function Refusal({ problem, onRetry }: { problem: ApiProblem; onRetry?: () => void }) {
   const { code, message, retryAt } = problem;
-  const repair = repairOf(code);
   return (
     <>
       <Failure
         problem={new ApiProblem(code, whyNotSaved(code, retryAt, message))}
         {...(onRetry && { onRetry })}
       />
-      {repair && (
-        <p>
-          <Link to={repair[0]}>{repair[1]}</Link>
-        </p>
-      )}
+      <Repair code={code} />
     </>
   );
 }

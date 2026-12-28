@@ -25,19 +25,6 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      tell: (seen: { isIntersecting: boolean }[]) => void;
-      constructor(tell: (seen: { isIntersecting: boolean }[]) => void) {
-        this.tell = tell;
-      }
-      observe() {
-        this.tell([{ isIntersecting: true }]);
-      }
-      disconnect() {}
-    },
-  );
   Element.prototype.scrollIntoView ??= () => {};
   HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
     this.open = true;

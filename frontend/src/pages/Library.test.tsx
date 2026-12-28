@@ -1225,3 +1225,154 @@ test("the dialog stays when the last title that matches goes meanwhile", async (
   await waitFor(() => expect(screen.queryByRole("grid")).toBeNull());
   expect(screen.getByRole("dialog")).toBeTruthy();
 });
+
+/** A range from Alien to a title that comes after it was ticked, whose ids are still on their way. */
+async function awaitedRange(more: Answers = {}) {
+  const ids = later();
+  let items = THREE;
+  const sent = await select(
+    (asked) => (asked.query.show === "missing" ? listed([title(7, "Gandhi")]) : listed(items, { total: 5 })),
+    { ...more, "GET /titles/between": () => ids.answer },
+  );
+  fireEvent.click(box("Alien"));
+  items = [title(4, "Dune"), title(5, "Eraserhead")];
+  await again();
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Dune" }), { shiftKey: true });
+  return { sent, arrive: () => act(async () => ids.give(page(1, 2, 3, 4))) };
+}
+
+test("a range that comes after Clear ticks nothing", async () => {
+  const { arrive } = await awaitedRange();
+  click("Clear");
+  await arrive();
+  expect(ticked()).toEqual([]);
+  expect(bar()).toBeNull();
+});
+
+test("a range that comes after a profile was set ticks nothing", async () => {
+  const { arrive } = await awaitedRange();
+  click("Set profile");
+  await screen.findByText("2 titles get another profile.");
+  setIt();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await arrive();
+  expect(bar()).toBeNull();
+});
+
+test("a range that comes after another filter was set ticks nothing", async () => {
+  const { arrive } = await awaitedRange();
+  fireEvent.change(screen.getByLabelText("Subtitles"), { target: { value: "missing" } });
+  await screen.findByRole("row", { name: /Gandhi/ });
+  await arrive();
+  expect(number()).toBe("1 selected");
+});
+
+test("while the list from before is still shown, its boxes are about that list", async () => {
+  const slow = later();
+  const sent = await select((asked) =>
+    asked.query.show === "missing" ? (slow.answer as Promise<never>) : many(),
+  );
+  fireEvent.change(screen.getByLabelText("Subtitles"), { target: { value: "missing" } });
+  await waitFor(() => expect(address.query).toContain("show=missing"));
+  fireEvent.click(box("Select all"));
+  expect(number()).toBe("140 selected");
+  click("Set profile");
+  await waitFor(() => expect(sent[0]?.body.titles).toEqual({ kind: "movie", show: "all", without: [] }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+  await act(async () => slow.give(listed([title(7, "Gandhi")])));
+  await screen.findByRole("row", { name: /Gandhi/ });
+  expect(bar()).toBeNull();
+  expect(screen.getByText(/With other filters they no longer are/)).toBeTruthy();
+});
+
+test("Shift and a click tick the title itself when the one before it is not in this list", async () => {
+  await select((asked) => (asked.query.q ? listed([title(9, "Zelig")]) : many()), {
+    "GET /titles/between": () => page(),
+  });
+  fireEvent.click(box("Alien"));
+  await search("zelig");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Zelig" }), { shiftKey: true });
+  await waitFor(() => expect(number()).toBe("2 selected"));
+  expect(box("Zelig").checked).toBe(true);
+});
+
+test("Shift and End tick to the end also when that is not loaded", async () => {
+  const asked: unknown[] = [];
+  await select(
+    ({ query }) =>
+      Number(query.skip) > 0
+        ? listed([title(139, "Yojimbo"), title(140, "Zelig")], { total: 140, skip: 138 })
+        : many(),
+    {
+      "GET /titles/between": ({ query }) => {
+        asked.push([query.first, query.last]);
+        return page(2, 3, 139, 140);
+      },
+    },
+  );
+  row(/Brazil/).focus();
+  press("End", { shiftKey: true });
+  await screen.findByRole("row", { name: /Zelig/ });
+  await waitFor(() => expect(number()).toBe("4 selected"));
+  expect(asked).toEqual([["2", "140"]]);
+});
+
+test("unticking all that match by hand leaves what was ticked with other filters", async () => {
+  await select((asked) => (asked.query.q ? listed([title(9, "Zelig")]) : listed(THREE)));
+  await search("zelig");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Zelig" }));
+  await search("");
+  await screen.findByRole("row", { name: /Brazil/ });
+  fireEvent.click(box("Select all"));
+  for (const { name } of THREE) fireEvent.click(box(name));
+  expect(ticked()).toEqual([]);
+  expect(number()).toBe("1 selected");
+});
+
+test("a title that was left out and has gone does not count any more", async () => {
+  let items = THREE;
+  await select(() => listed(items));
+  fireEvent.click(box("Select all"));
+  fireEvent.click(box("Alien"));
+  items = THREE.slice(1);
+  await again();
+  await waitFor(() => expect(screen.queryByRole("row", { name: /Alien/ })).toBeNull());
+  expect(number()).toBe("2 selected");
+  fireEvent.click(box("Brazil"));
+  expect(ticked()).toEqual(["Casablanca"]);
+  expect(number()).toBe("1 selected");
+});
+
+test.each([
+  ["a part of the list", 6000, 5001, null, "Only 5,000 titles can be selected one by one."],
+  ["the whole list", 5046, 5046, "5,046 selected", ""],
+])("a range over %s that has more titles than can be sent one by one", async (_, total, size, says, why) => {
+  let items = THREE;
+  const sent = await select(() => listed(items, { total }), {
+    "GET /titles/between": () => page(...Array.from({ length: size }, (_, n) => n + 1)),
+  });
+  fireEvent.click(box("Alien"));
+  items = [title(5046, "Zelig")];
+  await again();
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Zelig" }), { shiftKey: true });
+  if (why) expect(await screen.findByText(new RegExp(why))).toBeTruthy();
+  await waitFor(() => expect(number()).toBe(says ?? "1 selected"));
+  click("Set profile");
+  const titles = says ? { kind: "movie", show: "all", without: [] } : [1];
+  await waitFor(() => expect(sent[0]?.body.titles).toEqual(titles));
+});
+
+test("Enter soon after the arrow keys opens the title, and the way back leads to its row", async () => {
+  open(() => listed(THREE), { "GET /titles/3": () => refusal(404, "not_found", "Gone") });
+  await screen.findByRole("grid");
+  chosen()[0]?.focus();
+  press("ArrowDown");
+  press("ArrowDown");
+  await waitFor(() => expect(chosen()[0]?.textContent).toContain("Casablanca"));
+  press("Enter");
+  await waitFor(() => expect(address.path).toBe("/library/3"));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 500)));
+  expect(address.all).toBe("/library/3");
+  await act(async () => address.back());
+  expect(address.all).toBe("/library?selected=3");
+});

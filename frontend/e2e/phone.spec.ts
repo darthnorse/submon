@@ -2,7 +2,6 @@ import type { Locator, Page } from "@playwright/test";
 import {
   allowDownloads,
   connect,
-  drawAll,
   expect,
   expectAccessible,
   expectFilled,
@@ -18,6 +17,7 @@ import {
   rowsInWindow,
   send,
   setPassword,
+  takeAway,
   test,
   untilIdle,
 } from "./submon";
@@ -289,6 +289,32 @@ test.describe("with the example library", () => {
     await expect(page.getByText(/^Undone\./)).toBeVisible();
   });
 
+  test("a long release name stays on the page while the folder is away", async ({ page, submon }) => {
+    await makeExample(page, submon);
+    await takeAway(page, submon);
+    await page.route("**/api/v1/downloads?*", async (route) => {
+      const file = Number(new URL(route.request().url()).searchParams.get("file"));
+      const [language, asked_at] = ["es", "2026-12-27T12:00:00Z"];
+      const nothing = {
+        question: null,
+        detected: null,
+        timing: null,
+        path: null,
+        retry_at: null,
+        ended_at: null,
+      };
+      const can = { is_active: true, can_discard: true, can_undo: false };
+      const about = { id: 1, file_id: file, language, language_name: "Spanish", form: "full", asked_at };
+      const now = { state: "checking", error: "folder_away", machine_translated: false };
+      const items = [{ ...nothing, ...can, ...about, ...now, release: "A.Very.Long.Name".repeat(12) }];
+      await route.fulfill({ json: { items, total: 1, skip: 0 } });
+    });
+    const { items } = await (await page.request.get("/api/v1/titles?kind=movie&q=winter+light")).json();
+    await page.goto(`/library/${items[0].id}`);
+    await expect(page.getByText("goes on by itself once the disk or share is back")).toBeVisible();
+    await look(page, "29-folder-away");
+  });
+
   test("finding a title from any page with a finger", async ({ page, submon }) => {
     await giveKeyboard(page);
     await makeExample(page, submon);
@@ -330,6 +356,25 @@ test.describe("with the example library", () => {
           await photograph(page, `${PICTURES}/phone-48-search-${width}-${colorScheme}.png`, false);
       }
     }
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await page.goto("/library");
+    await field.fill("a");
+    await expect(options).toHaveCount(9);
+    // The one of an iPad on its side.
+    await openKeyboard(page, 420);
+    const list = page.locator(".found");
+    await expect
+      .poll(async () => {
+        const box = await list.boundingBox();
+        return (box?.y ?? 0) + (box?.height ?? 999);
+      })
+      .toBeLessThanOrEqual(400);
+    await options.last().scrollIntoViewIfNeeded();
+    await expect(options.last()).toBeInViewport({ ratio: 1 });
+    if (PICTURES) await photograph(page, `${PICTURES}/phone-49-search-beside-keyboard.png`, false);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/profiles");
+    await tap(button);
     await tap(page.getByRole("button", { name: "Close" }));
     await expect(sheet).toBeHidden();
     await expect(button).toBeFocused();
@@ -476,7 +521,8 @@ test.describe("with the example library", () => {
     const last = (await rowsInWindow(page)).at(-2);
     await tap(page.locator(`[data-row="${last?.id}"]`).getByRole("checkbox"));
     const bar = page.getByRole("region", { name: "Selected titles" });
-    await expect(bar).toBeInViewport({ ratio: 1 });
+    // It can end a part of a pixel below the edge.
+    await expect(bar).toBeInViewport({ ratio: 0.99 });
     const [row, over] = [
       await page.locator(`[data-row="${last?.id}"]`).boundingBox(),
       await bar.boundingBox(),
@@ -636,7 +682,6 @@ test.describe("as at home", () => {
       await page.goto(address);
       await expect(page.locator(ready).first()).toBeVisible();
       await page.waitForLoadState("networkidle");
-      if (ready === ".band") await drawAll(page);
       await look(page, `home-${name}`);
     };
     await see("01-overview", "/overview", ".stack");

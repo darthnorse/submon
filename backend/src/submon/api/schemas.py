@@ -999,8 +999,8 @@ class DownloadItem(BaseModel):
     machine_translated: bool | None
     state: DownloadState
     question: Question | None
-    """While it is `asking`. `mixed_languages`: the text is in more than one. With a question about the
-    language, `timing` can be unconfirmed too."""
+    """What the owner is asked, or was asked before it ended. `mixed_languages`: the text is in more than
+    one. With a question about the language, `timing` can be unconfirmed too."""
     detected: Detected | None
     timing: TimingItem | None
     path: str | None
@@ -1012,4 +1012,7 @@ class DownloadItem(BaseModel):
     """The provider wants no download before. One that is `waiting` goes on by itself then."""
     asked_at: datetime
     ended_at: datetime | None
+    is_active: bool
+    """It has not ended."""
+    can_discard: bool
     can_undo: bool

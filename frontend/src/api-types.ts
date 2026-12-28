@@ -1068,6 +1068,10 @@ export interface components {
             asked_at: string;
             /** Ended At */
             ended_at: string | null;
+            /** Is Active */
+            is_active: boolean;
+            /** Can Discard */
+            can_discard: boolean;
             /** Can Undo */
             can_undo: boolean;
         };
@@ -3340,18 +3344,18 @@ export interface operations {
     list_titles_api_v1_titles_get: {
         parameters: {
             query?: {
-                kind?: components["schemas"]["MediaKind"] | null;
-                show?: "all" | "missing" | "unknown" | "embedded" | "external" | "unreadable";
-                lang?: string | null;
-                profile?: number | null;
-                q?: string;
-                sort?: "name" | "year" | "added" | "closest";
                 skip?: number;
                 limit?: number;
                 /** @description A row of the list. While it is there, `skip` means nothing. */
                 at?: number | null;
                 /** @description How many rows before `at` to begin. */
                 before?: number;
+                kind?: components["schemas"]["MediaKind"] | null;
+                show?: "all" | "missing" | "unknown" | "embedded" | "external" | "unreadable";
+                lang?: string | null;
+                profile?: number | null;
+                q?: string;
+                sort?: "name" | "year" | "added" | "closest";
             };
             header?: never;
             path?: never;

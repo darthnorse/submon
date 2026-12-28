@@ -18,8 +18,11 @@ Open the terminal of unRAID and paste this. It builds SubMon in an empty tempora
 ```sh
 cd "$(mktemp -d)"
 curl -L https://github.com/darthnorse/submon/archive/refs/heads/main.tar.gz | tar xz --strip-components=1
-docker build --tag submon .
+docker build --no-cache-filter app --tag submon .
 ```
+
+`--no-cache-filter app` fetches the newest FFmpeg, which reads your videos. Without it, Docker would keep the one of
+the first build at each update, with every security hole that was closed since.
 
 Then this starts it:
 
@@ -45,8 +48,9 @@ docker run --detach --name submon --restart unless-stopped --stop-timeout 30 \
 SubMon is now on the Docker page, where you can start and stop it. Keep `appdata` on a disk or pool of the server
 itself, never on a network share.
 
-**Update:** paste the first block again, then `docker rm --force submon`, then the second block. Your settings stay,
-as they are in `appdata`.
+**Update:** paste the first block again, then `docker stop submon && docker rm submon`. Then start it with **your own
+command**, the one you used last: the block above has neither your shares nor your key for OpenSubtitles.com, and does
+not let SubMon save. Your settings stay, as they are in `appdata`.
 
 ### With a Compose file
 
@@ -74,15 +78,18 @@ services:
       TZ: Europe/Stockholm
     volumes:
       - /mnt/user/appdata/submon:/config
-      - /mnt/user/Movies:/media/Movies:ro
-      - /mnt/user/TVShows:/media/TVShows:ro
+      - {type: bind, source: /mnt/user/Movies, target: /media/Movies, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: /mnt/user/TVShows, target: /media/TVShows, read_only: true, bind: {create_host_path: false}}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     stop_grace_period: 30s
 ```
 
-**Update:** build the image again, then recreate the container.
+With `create_host_path: false`, a mistyped share is an error. Otherwise Docker would make an empty share of that name.
+
+**Update:** build the image again with the first block above, then recreate the container from **your own** Compose
+file.
 
 ## Docker Compose
 
@@ -112,8 +119,14 @@ services:
 
 Then run `docker compose up --detach`.
 
-**Update:** in the same folder, `git pull && docker compose up --detach --build`. Your settings stay, as they are in
-a Docker volume.
+**Update:** in the same folder, run this. Your settings stay, as they are in a Docker volume.
+
+```sh
+git pull && docker build --no-cache-filter app --tag submon . && docker compose up --detach
+```
+
+`docker compose up --detach --build` works too, but it keeps the FFmpeg of the first build. FFmpeg reads your videos, so
+its security updates matter, and only `--no-cache-filter app` brings them.
 
 These lines can be added to `.env`. Run `docker compose up --detach` after a change:
 
@@ -162,7 +175,7 @@ You need two things from [OpenSubtitles.com](https://www.opensubtitles.com), and
 SubMon can only save where Docker lets it write. Each share that you leave read-only stays safe from any change.
 
 **unRAID, with the command:** add the line with the key, and take `,readonly` away at the shares. Then
-`docker rm --force submon` and run the whole command again:
+run `docker stop submon && docker rm submon`, and the whole command again. Keep it for the next update:
 
 ```sh
   --env SUBMON_OPENSUBTITLES_KEY=your-key \
@@ -170,7 +183,7 @@ SubMon can only save where Docker lets it write. Each share that you leave read-
   --mount type=bind,src=/mnt/user/TVShows,dst=/media/TVShows \
 ```
 
-**unRAID, with a Compose file:** the same two changes, without `:ro` at the shares. Then recreate the container:
+**unRAID, with a Compose file:** the same two changes, with `read_only: false` at the shares. Then recreate the container:
 
 ```yaml
     environment:
@@ -178,8 +191,8 @@ SubMon can only save where Docker lets it write. Each share that you leave read-
       SUBMON_OPENSUBTITLES_KEY: your-key
     volumes:
       - /mnt/user/appdata/submon:/config
-      - /mnt/user/Movies:/media/Movies
-      - /mnt/user/TVShows:/media/TVShows
+      - {type: bind, source: /mnt/user/Movies, target: /media/Movies, read_only: false, bind: {create_host_path: false}}
+      - {type: bind, source: /mnt/user/TVShows, target: /media/TVShows, read_only: false, bind: {create_host_path: false}}
 ```
 
 **Docker Compose:** add these lines to `.env`, then run `docker compose up --detach`. If you have several folders in
@@ -198,7 +211,8 @@ On unRAID you can first [check how SubMon changes files](unraid-filesystem-check
 ### 3. Enter the account
 
 In SubMon, open *Settings*, then *Subtitle providers*. It signs in once to see that the account works, and stores the
-password encrypted.
+password encrypted. On the way from your browser to SubMon, the account crosses your home network over plain HTTP, unless
+you open SubMon through [a proxy with HTTPS](#behind-a-reverse-proxy).
 
 ### 4. Allow each folder
 
@@ -248,10 +262,11 @@ Whoever can read the whole `/config` folder has both the encrypted sign-in and i
 It is a file of exactly 32 random bytes, not a text. SubMon must be able to read it. If you do this after the first
 start, sign in to the media server again, and enter the account for OpenSubtitles.com again.
 
-With Compose, in the folder `submon`:
+With Compose, in the folder `submon`. The first line refuses to replace a key that is there already, as nothing could be
+read without it:
 
 ```sh
-head -c 32 /dev/urandom > submon.key
+(umask 077; set -C; head -c 32 /dev/urandom > submon.key)
 sudo chown 99:100 submon.key
 sudo chmod 400 submon.key
 cat > compose.override.yaml <<END

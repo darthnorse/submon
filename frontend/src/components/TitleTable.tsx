@@ -2,7 +2,7 @@ import { type KeyboardEvent, type MouseEvent, useEffect, useId, useRef } from "r
 import { Link, useNavigate } from "react-router";
 import type { ListedTitle, TitleList } from "../api";
 import { LanguageMark, LanguageTags, type Names } from "./LanguageTag";
-import type { LongList, Side } from "./parts";
+import { isShort, type LongList, type Side } from "./parts";
 
 interface Props {
   label: string;
@@ -114,9 +114,10 @@ export function TitleTable(props: Props) {
     }[key];
     if (next === undefined) return;
     event.preventDefault();
-    const to = titles[next - skip];
-    if (event.shiftKey && title && to) tickRange(title.id, to.id);
-    list.goTo(next, selection.onSelect);
+    list.goTo(next, (id) => {
+      if (event.shiftKey && title) tickRange(title.id, id);
+      selection.onSelect(id);
+    });
   }
 
   return (
@@ -230,8 +231,8 @@ export function TitleTable(props: Props) {
 }
 
 /** The room of the rows that are not loaded. */
-function RowsGap({ part: { skip, items, total }, side }: { part: TitleList; side: Side }) {
-  if (side === "before" ? skip === 0 : skip + items.length >= total) return null;
+function RowsGap({ part, side }: { part: TitleList; side: Side }) {
+  if (!isShort(part, side)) return null;
   return (
     <tbody aria-hidden="true">
       <tr className="gap" data-gap={side}>

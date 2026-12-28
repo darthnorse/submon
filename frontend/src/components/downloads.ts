@@ -1,8 +1,6 @@
-import type { Download, FileLanguage, VideoFile } from "../api";
+import type { Download, VideoFile } from "../api";
+import { isWaitedFor } from "./reasons";
 import { isolated } from "./text";
-
-const ACTIVE: readonly Download["state"][] = ["waiting", "fetching", "checking", "asking", "saving"];
-export const isActive = ({ state }: Download) => ACTIVE.includes(state);
 
 /** The language as a profile names it, without a region. */
 export const baseOf = (code: string) => code.split("-")[0] ?? code;
@@ -13,27 +11,34 @@ const isHeldUp = ({ state, retry_at, error }: Download) =>
 
 /** Milliseconds until the next look at them, or false when nothing goes on. */
 export function paceOf(downloads: readonly Download[] | undefined): number | false {
-  const active = downloads?.filter(isActive) ?? [];
+  const active = downloads?.filter(({ is_active }) => is_active) ?? [];
   if (active.length === 0) return false;
   return active.every(isHeldUp) ? 5_000 : 1_000;
 }
 
-export const missingIn = (file: VideoFile): FileLanguage[] =>
-  file.languages.filter(({ status }) => status === "missing");
+/** What can be searched for, without regions. Of what SubMon has not read yet, it soon knows more. */
+export const lackedBy = (file: VideoFile): string[] =>
+  file.languages
+    .filter((each) => each.status === "missing" || (each.status === "unknown" && !isWaitedFor(each, file)))
+    .map(({ language }) => language);
 
-/** The last download of each language, by its code without a region. One that brought nothing is of no interest
- * once the language is there. */
-export function lastOf(downloads: readonly Download[], file: VideoFile): Map<string, Download> {
-  const missing = missingIn(file).map(({ language }) => language);
-  const last = new Map<string, Download>();
+/** What is told of the downloads, by their language without a region, the newest first. One that asks something,
+ * goes on or can be undone always is. Of the others only the last one, and only while the language is lacked. */
+export function toldOf(downloads: readonly Download[], lacked: readonly string[]): Map<string, Download[]> {
+  const told = new Map<string, Download[]>();
+  const known = new Set<string>();
+  const paths = new Set<string>();
   for (const download of downloads) {
     const language = baseOf(download.language);
-    if (!last.has(language)) last.set(language, download);
+    const isLast = !known.has(language);
+    known.add(language);
+    // A later one could only get the same name after somebody had removed this file.
+    const canUndo = download.can_undo && download.path !== null && !paths.has(download.path);
+    if (download.path !== null) paths.add(download.path);
+    if (download.is_active || canUndo || (isLast && lacked.includes(language)))
+      told.set(language, [...(told.get(language) ?? []), download]);
   }
-  for (const [language, download] of last)
-    if (!isActive(download) && download.state !== "saved" && !missing.includes(language))
-      last.delete(language);
-  return last;
+  return told;
 }
 
 export type Timing = NonNullable<Download["timing"]>;
@@ -61,25 +66,25 @@ export function timingSaid({ verdict, reference, offset, scale, split }: Timing)
   return `The timing was ${changes.join(" and ") || "corrected"}, and now fits ${against}.`;
 }
 
-/** What the text itself says of its language, where that is not simply the one that was asked for. */
+/** What the text itself says of its language, where that is not simply the one that was asked for. Related
+ * languages, and those that SubMon cannot tell, look like others: it did not ask about these. */
 export function languageSaid(
-  { detected, language, language_name }: Download,
+  { detected, language, language_name, question }: Download,
   nameOf: (code: string) => string,
 ): string | null {
   if (!detected) return null;
   const wanted = isolated(language_name);
+  if (question === "mixed_languages") return `The text is in more than one language, not only in ${wanted}.`;
   const found = detected.language ?? detected.runner_up;
+  if (question === "other_language" && found && baseOf(found) !== baseOf(language))
+    return `The text looks like ${isolated(nameOf(found))}, not ${wanted}.`;
   switch (detected.reason) {
-    case "mixed":
-      return `The text is in more than one language, not only in ${wanted}.`;
     case "too_short":
       return `The text is too short to tell whether it is ${wanted}.`;
     case "low_confidence":
       return `SubMon could not tell from the text whether it is ${wanted}.`;
     default:
-      return found && baseOf(found) !== baseOf(language)
-        ? `The text looks like ${isolated(nameOf(found))}, not ${wanted}.`
-        : null;
+      return question === "other_language" ? `The text does not look like ${wanted}.` : null;
   }
 }
 

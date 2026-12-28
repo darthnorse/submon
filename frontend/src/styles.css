@@ -126,7 +126,6 @@ h2:focus {
 .num,
 .num-facts,
 .root .facts,
-.pager,
 .working {
   font-variant-numeric: tabular-nums;
 }
@@ -239,7 +238,7 @@ h2:focus {
   z-index: 4;
   width: 27rem;
   max-width: calc(100vw - var(--left) - var(--right));
-  max-height: calc(100dvh - 80px);
+  max-height: calc(var(--seen, 100dvh) - 80px);
   overflow-y: auto;
   background: var(--ground);
   border: 1px solid var(--quiet);
@@ -259,6 +258,9 @@ h2:focus {
   min-height: 44px;
   padding: 7px 14px;
   cursor: pointer;
+}
+.found [inert] {
+  opacity: 0.55;
 }
 .found [role="option"]:focus {
   outline: none;
@@ -1444,6 +1446,7 @@ summary {
   padding-top: 6px;
 }
 .finding p,
+.download p,
 .obstacle {
   max-width: 44rem;
   overflow-wrap: anywhere;
@@ -1949,9 +1952,16 @@ button[aria-expanded="true"]::before {
   font-size: 1.1875rem;
 }
 
-/* The sizes of the squares and what is between them come with it. */
 .atlas {
+  --square: 20px;
+  --between: 4px;
+  --apart: 22px;
   border-bottom: 1px solid var(--line);
+}
+@media (pointer: coarse) {
+  .atlas {
+    --square: 12px;
+  }
 }
 .band {
   display: grid;

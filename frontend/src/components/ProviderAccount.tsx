@@ -1,18 +1,10 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { api, ok, type Provider, providerQuery, queryClient, useAction } from "../api";
+import { api, noteProvider, ok, type Provider, useAction } from "../api";
 import { Button } from "./Button";
 import { Failure } from "./Failure";
 import { Field } from "./Field";
-
-const PROBLEMS: Record<NonNullable<Provider["problem"]>, string> = {
-  no_app_key:
-    "This SubMon has no key for OpenSubtitles.com, so it cannot search there. Set SUBMON_OPENSUBTITLES_KEY where you start SubMon, as its install guide shows, and start it again.",
-  auth: "OpenSubtitles.com refused this account. Enter it again.",
-  password_lost: "SubMon can no longer read the stored password. Enter it again.",
-};
-
-const keep = (provider: Provider) => queryClient.setQueryData(providerQuery.queryKey, provider);
+import { ACCOUNT_PROBLEMS } from "./reasons";
 
 /** The account at OpenSubtitles.com: stored, refused, lost, or still to be entered. */
 export function ProviderAccount({ provider }: { provider: Provider }) {
@@ -22,8 +14,14 @@ export function ProviderAccount({ provider }: { provider: Provider }) {
   const status = useRef<HTMLParagraphElement>(null);
   const removing = useAction(async () => {
     await ok(api.DELETE("/api/v1/providers/opensubtitles"));
-    keep({ ...provider, problem: problem === "no_app_key" ? problem : null, user_name: null, vip: false });
+    const left = problem === "no_app_key" ? problem : null;
+    await noteProvider({ problem: left, user_name: null, vip: false });
     setSaid("The account was removed.");
+  });
+  const storing = useAction(async (body: Account) => {
+    await noteProvider(await ok(api.PUT("/api/v1/providers/opensubtitles", { body })));
+    setIsChanging(false);
+    setSaid("The account works, and is stored.");
   });
   const isStored = user_name !== null;
   const needsForm = problem !== "no_app_key" && (!isStored || problem !== null || isChanging);
@@ -37,7 +35,7 @@ export function ProviderAccount({ provider }: { provider: Provider }) {
     <section className="library" aria-label="OpenSubtitles.com">
       <h3>OpenSubtitles.com</h3>
       <div className="provider">
-        {problem && <p className="need">{PROBLEMS[problem]}</p>}
+        {problem && <p className="need">{ACCOUNT_PROBLEMS[problem]}</p>}
         <p role="status" ref={status} tabIndex={-1}>
           {said}
         </p>
@@ -63,13 +61,12 @@ export function ProviderAccount({ provider }: { provider: Provider }) {
         )}
         {needsForm && (
           <AccountForm
+            // What was typed goes with the account that was removed.
+            key={user_name}
             provider={provider}
+            storing={storing}
+            held={removing.busy}
             {...(isChanging && { onCancel: () => setIsChanging(false) })}
-            onStored={(stored) => {
-              keep(stored);
-              setIsChanging(false);
-              setSaid("The account works, and is stored.");
-            }}
           />
         )}
         {removing.problem && <Failure problem={removing.problem} />}
@@ -77,15 +74,17 @@ export function ProviderAccount({ provider }: { provider: Provider }) {
           <div className="buttons">
             {problem === null && (
               <Button
+                held={removing.busy}
                 onClick={() => {
                   setSaid("");
+                  storing.forgive();
                   setIsChanging(true);
                 }}
               >
                 Change
               </Button>
             )}
-            <Button busy={removing.busy} waiting="Removing…" onClick={removing.start}>
+            <Button busy={removing.busy} held={storing.busy} waiting="Removing…" onClick={removing.start}>
               Remove
             </Button>
           </div>
@@ -99,26 +98,25 @@ export function ProviderAccount({ provider }: { provider: Provider }) {
   );
 }
 
+type Account = Record<"user_name" | "password", string> & { vip: boolean };
+
 interface FormProps {
   provider: Provider;
-  onStored: (stored: Provider) => void;
+  storing: { busy: boolean; problem: Error | null; start: (account: Account) => void };
+  held: boolean;
   onCancel?: () => void;
 }
 
-function AccountForm({ provider, onStored, onCancel }: FormProps) {
+function AccountForm({ provider, storing, held, onCancel }: FormProps) {
   const [user_name, setUserName] = useState(provider.user_name ?? "");
   const [password, setPassword] = useState("");
   const [vip, setVip] = useState(provider.vip);
-  const storing = useAction(async () => {
-    const body = { user_name, password, vip };
-    onStored(await ok(api.PUT("/api/v1/providers/opensubtitles", { body })));
-  });
   return (
     <form
       className="form"
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
-        storing.start();
+        storing.start({ user_name, password, vip });
       }}
     >
       <Field
@@ -142,7 +140,7 @@ function AccountForm({ provider, onStored, onCancel }: FormProps) {
       </label>
       {storing.problem && <Failure problem={storing.problem} />}
       <div className="buttons">
-        <Button primary busy={storing.busy} waiting="Signing in…">
+        <Button primary busy={storing.busy} held={held} waiting="Signing in…">
           Save
         </Button>
         {onCancel && (

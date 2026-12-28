@@ -24,6 +24,7 @@ import { shortcut, useFinderOpens } from "./finding";
 import { LanguageTags, type Names, useLanguageNames } from "./LanguageTag";
 import { useIsBarNarrow, useIsTouched } from "./narrow";
 import { whyNoLanguages } from "./reasons";
+import { useSettled } from "./settled";
 import { pageOf, statesOf } from "./TitleTable";
 import { count, isolated, plural } from "./text";
 
@@ -76,14 +77,14 @@ function InBar() {
     setText("");
   };
   useFinderOpens(() => field.current?.focus());
+  useAsHighAsSeen(box, isOpen);
 
   useEffect(() => {
     if (!isOpen) return;
     // By now a press on something that can have the focus has given it that.
     const leave = ({ target }: Event) => {
       if (target instanceof Node && box.current?.contains(target)) return;
-      setIsOpen(false);
-      setText("");
+      close();
       const { activeElement } = document;
       const isTaken = activeElement instanceof HTMLElement && activeElement.tabIndex >= 0;
       if (!isTaken || activeElement === field.current) giveBack();
@@ -201,17 +202,6 @@ const Glass = () => (
   </svg>
 );
 
-/** What is asked for: what was typed, once the owner stops for a moment. */
-function useSettled(text: string) {
-  const [settled, setSettled] = useState(text);
-  useEffect(() => {
-    if (text === settled) return;
-    const timer = setTimeout(() => setSettled(text), 150);
-    return () => clearTimeout(timer);
-  }, [text, settled]);
-  return settled;
-}
-
 const ALL = "all";
 
 interface ComboboxProps {
@@ -232,7 +222,7 @@ function Combobox({ field, text, isOpen, onType, onClose, hasButton = false }: C
   const { data: profiles = [] } = useQuery(profilesQuery);
   const id = useId();
   const query = text.trim();
-  const settled = useSettled(query);
+  const settled = useSettled(query, 150);
   const { data, error, refetch, isFetching } = useQuery({
     ...findQuery(settled),
     enabled: isOpen && settled !== "" && query !== "",
@@ -243,7 +233,8 @@ function Combobox({ field, text, isOpen, onType, onClose, hasButton = false }: C
   const isCurrent = data?.asked === query;
   const hasFailed = error !== null && settled === query && !isFetching && !isCurrent;
   const items = hasFailed ? [] : (shown?.items ?? []);
-  const keys = items.length > 0 ? [...items.map((title) => `${title.id}`), ALL] : [];
+  // The titles of the search before stay in sight until the next ones are there.
+  const keys = items.length > 0 ? [...(isCurrent ? items : []).map((title) => `${title.id}`), ALL] : [];
   const place = chosen === null ? -1 : keys.indexOf(chosen);
   const optionId = (key: string) => `${id}-${key}`;
   const latest = useRef(query);
@@ -352,6 +343,7 @@ function Combobox({ field, text, isOpen, onType, onClose, hasButton = false }: C
               <Option
                 key={title.id}
                 id={optionId(`${title.id}`)}
+                isOld={!isCurrent}
                 isChosen={keys[place] === `${title.id}`}
                 onChoose={() => openTitle(title)}
               >
@@ -382,12 +374,13 @@ function Combobox({ field, text, isOpen, onType, onClose, hasButton = false }: C
 
 interface OptionProps {
   id: string;
+  isOld?: boolean;
   isChosen: boolean;
   onChoose: () => void;
   children: ReactNode;
 }
 
-function Option({ id, isChosen, onChoose, children }: OptionProps) {
+function Option({ id, isOld = false, isChosen, onChoose, children }: OptionProps) {
   const option = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (isChosen) option.current?.scrollIntoView({ block: "nearest" });
@@ -399,9 +392,10 @@ function Option({ id, isChosen, onChoose, children }: OptionProps) {
       id={id}
       role="option"
       tabIndex={-1}
+      inert={isOld}
       aria-selected={isChosen}
       onMouseDown={(event) => event.preventDefault()}
-      onClick={onChoose}
+      onClick={isOld ? undefined : onChoose}
     >
       {children}
     </div>
