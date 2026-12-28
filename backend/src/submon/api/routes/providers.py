@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from submon.api.errors import ApiError
-from submon.api.schemas import ProviderBody, ProviderItem
+from submon.api.schemas import AllowanceItem, ProviderBody, ProviderItem
 from submon.api.service import Database, Service
 from submon.downloads.accounts import Accounts, RefusalCode, Refused, problem_of, stored_account, wait_after
 from submon.providers.base import FailureKind, ProviderFailure
@@ -66,8 +66,22 @@ def store_account(body: ProviderBody, accounts: Asking, request: Request) -> Pro
     with explained():
         accounts.sign_in(body.user_name, body.password.get_secret_value(), vip=body.vip)
     service: Service = request.app.state.service
+    if service.has_downloads:
+        service.downloads.batches.go_on()
     with service.sessions() as db:
         return _item(db, accounts)
+
+
+@router.get("/providers/opensubtitles/allowance")
+def get_allowance(accounts: Asking) -> AllowanceItem:
+    """Asks the provider, unless it said so with the last download."""
+    with explained():
+        quota = accounts.allowance()
+    return AllowanceItem(
+        left=quota.remaining if quota else None,
+        limit=quota.limit if quota else None,
+        resets_at=quota.resets_at if quota else None,
+    )
 
 
 @router.delete("/providers/opensubtitles", status_code=204)

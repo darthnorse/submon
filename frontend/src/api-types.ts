@@ -745,6 +745,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/providers/opensubtitles/allowance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Allowance
+         * @description Asks the provider, unless it said so with the last download.
+         */
+        get: operations["get_allowance_api_v1_providers_opensubtitles_allowance_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/files/{id}/searches": {
         parameters: {
             query?: never;
@@ -926,6 +946,104 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/batches/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Batch
+         * @description What `POST /batches` could get for the same titles. Each needs one download at most.
+         */
+        post: operations["preview_batch_api_v1_batches_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Batches
+         * @description The newest first.
+         */
+        get: operations["list_batches_api_v1_batches_get"];
+        put?: never;
+        /** Start Batch */
+        post: operations["start_batch_api_v1_batches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/batches/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Batch */
+        get: operations["get_batch_api_v1_batches__id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/batches/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Batch
+         * @description What waits is not fetched any more. The one that is worked on is finished, and what is saved stays.
+         */
+        post: operations["cancel_batch_api_v1_batches__id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/batches/{id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Items
+         * @description In the order in which they are worked on.
+         */
+        get: operations["list_items_api_v1_batches__id__items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -960,6 +1078,18 @@ export interface components {
              * @default []
              */
             without?: number[];
+        };
+        /**
+         * AllowanceItem
+         * @description The downloads that the provider allows in a day, as it counts them, also for other apps.
+         */
+        AllowanceItem: {
+            /** Left */
+            left: number | null;
+            /** Limit */
+            limit: number | null;
+            /** Resets At */
+            resets_at: string | null;
         };
         /** @enum {string} */
         Answer: "save" | "save_corrected" | "discard";
@@ -1077,6 +1207,68 @@ export interface components {
             problem?: components["schemas"]["ErrorCode"] | null;
             /** Since */
             since?: string | null;
+        };
+        /** BatchBody */
+        BatchBody: {
+            /** Titles */
+            titles: number[] | components["schemas"]["AllMatching"];
+            /** Season */
+            season?: number | null;
+            /** Languages */
+            languages: string[];
+            /** Most */
+            most: number;
+        };
+        /** BatchCounts */
+        BatchCounts: {
+            /** Waiting */
+            waiting: number;
+            /** Working */
+            working: number;
+            /** For You */
+            for_you: number;
+            /** Saved */
+            saved: number;
+            /** Not Saved */
+            not_saved: number;
+        };
+        /** BatchDetail */
+        BatchDetail: {
+            /** Id */
+            id: number;
+            /** Title Id */
+            title_id: number | null;
+            /** Name */
+            name: string | null;
+            /** Season */
+            season: number | null;
+            /** Titles */
+            titles: number;
+            /**
+             * Asked At
+             * Format: date-time
+             */
+            asked_at: string;
+            counts: components["schemas"]["BatchCounts"];
+            held_by: components["schemas"]["Problem"] | null;
+            /** Retry At */
+            retry_at: string | null;
+        };
+        /** BatchItemDetail */
+        BatchItemDetail: {
+            /** Id */
+            id: number;
+            /** File Id */
+            file_id: number;
+            place: components["schemas"]["Place"] | null;
+            /** Path */
+            path: string;
+            /** Language */
+            language: string;
+            outcome: components["schemas"]["Outcome"];
+            /** Error */
+            error: components["schemas"]["Problem"] | ("not_missing" | "under_way") | null;
+            download: components["schemas"]["DownloadItem"] | null;
         };
         /**
          * CheckOfTiming
@@ -1377,6 +1569,25 @@ export interface components {
             /** Downloads */
             downloads: number | null;
         };
+        /** GapsBody */
+        GapsBody: {
+            /** Titles */
+            titles: number[] | components["schemas"]["AllMatching"];
+            /** Season */
+            season?: number | null;
+        };
+        /**
+         * GapsItem
+         * @description What a batch could get.
+         */
+        GapsItem: {
+            /** Languages */
+            languages: components["schemas"]["MissingLanguage"][];
+            /** Not Allowed */
+            not_allowed: number;
+            /** Under Way */
+            under_way: number;
+        };
         /**
          * Health
          * @enum {string}
@@ -1604,6 +1815,15 @@ export interface components {
          * @enum {string}
          */
         MediaKind: "movie" | "series";
+        /** MissingLanguage */
+        MissingLanguage: {
+            /** Language */
+            language: string;
+            /** Missing */
+            missing: number;
+            /** Required */
+            required: boolean;
+        };
         /** MovieSquare */
         MovieSquare: {
             /** Id */
@@ -1654,6 +1874,8 @@ export interface components {
             /** Root Id */
             root_id: number;
         };
+        /** @enum {string} */
+        Outcome: "waiting" | "working" | "asking" | "saved" | "undone" | "refused" | "failed" | "nothing_found" | "unsure" | "settled" | "skipped" | "cancelled";
         /** OverviewItem */
         OverviewItem: {
             /** Languages */
@@ -1680,6 +1902,13 @@ export interface components {
             language: string;
             movie: components["schemas"]["Counts"];
             series: components["schemas"]["Counts"];
+        };
+        /** Page[BatchDetail] */
+        Page_BatchDetail_: {
+            /** Items */
+            items: components["schemas"]["BatchDetail"][];
+            /** Total */
+            total: number;
         };
         /** Page[DownloadItem] */
         Page_DownloadItem_: {
@@ -1736,6 +1965,15 @@ export interface components {
             items: number[];
             /** Total */
             total: number;
+        };
+        /** Part[BatchItemDetail] */
+        Part_BatchItemDetail_: {
+            /** Items */
+            items: components["schemas"]["BatchItemDetail"][];
+            /** Total */
+            total: number;
+            /** Skip */
+            skip: number;
         };
         /** Part[EventItem] */
         Part_EventItem_: {
@@ -1922,7 +2160,7 @@ export interface components {
          * @enum {string}
          */
         ProbeState: "pending" | "ok" | "partial" | "failed";
-        Problem: components["schemas"]["Unusable"] | components["schemas"]["SaveProblem"] | components["schemas"]["RefusalCode"] | ("video_changed" | "folder_away" | "not_allowed" | "name_too_long" | "discarded") | ("interrupted" | "unexpected" | "transient" | "rate_limit" | "permanent");
+        Problem: components["schemas"]["Unusable"] | components["schemas"]["SaveProblem"] | components["schemas"]["RefusalCode"] | ("video_changed" | "folder_away" | "not_allowed" | "name_too_long" | "discarded" | "not_wanted") | ("interrupted" | "unexpected" | "transient" | "rate_limit" | "permanent");
         /** ProfileChange */
         ProfileChange: {
             /** Rules */
@@ -2000,6 +2238,8 @@ export interface components {
             checks: number;
             /** Evaluations */
             evaluations: number;
+            /** Subtitles */
+            subtitles: number;
             /** Paused */
             paused: boolean;
             running: components["schemas"]["RunningScan"] | null;
@@ -2029,7 +2269,7 @@ export interface components {
             vip: boolean;
         };
         /** @enum {string} */
-        Question: "other_language" | "mixed_languages" | "timing_unconfirmed";
+        Question: "other_language" | "mixed_languages" | "timing_unconfirmed" | "language_unconfirmed";
         /** @enum {string} */
         RefusalCode: "no_app_key" | "no_account" | "auth" | "password_lost" | "language_not_offered" | "unknown_file" | "not_identified" | "search_again";
         /** RetryItem */
@@ -4356,6 +4596,35 @@ export interface operations {
             };
         };
     };
+    get_allowance_api_v1_providers_opensubtitles_allowance_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllowanceItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     search_for_file_api_v1_files__id__searches_post: {
         parameters: {
             query?: never;
@@ -4667,6 +4936,202 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DownloadItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    preview_batch_api_v1_batches_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GapsBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GapsItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_batches_api_v1_batches_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_BatchDetail_"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    start_batch_api_v1_batches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchDetail"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_batch_api_v1_batches__id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchDetail"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancel_batch_api_v1_batches__id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchDetail"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_items_api_v1_batches__id__items_get: {
+        parameters: {
+            query?: {
+                show?: "all" | "for_you" | "saved" | "not_saved";
+                skip?: number;
+                limit?: number;
+                /** @description A row of the list. While it is there, `skip` means nothing. */
+                at?: number | null;
+                /** @description How many rows before `at` to begin. */
+                before?: number;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Part_BatchItemDetail_"];
                 };
             };
             /** @description Default Response */

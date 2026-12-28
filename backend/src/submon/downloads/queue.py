@@ -19,13 +19,16 @@ from submon.db.models import (
     DownloadState,
     Event,
     EventKind,
+    LanguageFrom,
     MediaFile,
     Root,
     shown,
 )
 from submon.downloads import run
 from submon.downloads.accounts import Accounts, Refused, wait_after
+from submon.downloads.batches import Batches, batch_of
 from submon.downloads.checks import Checks
+from submon.downloads.gaps import is_gap
 from submon.downloads.place import (
     Place,
     begin_undo,
@@ -45,7 +48,7 @@ from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
 from submon.library.languages import resolve_language
 from submon.library.scan import look_into, store_removal, store_subtitles
-from submon.names.tags import form_of, normalize
+from submon.names.tags import base_of, form_of, normalize
 from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
 from submon.sync.service import SyncResult, Verdict
@@ -63,7 +66,8 @@ _TRY_AGAIN = 30.0
 _LONGEST_NAME = 255
 """Bytes, on the usual filesystems."""
 
-type Question = Literal["other_language", "mixed_languages", "timing_unconfirmed"]
+type Question = Literal["other_language", "mixed_languages", "timing_unconfirmed", "language_unconfirmed"]
+"""`language_unconfirmed`: only in a batch, where the text must say itself which language it is."""
 type Answer = Literal["save", "save_corrected", "discard"]
 """`save_corrected`: with the correction that is likely but not confirmed."""
 type Impossible = (
@@ -88,7 +92,7 @@ class NotPossible(Exception):
 
 
 class _Later(Exception):
-    """A change of a file is still open, as when its disk went away."""
+    """A change of a file is still open, as when its disk went away, or something is still worked out."""
 
 
 class Downloads:
@@ -119,6 +123,11 @@ class Downloads:
         self._checkers = Checkers(self._stopping)
         self.checks = Checks(sessions, files, self._stopping, wake=self._wake.set, on_change=on_change)
         """Of subtitles that are there already. They wait for the downloads."""
+        self.batches = Batches(
+            *(sessions, accounts, results, self._add, self._stopping),
+            wake=self._wake.set,
+        )
+        """They wait for all that the owner asked for one by one."""
         self._found: dict[int, Found] = {}
         self._not_before: dict[int, float] = {}
         self._cancels: dict[int, threading.Event] = {}
@@ -160,30 +169,35 @@ class Downloads:
                 return row
             if db.get(MediaFile, found.video.id) is None:
                 raise Refused("unknown_file", "This file does not exist.")
-            row = Download(
-                media_file_id=found.video.id,
-                file_version=found.video.version,
-                # A tag that SubMon does not know must not get into a name.
-                language=found.language if normalize(found.language) == found.language else found.wanted,
-                form=form_of(
-                    None, forced=bool(candidate.forced), hearing_impaired=bool(candidate.hearing_impaired)
-                ),
-                provider=candidate.provider,
-                candidate_id=candidate.id,
-                candidate={
-                    "release": found.release,
-                    "machine_translated": candidate.machine_translated,
-                    "same_file": candidate.same_file,
-                },
-                asked_at=datetime.now(UTC),
-                retry_at=_in(wait) if (wait := self._accounts.wait_for_download()) else None,
-            )
-            db.add(row)
-            db.flush()
-            # Before the commit, or the thread could find the row without it.
-            self._found[row.id] = found
+            row = self._add(db, found)
             db.commit()
         self._wake.set()
+        return row
+
+    def _add(self, db: Session, found: Found) -> Download:
+        candidate = found.candidate
+        row = Download(
+            media_file_id=found.video.id,
+            file_version=found.video.version,
+            # A tag that SubMon does not know must not get into a name.
+            language=found.language if normalize(found.language) == found.language else found.wanted,
+            form=form_of(
+                None, forced=bool(candidate.forced), hearing_impaired=bool(candidate.hearing_impaired)
+            ),
+            provider=candidate.provider,
+            candidate_id=candidate.id,
+            candidate={
+                "release": found.release,
+                "machine_translated": candidate.machine_translated,
+                "same_file": candidate.same_file,
+            },
+            asked_at=datetime.now(UTC),
+            retry_at=_in(wait) if (wait := self._accounts.wait_for_download()) else None,
+        )
+        db.add(row)
+        db.flush()
+        # Before the commit, or the thread could find the row without it.
+        self._found[row.id] = found
         return row
 
     def answer(self, id: int, answer: Answer) -> Download:
@@ -235,7 +249,7 @@ class Downloads:
 
     def work_off(self) -> None:
         """Does all that waits. For tests, which have no thread."""
-        while self._step() or self.checks.step():
+        while self._step() or self.checks.step() or self.batches.step():
             pass
         self._tidy()
 
@@ -243,6 +257,7 @@ class Downloads:
         """What was interrupted when SubMon last ended. Before the first step."""
         with self._sessions.begin() as db:
             lock_writes(db)
+            self.batches.recover(db)
             lost = DownloadState.WAITING, DownloadState.FETCHING
             for row in db.scalars(select(Download).where(Download.state.in_(lost))):
                 if row.id not in self._found:
@@ -299,7 +314,7 @@ class Downloads:
                 if not recovered:
                     self.recover()
                     recovered = True
-                if self._step() or self.checks.step():
+                if self._step() or self.checks.step() or self.batches.step():
                     continue
                 self._tidy()
             except Exception as error:
@@ -310,7 +325,7 @@ class Downloads:
                 self._stopping.wait(_AFTER_ERROR)
             else:
                 self._checkers.close_idle()
-                self._wake.wait(_TRY_AGAIN)
+                self._wake.wait(self.batches.seconds_until_next(_TRY_AGAIN))
 
     def _step(self) -> bool:
         """Takes one download as far as it goes. False when there is none."""
@@ -398,6 +413,8 @@ class Downloads:
 
     def _check(self, id: int) -> None:
         row, place = self._read(id)
+        with self._sessions() as db:
+            is_automatic = batch_of(db, id) is not None
         content = row.content or b""
         ending = run.read_subtitle(content).kind
         require_video(self._sessions, place)
@@ -407,10 +424,10 @@ class Downloads:
 
         timing = (
             compare_timing(self._sessions, place, content, ending, cancel=self._cancels[id])
-            if self._wants_timing(row)
+            if is_automatic or self._wants_timing(row)
             else None
         )
-        question = _question(row.language, detected, timing)
+        question = _question(row.language, detected, timing, must_be_sure=is_automatic)
         self._store(
             id,
             when=DownloadState.CHECKING,
@@ -443,11 +460,17 @@ class Downloads:
         def reserve(operation: str) -> None:
             def note(db: Session) -> None:
                 lock_writes(db)
-                now, _, root = _rows(db, id)
+                now, file, root = _rows(db, id)
                 if now.state is not DownloadState.SAVING:
                     raise NotPossible("nothing_asked")
                 if not is_still_allowed(root, place.folder, place.allowed):
                     raise Ended("not_allowed")
+                if now.question is None and batch_of(db, id) is not None:
+                    is_wanted = is_gap(db, file.id, base_of(now.language))
+                    if is_wanted is None:
+                        raise _Later
+                    if not is_wanted:
+                        raise Ended("not_wanted")
                 now.operation_id, now.saved_path = operation, str(target)
 
             write_surely(self._sessions, self._stopping, note)
@@ -499,7 +522,7 @@ class Downloads:
             if row.state is not DownloadState.SAVING:
                 return
             about = {"language": row.language, **event_detail(row.sync), "confirmed": row.question}
-            db.add(_event(row, EventKind.SUBTITLE_SAVED, about))
+            db.add(_event(row, EventKind.SUBTITLE_SAVED, about | {"batch": batch_of(db, id)}))
             _end(row, DownloadState.SAVED)
             root = db.get_one(Root, root.id)
             store_subtitles(db, root, listed, told=os.fsencode(path))
@@ -622,9 +645,17 @@ def _event(row: Download, kind: EventKind, about: dict[str, Any]) -> Event:
     )
 
 
-def _question(language: str, detected: LanguageResult, timing: SyncResult | None) -> Question | None:
-    """The language first, as the more serious one. The owner is asked once, and sees both."""
+def _question(
+    language: str, detected: LanguageResult, timing: SyncResult | None, *, must_be_sure: bool
+) -> Question | None:
+    """The language first, as the more serious one. The owner is asked once, and sees both.
+
+    `must_be_sure`: nobody has looked at it, so that it is not enough that nothing speaks against it."""
     resolved = resolve_language(language, detected)
     if resolved.needs_review:
         return "mixed_languages" if resolved.reason == DetectionReason.MIXED else "other_language"
-    return "timing_unconfirmed" if timing and timing.verdict is Verdict.REFUSED else None
+    if must_be_sure and resolved.source is not LanguageFrom.BOTH:
+        return "language_unconfirmed"
+    if timing is None:
+        return "timing_unconfirmed" if must_be_sure else None
+    return "timing_unconfirmed" if timing.verdict is Verdict.REFUSED else None

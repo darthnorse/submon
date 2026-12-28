@@ -1,0 +1,51 @@
+"""What became of the gaps of a batch: some of it is in the item, and the rest in its download."""
+
+from collections.abc import Mapping
+from typing import Literal
+
+from sqlalchemy import ColumnElement, String, and_, case, exists, literal, type_coerce
+
+from submon.db.models import BatchItem, Coverage, Download, DownloadState, ItemState
+from submon.kinds import CoverageStatus
+
+type Outcome = Literal[
+    "waiting", "working", "asking", "saved", "undone", "refused", "failed",
+    "nothing_found", "unsure", "settled", "skipped", "cancelled",
+]  # fmt: skip
+"""`unsure`: something was found, but only the owner can say whether it is right. `settled`: it was, and the
+video lacks the language no longer."""
+type Group = Literal["waiting", "working", "for_you", "saved", "not_saved"]
+
+GROUPS: Mapping[Group, tuple[Outcome, ...]] = {
+    "waiting": ("waiting",),
+    "working": ("working",),
+    "for_you": ("asking", "unsure"),
+    "saved": ("saved",),
+    "not_saved": (
+        *("undone", "refused", "failed"),
+        *("nothing_found", "settled", "skipped", "cancelled"),
+    ),
+}
+
+_still_lacked = exists().where(
+    Coverage.media_file_id == BatchItem.media_file_id,
+    Coverage.language == BatchItem.language,
+    Coverage.status == CoverageStatus.MISSING,
+)
+_TELLING = (
+    DownloadState.ASKING,
+    DownloadState.SAVED,
+    DownloadState.UNDONE,
+    DownloadState.REFUSED,
+    DownloadState.FAILED,
+)
+
+OUTCOME: ColumnElement[str] = case(
+    (
+        BatchItem.state == ItemState.TAKEN,
+        case((Download.state.in_(_TELLING), type_coerce(Download.state, String)), else_=literal("working")),
+    ),
+    (and_(BatchItem.state == ItemState.UNSURE, ~_still_lacked), literal("settled")),
+    else_=type_coerce(BatchItem.state, String),
+)
+"""Needs the item joined with its download, if it has one."""

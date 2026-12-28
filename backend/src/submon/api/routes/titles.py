@@ -177,7 +177,7 @@ def change_title(id: Id, body: TitleChange, db: Database, worker: Background) ->
 def preview_profile_of_titles(body: PickPreviewBody, db: Snapshot) -> PickPreview:
     """What the same titles and profile would change at `POST /titles/profile`. Nothing is stored."""
     _check_profile(db, body.profile_id)
-    titles = _chosen(db, body.titles)
+    titles = chosen_titles(db, body.titles)
     impact = preview_pick(db, titles, body.profile_id)
     return PickPreview(
         titles=len(titles),
@@ -195,7 +195,7 @@ def preview_profile_of_titles(body: PickPreviewBody, db: Snapshot) -> PickPrevie
 def pick_profile_for_titles(body: PickBody, db: Database, worker: Background) -> None:
     lock_writes(db)
     _check_profile(db, body.profile_id)
-    titles = _chosen(db, body.titles)
+    titles = chosen_titles(db, body.titles)
     if _seen(titles, body.profile_id) != body.seen:
         raise ApiError(
             409, "titles_changed", "These are other titles by now. Nothing was changed. Check them again."
@@ -210,7 +210,7 @@ def _check_profile(db: Session, id: int | None) -> None:
         raise not_found("profile")
 
 
-def _chosen(db: Session, titles: Collection[int] | AllMatching) -> list[int]:
+def chosen_titles(db: Session, titles: Collection[int] | AllMatching) -> list[int]:
     if isinstance(titles, AllMatching):
         filters = Filters(titles.show, titles.lang, titles.profile, titles.q)
         left_out = set(titles.without)

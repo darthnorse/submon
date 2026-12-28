@@ -26,6 +26,7 @@ PROVIDER = "opensubtitlescom"
 SIGN_IN_LIMIT = 20.0
 SEARCH_LIMIT = 30.0
 _QUOTA_LIMIT = 5.0
+_ALLOWANCE_LIMIT = 10.0
 _USUAL_WAIT = 60.0
 """Seconds, when the provider says that it has a limit but not for how long."""
 _LONGEST_WAIT = 48 * 3600.0
@@ -133,6 +134,10 @@ class Accounts:
             return self._unless_paused("download", lambda: adapter.fetch(candidate, timeout=within))
 
         return self.use(ask, within=within)
+
+    def allowance(self) -> Quota | None:
+        """What is left of the downloads. Raises Refused or ProviderFailure."""
+        return self.use(lambda adapter, within: adapter.quota(timeout=within), within=_ALLOWANCE_LIMIT)
 
     def wait_for_download(self) -> float:
         """Seconds that the provider still wants no download."""

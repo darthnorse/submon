@@ -32,10 +32,11 @@ type Problem = (
     Unusable
     | SaveProblem
     | RefusalCode
-    | Literal["video_changed", "folder_away", "not_allowed", "name_too_long", "discarded"]
+    | Literal["video_changed", "folder_away", "not_allowed", "name_too_long", "discarded", "not_wanted"]
     | Literal["interrupted", "unexpected", "transient", "rate_limit", "permanent"]
 )
-"""Why a download ended without a file. `auth` is one of `RefusalCode`."""
+"""Why a download ended without a file. `auth` is one of `RefusalCode`. `not_wanted`: by the time a batch
+could save it, the profile did not ask for it any more or the video had one."""
 type CheckProblem = (
     Unusable
     | Literal["picture", "subtitle_changed", "subtitle_unreadable", "video_changed", "folder_away"]

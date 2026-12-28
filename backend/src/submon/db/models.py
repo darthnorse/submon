@@ -118,6 +118,21 @@ class CheckOfTiming(StrEnum):
 ACTIVE_CHECKS = (CheckOfTiming.WAITING, CheckOfTiming.CHECKING, CheckOfTiming.CORRECTING)
 
 
+class ItemState(StrEnum):
+    """Where a gap is that a batch is to fill."""
+
+    WAITING = "waiting"
+    TAKEN = "taken"
+    """A download was begun for it, which tells the rest."""
+    NOTHING_FOUND = "nothing_found"
+    UNSURE = "unsure"
+    """Something was found, but nothing good enough to take without the owner."""
+    SKIPPED = "skipped"
+    """It was no gap any more, or was being filled already."""
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
 class Actor(StrEnum):
     """Who started something."""
 
@@ -456,7 +471,7 @@ class SubtitleVideo(Base):
 
 
 class Download(Base):
-    """One subtitle that the owner chose from a search, until it is saved and after."""
+    """One subtitle that the owner or a batch chose from a search, until it is saved and after."""
 
     __tablename__ = "download"
     __table_args__ = (Index(None, "state"), _NEVER_REUSED)
@@ -491,6 +506,46 @@ class Download(Base):
     retry_at: Mapped[datetime | None]
     asked_at: Mapped[datetime]
     ended_at: Mapped[datetime | None]
+
+
+class Batch(Base):
+    """Missing subtitles that the owner wants with one press."""
+
+    __tablename__ = "batch"
+    __table_args__ = (_NEVER_REUSED,)
+
+    title_id: Mapped[int | None] = _ref("media_title.id", ondelete="SET NULL", index=True)
+    """When it is about one title."""
+    name: Mapped[str | None]
+    """Of that title, as it was then."""
+    season: Mapped[int | None]
+    titles: Mapped[int]
+    asked_at: Mapped[datetime]
+    held_by: Mapped[str | None]
+    """Why the whole batch waits, until `retry_at`."""
+    retry_at: Mapped[datetime | None]
+
+
+class BatchItem(Base):
+    """One video and a language that it lacks."""
+
+    __tablename__ = "batch_item"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "media_file_id", "language"),
+        Index(None, "state"),
+        _NEVER_REUSED,
+    )
+
+    batch_id: Mapped[int] = _ref("batch.id")
+    media_file_id: Mapped[int] = _ref("media_file.id", index=True)
+    language: Mapped[str]
+    """As the rule of the profile names it, without a region."""
+    state: Mapped[ItemState] = mapped_column(_one_of(ItemState), default=ItemState.WAITING)
+    error_code: Mapped[str | None]
+    tries: Mapped[int] = mapped_column(default=0)
+    """Searches to which no answer came."""
+    retry_at: Mapped[datetime | None]
+    download_id: Mapped[int | None] = _ref("download.id", ondelete="SET NULL", index=True)
 
 
 class TimingCheck(Base):

@@ -109,7 +109,7 @@ def test_migrate_creates_schema_matching_models(sessions: sessionmaker[Session])
         "subtitle_file", "subtitle_video", "language_result", "track_facts", "profile", "profile_rule",
         "profile_assignment", "media_server", "coverage", "coverage_day", "scan", "event",
         "setting", "account", "session", "provider_account", "download",
-            "timing_check",
+        "timing_check", "batch", "batch_item",
     }  # fmt: skip
 
 
@@ -128,6 +128,8 @@ def test_ids_that_are_held_while_working_are_never_used_again(sessions: sessionm
         "profile",
         "download",
         "timing_check",
+        "batch",
+        "batch_item",
     }
     with sessions.begin() as db:
         first = add_root(db)
@@ -856,7 +858,9 @@ def test_folders_from_before_may_not_be_written(
     config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     first = tmp_path / "first"
-    shutil.copytree(migrations.MIGRATIONS, first, ignore=shutil.ignore_patterns("__pycache__", "0002_*"))
+    shutil.copytree(
+        migrations.MIGRATIONS, first, ignore=shutil.ignore_patterns("__pycache__", "0002_*", "0003_*")
+    )
     with monkeypatch.context() as before:
         before.setattr(migrations, "MIGRATIONS", first)
         migrate(config)
@@ -876,4 +880,35 @@ def test_folders_from_before_may_not_be_written(
         old, new = db.get_one(models.Root, 7), add_root(db)
         assert (old.allowed_place, new.allowed_place) == (None, None)
         assert new.id == 8
+    factory.kw["bind"].dispose()
+
+
+def test_downloads_from_before_there_were_several_at_once(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    second = tmp_path / "second"
+    shutil.copytree(migrations.MIGRATIONS, second, ignore=shutil.ignore_patterns("__pycache__", "0003_*"))
+    with monkeypatch.context() as before:
+        before.setattr(migrations, "MIGRATIONS", second)
+        migrate(config)
+    factory = open_database(config.database, Vault(read_key(config)))
+    with factory.begin() as db:
+        file = add_file(db, add_root(db))
+        values = {"file_version": 1, "language": "sv", "form": "full", "provider": "p", "candidate_id": "1"}
+        add(
+            db,
+            models.Download(
+                media_file_id=file.id,
+                candidate={},
+                asked_at=datetime.now(UTC),
+                saved_path="A/A.sv.srt",
+                **values,
+            ),
+        )
+    factory.kw["bind"].dispose()
+    migrate(config)
+    factory = open_database(config.database, Vault(read_key(config)))
+    with factory() as db:
+        assert db.scalars(select(models.Download.saved_path)).all() == ["A/A.sv.srt"]
+        assert count(db, models.Batch) == 0
     factory.kw["bind"].dispose()

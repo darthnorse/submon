@@ -28,6 +28,7 @@ from submon.db.models import (
     TrackKind,
 )
 from submon.downloads.accounts import AccountProblem
+from submon.downloads.outcomes import Outcome
 from submon.downloads.queue import Answer, Question
 from submon.downloads.run import CheckProblem, Problem
 from submon.downloads.search import Apart, Fit
@@ -373,6 +374,8 @@ class ProgressItem(BaseModel):
     probes: int
     checks: int
     evaluations: int
+    subtitles: int
+    """Missing ones that a batch is still to get. Not those that wait for the provider or the owner."""
     paused: bool
     running: RunningScan | None
 
@@ -1075,3 +1078,83 @@ class DownloadItem(BaseModel):
     """It has not ended."""
     can_discard: bool
     can_undo: bool
+
+
+class AllowanceItem(BaseModel):
+    """The downloads that the provider allows in a day, as it counts them, also for other apps."""
+
+    left: int | None
+    limit: int | None
+    resets_at: datetime | None
+
+
+class GapsBody(BaseModel):
+    titles: Annotated[_Titles, Field(min_length=1)] | AllMatching
+    season: Annotated[int, Field(ge=0, lt=2**31)] | None = None
+    """Only with one title. Null for all of it."""
+
+    @model_validator(mode="after")
+    def _season_of_one(self) -> Self:
+        if self.season is not None and not (isinstance(self.titles, list) and len(self.titles) == 1):
+            raise ValueError("a season is that of one title")
+        return self
+
+
+class MissingLanguage(BaseModel):
+    language: str
+    missing: int
+    """Videos that lack it."""
+    required: bool
+    """By some of them at least. Otherwise it is only wished for."""
+
+
+class GapsItem(BaseModel):
+    """What a batch could get."""
+
+    languages: list[MissingLanguage]
+    not_allowed: int
+    """Missing ones in folders where SubMon may not save. They are not in `languages`, nor are the next."""
+    under_way: int
+    """Those that another batch or a download is about, which can also wait for the owner's answer."""
+
+
+class BatchBody(GapsBody):
+    languages: Annotated[list[Language], Field(min_length=1, max_length=200)]
+    most: Annotated[int, Field(ge=1)]
+    """The downloads that the owner agreed to. If more are missing by now, nothing is begun."""
+
+
+class BatchCounts(BaseModel):
+    waiting: int
+    working: int
+    for_you: int
+    """Those with a question, and those for which only something doubtful was found."""
+    saved: int
+    not_saved: int
+
+
+class BatchDetail(BaseModel):
+    id: int
+    title_id: int | None
+    name: str | None
+    """Of the title, when it is about one."""
+    season: int | None
+    titles: int
+    asked_at: datetime
+    counts: BatchCounts
+    held_by: Problem | None
+    """Why all that waits is held up. It goes on by itself, `retry_at` or when that was put right."""
+    retry_at: datetime | None
+
+
+class BatchItemDetail(BaseModel):
+    id: int
+    file_id: int
+    place: Place | None
+    path: str
+    """Of the video, below its library folder."""
+    language: str
+    outcome: Outcome
+    error: Problem | Literal["not_missing", "under_way"] | None
+    """Why it was skipped or failed, or why it still waits."""
+    download: DownloadItem | None

@@ -35,6 +35,7 @@ _ID = re.compile(r"(?:tt)?([0-9]{1,18})")
 type Fit = Literal["hash", "file", "release", "source", "other"]
 type Apart = Literal["region_not_stated", "other_region", "forced_only"]
 _FITS: tuple[Fit, ...] = ("hash", "file", "release", "source", "other")
+_GOOD_FITS: tuple[Fit, ...] = ("hash", "file", "release")
 _APART: tuple[Apart | None, ...] = (None, "region_not_stated", "other_region", "forced_only")
 
 
@@ -97,6 +98,18 @@ class Results:
 
     def search(self, media_file_id: int, language: str) -> Search:
         """Raises Refused or ProviderFailure. An empty result means that the provider has nothing."""
+        found, _, quota = self.find(media_file_id, language)
+        id = secrets.token_urlsafe(16)
+        now = self._clock()
+        with self._changing:
+            self._forget(now)
+            while len(self._kept) >= _MOST_KEPT:
+                del self._kept[next(iter(self._kept))]
+            self._kept[id] = now + KEPT_FOR.total_seconds(), {each.candidate.id: each for each in found}
+        return Search(id, datetime.now(UTC) + KEPT_FOR, tuple(found), quota)
+
+    def find(self, media_file_id: int, language: str) -> tuple[list[Found], Wish, Quota | None]:
+        """Like `search`, for who takes one at once: nothing is kept."""
         with self._sessions() as db:
             query = query_for(db, media_file_id)
             file = db.get_one(MediaFile, media_file_id)
@@ -107,15 +120,7 @@ class Results:
         candidates, quota = self._accounts.search(query, frozenset(wish.choices))
         if query.fingerprint is None:
             candidates = [replace(each, same_file=False) for each in candidates]
-        found = rank(video, query, candidates, wish)
-        id = secrets.token_urlsafe(16)
-        now = self._clock()
-        with self._changing:
-            self._forget(now)
-            while len(self._kept) >= _MOST_KEPT:
-                del self._kept[next(iter(self._kept))]
-            self._kept[id] = now + KEPT_FOR.total_seconds(), {each.candidate.id: each for each in found}
-        return Search(id, datetime.now(UTC) + KEPT_FOR, tuple(found), quota)
+        return rank(video, query, candidates, wish), wish, quota
 
     def _fingerprint(self, root: bytes, file: MediaFile) -> str | None:
         def read(_: Callable[[], bool]) -> str | None:
@@ -187,6 +192,18 @@ def rank(video: Video, query: VideoQuery, candidates: list[Candidate], wish: Wis
             )
         )
     return sorted(found, key=lambda each: _place(each, wish))
+
+
+def is_sure(found: Found, wish: Wish) -> bool:
+    """Whether it may be taken without asking the owner. Its text and timing are still to be checked."""
+    candidate = found.candidate
+    return (
+        found.fit in _GOOD_FITS
+        and not found.title_only
+        and found.apart is None
+        and not candidate.machine_translated
+        and _against_wish(candidate.hearing_impaired, wish.hearing_impaired) == 0
+    )
 
 
 def _place(found: Found, wish: Wish) -> tuple[int, ...]:

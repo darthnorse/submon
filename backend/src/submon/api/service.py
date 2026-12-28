@@ -104,6 +104,10 @@ class Service:
         return self._files
 
     @property
+    def has_downloads(self) -> bool:
+        return self._downloads is not None
+
+    @property
     def downloads(self) -> Downloads:
         if self._downloads is None:
             raise RuntimeError("this SubMon was started without a way to change files")

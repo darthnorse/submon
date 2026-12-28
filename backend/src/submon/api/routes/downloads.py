@@ -91,12 +91,12 @@ def search_for_file(id: Id, body: SearchBody, results: Searching) -> SearchItem:
     )
 
 
-def _downloads(request: Request) -> Downloads:
+def downloads_of(request: Request) -> Downloads:
     service: Service = request.app.state.service
     return service.downloads
 
 
-Queue = Annotated[Downloads, Depends(_downloads)]
+Queue = Annotated[Downloads, Depends(downloads_of)]
 
 
 @contextmanager
@@ -192,7 +192,7 @@ def _timing_check(db: Session, row: TimingCheck) -> TimingCheckItem:
 def add_download(body: DownloadBody, downloads: Queue) -> DownloadItem:
     """Gives the one there is when this result was asked for already and has not ended."""
     with explained():
-        return _download(downloads.request(body.search_id, body.result_id))
+        return download_item(downloads.request(body.search_id, body.result_id))
 
 
 @router.get("/downloads")
@@ -202,24 +202,24 @@ def list_downloads(file: Id, db: Snapshot) -> Page[DownloadItem]:
         raise not_found("file")
     of_file = select(Download).where(Download.media_file_id == file)
     rows = db.scalars(of_file.order_by(Download.id.desc()).limit(_MOST_SHOWN))
-    return Page.whole([_download(row) for row in rows])
+    return Page.whole([download_item(row) for row in rows])
 
 
 @router.post("/downloads/{id}/answer")
 def answer_download(id: Id, body: AnswerBody, downloads: Queue) -> DownloadItem:
     """`discard` is also possible while nothing is asked, as long as nothing is being fetched or saved."""
     with _possible():
-        return _download(downloads.answer(id, body.answer))
+        return download_item(downloads.answer(id, body.answer))
 
 
 @router.post("/downloads/{id}/undo")
 def undo_download(id: Id, downloads: Queue, looks: Looking) -> DownloadItem:
     """Removes the file, unless it was changed after SubMon saved it."""
     with _possible():
-        return _download(look(looks, lambda: downloads.undo(id), within=_UNDO_LIMIT))
+        return download_item(look(looks, lambda: downloads.undo(id), within=_UNDO_LIMIT))
 
 
-def _download(row: Download) -> DownloadItem:
+def download_item(row: Download) -> DownloadItem:
     saved = row.state is DownloadState.SAVED
     has_file = saved or row.state is DownloadState.UNDONE
     return DownloadItem.model_validate(
