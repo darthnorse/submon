@@ -1544,8 +1544,16 @@ export interface components {
             kind: components["schemas"]["MediaKind"] | null;
             /** Problem */
             problem: ("mixed" | "other_kind") | components["schemas"]["ErrorCode"] | null;
+            size: components["schemas"]["LibrarySize"] | null;
             /** Folders */
             folders: components["schemas"]["LibraryFolder"][];
+        };
+        /** LibrarySize */
+        LibrarySize: {
+            /** Titles */
+            titles: number;
+            /** Episodes */
+            episodes: number | null;
         };
         /** Link */
         Link: {

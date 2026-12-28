@@ -12,6 +12,7 @@ from submon.servers.base import (
     Library,
     ServerError,
     ServerInfo,
+    Size,
     Title,
     count_unaccounted,
     identifier,
@@ -22,7 +23,7 @@ from submon.servers.base import (
     whole,
     with_a_title,
 )
-from submon.servers.http import Connection, Fetch, NotFound, clean_token, read_list, read_spread
+from submon.servers.http import Connection, Fetch, NotFound, clean_token, read_list, read_size, read_spread
 
 _log = logging.getLogger(__name__)
 
@@ -76,6 +77,14 @@ class Jellyfin:
             for folder in self._folders()
             if not _kind(folder)
         ]
+
+    def size(self, library: Library, *, within: float) -> Size | None:
+        def pages(type: str) -> Fetch:
+            return self._pages("/Items", self._query(library, type, {"EnableImages": "false"}))
+
+        titles = "Movie" if library.kind == MediaKind.MOVIE else "Series"
+        with self._server.at_most(within):
+            return read_size(library, pages(titles), pages("Episode"))
 
     def titles(self, library: Library) -> Iterator[Title]:
         def convert(item: dict[str, Any]) -> Title:

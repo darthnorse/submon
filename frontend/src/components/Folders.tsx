@@ -35,6 +35,13 @@ const CONFIRMABLE: readonly Problem[] = [
   "nothing_to_compare",
 ];
 
+/** A sample, and never to be read as the size of the library. */
+function tried(found: number, sampled: number) {
+  if (sampled === 1) return "The one video that was tried is not here.";
+  const some = found ? `Only ${count(found)}` : "None";
+  return `${some} of the ${count(sampled)} videos that were tried ${found > 1 ? "are" : "is"} here.`;
+}
+
 const PROBLEMS: Record<Problem, (check: FolderCheck) => string> = {
   not_absolute: () => "Enter the whole path, beginning with a slash.",
   missing: () => "SubMon does not see this folder. Is it mounted?",
@@ -44,10 +51,9 @@ const PROBLEMS: Record<Problem, (check: FolderCheck) => string> = {
   inside_another: () => "This folder is inside one that was added already.",
   contains_another: () => "This folder contains one that was added already.",
   empty: () => "This folder is empty. Is its disk or share mounted?",
-  few_files_found: ({ found, sampled }) =>
-    `${found ? `Only ${count(found)}` : "None"} of ${plural(sampled, "video")} found. This may be the wrong folder.`,
+  few_files_found: ({ found, sampled }) => `${tried(found, sampled)} This may be the wrong folder.`,
   few_compared: ({ found, sampled }) =>
-    `This could not be checked for certain: ${found} of only ${plural(sampled, "video")} found.`,
+    `This could not be checked for certain: only ${plural(sampled, "video")} could be tried, and ${count(found)} ${found === 1 ? "is" : "are"} here.`,
   not_in_sample: () => "This could not be checked: the server did not name a video of this folder in time.",
   nothing_to_compare: () => "This could not be checked: the server lists no videos in this folder.",
   server_folder_added: () => "This folder of the server was added already, with another path.",
@@ -276,7 +282,9 @@ export function Folders({ server, children }: Props) {
         <section className="library" key={library.id}>
           <h3>
             <bdi>{library.name}</bdi>{" "}
-            <span className="quiet">{library.kind && KIND_NAMES[library.kind]}</span>
+            <span className="quiet">
+              {library.size ? sizeOf(library.size) : library.kind && KIND_NAMES[library.kind]}
+            </span>
           </h3>
           {library.problem && <p className="need">{LIBRARY_PROBLEM}</p>}
           {all
@@ -350,6 +358,9 @@ const LEFT_OUT: Record<string, string> = {
 };
 
 const LIBRARY_PROBLEM = "The media server did not say which videos this library has. Look again in a moment.";
+
+const sizeOf = ({ titles, episodes }: NonNullable<Library["size"]>) =>
+  episodes === null ? plural(titles, "movie") : `${plural(titles, "show")}, ${plural(episodes, "episode")}`;
 
 const lastPart = (folder: string) => folder.split(/[\\/]/).filter(Boolean).at(-1) ?? "videos";
 
@@ -443,12 +454,15 @@ function OnServer({ folder }: { folder: LibraryFolder }) {
   );
 }
 
+const ALL_HERE = "The right folder: its videos are here.";
+const SOME_MISSING = "The right folder, but some videos that the server lists are not there.";
+
 function Found({ check }: { check: FolderCheck }) {
   const { problem, found, sampled, examples } = check;
   return (
     <>
       <p className={problem ? "need" : undefined} role="status">
-        {problem ? PROBLEMS[problem](check) : `${found} of ${plural(sampled, "video")} found`}
+        {problem ? PROBLEMS[problem](check) : found < sampled ? SOME_MISSING : ALL_HERE}
       </p>
       {examples[0] && (
         <p className="quiet">

@@ -112,6 +112,10 @@ def test_connect_a_server_and_scan_its_folders(tmp_path: Path, kind: str) -> Non
             ("1", "Films", "movie", None),
             ("2", "Shows", "series", None),
         ]
+        assert [each["size"] for each in found] == [
+            {"titles": 10, "episodes": None},
+            {"titles": 1, "episodes": 4},
+        ]
         chosen = [(each["id"], folder) for each in found for folder in each["folders"]]
         assert [folder["suggestion"]["path"] for _, folder in chosen] == [
             str(home.media / "films"),
@@ -502,8 +506,8 @@ def test_libraries_that_are_left_out_are_listed_with_a_code(home: Home) -> None:
     home.connect()
     left_out = home.ask("GET", "/servers/1/libraries")["items"][2:]
     assert left_out == [
-        {"id": None, "name": "Music", "kind": None, "problem": "other_kind", "folders": []},
-        {"id": None, "name": "All", "kind": None, "problem": "mixed", "folders": []},
+        {"id": None, "name": "Music", "kind": None, "problem": "other_kind", "size": None, "folders": []},
+        {"id": None, "name": "All", "kind": None, "problem": "mixed", "size": None, "folders": []},
     ]
 
 
@@ -536,7 +540,41 @@ def test_an_added_library_folder_names_its_root(home: Home) -> None:
     home.fake.asked.clear()
     folder = home.ask("GET", "/servers/1/libraries")["items"][0]["folders"][0]
     assert (folder["root_id"], folder["problem"], folder["suggestion"]) == (root, None, None)
-    assert not any(asked.query.get("ParentId") == "1" for asked in home.fake.asked)
+    pages = [asked.query["Limit"] for asked in home.fake.asked if asked.query.get("ParentId") == "1"]
+    assert pages == ["1"]
+
+
+def test_a_size_the_server_does_not_tell_is_left_out(home: Home) -> None:
+    def tells_no_total(asked: Asked, answer: Any) -> Any:
+        if asked.query.get("ParentId") == "1" and asked.query.get("Limit") == "1":
+            del answer["TotalRecordCount"]
+        return answer
+
+    home.connect()
+    home.fake.change = tells_no_total
+    first, second = home.ask("GET", "/servers/1/libraries")["items"]
+    assert (first["size"], first["problem"]) == (None, None)
+    assert first["folders"][0]["suggestion"]["confirmed"]
+    assert second["size"] == {"titles": 1, "episodes": 4}
+
+
+def test_a_server_that_is_slow_to_tell_sizes_holds_nothing_up(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def is_slow(asked: Asked, answer: Any) -> Any:
+        if asked.query.get("Limit") == "1":
+            time.sleep(3)
+        return answer
+
+    monkeypatch.setattr(server_routes, "_SIZE_LIMIT", 0.3)
+    home.connect()
+    home.fake.change = is_slow
+    begin = time.monotonic()
+    found = home.ask("GET", "/servers/1/libraries")["items"]
+    assert time.monotonic() - begin < 2
+    assert [each["size"] for each in found] == [None, None]
+    assert all(each["folders"][0]["suggestion"]["confirmed"] for each in found)
+    assert home.ask("GET", "/servers")["items"][0]["problem"] is None
 
 
 def test_one_library_that_cannot_be_read_does_not_hide_the_others(home: Home) -> None:

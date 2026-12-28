@@ -50,6 +50,13 @@ class Library:
 
 
 @dataclass(frozen=True)
+class Size:
+    titles: int
+    episodes: int | None
+    """None for movies."""
+
+
+@dataclass(frozen=True)
 class Title:
     ref: str
     name: str
@@ -145,6 +152,10 @@ class MediaServer(Protocol):
 
     def left_out(self) -> list[LeftOut]:
         """The libraries that `libraries` does not give."""
+        ...
+
+    def size(self, library: Library, *, within: float) -> Size | None:
+        """As the server counts, in at most so many seconds. None when what it says cannot be right."""
         ...
 
     def titles(self, library: Library) -> Iterator[Title]: ...

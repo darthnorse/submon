@@ -241,12 +241,20 @@ class LibraryFolder(BaseModel):
     suggestion: FolderCheck | None
 
 
+class LibrarySize(BaseModel):
+    titles: int
+    episodes: int | None
+    """None for movies."""
+
+
 class LibraryItem(BaseModel):
     id: str | None
     name: str
     kind: MediaKind | None
     problem: Literal["mixed", "other_kind"] | ErrorCode | None
     """The first two are libraries SubMon does not read. With the others no sample could be read."""
+    size: LibrarySize | None
+    """Of the whole library, as the media server counts. None when it did not tell in time."""
     folders: list[LibraryFolder]
 
 

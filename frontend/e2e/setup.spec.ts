@@ -14,10 +14,14 @@ test("a password, a server, folders and languages make a library", async ({ page
 
   await expect(heading(page, "Libraries")).toBeFocused();
   const films = page.getByRole("group", { name: "/data/films" });
-  await expect(films).toContainText(/3\d of 40 videos found/);
+  await expect(films).toContainText("The right folder, but some videos that the server lists are not there.");
   await expect(films).toContainText("Not found: Gone");
+  await expect(page.getByRole("heading", { name: /^Films/ })).toHaveText(/^Films 6\d movies$/);
+  await expect(page.getByRole("heading", { name: /^סדרות/ })).toHaveText("סדרות 1 show, 12 episodes");
   await expect(films.getByLabel("In SubMon")).toHaveValue(`${submon.media}/films`);
-  await expect(page.getByRole("group", { name: "/data/shows" })).toContainText("12 of 12 videos found");
+  await expect(page.getByRole("group", { name: "/data/shows" })).toContainText(
+    "The right folder: its videos are here.",
+  );
   await expect(page.getByRole("group", { name: "/data/anime" })).toContainText("Is it mounted?");
   await expect(page.getByRole("group", { name: "/data/home" })).toContainText("lists no videos");
   await expect(page.getByText("movies and series in one library")).toBeVisible();
@@ -158,7 +162,7 @@ test("folders that are here get their library on another server, also by a typed
   const films = page.getByRole("group", { name: "/data/films" });
   await films.getByLabel("In SubMon").fill(`${submon.media}/films/`);
   await films.getByRole("button", { name: "Check" }).click();
-  await expect(films).toContainText(/3\d of 40 videos found/);
+  await expect(films).toContainText("The right folder, but some videos");
   await page.getByRole("button", { name: "Link 2 folders" }).click();
   await expect(films).toContainText("Added");
   await expect(page.getByRole("group", { name: "/data/shows" })).toContainText("Added");

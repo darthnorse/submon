@@ -17,6 +17,7 @@ from submon.api.schemas import (
     Id,
     LibraryFolder,
     LibraryItem,
+    LibrarySize,
     Page,
     RootToLink,
     ServerBody,
@@ -43,6 +44,8 @@ ASK_LIMIT = 20.0
 LOOK_LIMIT = 10.0
 _MORE_LIMIT = 10.0
 """Seconds for more pages of the server's list, for folders of which the first ones have few files."""
+_SIZE_LIMIT = 5.0
+"""Seconds for the sizes of all libraries together. They are only told, so nothing waits long for them."""
 _MOST_AT_ONCE = 4
 _SURE = 10
 """One hit of a sample with fewer files says little, unless the server lists no more of them."""
@@ -141,6 +144,7 @@ def list_libraries(
                 for library in libraries
             },
         )
+        sizes = _take_sizes(server, libraries)
     listed = {(library.id, folder) for library in libraries for folder in library.folders}
     # One that needs its library again is suggested like a new one.
     taken = [folder_of(root) for key, root in linked.items() if key in listed or not root.library_gone]
@@ -159,10 +163,18 @@ def list_libraries(
                 folders.append(suggestions[library.id, folder])
         problem = sample.problem.code if sample.problem else None
         items.append(
-            LibraryItem(id=library.id, name=library.name, kind=library.kind, problem=problem, folders=folders)
+            LibraryItem(
+                id=library.id,
+                name=library.name,
+                kind=library.kind,
+                problem=problem,
+                size=sizes.get(library),
+                folders=folders,
+            )
         )
     items += [
-        LibraryItem(id=None, name=each.name, kind=None, problem=each.reason, folders=[]) for each in left_out
+        LibraryItem(id=None, name=each.name, kind=None, problem=each.reason, size=None, folders=[])
+        for each in left_out
     ]
     return Page.whole(items)
 
@@ -321,6 +333,17 @@ def take_samples(server: base.MediaServer, folders: Mapping[Library, Sequence[st
                 return samples
             sample.take()
     return samples
+
+
+def _take_sizes(server: base.MediaServer, libraries: Iterable[Library]) -> dict[Library, LibrarySize]:
+    """Without those that the server does not tell."""
+    sizes = {}
+    end = monotonic() + _SIZE_LIMIT
+    for library in libraries:
+        with suppress(ServerError):
+            if size := server.size(library, within=end - monotonic()):
+                sizes[library] = LibrarySize(titles=size.titles, episodes=size.episodes)
+    return sizes
 
 
 def look[T](looks: Looks, work: Callable[[], T], *, within: float | None = None) -> T:

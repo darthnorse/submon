@@ -2,6 +2,7 @@ import json
 import math
 import ssl
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from time import monotonic
 from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit
@@ -9,7 +10,17 @@ from urllib.parse import urljoin, urlsplit
 import requests
 from urllib3.exceptions import HTTPError, ReadTimeoutError
 
-from submon.servers.base import ErrorCode, ServerError, UntrustedCertificate, identifier, image_ending, whole
+from submon.kinds import MediaKind
+from submon.servers.base import (
+    ErrorCode,
+    Library,
+    ServerError,
+    Size,
+    UntrustedCertificate,
+    identifier,
+    image_ending,
+    whole,
+)
 
 PAGE_SIZE = 500
 MOST_ITEMS = 1_000_000
@@ -85,6 +96,16 @@ class Connection:
 
     def __repr__(self) -> str:
         return f"Connection({self.address!r})"
+
+    @contextmanager
+    def at_most(self, seconds: float) -> Iterator[None]:
+        """What is asked meanwhile ends by then, or earlier when the connection does."""
+        end = self._end
+        self._end = min(end, monotonic() + seconds)
+        try:
+            yield
+        finally:
+            self._end = end
 
     def json(
         self,
@@ -255,6 +276,23 @@ def read_list[T](fetch: Fetch, id_name: str, convert: Callable[[dict[str, Any]],
         if not items:
             raise ServerError("bad_answer", "The media server counts items but shows none of them.")
     return list(items.values()), max(0, total - len(items))
+
+
+def read_size(library: Library, titles: Fetch, episodes: Fetch) -> Size | None:
+    count = _read_total(titles)
+    if library.kind == MediaKind.MOVIE:
+        return None if count is None else Size(count, None)
+    parts = None if count is None else _read_total(episodes)
+    return None if count is None or parts is None else Size(count, parts)
+
+
+def _read_total(fetch: Fetch) -> int | None:
+    # Not a page of none: Emby gives a total of 0 with an empty page.
+    page, total = fetch(0, 1)
+    count = whole(total)
+    if count is None or count > MOST_ITEMS or count < len(page) or (count and not page):
+        return None
+    return count
 
 
 def read_spread(fetch: Fetch) -> Iterator[list[dict[str, Any]]]:

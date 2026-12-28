@@ -245,7 +245,7 @@ test("a library that was made anew on the server is chosen again", async ({ page
   const folder = page.getByRole("group", { name: "/data/films" });
   await expect(folder.getByLabel("In SubMon")).toHaveValue(`${submon.media}/films`);
   await expect(folder.getByRole("checkbox", { name: "Link" })).toBeChecked();
-  await expect(folder).toContainText(/3\d of 40 videos found/);
+  await expect(folder).toContainText("The right folder, but some videos");
   await page.getByRole("button", { name: "Link 1 folder" }).click();
   await page.getByRole("link", { name: "Done" }).click();
   await expect(films).toContainText("Videos61");

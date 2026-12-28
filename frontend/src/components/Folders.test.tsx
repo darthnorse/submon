@@ -36,6 +36,7 @@ const library = (name: string, folders: LibraryFolder[], values: Partial<Library
   name,
   kind: "movie",
   problem: null,
+  size: null,
   folders,
   ...values,
 });
@@ -100,7 +101,7 @@ test("a changed path is checked before it can be added", async () => {
   expect(row("a").getByRole<HTMLInputElement>("checkbox").disabled).toBe(true);
   fireEvent.change(row("a").getByLabelText("In SubMon"), { target: { value: "/films" } });
   fireEvent.click(row("a").getByRole("button", { name: "Check" }));
-  expect(await row("a").findByText("38 of 40 videos found")).toBeTruthy();
+  expect(await row("a").findByText(/^The right folder, but some videos/)).toBeTruthy();
   expect(screen.getByRole("group", { name: "/data/a" }).textContent).toContain("Not found: Heat/Heat.mkv");
   expect(row("a").getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
   fireEvent.change(row("a").getByLabelText("In SubMon"), { target: { value: "/other" } });
@@ -146,6 +147,50 @@ test("when nothing was found, it says how folders get into SubMon", () => {
   expect(screen.getByText(/have to be mounted/).textContent).toContain("/data/a");
 });
 
+test("each library has its true size beside its name, and only when the server tells it", () => {
+  const episodes = { titles: 87, episodes: 5432 };
+  show(
+    [
+      library("Films", [folder("a")], { size: { titles: 1234, episodes: null } }),
+      library("Shows", [folder("b")], { kind: "series", size: episodes }),
+      library("One", [folder("c")], { kind: "series", size: { titles: 1, episodes: 1 } }),
+      library("Silent", [folder("d")]),
+    ],
+    added,
+  );
+  const names = screen.getAllByRole("heading", { level: 3 }).map(({ textContent }) => textContent);
+  expect(names).toEqual([
+    "Films 1,234 movies",
+    "Shows 87 shows, 5,432 episodes",
+    "One 1 show, 1 episode",
+    "Silent Movies",
+  ]);
+});
+
+test.each<[Partial<FolderCheck>, string]>([
+  [{}, "The right folder: its videos are here."],
+  [{ found: 38 }, "The right folder, but some videos that the server lists are not there."],
+  [
+    { problem: "few_files_found", found: 0 },
+    "None of the 40 videos that were tried is here. This may be the wrong folder.",
+  ],
+  [
+    { problem: "few_files_found", found: 3 },
+    "Only 3 of the 40 videos that were tried are here. This may be the wrong folder.",
+  ],
+  [
+    { problem: "few_files_found", found: 0, sampled: 1 },
+    "The one video that was tried is not here. This may be the wrong folder.",
+  ],
+  [
+    { problem: "few_compared", found: 2, sampled: 3 },
+    "This could not be checked for certain: only 3 videos could be tried, and 2 are here.",
+  ],
+])("what was found in a folder is not told as the size of the library: %o", (values, told) => {
+  show([library("Films", [folder("a", { suggestion: check("/media/a", values) })])], added);
+  expect(row("a").getByRole("status").textContent).toBe(told);
+});
+
 const boxOf = (name: string) => row(name).getByRole<HTMLInputElement>("checkbox");
 const typePath = (name: string, value: string) =>
   fireEvent.change(row(name).getByLabelText("In SubMon"), { target: { value } });
@@ -187,7 +232,7 @@ test("a folder refused as unsure while it is added can be added all the same", a
   );
   fireEvent.click(screen.getByRole("button", { name: "Add 1 folder" }));
   expect((await row("a").findByRole("alert")).textContent).toContain("No video was named in time.");
-  expect(row("a").queryByText("40 of 40 videos found")).toBeNull();
+  expect(row("a").queryByText(/^The right folder/)).toBeNull();
   const box = row("a").getByRole<HTMLInputElement>("checkbox", { name: "Add it anyway" });
   expect(box.checked).toBe(false);
   expect(screen.queryByRole("button", { name: /^Add \d/ })).toBeNull();
@@ -227,7 +272,7 @@ test("looking again drops old errors and checks, and keeps typed paths", async (
   fireEvent.click(screen.getByRole("button", { name: "Look again" }));
   await screen.findByRole("button", { name: "Add 2 folders" });
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(row("a").getByText("40 of 40 videos found")).toBeTruthy();
+  expect(row("a").getByText("The right folder: its videos are here.")).toBeTruthy();
   expect(row("b").getByLabelText<HTMLInputElement>("In SubMon").value).toBe("/films");
   expect(row("b").getByRole("button", { name: "Check" })).toBeTruthy();
 });

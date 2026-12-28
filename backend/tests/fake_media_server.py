@@ -187,7 +187,7 @@ class FakeMediaServer:
             render = _emby_episodes if asked.query["IncludeItemTypes"] == "Episode" else _emby_titles
             items = render(library)
             if self.kind == "emby":
-                for name in {"SeriesId", "ProductionYear"} - set(asked.query["Fields"].split(",")):
+                for name in {"SeriesId", "ProductionYear"} - set(asked.query.get("Fields", "").split(",")):
                     for item in items:
                         item.pop(name, None)
             answer = self._items(items, asked)

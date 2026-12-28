@@ -21,7 +21,7 @@ from fake_media_server import (
     serving,
 )
 from submon.servers import http
-from submon.servers.base import Entry, LeftOut, Library, MediaServer, ServerError, ServerInfo, connect
+from submon.servers.base import Entry, LeftOut, Library, MediaServer, ServerError, ServerInfo, Size, connect
 
 KINDS = ["plex", "jellyfin", "emby"]
 MOVIES = Library("1", "Movies", "movie", ("/data/movies", "D:\\Movies"))
@@ -437,6 +437,67 @@ def test_equal_names_that_make_an_item_come_twice(fake: FakeMediaServer) -> None
 def test_plex_total_in_a_header() -> None:
     with serving(FakeMediaServer("plex", many_episodes(501), total_in_header=True)) as fake:
         assert len(list(client(fake).entries(SHOWS))) == 501
+
+
+def test_the_size_of_a_library_costs_a_page_of_one_for_each_number(fake: FakeMediaServer) -> None:
+    fake.libraries = [library()[0], *many_episodes(1201)]
+    server = client(fake)
+    assert server.size(MOVIES, within=5) == Size(3, None)
+    assert server.size(SHOWS, within=5) == Size(1, 1201)
+    sizes = [asked.query.get("X-Plex-Container-Size") or asked.query["Limit"] for asked in fake.asked]
+    assert sizes == ["1", "1", "1"]
+
+
+def test_the_size_of_an_empty_library(fake: FakeMediaServer) -> None:
+    fake.libraries = [FakeLibrary("1", "Movies", "movie", ()), FakeLibrary("2", "Shows", "series", ())]
+    assert client(fake).size(MOVIES, within=5) == Size(0, None)
+    assert client(fake).size(SHOWS, within=5) == Size(0, 0)
+
+
+def test_the_size_from_the_header_of_plex() -> None:
+    with serving(FakeMediaServer("plex", many_episodes(501), total_in_header=True)) as fake:
+        assert client(fake).size(SHOWS, within=5) == Size(1, 501)
+
+
+def counts_none_but_shows_one(asked: Asked, answer: Any) -> Any:
+    return add_to_total(answer, -body(answer).get("totalSize", body(answer).get("TotalRecordCount")))
+
+
+def counts_with_a_word(asked: Asked, answer: Any) -> Any:
+    name = "totalSize" if "totalSize" in body(answer) else "TotalRecordCount"
+    body(answer)[name] = "many"
+    return answer
+
+
+def only_for_episodes(change: Callable[[Asked, Any], Any]) -> Callable[[Asked, Any], Any]:
+    def apply(asked: Asked, answer: Any) -> Any:
+        episodes = asked.query.get("type") == "4" or asked.query.get("IncludeItemTypes") == "Episode"
+        return change(asked, answer) if episodes else answer
+
+    return apply
+
+
+@pytest.mark.parametrize(
+    "change",
+    [has_no_total, counts_too_many_to_read, counts_none_but_shows_one, counts_with_a_word, shows_nothing],
+)
+def test_a_total_that_is_missing_or_wrong_gives_no_size(
+    fake: FakeMediaServer, change: Callable[[Asked, Any], Any]
+) -> None:
+    fake.libraries = many_episodes(25)
+    fake.change = only_for_episodes(change)
+    assert client(fake).size(SHOWS, within=5) is None
+
+
+def test_the_size_has_a_time_limit_of_its_own(fake: FakeMediaServer) -> None:
+    listed = "/library/sections/1/all" if fake.kind == "plex" else "/Items"
+    fake.replies[listed] = Reply(body=b"{" + b" " * 1000, pause=0.05)
+    server = client(fake)
+    begin = monotonic()
+    assert failure(lambda: server.size(MOVIES, within=0.3)).code == "busy"
+    assert monotonic() - begin < 2
+    fake.replies.clear()
+    assert len(list(server.entries(MOVIES))) == 3
 
 
 LIST_PATH = {"plex": "/library/sections/1/all", "jellyfin": "/Items", "emby": "/Items"}

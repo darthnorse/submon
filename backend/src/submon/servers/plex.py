@@ -11,6 +11,7 @@ from submon.servers.base import (
     Library,
     ServerError,
     ServerInfo,
+    Size,
     Title,
     count_unaccounted,
     identifier,
@@ -21,7 +22,7 @@ from submon.servers.base import (
     whole,
     with_a_title,
 )
-from submon.servers.http import Connection, Fetch, clean_token, read_list, read_spread
+from submon.servers.http import Connection, Fetch, clean_token, read_list, read_size, read_spread
 
 _KINDS: dict[str | None, MediaKind] = {"movie": MediaKind.MOVIE, "show": MediaKind.SERIES}
 _MOVIE, _SHOW, _EPISODE = 1, 2, 4
@@ -72,6 +73,11 @@ class Plex:
             for section in self._sections()
             if not _kind(section)
         ]
+
+    def size(self, library: Library, *, within: float) -> Size | None:
+        titles = _MOVIE if library.kind == MediaKind.MOVIE else _SHOW
+        with self._server.at_most(within):
+            return read_size(library, self._pages(library, titles), self._pages(library, _EPISODE))
 
     def titles(self, library: Library) -> Iterator[Title]:
         def convert(item: dict[str, Any]) -> Title:
