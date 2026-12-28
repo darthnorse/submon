@@ -111,6 +111,20 @@ function open(
     `/library${at}`,
   );
 }
+test("the folders of what is listed are scanned, and no others", async () => {
+  const scanned: unknown[] = [];
+  const more: Answers = {
+    "GET /roots": () => page(root, { ...root, id: 2, kind: "series" }, { ...root, id: 3 }),
+    "POST /scans": ({ body }) => {
+      scanned.push(body.root_id);
+      return [200, {}];
+    },
+  };
+  open(() => listed([]), more, "?kind=series");
+  fireEvent.click(await screen.findByRole("button", { name: "Scan now" }));
+  await waitFor(() => expect(scanned).toEqual([2]));
+});
+
 const THREE = [title(1, "Alien"), title(2, "Brazil"), title(3, "Casablanca")];
 const chosen = () => screen.getAllByRole("row").filter((row) => row.getAttribute("aria-selected") === "true");
 const headers = () => screen.getAllByRole("columnheader").map((header) => header.textContent);

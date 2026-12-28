@@ -177,8 +177,8 @@ test("by keyboard: from the filters to a title and back", async ({ page, submon 
   await page.goto("/library?q=die+hard");
   await expect(chosen(page)).toBeVisible();
   await searched(page).focus();
-  // The end of the search, three selects, two tabs, the box for all, and then the one row that is chosen.
-  for (let step = 0; step < 7; step += 1) await page.keyboard.press("Tab");
+  // The end of the search, three selects, the scan, two tabs, the box for all, and then the one row that is chosen.
+  for (let step = 0; step < 8; step += 1) await page.keyboard.press("Tab");
   await expect(page.getByRole("columnheader").getByRole("checkbox")).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(chosen(page)).toBeFocused();

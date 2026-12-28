@@ -7,6 +7,7 @@ import {
   forget,
   isReading,
   isWorking,
+  type MediaKind,
   ok,
   progressQuery,
   queryClient,
@@ -168,9 +169,10 @@ function Scanning({ root, files, isPaused, onStopped }: ScanningProps) {
 const isOfFolder = (error: unknown): error is ApiProblem =>
   error instanceof ApiProblem && error.code !== "offline" && error.code !== "signed_out";
 
-/** Scans every folder, one after another. */
-export function ScanNow() {
-  const { data: roots = [] } = useQuery(rootsQuery);
+/** Scans every folder, or those of one kind, one after another. */
+export function ScanNow({ kind }: { kind?: MediaKind }) {
+  const { data = [] } = useQuery(rootsQuery);
+  const roots = data.filter((root) => !kind || root.kind === kind);
   const scanning = useAction(async () => {
     const names = new Map<string, string[]>();
     let last: ApiProblem | undefined;

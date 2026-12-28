@@ -36,6 +36,7 @@ import { NothingAdded } from "../components/NoLanguages";
 import { useIsNarrow } from "../components/narrow";
 import { PickBar } from "../components/PickBar";
 import { ProfileFilter } from "../components/ProfileFilter";
+import { ScanNow } from "../components/Progress";
 import { type LongList as List, useLongList } from "../components/parts";
 import {
   countOf,
@@ -225,6 +226,7 @@ function Library() {
               onChange={(sort) => change({ sort })}
             />
           </Folded>
+          <ScanNow kind={kind} />
         </div>
       </div>
       <Waiting progress={progress} server={servers?.[0]} />
