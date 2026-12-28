@@ -4,8 +4,9 @@ SubMon shows which subtitles your films and series have, and can get one that is
 your videos read-only, so it can only look. To let it save subtitles, see
 [Get missing subtitles](#get-missing-subtitles). You need Docker and a Plex, Jellyfin or Emby server.
 
-There is no finished image to download yet, so Docker builds it on your machine. That takes a few minutes and about
-2 GB of disk space, of which the image keeps about 700 MB. It runs on 64-bit Intel and AMD machines.
+There is no release yet, so Docker builds SubMon on your machine. That takes a few minutes and about 2 GB of disk space,
+of which the image keeps about 700 MB. It runs on 64-bit Intel and AMD machines. If you want to help test, there is
+also a [test version](#test-version) that needs no build.
 
 The examples expect your videos in a share named `media`. If you have several shares, such as `Movies` and `TVShows`,
 each section shows how to give SubMon all of them. They have to be **the same shares your media server uses**: SubMon
@@ -90,6 +91,19 @@ With `create_host_path: false`, a mistyped share is an error. Otherwise Docker w
 
 **Update:** build the image again with the first block above, then recreate the container from **your own** Compose
 file.
+
+### Test version
+
+`ghcr.io/darthnorse/submon:dev` is the version that is being tested before a release. It can have faults, and its
+database is not made for going back to an older version. To use it in the Compose file above, change two lines and
+leave out the build:
+
+```yaml
+    image: ghcr.io/darthnorse/submon:dev
+    pull_policy: always
+```
+
+**Update:** recreate the container. Docker then gets the newest test version by itself.
 
 ## Docker Compose
 
