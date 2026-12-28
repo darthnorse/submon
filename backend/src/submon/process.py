@@ -1,6 +1,7 @@
 import contextlib
 import os
 import re
+import resource
 import signal
 import subprocess
 import tempfile
@@ -33,10 +34,18 @@ def run_tool(
     stdout: IO[bytes] | None = None,
     warnings_are_errors: bool = True,
     cancel: threading.Event | None = None,
+    memory: int | None = None,
 ) -> str:
-    """Returns what the tool complained about, without the paths it was given and its memory addresses."""
+    """Returns what the tool complained about, without the paths it was given and its memory addresses.
+
+    `memory`: the most bytes for each of its processes."""
     with tempfile.TemporaryFile() as errors:
-        limited = ["prlimit", f"--fsize={MAX_OUTPUT_BYTES}", *command]
+        limits = [f"--fsize={MAX_OUTPUT_BYTES}"]
+        if memory is not None:
+            _, hard = resource.getrlimit(resource.RLIMIT_DATA)
+            # Raising a hard limit would need rights that a container does not have.
+            limits.append(f"--data={memory if hard == resource.RLIM_INFINITY else min(memory, hard)}")
+        limited = ["prlimit", *limits, *command]
         name = Path(command[0]).name
         process = subprocess.Popen(
             limited,

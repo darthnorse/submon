@@ -3,7 +3,10 @@
 import os
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +19,7 @@ from gen.subtitles import to_ass, to_srt
 from gen.timing import shift
 from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf
 from submon.db.models import Actor, Event, Health, MediaFile, Root, SubtitleFile, TimingCheck
+from submon.downloads import checks as checks_module
 from submon.downloads import run
 from submon.library.scan import run_scan
 from submon.process import Cancelled
@@ -273,6 +277,40 @@ def take_folder_away(shelf: Shelf) -> None:
     shelf.films.rename(shelf.films.with_name("away"))
 
 
+def lead_elsewhere(shelf: Shelf) -> None:
+    take_folder_away(shelf)
+    shelf.films.symlink_to("away")
+
+
+def allow_elsewhere(shelf: Shelf) -> None:
+    shelf.change_root(allowed_place=b"/elsewhere")
+
+
+def scan_another_video(shelf: Shelf) -> None:
+    change_rows(shelf, MediaFile, version=MediaFile.version + 1)
+
+
+def miss_video(shelf: Shelf) -> None:
+    change_rows(shelf, MediaFile, missing_since=datetime.now(UTC))
+
+
+def scan_another_subtitle(shelf: Shelf) -> None:
+    change_rows(shelf, SubtitleFile, version=SubtitleFile.version + 1)
+
+
+def miss_subtitle(shelf: Shelf) -> None:
+    change_rows(shelf, SubtitleFile, missing_since=datetime.now(UTC))
+
+
+def move_subtitle(shelf: Shelf) -> None:
+    change_rows(shelf, SubtitleFile, raw_path=b"elsewhere.srt")
+
+
+def change_rows(shelf: Shelf, model: type[MediaFile | SubtitleFile], **values: Any) -> None:
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(model).values(**values))
+
+
 @pytest.mark.usefixtures("quick")
 @pytest.mark.parametrize(
     ("happens", "error"),
@@ -298,6 +336,61 @@ def test_what_changed_before_the_check(
 @pytest.mark.parametrize(
     ("happens", "error"),
     [
+        (edit, "subtitle_changed"),
+        (edit_quietly, "subtitle_changed"),
+        (remove, "subtitle_changed"),
+        (scan_another_subtitle, "subtitle_changed"),
+        (miss_subtitle, "subtitle_changed"),
+        (scan_another_video, "video_changed"),
+        (miss_video, "video_changed"),
+        (edit_video, "video_changed"),
+        (mark_away, "folder_away"),
+        (take_folder_away, "folder_away"),
+        (lead_elsewhere, "folder_away"),
+        (forbid, None),
+    ],
+)
+def test_what_changed_during_the_check(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, happens: Callable[[Shelf], None], error: str | None
+) -> None:
+    def compare(*_: Any, **__: Any) -> SyncResult:
+        happens(shelf)
+        return corrected(FITS)
+
+    monkeypatch.setattr(run, "check_timing", compare)
+    id = put(shelf)
+    ask(shelf, id)
+    service_of(shelf.client).downloads.work_off()
+    with sessions_of(shelf.client)() as db:
+        row = db.scalars(select(TimingCheck)).one()
+        assert (row.state, row.error_code) == ("failed" if error else "done", error)
+    shelf.get("/timing-checks", file=shelf.file)
+
+
+@pytest.mark.usefixtures("quick")
+def test_a_subtitle_that_grows_is_read_up_to_its_known_size(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    id = put(shelf)
+    asked: list[int] = []
+
+    class Growing(BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            asked.append(-1 if size is None else size)
+            return FITS
+
+    @contextmanager
+    def grow(*_: Any) -> Iterator[Growing]:
+        yield Growing()
+
+    monkeypatch.setattr(checks_module, "open_seen", grow)
+    check(shelf, id)
+    assert set(asked) == {len(EARLY) + 1}
+
+
+@pytest.mark.parametrize(
+    ("happens", "error"),
+    [
         (edit, "changed_since"),
         (edit_quietly, "changed_since"),
         (remove, "changed_since"),
@@ -306,6 +399,7 @@ def test_what_changed_before_the_check(
         (forbid, "not_allowed"),
         (mark_away, "folder_away"),
         (take_folder_away, "folder_away"),
+        (lead_elsewhere, "not_allowed"),
     ],
 )
 def test_nothing_is_corrected_when_something_changed(
@@ -318,6 +412,39 @@ def test_nothing_is_corrected_when_something_changed(
     refuse(shelf, "correct", done["id"], error)
     assert (shelf.beside if shelf.folder.exists() else {}) == before
     assert "subtitle_retimed" not in {kind for kind, _ in shelf.events()}
+
+
+@pytest.mark.parametrize(
+    ("happens", "error"),
+    [
+        (scan_another_video, "video_changed"),
+        (miss_video, "video_changed"),
+        (scan_another_subtitle, "changed_since"),
+        (miss_subtitle, "changed_since"),
+        (move_subtitle, "changed_since"),
+        (forbid, "not_allowed"),
+        (allow_elsewhere, "not_allowed"),
+        (mark_away, "folder_away"),
+    ],
+)
+def test_nothing_is_corrected_when_a_scan_sees_a_change_just_before(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch, happens: Callable[[Shelf], None], error: str
+) -> None:
+    """The file service may have waited for a disk before it began."""
+    quick(corrected(FITS))
+    done = check(shelf, put(shelf))
+    files = service_of(shelf.client).downloads._files
+    real = files.replace
+
+    def change_then_replace(*args: Any) -> Any:
+        happens(shelf)
+        return real(*args)
+
+    monkeypatch.setattr(files, "replace", change_then_replace)
+    refuse(shelf, "correct", done["id"], error)
+    assert shelf.beside == {SRT: EARLY}
+    with sessions_of(shelf.client)() as db:
+        assert db.get_one(TimingCheck, done["id"]).state == "done"
 
 
 def test_after_a_refusal_it_can_be_tried_again(shelf: Shelf, quick: Say) -> None:
@@ -356,6 +483,32 @@ def test_undo_leaves_what_changed(
     refuse(shelf, "undo", id, error)
     assert shelf.beside == before
     assert checks(shelf)[0]["state"] == "corrected"
+
+
+@pytest.mark.parametrize(
+    ("happens", "error"),
+    [(forbid, "not_allowed"), (allow_elsewhere, "not_allowed"), (mark_away, "folder_away")],
+)
+def test_undo_looks_again_after_it_waited_for_the_disk(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch, happens: Callable[[Shelf], None], error: str
+) -> None:
+    quick(corrected(FITS))
+    id = check(shelf, put(shelf))["id"]
+    change(shelf, "correct", id)
+    before = shelf.beside
+    real = checks_module.health_of
+
+    def look_slowly(*args: Any) -> Any:
+        found = real(*args)
+        happens(shelf)
+        return found
+
+    monkeypatch.setattr(checks_module, "health_of", look_slowly)
+    refuse(shelf, "undo", id, error)
+    assert shelf.beside == before
+    with sessions_of(shelf.client)() as db:
+        row = db.get_one(TimingCheck, id)
+        assert (row.state, row.undoing) == ("corrected", False)
 
 
 def test_a_check_is_asked_for_once(shelf: Shelf, quick: Say) -> None:
@@ -541,6 +694,51 @@ def test_a_correction_that_was_held_up_is_noted_later(
         "given_up": ("failed", "unfinished_changes"),
     }
     assert (now["state"], now["error"]) == expected[outcome]
+
+
+def cut_off(shelf: Shelf, monkeypatch: pytest.MonkeyPatch, id: int) -> None:
+    """The owner gives up a correction that was interrupted."""
+    files = service_of(shelf.client).downloads._files
+
+    def replace(*args: Any) -> str:
+        args[-1]("0" * 32)
+        return "unfinished_changes"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "replace", replace)
+        patch.setattr(files, "outcome", lambda *_: "given_up")
+        refuse(shelf, "correct", id, "unfinished_changes")
+
+
+@pytest.mark.parametrize("last", ["correct", "undo"])
+def test_a_correction_that_was_cut_off_is_told_until_the_next_one_ends_well(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch, last: str
+) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    if last == "undo":
+        earlier = check(shelf, id)["id"]
+        change(shelf, "correct", earlier)
+    lost = check(shelf, id)["id"]
+    cut_off(shelf, monkeypatch, lost)
+
+    def is_told() -> bool:
+        errors = {each["id"]: each["error"] for each in checks(shelf)}
+        return errors.get(lost) == "unfinished_changes"
+
+    assert is_told()
+    scan_another_video(shelf)
+    scan_another_subtitle(shelf)
+    miss_subtitle(shelf)
+    assert is_told()
+    change_rows(shelf, SubtitleFile, missing_since=None)
+    newer = check(shelf, id)
+    assert newer["state"] == "done"
+    assert is_told()
+    change(shelf, last, newer["id"] if last == "correct" else earlier)
+    assert not is_told()
+    ask(shelf, id)
+    assert not is_told()
 
 
 def test_an_undo_that_was_held_up_is_noted_later(

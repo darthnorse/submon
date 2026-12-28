@@ -17,7 +17,7 @@ from submon.media import MediaError, MediaInfo, SubtitleTrack, extract_text, pro
 from submon.names.tags import form_of
 from submon.process import Cancelled
 from submon.sync.cues import CueError, TimedText
-from submon.sync.evidence import FEWEST_LINES
+from submon.sync.evidence import has_enough_lines
 from submon.sync.service import TOO_FEW_LINES, Reference, ReferenceKind, SyncResult, Verdict, check_sync
 
 __all__ = ["Cancelled", "Ended", "Files", "check_timing", "read_subtitle", "told_of"]
@@ -25,8 +25,7 @@ __all__ = ["Cancelled", "Ended", "Files", "check_timing", "read_subtitle", "told
 type Unusable = Literal["too_large", "web_page", "archive", "empty", "not_subtitle", "too_few_lines"]
 """Why what was fetched is no subtitle."""
 type SaveProblem = WriteProblem | Literal["name_taken"]
-type UndoProblem = WriteProblem | Literal["changed_since"]
-type ReplaceProblem = WriteProblem | Literal["changed_since"]
+type ChangeProblem = WriteProblem | Literal["changed_since"]
 type Outcome = Literal["saved", "undone", "failed", "open", "given_up"]
 """`open`: it could not be finished yet. `given_up`: the owner does not want it finished."""
 type Problem = (
@@ -89,11 +88,11 @@ class Files(Protocol):
         content: bytes,
         before: tuple[int, str],
         tell: Callable[[str], None],
-    ) -> ReplaceProblem | None: ...
+    ) -> ChangeProblem | None: ...
 
     def outcome(self, root_id: int, op_id: str) -> Outcome: ...
 
-    def undo(self, root_id: int, folder: Path, allowed: Path, op_id: str) -> UndoProblem | None: ...
+    def undo(self, root_id: int, folder: Path, allowed: Path, op_id: str) -> ChangeProblem | None: ...
 
 
 class Ended(Exception):
@@ -131,13 +130,9 @@ def read_subtitle(content: bytes) -> TimedText:
         raise Ended("not_subtitle") from None
     if len(spans) > _MOST_CUES:
         raise Ended("too_large")
-    if _lines(timed) < _FEWEST_CUES:
+    if sum(end > start for start, end in spans) < _FEWEST_CUES:
         raise Ended("too_few_lines")
     return timed
-
-
-def _lines(timed: TimedText) -> int:
-    return sum(end > start for start, end in timed.spans())
 
 
 def check_timing(
@@ -149,7 +144,7 @@ def check_timing(
     comparison with a suggestion, or else of the last.
     """
     end = monotonic() + limit
-    if _lines(read_subtitle(subtitle)) < FEWEST_LINES:
+    if not has_enough_lines(read_subtitle(subtitle).spans()):
         # It would be refused anyway, but only after the whole video was read.
         return SyncResult(Verdict.REFUSED, None, TOO_FEW_LINES)
     result = SyncResult(Verdict.REFUSED, None, "nothing to compare with")
@@ -204,4 +199,19 @@ def told_of(timing: SyncResult | None) -> dict[str, Any]:
         "verdict": "unconfirmed" if timing.verdict is Verdict.REFUSED else timing.verdict,
         "suggestion": likely and {"offset": likely.offset, "scale": likely.scale, "is_used": False},
         "too_few_lines": timing.reason == TOO_FEW_LINES,
+    }
+
+
+def used(timing: dict[str, Any]) -> dict[str, Any]:
+    """What is kept once the owner took the suggestion."""
+    return timing | {"suggestion": timing["suggestion"] | {"is_used": True}}
+
+
+def event_detail(timing: dict[str, Any] | None) -> dict[str, Any]:
+    """What an event says of it."""
+    timing = timing or {}
+    return {
+        "timing": timing.get("verdict"),
+        "compared_with": timing.get("reference"),
+        **{name: timing.get(name) for name in ("offset", "scale", "suggestion", "too_few_lines")},
     }

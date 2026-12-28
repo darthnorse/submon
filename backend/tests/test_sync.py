@@ -1,4 +1,5 @@
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -14,6 +15,8 @@ from gen.media import AudioSpec, SubSpec, make_media
 from gen.subtitles import Cue, make_cues, to_ass, to_srt, translate_cues
 from gen.timing import cut, scale, shift, start_errors
 from submon.media import extract_text, probe
+from submon.process import Cancelled
+from submon.sync import service
 from submon.sync.evidence import speech_mask
 from submon.sync.service import Reference, ReferenceKind, SyncResult, Verdict, check_sync, time_limit
 
@@ -27,7 +30,7 @@ def check(
     subtitle, other = folder / name, folder / "film.sv.srt"
     subtitle.write_bytes(content)
     other.write_text(to_srt(reference))
-    return check_sync(subtitle, Reference(other, ReferenceKind.SUBTITLE), **options)
+    return check_sync(subtitle, Reference(other, ReferenceKind.SUBTITLE), **{"timeout": 60} | options)
 
 
 def sync(folder: Path, cues: list[Cue], reference: list[Cue] = REFERENCE, **options: Any) -> SyncResult:
@@ -119,7 +122,7 @@ def test_inputs_and_their_folder_are_untouched(tmp_path: Path) -> None:
     sync(tmp_path, shift(TRUTH, 10))
     subtitle, reference = tmp_path / "film.en.srt", tmp_path / "film.sv.srt"
     before = snapshot_folder(tmp_path)
-    check_sync(subtitle, Reference(reference, ReferenceKind.SUBTITLE))
+    check_sync(subtitle, Reference(reference, ReferenceKind.SUBTITLE), timeout=60)
     assert snapshot_folder(tmp_path) == before
 
 
@@ -127,6 +130,50 @@ def test_engine_timeout_is_a_refusal(tmp_path: Path) -> None:
     result = sync(tmp_path, shift(TRUTH, 10), timeout=0.001)
     assert (result.verdict, result.content) == (Verdict.REFUSED, None)
     assert "timed out" in result.reason
+
+
+class Clock:
+    """Each look at it takes a second."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        self.now += 1
+        return self.now
+
+
+def test_the_time_can_run_out_while_it_compares(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "time", Clock())
+    result = sync(tmp_path, shift(TRUTH, 10), timeout=12)
+    assert (result.verdict, result.content) == (Verdict.REFUSED, None)
+    assert "timed out" in result.reason
+
+
+def test_it_can_be_cancelled_while_it_compares(tmp_path: Path) -> None:
+    class Later(threading.Event):
+        looks = 0
+
+        def is_set(self) -> bool:
+            self.looks += 1
+            return self.looks > 12
+
+    cancel = Later()
+    with pytest.raises(Cancelled):
+        sync(tmp_path, shift(TRUTH, 10), cancel=cancel)
+    assert cancel.looks == 13
+
+
+def test_a_mark_over_the_whole_film_moves_with_it(tmp_path: Path) -> None:
+    result = sync(tmp_path, [Cue(0, 9000, "mark"), *shift(TRUTH, -10)])
+    assert (result.verdict, result.offset) == (Verdict.CORRECTED, pytest.approx(10, abs=0.2))
+    assert result.content is not None
+    assert result.content.startswith(b"1\n00:00:10,")
+
+
+def test_a_mark_in_the_text_of_the_video_does_no_harm(tmp_path: Path) -> None:
+    result = sync(tmp_path, shift(TRUTH, 10), [Cue(0, 9000, "mark"), *REFERENCE])
+    assert result.verdict is Verdict.CORRECTED
 
 
 def test_unreadable_subtitle_is_refused(tmp_path: Path) -> None:
@@ -152,7 +199,7 @@ def test_windows_1252_subtitle_keeps_its_letters(tmp_path: Path) -> None:
     swedish, reference = tmp_path / "film.sv.srt", tmp_path / "film.en.srt"
     swedish.write_bytes(to_srt(shift(REFERENCE, 10)).encode("cp1252"))
     reference.write_text(to_srt(TRUTH))
-    result = check_sync(swedish, Reference(reference, ReferenceKind.SUBTITLE))
+    result = check_sync(swedish, Reference(reference, ReferenceKind.SUBTITLE), timeout=60)
     assert result.content is not None
     corrected = pysubs2.SSAFile.from_string(result.content.decode())
     assert [event.plaintext for event in corrected] == [cue.text for cue in REFERENCE]
@@ -252,7 +299,10 @@ def test_damaged_text_in_the_reference_does_no_harm(tmp_path: Path) -> None:
     subtitle, reference = tmp_path / "late.srt", tmp_path / "damaged.srt"
     subtitle.write_text(to_srt(shift(TRUTH, 10)))
     reference.write_bytes(damage(to_srt(REFERENCE).encode()))
-    assert check_sync(subtitle, Reference(reference, ReferenceKind.SUBTITLE)).verdict is Verdict.CORRECTED
+    assert (
+        check_sync(subtitle, Reference(reference, ReferenceKind.SUBTITLE), timeout=60).verdict
+        is Verdict.CORRECTED
+    )
 
 
 @pytest.mark.parametrize(("kind", "write"), [("srt", to_srt), ("ass", to_ass)])
@@ -266,7 +316,7 @@ def test_embedded_track_in_another_language_is_a_reference(
     extracted = extract_text(video, probe(video).subtitles[0], tmp_path)
     subtitle = tmp_path / "late.srt"
     subtitle.write_text(to_srt(shift(TRUTH, 10)))
-    result = check_sync(subtitle, Reference(extracted, ReferenceKind.SUBTITLE))
+    result = check_sync(subtitle, Reference(extracted, ReferenceKind.SUBTITLE), timeout=60)
     assert result.verdict is Verdict.CORRECTED
     assert result.offset == pytest.approx(-10, abs=0.05)
 
@@ -276,3 +326,11 @@ def test_many_overlapping_cues_are_quick() -> None:
     mask = speech_mask([(1.0, 2.0), (5.0, 4.0)] + [(3.0, 86_000.0)] * 250_000)
     assert time.perf_counter() - started < 3
     assert [bool(mask[n]) for n in (50, 150, 250, 350)] == [False, True, False, True]
+
+
+@pytest.mark.parametrize("sparse", ["subtitle", "reference"])
+def test_a_line_drawn_several_times_is_one(tmp_path: Path, sparse: str) -> None:
+    few = TRUTH[::20] * 5
+    result = sync(tmp_path, few) if sparse == "subtitle" else sync(tmp_path, TRUTH, few)
+    assert result.verdict is Verdict.REFUSED
+    assert "too few cues" in result.reason

@@ -31,21 +31,21 @@ from submon.downloads.place import (
     Place,
     compare_timing,
     folder_problem,
+    is_still_allowed,
     log_error,
     open_place,
+    place_of,
     require_video,
     told,
     write_surely,
 )
-from submon.downloads.run import Ended, Files, Outcome, UndoProblem, told_of
+from submon.downloads.run import ChangeProblem, Ended, Files, Outcome, event_detail, told_of, used
 from submon.downloads.search import Found, Results
 from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
 from submon.library.languages import resolve_language
 from submon.library.roots import health_of, known_files
 from submon.library.scan import look_into, store_removal, store_subtitles
-from submon.library.tracks import path_in
-from submon.library.walk import Seen
 from submon.names.tags import form_of, normalize
 from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
@@ -76,7 +76,7 @@ type Impossible = (
         "not_allowed",
         "folder_away",
     ]
-    | UndoProblem
+    | ChangeProblem
 )
 
 
@@ -122,6 +122,8 @@ class Downloads:
         """Of subtitles that are there already. They wait for the downloads."""
         self._found: dict[int, Found] = {}
         self._not_before: dict[int, float] = {}
+        self._cancels: dict[int, threading.Event] = {}
+        """Of the download that is worked on."""
         self._undoing = threading.Lock()
         """For the two counts, so that the end of an undo is stored once by whoever makes it."""
         self._undos_begun = 0
@@ -134,6 +136,8 @@ class Downloads:
     def stop(self, timeout: float) -> None:
         """Ends a check. What is being fetched or saved is waited for."""
         self._stopping.set()
+        for cancel in list(self._cancels.values()):
+            cancel.set()
         self.checks.stop()
         self._wake.set()
         if self._thread.is_alive():
@@ -194,12 +198,14 @@ class Downloads:
                 if row.corrected is None or row.sync is None:
                     raise NotPossible("nothing_suggested")
                 row.content = row.corrected
-                row.sync = row.sync | {"suggestion": row.sync["suggestion"] | {"is_used": True}}
+                row.sync = used(row.sync)
             if answer != "discard":
                 row.state, row.corrected = DownloadState.SAVING, None
             else:
                 _end(row, DownloadState.REFUSED, "discarded")
             db.commit()
+        if answer == "discard" and (cancel := self._cancels.get(id)):
+            cancel.set()
         self._wake.set()
         return row
 
@@ -216,18 +222,21 @@ class Downloads:
 
     def _undo(self, id: int) -> Download:
         with self._sessions() as db:
-            row = _get(db, id)
-            if row.state is not DownloadState.SAVED or row.operation_id is None:
-                raise NotPossible("nothing_to_undo")
-            root = db.get_one(Root, db.get_one(MediaFile, row.media_file_id).root_id)
-            if refusal := folder_problem(root):
-                raise NotPossible(refusal)
-            operation, known = row.operation_id, known_files(db, root)
+            row, root = _to_undo(db, id)
+            operation, known = row.operation_id or "", known_files(db, root)
         place = open_place(root)
         if health_of(place, lambda: known)[0] is not Health.OK:
             raise NotPossible("folder_away")
-        self._store(id, undoing=True)
         folder, allowed = (Path(os.fsdecode(path)) for path in (root.raw_path, place))
+
+        def begin(db: Session) -> None:
+            lock_writes(db)
+            row, root = _to_undo(db, id)
+            if not is_still_allowed(root, folder, allowed):
+                raise NotPossible("not_allowed")
+            row.undoing = True
+
+        write_surely(self._sessions, self._stopping, begin)
         problem = self._files.undo(root.id, folder, allowed, operation)
         if problem and (outcome := self._files.outcome(root.id, operation)) != "undone":
             if outcome != "open":
@@ -330,10 +339,12 @@ class Downloads:
         if id is None or self._stopping.is_set():
             return False
         self._not_before.pop(id, None)
+        # Before its state is read, so that whoever discards it from then on finds this.
+        self._cancels[id] = threading.Event()
         try:
             self._advance(id)
         except Cancelled:
-            return False
+            return not self._stopping.is_set()
         except _Later:
             self._not_before[id] = monotonic() + _TRY_AGAIN
         except Ended as ended:
@@ -348,6 +359,8 @@ class Downloads:
         except Exception as error:
             log_error(f"Download {id} failed", error)
             self._end(id, Ended("unexpected", failed=True))
+        finally:
+            del self._cancels[id]
         return True
 
     def _advance(self, id: int) -> None:
@@ -407,7 +420,7 @@ class Downloads:
             raise Ended("not_subtitle")
 
         timing = (
-            compare_timing(self._sessions, place, content, ending, cancel=self._stopping)
+            compare_timing(self._sessions, place, content, ending, cancel=self._cancels[id])
             if self._wants_timing(row)
             else None
         )
@@ -447,8 +460,7 @@ class Downloads:
                 now, _, root = _rows(db, id)
                 if now.state is not DownloadState.SAVING:
                     raise NotPossible("nothing_asked")
-                checked = os.fsencode(place.folder), os.fsencode(place.allowed)
-                if (root.raw_path, root.allowed_place) != checked:
+                if not is_still_allowed(root, place.folder, place.allowed):
                     raise Ended("not_allowed")
                 now.operation_id, now.saved_path = operation, str(target)
 
@@ -500,14 +512,7 @@ class Downloads:
             row = _get(db, id)
             if row.state is not DownloadState.SAVING:
                 return
-            timing = row.sync or {}
-            about = {
-                "language": row.language,
-                "timing": timing.get("verdict"),
-                "compared_with": timing.get("reference"),
-                **{name: timing.get(name) for name in ("offset", "scale", "suggestion", "too_few_lines")},
-                "confirmed": row.question,
-            }
+            about = {"language": row.language, **event_detail(row.sync), "confirmed": row.question}
             db.add(_event(row, EventKind.SUBTITLE_SAVED, about))
             _end(row, DownloadState.SAVED)
             root = db.get_one(Root, root.id)
@@ -530,14 +535,7 @@ class Downloads:
         with self._sessions() as db:
             row, file, root = _rows(db, id)
             db.refresh(row, ["content"])
-        allowed = open_place(root)
-        return row, Place(
-            root_id=root.id,
-            folder=Path(os.fsdecode(root.raw_path)),
-            allowed=Path(os.fsdecode(allowed)),
-            video=PurePosixPath(os.fsdecode(file.raw_path)),
-            seen=Seen(path_in(allowed, file.raw_path), file.size, file.mtime_ns),
-        )
+        return row, place_of(root, file, open_place(root))
 
     def _free_name(self, place: Place, row: Download, ending: str) -> PurePosixPath:
         target = place.named(row.language, row.form, ending)
@@ -603,6 +601,16 @@ def _rows(db: Session, id: int) -> tuple[Download, MediaFile, Root]:
     if file.missing_since is not None or file.version != row.file_version:
         raise Ended("video_changed")
     return row, file, root
+
+
+def _to_undo(db: Session, id: int) -> tuple[Download, Root]:
+    row = _get(db, id)
+    if row.state is not DownloadState.SAVED or row.operation_id is None:
+        raise NotPossible("nothing_to_undo")
+    root = db.get_one(Root, db.get_one(MediaFile, row.media_file_id).root_id)
+    if refusal := folder_problem(root):
+        raise NotPossible(refusal)
+    return row, root
 
 
 def _in(seconds: float) -> datetime:

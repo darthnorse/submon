@@ -35,6 +35,7 @@ from submon.db.models import (
     SubtitleFile,
 )
 from submon.downloads import accounts as account_module
+from submon.downloads import queue as queue_module
 from submon.downloads import run
 from submon.language import detect_language
 from submon.library.scan import run_scan
@@ -614,6 +615,35 @@ def test_undo_needs_the_same_folder(shelf: Shelf, change: Callable[[Shelf], None
     shelf.refused("POST", f"/downloads/{id}/undo", None, 409, error)
 
 
+def allow_elsewhere(shelf: Shelf) -> None:
+    shelf.change_root(allowed_place=b"/elsewhere")
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [(forbid, "not_allowed"), (allow_elsewhere, "not_allowed"), (mark_away, "folder_away")],
+)
+def test_undo_looks_again_after_it_waited_for_the_disk(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, change: Callable[[Shelf], None], error: str
+) -> None:
+    id = shelf.fetch()["id"]
+    before = shelf.beside
+    real = queue_module.health_of
+
+    def look_slowly(*args: Any) -> Any:
+        found = real(*args)
+        change(shelf)
+        return found
+
+    monkeypatch.setattr(queue_module, "health_of", look_slowly)
+    shelf.refused("POST", f"/downloads/{id}/undo", None, 409, error)
+    assert shelf.beside == before
+    with sessions_of(shelf.client)() as db:
+        row = db.get_one(Download, id)
+        assert (row.state, row.undoing) == ("saved", False)
+
+
 def test_unknown_downloads(shelf: Shelf) -> None:
     shelf.refused("POST", "/downloads/9/undo", None, 404, "not_found")
     shelf.refused("POST", "/downloads/9/answer", {"answer": "save"}, 404, "not_found")
@@ -721,6 +751,41 @@ def test_what_is_discarded_while_it_is_checked_stays_so(
     done = shelf.work()
     assert (done["state"], done["error"]) == ("refused", "discarded")
     assert shelf.beside == {}
+
+
+@pytest.mark.usefixtures("quick")
+def test_discarding_stops_the_comparison_and_the_next_goes_on(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    begun = threading.Event()
+    stopped: list[bool] = []
+
+    def compare(*_: Any, cancel: threading.Event, **__: Any) -> SyncResult:
+        if begun.is_set():
+            return IN_SYNC
+        begun.set()
+        stopped.append(cancel.wait(20))
+        raise run.Cancelled
+
+    monkeypatch.setattr(run, "check_timing", compare)
+    shelf.site.candidates.append(candidate("12"))
+    downloads = service_of(shelf.client).downloads
+    first = shelf.request("11")["id"]
+    shelf.request("12")
+    downloads.start()
+    try:
+        assert begun.wait(20)
+        shelf.ask("POST", f"/downloads/{first}/answer", {"answer": "discard"})
+        for _ in range(400):
+            newest, oldest = shelf.get("/downloads", file=shelf.file)["items"]
+            if newest["state"] == "saved":
+                break
+            threading.Event().wait(0.05)
+        assert stopped == [True]
+        assert (oldest["state"], oldest["error"], newest["state"]) == ("refused", "discarded", "saved")
+    finally:
+        downloads.stop(20)
+    assert downloads._cancels == {}
 
 
 def forget_folder(shelf: Shelf) -> None:

@@ -105,6 +105,8 @@ class Results:
             root = db.get_one(Root, file.root_id).raw_path
         query = replace(query, fingerprint=self._fingerprint(root, file))
         candidates, quota = self._accounts.search(query, frozenset(wish.choices))
+        if query.fingerprint is None:
+            candidates = [replace(each, same_file=False) for each in candidates]
         found = rank(video, query, candidates, wish)
         id = secrets.token_urlsafe(16)
         now = self._clock()

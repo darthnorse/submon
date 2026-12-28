@@ -28,7 +28,16 @@ from gen.subtitles import Cue, to_srt
 from gen.timing import cut, scale, shift, start_errors
 from submon.sync import engine, service
 from submon.sync.evidence import Mask
-from submon.sync.service import LEFT_ALONE, LIMITS, Reference, ReferenceKind, SyncResult, Verdict, check_sync
+from submon.sync.service import (
+    LEFT_ALONE,
+    LIMITS,
+    Reference,
+    ReferenceKind,
+    SyncResult,
+    Verdict,
+    check_sync,
+    time_limit,
+)
 
 RESULTS = Path(__file__).parent / "results" / "sync_real.json"
 WORKERS = 3
@@ -354,7 +363,7 @@ def check(cues: list[Cue], reference: Reference, scratch: Path) -> SyncResult:
     subtitle = scratch / "subtitle.srt"
     subtitle.write_text(to_srt(cues))
     with patch.object(service, "hear", lambda path, track, **_: _heard(path, track)):
-        return check_sync(subtitle, reference)
+        return check_sync(subtitle, reference, timeout=time_limit(reference.path.stat().st_size))
 
 
 def worst_part(content: bytes, truth: list[Cue], parts: tuple[int, ...]) -> float:
@@ -396,7 +405,7 @@ def measure_other(cues: list[Cue], path: Path, scratch: Path, label: str) -> Row
         "suggested": result.suggestion is not None,
         "rises_before": rises_of(sound, cues),
         "rises_after": after,
-        "right": all(abs(r) <= RIGHT for r in after if r is not None),
+        "right": all(r is not None and abs(r) <= RIGHT for r in after),
     }
 
 
@@ -473,7 +482,7 @@ def full_check(path: Path, subtitle: Path) -> dict[str, float]:
     """One check exactly as the product runs it."""
     with watched() as usage:
         started = time.perf_counter()
-        check_sync(subtitle, Reference(path, ReferenceKind.AUDIO))
+        check_sync(subtitle, Reference(path, ReferenceKind.AUDIO), timeout=time_limit(path.stat().st_size))
         total = time.perf_counter() - started
     started = time.perf_counter()
     engine.hear(path, 0, timeout=900)

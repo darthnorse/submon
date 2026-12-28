@@ -6,9 +6,19 @@ from pathlib import Path
 
 from submon.language import MAX_BYTES, decode
 from submon.media import MediaError, probe
+from submon.process import Cancelled
 from submon.sync.cues import CueError, Span, TimedText
 from submon.sync.engine import SyncError, hear
-from submon.sync.evidence import FEWEST_LINES, RATE, Limits, Mask, delayed, examine, speech_mask
+from submon.sync.evidence import (
+    RATE,
+    Limits,
+    Mask,
+    delayed,
+    examine,
+    has_enough_lines,
+    speech_mask,
+    spoken,
+)
 
 MAX_SECONDS = 24 * 3600
 _SLOWEST_READ = 25_000_000
@@ -77,24 +87,29 @@ def check_sync(
     subtitle: Path,
     reference: Reference,
     *,
-    timeout: float | None = None,
+    timeout: float,
     cancel: threading.Event | None = None,
 ) -> SyncResult:
-    """Raises Cancelled once `cancel` is set. Without `timeout`, `time_limit` decides."""
+    """Raises Cancelled once `cancel` is set."""
     kind = reference.kind
+    deadline = time.monotonic() + timeout
+
+    def go_on() -> None:
+        if cancel and cancel.is_set():
+            raise Cancelled
+        _left(deadline)
+
     try:
-        deadline = time.monotonic() + (time_limit(_size(reference.path)) if timeout is None else timeout)
         original = _read(subtitle, exact=True)
         before = _usable_spans(original, "subtitle")
         if kind is ReferenceKind.SUBTITLE:
-            speech = speech_mask(_usable_spans(_read(reference.path), "reference"))
+            speech = speech_mask(spoken(_usable_spans(_read(reference.path), "reference")))
         else:
             speech = _listen(reference.path, deadline, cancel)
-        _left(deadline)
+        found = examine(before, speech, LIMITS[kind], go_on)
     except SyncError as error:
         return SyncResult(Verdict.REFUSED, kind, str(error))
 
-    found = examine(before, speech, LIMITS[kind])
     after = [_moved(span, found.scale, found.offset) for span in before]
     moves = max(abs(new[0] - old[0]) for new, old in zip(after, before, strict=True)) > LEFT_ALONE[kind]
     content = original.with_spans(after).encode() if moves and (found.confirmed or found.likely) else None
@@ -111,13 +126,6 @@ def check_sync(
 
 def _moved(span: Span, scale: float, offset: float) -> Span:
     return max(0.0, span[0] * scale + offset), max(0.0, span[1] * scale + offset)
-
-
-def _size(path: Path) -> int:
-    try:
-        return path.stat().st_size
-    except OSError:
-        raise SyncError(f"{path.name} cannot be read") from None
 
 
 def _read(path: Path, *, exact: bool = False) -> TimedText:
@@ -145,7 +153,7 @@ def _usable_spans(timed: TimedText, name: str) -> list[Span]:
         raise impossible from None
     if spans and max(map(max, spans)) > MAX_SECONDS:
         raise impossible
-    if sum(end > start for start, end in spans) < FEWEST_LINES:
+    if not has_enough_lines(spans):
         raise SyncError(TOO_FEW_LINES if name == "subtitle" else f"the {name} has too few cues")
     return spans
 

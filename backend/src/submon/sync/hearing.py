@@ -98,6 +98,8 @@ def main() -> None:
         if (sound := ffmpeg.stdout) is not None:
             size = _TOGETHER * _PIECE * STEP * 2
             np.save(target, listen(iter(lambda: sound.read(size), b"")))
+    if ffmpeg.returncode:
+        raise SystemExit("FFmpeg gave only a part of the sound")
 
 
 if __name__ == "__main__":

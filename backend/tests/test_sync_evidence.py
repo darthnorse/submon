@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import pytest
 
@@ -22,7 +24,7 @@ def spans(cues: list[Cue]) -> list[tuple[float, float]]:
 
 
 def look(cues: list[Cue], heard: Mask | None = None) -> Finding:
-    return examine(spans(cues), spoken(TRUTH) if heard is None else heard, LIMITS)
+    return examine(spans(cues), spoken(TRUTH) if heard is None else heard, LIMITS, lambda: None)
 
 
 @pytest.mark.parametrize("seconds", [0, 0.5, -2, 10, 60, -59])
@@ -99,3 +101,59 @@ def test_lines_out_of_order_or_without_length_are_fine() -> None:
     cues = shift(TRUTH, 5)
     mixed = [*cues[200:], *cues[:200], Cue(3, 3, ""), Cue(9, 4, "")]
     assert look(mixed).confirmed
+
+
+LAST = 24 * 3600 - 1
+
+
+@pytest.mark.parametrize(
+    "cues",
+    [
+        [Cue(n * 0.3, LAST, "") for n in range(20_000)],
+        [Cue(n * 0.3, LAST if n % 25 == 0 else n * 0.3 + 0.2, "") for n in range(20_000)],
+        [Cue(n * 4, n * 4 + 2, "") for n in range(20_000)],
+        [*TRUTH, *[Cue(LAST - n, LAST, "") for n in range(20)]],
+    ],
+    ids=["all to the end", "some to the end", "a whole day", "a second film at the end"],
+)
+def test_times_far_away_cost_little(cues: list[Cue]) -> None:
+    before = time.thread_time()
+    look(cues)
+    assert time.thread_time() - before < 40
+
+
+def test_a_stretch_with_a_day_in_it_says_nothing() -> None:
+    late = [Cue(LAST - 20 + n, LAST - 19 + n, "") for n in range(20)]
+    [last] = [window for window in look([*TRUTH, *late]).windows if window.last == 420][-1:]
+    assert (last.shift, last.margin) == (0, 0)
+
+
+def test_a_mark_over_the_whole_film_does_no_harm() -> None:
+    whole = Cue(0, TRUTH[-1].end, "")
+    found = look([whole, *shift(TRUTH, 5)])
+    assert found.confirmed
+    assert found.offset == pytest.approx(-5, abs=0.2)
+    assert look([whole] * 200).windows == ()
+
+
+def test_a_line_drawn_several_times_is_one() -> None:
+    assert not look(TRUTH[::20] * 5).confirmed
+    assert not look(TRUTH[::20] * 5).likely
+    assert len(look(TRUTH * 3).windows) == len(look(TRUTH).windows)
+
+
+@pytest.mark.parametrize("step", [1, 7, 8, 20])
+def test_it_can_be_stopped_before_each_step(step: int) -> None:
+    calls: list[int] = []
+
+    class Stop(Exception):
+        pass
+
+    def go_on() -> None:
+        calls.append(1)
+        if len(calls) == step:
+            raise Stop
+
+    with pytest.raises(Stop):
+        examine(spans(TRUTH), spoken(TRUTH), LIMITS, go_on)
+    assert len(calls) == step

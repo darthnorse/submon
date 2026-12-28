@@ -12,11 +12,12 @@ from typing import Literal
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from submon.db.models import Health, Root
+from submon.db.models import Health, MediaFile, Root
 from submon.downloads import run
 from submon.downloads.run import Ended
 from submon.kinds import Form
 from submon.library.roots import health_of, known_files
+from submon.library.tracks import path_in
 from submon.library.walk import NotAsSeen, Seen
 from submon.names.subtitle import suggest_name
 from submon.sync.service import SyncResult, time_limit
@@ -38,6 +39,16 @@ class Place:
 
     def named(self, language: str, form: Form, ending: str) -> PurePosixPath:
         return self.video.with_name(suggest_name(self.video.name, language, form, f".{ending}"))
+
+
+def place_of(root: Root, file: MediaFile, allowed: bytes) -> Place:
+    return Place(
+        root_id=root.id,
+        folder=Path(os.fsdecode(root.raw_path)),
+        allowed=Path(os.fsdecode(allowed)),
+        video=PurePosixPath(os.fsdecode(file.raw_path)),
+        seen=Seen(path_in(allowed, file.raw_path), file.size, file.mtime_ns),
+    )
 
 
 def require_video(sessions: sessionmaker[Session], place: Place) -> None:
@@ -99,6 +110,11 @@ def open_place(root: Root) -> bytes:
     if root.allowed_place is None:
         raise ValueError("the library folder is not open for writing")
     return root.allowed_place
+
+
+def is_still_allowed(root: Root, folder: Path, allowed: Path) -> bool:
+    """Whether writing is allowed for the same folder, and where it led."""
+    return (root.raw_path, root.allowed_place) == (os.fsencode(folder), os.fsencode(allowed))
 
 
 def told[Code: str](problem: Code) -> Code | Literal["not_allowed"]:

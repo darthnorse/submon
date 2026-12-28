@@ -70,11 +70,14 @@ subtitles against real film sound and accepted 9 of 136 wrong ones against a tex
 **How it decides.** One shift and one speed are looked for over the whole film. Then every stretch of 80 lines (50 against
 a text track) looks for a shift of its own within a minute of that. A subtitle is confirmed only if:
 
-- it has at least 100 lines;
+- it has at least 100 lines, where equal times count once and what stands for more than 30 s does not count;
 - stretches holding 70% of the lines want the same shift, within 0.6 s;
 - no stretch clearly wants another one;
 - the first 25 and the last 25 lines, each looked at alone, want it too;
 - at most a quarter of the lines in a row says nothing, as during songs.
+
+How lines are counted came later. The same cases gave the same counts then, but for one more that was confirmed and
+right (four of five lines missing). The results file is from before.
 
 There is no search for cuts: on real films it found pieces that fit by chance and moved good lines by minutes. When 80% of
 the lines agree but something above fails, the correction is only offered as a suggestion.

@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path, PurePath
 
-from submon.downloads.run import Outcome, ReplaceProblem, SaveProblem, UndoProblem
+from submon.downloads.run import ChangeProblem, Outcome, SaveProblem
 from submon.files.journal import FINISHED, Journal, JournalUnusable, Operation, State
 from submon.files.primitives import (
     CannotWrite,
@@ -126,7 +126,7 @@ class LibraryFiles:
         content: bytes,
         before: tuple[int, str],
         tell: Callable[[str], None],
-    ) -> ReplaceProblem | None:
+    ) -> ChangeProblem | None:
         """Like `save`, but in the place of a file, which stays beside it under a private name.
 
         `before` is the size and the SHA-256 of the only content that may be replaced."""
@@ -181,7 +181,7 @@ class LibraryFiles:
             return _OUTCOMES[op.state]
         return "open" if op_id in unfinished else "given_up"
 
-    def undo(self, root_id: int, folder: Path, allowed: Path, op_id: str) -> UndoProblem | None:
+    def undo(self, root_id: int, folder: Path, allowed: Path, op_id: str) -> ChangeProblem | None:
         """Removes a file that was saved, or puts back the one that was replaced, unless it was changed
         since. Once that is done, again does nothing."""
         try:

@@ -1,3 +1,4 @@
+import os
 import subprocess
 import threading
 import time
@@ -14,7 +15,7 @@ from gen.subtitles import Cue, make_cues, to_srt
 from gen.timing import shift, start_errors
 from submon.media import MediaInfo, probe
 from submon.process import Cancelled
-from submon.sync import service
+from submon.sync import engine, service
 from submon.sync.engine import SyncError, hear
 from submon.sync.hearing import SAMPLES, STEP, listen
 from submon.sync.service import Reference, ReferenceKind, SyncResult, Verdict, check_sync
@@ -33,7 +34,7 @@ def film(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[Cue]]:
 def sync(folder: Path, video: Path, cues: list[Cue]) -> SyncResult:
     subtitle = folder / "film.en.srt"
     subtitle.write_text(to_srt(cues))
-    return check_sync(subtitle, Reference(video, ReferenceKind.AUDIO))
+    return check_sync(subtitle, Reference(video, ReferenceKind.AUDIO), timeout=100)
 
 
 def test_corrects_offset(tmp_path: Path, film: tuple[Path, list[Cue]]) -> None:
@@ -66,6 +67,38 @@ def test_listening_can_be_stopped(film: tuple[Path, list[Cue]]) -> None:
 def test_a_video_whose_track_cannot_be_heard(film: tuple[Path, list[Cue]]) -> None:
     with pytest.raises(SyncError):
         hear(film[0], 7, timeout=60)
+
+
+def test_a_sound_that_was_read_in_part_is_not_heard(
+    tmp_path: Path, film: tuple[Path, list[Cue]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "bin" / "ffmpeg"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nhead -c 3200000 /dev/zero\nexit $STATUS\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    monkeypatch.setenv("STATUS", "0")
+    assert len(hear(film[0], 0, timeout=60)) == pytest.approx(10_000, abs=5)
+    monkeypatch.setenv("STATUS", "69")
+    with pytest.raises(SyncError, match="listening failed"):
+        hear(film[0], 0, timeout=60)
+
+
+def test_an_hour_missing_in_the_sound_does_not_take_all_memory(tmp_path: Path) -> None:
+    video = tmp_path / "gap.mkv"
+    command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.1:d=60"]
+    command += ["-af", r"asetpts=PTS+gte(T\,30)*3600/TB", "-c:a", "ac3", str(video)]
+    subprocess.run(command, check=True, timeout=60)
+    with pytest.raises(SyncError, match="listening failed"):
+        hear(video, 0, timeout=60)
+
+
+def test_too_little_memory_is_a_failure(
+    film: tuple[Path, list[Cue]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(engine, "_MEMORY", 100_000_000)
+    with pytest.raises(SyncError, match="listening failed"):
+        hear(film[0], 0, timeout=60)
 
 
 def test_pieces_are_heard_as_one(film: tuple[Path, list[Cue]]) -> None:

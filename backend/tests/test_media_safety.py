@@ -182,7 +182,7 @@ def test_long_error_output_does_not_reveal_part_of_a_path(tmp_path: Path) -> Non
     path = tmp_path / ("p" * 200)
     script = 'for i in $(seq 40); do printf "%s\\n" "$0" >&2; done; exit 1'
     with pytest.raises(MediaError) as caught:
-        media._run(["sh", "-c", script, media._url(path)], timeout=10)
+        media._run(["sh", "-c", script, media.file_url(path)], timeout=10)
     assert "ppp" not in str(caught.value)
 
 
@@ -222,6 +222,6 @@ def test_an_incomplete_probe_is_not_used_for_timing(
     complaining_ffprobe(tmp_path, monkeypatch)
     with pytest.raises(MediaError, match="not be read fully"):
         extract_text(video, track, dest)
-    result = check_sync(subtitle, Reference(video, ReferenceKind.AUDIO))
+    result = check_sync(subtitle, Reference(video, ReferenceKind.AUDIO), timeout=60)
     assert result.verdict is Verdict.REFUSED
     assert "not be read fully" in result.reason

@@ -4,6 +4,7 @@ One number for a whole film cannot tell: a subtitle of another film can agree wi
 the right one does. Many stretches that each want the same shift by themselves do not happen by chance.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -27,6 +28,10 @@ _LIKELY = 0.8
 """Share of the lines that must agree. Half a subtitle of another film reaches 0.71."""
 FEWEST_LINES = 100
 """With fewer there are too few stretches: 76 lines of another film came close to being confirmed."""
+_LONGEST_LINE = 30
+"""Seconds. What stands for longer is a sign or a mark over the film, and nothing that is said."""
+_LONGEST_STRETCH = 3 * 3600
+"""Seconds from its first line to its last. The memory that a stretch takes grows with them."""
 
 type Mask = NDArray[np.bool_]
 type _Signal = NDArray[np.float64]
@@ -67,6 +72,16 @@ class Finding:
     windows: tuple[Window, ...] = ()
 
 
+def spoken(cues: list[Span]) -> list[Span]:
+    """What can say where speech is, in order. Styled subtitles draw a line several times at once, which
+    does not make it several lines."""
+    return sorted({cue for cue in cues if 0 < cue[1] - cue[0] <= _LONGEST_LINE})
+
+
+def has_enough_lines(cues: list[Span]) -> bool:
+    return len(spoken(cues)) >= FEWEST_LINES
+
+
 def speech_mask(cues: list[Span]) -> Mask:
     frames = np.rint(np.array(cues) * RATE).astype(np.int64)
     length = frames[:, 1].max()
@@ -82,14 +97,18 @@ def delayed(mask: Mask, seconds: float) -> Mask:
     return np.pad(mask, (frames, 0)) if frames >= 0 else mask[-frames:]
 
 
-def examine(cues: list[Span], speech: Mask, limits: Limits) -> Finding:
-    lines = np.array(sorted(cue for cue in cues if cue[1] > cue[0]))
+def examine(cues: list[Span], speech: Mask, limits: Limits, go_on: Callable[[], None]) -> Finding:
+    """`go_on` is called before each longer step, and stops everything by raising."""
+    lines = np.array(spoken(cues))
     sound = speech.astype(np.float64)
     if len(lines) < 2 or not sound.any() or sound.all():
         return Finding(False, False, 1.0, 0.0, 0.0)
-    scale, offset = _whole(lines, sound)
+    scale, offset = _whole(lines, sound, go_on)
     placed = lines * scale + offset
-    windows = [_look(placed, sound, first, last) for first, last in _stretches(len(lines), limits.window)]
+    windows = []
+    for first, last in _stretches(len(lines), limits.window):
+        go_on()
+        windows.append(_look(placed, sound, first, last))
     return judge(windows, len(lines), scale, offset, limits)
 
 
@@ -133,13 +152,14 @@ def _stretches(count: int, size: int) -> list[tuple[int, int]]:
     return sorted(found | {_end(count, False), _end(count, True)})
 
 
-def _whole(lines: _Signal, sound: _Signal) -> tuple[float, float]:
+def _whole(lines: _Signal, sound: _Signal, go_on: Callable[[], None]) -> tuple[float, float]:
     """The one scale and shift that fit best. Coarse, as every stretch is looked at closely afterwards."""
     usable = len(sound) // _COARSE * _COARSE
     coarse = sound[:usable].reshape(-1, _COARSE).mean(axis=1)
     rate = RATE // _COARSE
     best = (-np.inf, 1.0, 0.0)
     for scale in SCALES:
+        go_on()
         mask = speech_mask([(a, b) for a, b in lines * scale]).astype(np.float64)
         mask = mask[: len(mask) // _COARSE * _COARSE].reshape(-1, _COARSE).mean(axis=1)
         curve = _match(mask, coarse, FURTHEST * rate, 0)
@@ -150,6 +170,8 @@ def _whole(lines: _Signal, sound: _Signal) -> tuple[float, float]:
 
 def _look(placed: _Signal, sound: _Signal, first: int, last: int) -> Window:
     start = placed[first, 0]
+    if placed[last - 1, 0] - start > _LONGEST_STRETCH:
+        return Window(first, last, 0.0, 0.0)
     mask = speech_mask([(a - start, b - start) for a, b in placed[first:last]]).astype(np.float64)
     curve = _match(mask, sound, REACH * RATE, round(start * RATE))
     at = int(curve.argmax())

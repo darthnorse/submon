@@ -9,7 +9,7 @@ from typing import IO, Any
 from submon.process import ToolError, run_tool
 
 # FFmpeg picks a demuxer by content, so a playlist named .mkv could open files outside the library.
-_CONTAINERS = "matroska,webm,mov,mp4,avi,mpegts,mpeg,asf,flv,ogg"
+CONTAINERS = "matroska,webm,mov,mp4,avi,mpegts,mpeg,asf,flv,ogg"
 
 _EXTRACT_AS = {
     "subrip": (".srt", "copy"),
@@ -101,9 +101,9 @@ def extract_text(
     with tempfile.TemporaryDirectory(dir=dest_dir) as scratch:
         partial = Path(scratch) / target.name
         command = ["ffmpeg", "-v", "error", "-nostdin", "-copyts"]
-        command += ["-format_whitelist", _CONTAINERS, "-i", _url(path)]
+        command += ["-format_whitelist", CONTAINERS, "-i", file_url(path)]
         command += ["-map", f"0:{track.index}", "-c:s", codec]
-        command += ["-output_ts_offset", str(-video_start), _url(partial)]
+        command += ["-output_ts_offset", str(-video_start), file_url(partial)]
         _run(command, timeout=timeout, cancel=cancel)
         try:
             os.link(partial, target)
@@ -117,8 +117,8 @@ def extract_text(
 def _probe_json(
     path: Path, *, timeout: float, cancel: threading.Event | None = None
 ) -> tuple[dict[str, Any], str]:
-    command = ["ffprobe", "-v", "error", "-format_whitelist", _CONTAINERS]
-    command += ["-of", "json", "-show_streams", "-show_format", _url(path)]
+    command = ["ffprobe", "-v", "error", "-format_whitelist", CONTAINERS]
+    command += ["-of", "json", "-show_streams", "-show_format", file_url(path)]
     with tempfile.TemporaryFile() as output:
         problems = _run(command, timeout=timeout, stdout=output, strict=False, cancel=cancel)
         output.seek(0)
@@ -136,7 +136,7 @@ def _video_start(data: dict[str, Any]) -> float:
     return float(videos[0].get("start_time", 0)) if videos else 0.0
 
 
-def _url(path: Path) -> str:
+def file_url(path: Path) -> str:
     return f"file:{path.absolute()}"
 
 

@@ -168,7 +168,10 @@ def test_an_episode_needs_its_numbers(
     assert ids(results.search(video.id, "es").found) == ["right"]
 
 
-def test_order_and_its_reason(world: World, results: Results, site: FakeOpenSubtitles) -> None:
+def test_order_and_its_reason(
+    world: World, results: Results, site: FakeOpenSubtitles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Results, "_fingerprint", lambda *_: "0" * 16)
     site.candidates = [
         result("rest"),
         result("source, machine", matches=frozenset({"source"}), machine_translated=True),
@@ -265,6 +268,17 @@ def test_a_share_that_hangs_does_not_hold_a_search(
     finally:
         answers.set()
     assert site.asked[0][0].fingerprint is None
+
+
+def test_without_a_fingerprint_none_is_for_the_same_file(
+    world: World, results: Results, site: FakeOpenSubtitles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    film = matrix(world)
+    site.candidates = [result("1", same_file=True)]
+    for answer, expected in ((None, False), ("0" * 16, True)):
+        monkeypatch.setattr(Results, "_fingerprint", lambda *_, answer=answer: answer)
+        [found] = results.search(film.id, "es").found
+        assert (found.candidate.same_file, found.fit == "hash") == (expected, expected)
 
 
 def test_a_fingerprint_does_not_make_it_the_right_film(

@@ -71,6 +71,8 @@ def from_archive(url: str, sha256: str) -> dict[str, bytes]:
 
 def write(folder: Path, files: dict[str, bytes]) -> None:
     for name, content in files.items():
+        if PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts:
+            raise SystemExit(f"An archive names a file outside its folder: {name}")
         target = folder / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
@@ -102,11 +104,13 @@ def write_rust(folder: Path, commit: str) -> None:
 
 
 def write_components(folder: Path, package: Distribution) -> bool:
-    """The parts that the wheel lists itself, with their checksums. False if it lists none."""
+    """The parts that the wheel lists itself, with their checksums. False if none of them says anything
+    about what is in it."""
     lists = [file for file in package.files or () if "sboms" in file.parts and file.suffix == ".json"]
     parts: list[dict[str, Any]] = [
         part for file in lists for part in json.loads(file.read_text())["components"]
     ]
+    accounted = False
     for part in parts:
         name, version = part["name"], part["version"]
         address, _, download = part["purl"].partition("?download_url=")
@@ -116,9 +120,12 @@ def write_components(folder: Path, package: Distribution) -> bool:
         [sha256] = [each["content"] for each in part["hashes"] if each["alg"] == "SHA-256"]
         if address.startswith("pkg:cargo/"):
             write_crate(folder, name, version, sha256)
+        elif found := from_archive(download, sha256):
+            write(folder / f"{name}-{version}", found)
         else:
-            write(folder / f"{name}-{version}", from_archive(download, sha256))
-    return bool(parts)
+            raise SystemExit(f"{name} {version} in {package.name} has no licence text")
+        accounted = True
+    return accounted
 
 
 def write_bundled(folder: Path, package: Distribution) -> None:
@@ -167,4 +174,5 @@ def main() -> None:
             write(folder / f"pip-{pip.version}", {name: file.read_binary()})
 
 
-main()
+if __name__ == "__main__":
+    main()
