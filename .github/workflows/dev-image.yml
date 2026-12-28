@@ -20,9 +20,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: test -n "$OPENSUBTITLES_KEY"
+        env:
+          OPENSUBTITLES_KEY: ${{ secrets.OPENSUBTITLES_KEY }}
       # Without a cache, so that FFmpeg is the newest of Debian.
-      - run: >
-          docker build --no-cache --pull --platform linux/amd64 --tag "$IMAGE:dev"
+      - env:
+          OPENSUBTITLES_KEY: ${{ secrets.OPENSUBTITLES_KEY }}
+        run: >
+          docker build --secret id=opensubtitles_key,env=OPENSUBTITLES_KEY --no-cache --pull --platform linux/amd64 --tag "$IMAGE:dev"
           --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           --label "org.opencontainers.image.revision=$GITHUB_SHA"
           --label org.opencontainers.image.licenses=MIT
