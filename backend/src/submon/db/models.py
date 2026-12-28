@@ -545,7 +545,7 @@ class BatchItem(Base):
     state: Mapped[ItemState] = mapped_column(_one_of(ItemState), default=ItemState.WAITING)
     error_code: Mapped[str | None]
     tries: Mapped[int] = mapped_column(default=0)
-    """Searches and downloads to which no answer came."""
+    """Searches to which no answer came."""
     retry_at: Mapped[datetime | None]
     wish: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     """What the profile asked for when its download was chosen."""

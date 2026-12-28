@@ -28,6 +28,8 @@ from submon.db.models import (
 from submon.kinds import CoverageStatus, MediaKind
 from submon.names.tags import base_of
 
+_IS_GAP = Coverage.status == CoverageStatus.MISSING, Profile.count_text, MediaFile.missing_since.is_(None)
+
 
 @dataclass(frozen=True)
 class Gap:
@@ -61,13 +63,11 @@ def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -
         .join(MediaFileTitle, MediaFileTitle.media_file_id == MediaFile.id)
         .join(MediaTitle, MediaTitle.id == MediaFileTitle.title_id)
         .join(ProfileRule, ProfileRule.id == Coverage.rule_id)
-        .join(Profile, Profile.id == ProfileRule.profile_id)
+        .join(Profile, Profile.id == MediaFile.profile_id)
         .outerjoin(Episode, Episode.id == MediaFileTitle.episode_id)
         .where(
             among(MediaTitle.id, titles),
-            Coverage.status == CoverageStatus.MISSING,
-            Profile.count_text,
-            MediaFile.missing_since.is_(None),
+            *_IS_GAP,
             Root.health == Health.OK,
             is_known,
         )
@@ -109,12 +109,12 @@ def is_under_way(db: Session, media_file_id: int, language: str) -> bool:
 def is_gap(db: Session, media_file_id: int, language: str) -> bool | None:
     """Whether the profile wants it now and the video lacks it. None while that is being worked out."""
     file = db.get(MediaFile, media_file_id, populate_existing=True)
-    if file is None or file.missing_since is not None:
-        return False
-    if file.coverage_stale:
+    if file is not None and file.missing_since is None and file.coverage_stale:
         return None
-    profile = db.get(Profile, file.profile_id) if file.profile_id else None
-    if profile is None or not profile.count_text:
-        return False
-    its = Coverage.media_file_id == file.id, Coverage.language == language
-    return db.scalar(select(Coverage.id).where(*its, Coverage.status == CoverageStatus.MISSING)) is not None
+    gap = (
+        select(Coverage.id)
+        .join(MediaFile, MediaFile.id == Coverage.media_file_id)
+        .join(Profile, Profile.id == MediaFile.profile_id)
+        .where(Coverage.media_file_id == media_file_id, Coverage.language == language, *_IS_GAP)
+    )
+    return db.scalar(gap) is not None

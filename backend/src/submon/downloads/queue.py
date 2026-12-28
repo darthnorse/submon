@@ -402,6 +402,8 @@ class Downloads:
                 write_surely(
                     self._sessions, self._stopping, lambda db: db.execute(others.values(retry_at=retry_at))
                 )
+            if failure.kind is FailureKind.TRANSIENT:
+                self.batches.note_unfetched(id)
             raise Ended(failure.kind.value, failed=True, retry_at=retry_at) from None
         except OperationalError as error:
             # The provider's handle is used up, so this one cannot be tried again.

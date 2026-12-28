@@ -22,14 +22,13 @@ from submon.api.schemas import (
     Part,
 )
 from submon.api.service import Snapshot
-from submon.db.models import Batch, BatchItem, Download, MediaFile
+from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, ItemState, MediaFile
 from submon.downloads.batches import MoreMissing, NothingMissing
 from submon.downloads.gaps import find_gaps
-from submon.downloads.outcomes import GROUPS, OUTCOME, Group
+from submon.downloads.outcomes import GROUPS, OUTCOME
 from submon.library.titles import places_of
 
 _MOST_SHOWN = 100
-_OPEN: tuple[Group, ...] = ("waiting", "working", "for_you")
 
 router = APIRouter()
 
@@ -70,14 +69,13 @@ def start_batch(body: BatchBody, sessions: FreeSessions, downloads: Queue) -> Ba
 def list_batches(db: Snapshot) -> Page[BatchDetail]:
     """The newest first. Older ones are left out unless something of them goes on or waits for the owner."""
     newest = select(Batch.id).order_by(Batch.id.desc()).limit(_MOST_SHOWN)
-    open_ones = (
-        select(BatchItem.batch_id)
-        .outerjoin(Download, Download.id == BatchItem.download_id)
-        .where(OUTCOME.in_([each for group in _OPEN for each in GROUPS[group]]))
+    its = select(BatchItem.batch_id).outerjoin(Download, Download.id == BatchItem.download_id)
+    active = its.where(Download.state.in_(ACTIVE_DOWNLOADS))
+    without_download = its.where(
+        BatchItem.state.in_((ItemState.WAITING, ItemState.UNSURE)), OUTCOME != "settled"
     )
-    rows = db.scalars(
-        select(Batch).where(or_(Batch.id.in_(newest), Batch.id.in_(open_ones))).order_by(Batch.id.desc())
-    ).all()
+    listed = or_(*(Batch.id.in_(ids) for ids in (newest, active, without_download)))
+    rows = db.scalars(select(Batch).where(listed).order_by(Batch.id.desc())).all()
     return Page.whole(_details(db, rows))
 
 

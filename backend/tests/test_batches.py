@@ -541,33 +541,18 @@ def refuse(shelf: Shelf, kind: FailureKind, *, times: int) -> list[str]:
     return tried
 
 
-def test_a_download_that_gets_no_answer_is_tried_again_later(shelf: Shelf) -> None:
-    tried = refuse(shelf, FailureKind.TRANSIENT, times=2)
+def test_downloads_that_get_no_answer_do_not_use_up_the_allowance(shelf: Shelf) -> None:
+    tried = refuse(shelf, FailureKind.TRANSIENT, times=1)
     start(shelf)
-    waits = []
-    for number in (1, 2):
-        service_of(shelf.client).downloads.work_off()
-        batch = newest(shelf)
-        # The next gap does not use up a download as well.
-        assert tried == ["sv1"] * number
-        assert (batch["held_by"], batch["counts"]["waiting"]) == ("transient", 2)
-        waits.append(datetime.fromisoformat(batch["retry_at"]) - datetime.now(UTC))
-        again(shelf)
-    assert waits[1] > 1.5 * waits[0]
     work(shelf)
-    assert outcomes(shelf) == {"sv": "saved", "es": "saved"}
-
-
-def test_after_three_tries_a_download_has_failed(shelf: Shelf) -> None:
-    tried = refuse(shelf, FailureKind.TRANSIENT, times=3)
-    start(shelf)
-    for _ in range(5):
-        work(shelf)
-        again(shelf)
-    done = items(shelf)
+    batch = newest(shelf)
+    # It may have been counted, so it is not tried again, and the next one waits.
+    assert (tried, batch["held_by"], batch["counts"]["waiting"]) == (["sv1"], "transient", 1)
+    again(shelf)
+    done = work(shelf)
     assert (done["sv"]["outcome"], done["sv"]["download"]["error"]) == ("failed", "transient")
     assert done["es"]["outcome"] == "saved"
-    assert tried == ["sv1"] * 3 + ["es1"]
+    assert tried == ["sv1", "es1"]
 
 
 @pytest.mark.parametrize("is_restarted", [False, True])
@@ -611,6 +596,12 @@ def test_a_hold_is_told_of_every_batch(shelf: Shelf) -> None:
     work(shelf)
     assert [each["held_by"] for each in shelf.get("/batches")["items"]] == ["auth", "auth"]
     assert shelf.get("/progress")["subtitles"] == 0
+    past = datetime.now(UTC) - timedelta(minutes=1)
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(Batch).values(retry_at=past))
+    work(shelf)
+    until = [datetime.fromisoformat(each["retry_at"]) for each in shelf.get("/batches")["items"]]
+    assert min(until) > datetime.now(UTC)
 
 
 def test_a_disk_that_went_away_before_submon_noticed(shelf: Shelf) -> None:
