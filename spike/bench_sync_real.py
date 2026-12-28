@@ -1,4 +1,4 @@
-"""Usage: bench_sync_real.py FOLDER SET, holding <film>/film.* and <film>/<language>.srt as FILMS[SET] says."""
+"""Usage: bench_sync_real.py FOLDER SET, with <film>/film.* and <film>/<language>.srt for FILMS[SET]."""
 
 import json
 import os
@@ -50,8 +50,8 @@ class Film:
     video: str
     licence: str
     subtitles: str
-    fits: str
-    """The subtitle whose published times are taken as the truth."""
+    fits: str | None
+    """The subtitle whose published times are taken as the truth. None when no subtitle fits this copy."""
     other_timing: tuple[str, ...] = ()
     """Subtitles of the same film with times of their own, which need not fit this copy."""
     track: str | None = None
@@ -62,6 +62,8 @@ class Film:
 
 
 _COMMONS = "https://commons.wikimedia.org/wiki/File:"
+_ARCHIVE = "https://archive.org/details/"
+_PIONEER_ONE = f"{_ARCHIVE}pioneer.one.season1.720p.x264-vodo"
 _TIMED_TEXT = "TimedText pages of that very file on Wikimedia Commons, CC BY-SA 4.0"
 FILMS: dict[str, dict[str, Film]] = {
     "tuning": {
@@ -119,6 +121,117 @@ FILMS: dict[str, dict[str, Film]] = {
             "From the makers, published beside the film; CC BY-SA 4.0",
             fits="pl",
             other_copy="valkaama-dvd",
+        ),
+    },
+    "test": {
+        "pioneer-one-1": Film(
+            "Pioneer One, episode 1 (2010)",
+            "en",
+            f"{_PIONEER_ONE} (Pioneer.One.S01E01.720p.x264-VODO.mp4)",
+            "CC BY-NC-SA 4.0",
+            "Made by viewers, published beside the episode; en-refix belongs to an earlier, longer cut",
+            fits="en",
+            other_timing=("en-refix",),
+            track="es",
+            series="pioneer-one",
+        ),
+        "pioneer-one-2": Film(
+            "Pioneer One, episode 2 (2010)",
+            "en",
+            f"{_PIONEER_ONE} (Pioneer.One.S01E02.720p.x264-VODO.mp4)",
+            "CC BY-NC-SA 4.0",
+            "Made by viewers, published beside the episode",
+            fits="en",
+            track="es",
+            series="pioneer-one",
+        ),
+        "pioneer-one-3": Film(
+            "Pioneer One, episode 3 (2010)",
+            "en",
+            f"{_PIONEER_ONE} (Pioneer.One.S01E03.720p.x264-VODO.mp4)",
+            "CC BY-NC-SA 4.0",
+            "Made by viewers, published beside the episode",
+            fits="en",
+            track="es",
+            series="pioneer-one",
+        ),
+        "carnival": Film(
+            "Carnival of Souls (1962)",
+            "en",
+            f"{_COMMONS}Carnival_of_Souls_(1962)_by_Herk_Harvey.webm (480p)",
+            "public domain",
+            _TIMED_TEXT,
+            fits="en",
+        ),
+        "his-girl-friday": Film(
+            "His Girl Friday (1940)",
+            "en",
+            f"{_COMMONS}His_Girl_Friday_(1940).webm (480p)",
+            "public domain",
+            _TIMED_TEXT,
+            fits="en",
+            other_timing=("es", "fr"),
+        ),
+        "captain-kidd": Film(
+            "Captain Kidd (1945)",
+            "en",
+            f"{_COMMONS}Captain_Kidd_(1945)_by_Rowland_V._Lee.webm (480p)",
+            "public domain",
+            f"{_TIMED_TEXT}; en-other from those of Captain_Kidd_(1945).webm, another copy",
+            fits="it",
+            other_timing=("en-other",),
+        ),
+        "the-stranger": Film(
+            "The Stranger (1946), sound in six channels",
+            "en",
+            f"{_ARCHIVE}TheStranger720p (the AC-3 track of TheStranger720p.mkv)",
+            "public domain",
+            "machine: written by the archive's speech recognition from this very sound; "
+            "en: TimedText pages of The_stranger_(1946).webm on Wikimedia Commons, another copy",
+            fits="machine",
+            other_timing=("en",),
+        ),
+        "just-do-it": Film(
+            "Just Do It (2011), a documentary",
+            "en",
+            f"{_ARCHIVE}Just.Do.It.2011.720p.x264-VODO (Just.Do.It.2011.720p.x264-VODO.mp4)",
+            "CC BY-NC-ND 4.0",
+            "From the makers, published beside the film",
+            fits="en",
+            track="de",
+        ),
+        "the-tunnel": Film(
+            "The Tunnel (2011)",
+            "en",
+            f"{_ARCHIVE}the.-tunnel.-2011.720p.x-264-vodo (The.Tunnel.2011.720p.x264-VODO.mp4)",
+            "CC BY-NC-ND 4.0",
+            "Published beside the film",
+            fits="en",
+        ),
+        "nasty-old-people": Film(
+            "Nasty Old People (2009)",
+            "sv",
+            f"{_ARCHIVE}VisionOntv-NastyOldPeopleFeatureFilm625-3 (the _512kb.mp4)",
+            "CC BY-NC-SA 3.0",
+            "Published beside the film",
+            fits="en",
+        ),
+        "the-bridge": Film(
+            "The Bridge (1949)",
+            "zh",
+            f"{_COMMONS}The_Bridge_(1949)_(桥)_dir._Wang_Bin.webm (480p)",
+            "public domain",
+            _TIMED_TEXT,
+            fits="en",
+        ),
+        "neecha-nagar": Film(
+            "Neecha Nagar (1946)",
+            "hi",
+            f"{_COMMONS}Neecha_Nagar_(1946).webm (480p)",
+            "public domain",
+            _TIMED_TEXT,
+            fits=None,
+            other_timing=("en",),
         ),
     },
 }
@@ -220,7 +333,7 @@ def wrong_cases(film: str, films: dict[str, Film], folder: Path, truth: list[Cue
         if name == film:
             continue
         group = "other_episode" if series and other.series == series else "other_film"
-        for language in (other.fits, *other.other_timing):
+        for language in filter(None, (other.fits, *other.other_timing)):
             cues, label = load(folder, name, language), f"{name}-{language}"
             for seconds in (0, 150, 300):
                 yield Case(group, f"{label} {seconds:+d}", shift(cues, seconds), None)
@@ -292,13 +405,13 @@ def run_film(folder: Path, name: str, film: str) -> dict[str, Any]:
     films = FILMS[name]
     facts = films[film]
     path = video(folder, film)
-    truth = load(folder, film, facts.fits)
-    cases = [*right_cases(truth), *wrong_cases(film, films, folder, truth)]
+    truth = load(folder, film, facts.fits) if facts.fits else []
+    cases = [*right_cases(truth), *wrong_cases(film, films, folder, truth)] if truth else []
     with TemporaryDirectory(dir=folder) as scratch_name:
         scratch = Path(scratch_name)
         found: dict[str, Any] = {
             "lines": len(truth),
-            "sound_rises_after_line_start": rises_of(loudness(path), truth),
+            "sound_rises_after_line_start": rises_of(loudness(path), truth) if truth else None,
             "sound": [measure(case, Reference(path, ReferenceKind.AUDIO), scratch) for case in cases],
             "other_timing": [
                 measure_other(load(folder, film, language), path, scratch, language)
@@ -401,7 +514,8 @@ def speed(folder: Path, name: str) -> dict[str, Any]:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     report: dict[str, Any] = {}
     for film, facts in FILMS[name].items():
-        runs = [full_check(video(folder, film), folder / film / f"{facts.fits}.srt") for _ in range(3)]
+        subtitle = folder / film / f"{facts.fits or facts.other_timing[0]}.srt"
+        runs = [full_check(video(folder, film), subtitle) for _ in range(3)]
         report[film] = sorted(runs, key=lambda run: run["total"])[1]
         print(film, report[film], flush=True)
     if name == "tuning":
