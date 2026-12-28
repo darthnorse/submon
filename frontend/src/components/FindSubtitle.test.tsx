@@ -184,7 +184,7 @@ test("results are one list that says why each stands there, and a name is only t
   });
   await search();
   expect(plain((await screen.findByText(/subtitles found/)).textContent)).toBe(
-    "4 subtitles found. OpenSubtitles.com says that you have 0 of 1,000 downloads left. Other apps that use your account, such as Bazarr, count too.",
+    "4 subtitles found. OpenSubtitles.com says that you have 0 of 1,000 downloads left. Other apps that use your account, such as Bazarr, count too. The number can be wrong, so you can still try.",
   );
   expect(sent[0]?.body).toEqual({ language: "es" });
   expect(releases()).toEqual([markup, "Release.b", "Release.c", "Without a release name"]);

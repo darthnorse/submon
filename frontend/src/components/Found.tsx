@@ -25,7 +25,9 @@ export const allowance = (left: number, limit: number | null) => {
   const downloads =
     limit === null ? plural(left, "download") : `${count(left)} of ${plural(limit, "download")}`;
   const says = `OpenSubtitles.com says that you have ${downloads} left.`;
-  return left > 0 ? says : `${says} Other apps that use your account, such as Bazarr, count too.`;
+  return left > 0
+    ? says
+    : `${says} Other apps that use your account, such as Bazarr, count too. The number can be wrong, so you can still try.`;
 };
 
 /** What a search found, the best first. What the profile would not count comes last, under a heading. */

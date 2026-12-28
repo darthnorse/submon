@@ -315,6 +315,16 @@ def test_last_allowed_download_is_kept(mock: responses.RequestsMock) -> None:
     assert adapter.fetch(adapter.search(FILM, SPANISH, timeout=5)[0], timeout=5) == SRT
 
 
+def test_a_count_of_none_left_does_not_stop_the_next_download(mock: responses.RequestsMock) -> None:
+    stub_opensubtitles(mock)
+    reset = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    answer = {"link": "https://files.opensubtitles.example/1.srt", "remaining": 0, "reset_time_utc": reset}
+    mock.replace("POST", f"{OPENSUBTITLES}/download", json=answer)
+    adapter = opensubtitles()
+    found = adapter.search(FILM, SPANISH, timeout=5)[0]
+    assert [adapter.fetch(found, timeout=5) for _ in range(2)] == [SRT, SRT]
+
+
 def test_vip_uses_vip_address(mock: responses.RequestsMock) -> None:
     vip = OPENSUBTITLES_VIP
     stub_opensubtitles(mock, base=vip)
@@ -329,9 +339,11 @@ def test_quota(mock: responses.RequestsMock) -> None:
     mock.get(
         f"{OPENSUBTITLES}/infos/user", json={"data": {"allowed_downloads": 1000, "remaining_downloads": 998}}
     )
-    quota = opensubtitles().quota()
-    assert quota is not None
-    assert (quota.limit, quota.remaining) == (1000, 998)
+    assert opensubtitles().quota() == Quota(remaining=998, limit=1000, resets_at=None)
+    told = {"allowed_downloads": 1000, "remaining_downloads": 0, "reset_time_utc": "2026-12-28T23:59:59.000Z"}
+    mock.replace("GET", f"{OPENSUBTITLES}/infos/user", json={"data": told})
+    reset = datetime(2026, 12, 28, 23, 59, 59, tzinfo=UTC)
+    assert opensubtitles().quota() == Quota(remaining=0, limit=1000, resets_at=reset)
     assert subtis().quota() is None
 
 

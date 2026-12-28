@@ -508,6 +508,7 @@ class _OpenSubtitles(_SubliminalAdapter):
     needs_credentials = True
     _login_expires = 0.0
     _last_download: Quota | None = None
+    _refused_until = datetime.min.replace(tzinfo=UTC)
 
     def __init__(self, name: str, provider: Any) -> None:
         super().__init__(name, provider)
@@ -515,12 +516,16 @@ class _OpenSubtitles(_SubliminalAdapter):
         """Of files that were paid for from the allowance and not fetched yet, and until when they last."""
 
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
-        """The account page counts other apps too, so prefer what the last download said is left."""
+        """The account page counts other apps too, so prefer what the last download said is left. Neither is a
+        limit: the site was seen to allow a download when its page said that none was left."""
         if last := self._known_allowance():
             return last
         with self._call(timeout):
             data = self._logged_in(lambda: self._provider.api_get("infos/user"))["data"]
-            return Quota(data["remaining_downloads"], data["allowed_downloads"], resets_at=None)
+            reset = data.get("reset_time_utc")
+            return Quota(
+                data["remaining_downloads"], data["allowed_downloads"], _moment(reset) if reset else None
+            )
 
     def _find(self, video: Video, languages: set[Any]) -> list[Any]:
         """The VIP address refuses searches without a login."""
@@ -540,15 +545,16 @@ class _OpenSubtitles(_SubliminalAdapter):
             raise
 
     def _link(self, subtitle: Any) -> str:
-        if (last := self._known_allowance()) and last.remaining == 0 and last.resets_at:
-            wait = _seconds_until(last.resets_at)
+        if self._refused_until > _now():
+            wait = _seconds_until(self._refused_until)
             raise self._api.failure(FailureKind.RATE_LIMIT, "has no downloads left", wait)
         body = {"file_id": subtitle.file_id, "sub_format": "srt"}
         try:
             answer = self._logged_in(lambda: self._provider.api_post("download", body))
         except ProviderFailure as failure:
             if self._api.status in _ALLOWANCE_USED:
-                self._remember(0, _now() + timedelta(seconds=failure.retry_after or 0))
+                self._refused_until = _now() + timedelta(seconds=failure.retry_after or 0)
+                self._remember(0, self._refused_until)
             raise
         reset = answer.get("reset_time_utc")
         self._remember(answer.get("remaining"), _moment(reset) if reset else None)
