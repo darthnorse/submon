@@ -86,9 +86,9 @@ test("a Spanish subtitle without a region is found, saved without a question, an
   await look(page, "05-found");
   const listed = page.locator(".results li");
   await expect(listed.first()).toContainText("MADE-FOR-THIS-FILE");
-  await expect(listed.first()).toContainText("Made for this file");
+  await expect(listed.first()).toContainText("made for this file");
   await expect(listed.first()).toContainText("Trusted uploader, downloaded 14,200 times");
-  await expect(listed.nth(1)).toContainText("Same file name as yours");
+  await expect(listed.nth(1)).toContainText("same file name as yours");
   await expect(result(page, FILM)).not.toContainText("region");
   await get(page, FILM);
   const saved = page.getByText(/^Saved today at \d\d:\d\d as/);

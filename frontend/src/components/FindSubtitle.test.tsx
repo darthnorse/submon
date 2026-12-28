@@ -66,7 +66,14 @@ const item = (id: string, values: Partial<FoundSubtitle> = {}): FoundSubtitle =>
 });
 const found = (items: FoundSubtitle[], values: Partial<Search> = {}): Answer => [
   201,
-  { id: "s1", expires_at: "2026-12-27T13:00:00Z", downloads_left: 7, items, ...values },
+  {
+    id: "s1",
+    expires_at: "2026-12-27T13:00:00Z",
+    downloads_left: 7,
+    downloads_limit: null,
+    items,
+    ...values,
+  },
 ];
 const GOES_ON = ["waiting", "fetching", "checking", "asking", "saving"];
 const download = (values: Partial<Download> = {}): Download => ({
@@ -196,25 +203,40 @@ test("results are one list that says why each stands there, and a name is only t
     item("c", { fit: "source", machine_translated: true, title_only: true }),
     item("d", { release: null }),
   ];
-  const { sent } = open({ "POST /files/5/searches": () => found(items, { downloads_left: 0 }) });
+  const { sent } = open({
+    "POST /files/5/searches": () => found(items, { downloads_left: 0, downloads_limit: 1000 }),
+  });
   await search();
   expect(plain((await screen.findByText(/subtitles found/)).textContent)).toBe(
-    "4 subtitles found. OpenSubtitles.com says that you have 0 downloads left.",
+    "4 subtitles found. OpenSubtitles.com says that you have 0 of 1,000 downloads left. Other apps that use your account, such as Bazarr, count too.",
   );
   expect(sent[0]?.body).toEqual({ language: "es" });
   expect(releases()).toEqual([markup, "Release.b", "Release.c", "Without a release name"]);
   expect(document.querySelector(".results :is(img, a)")).toBeNull();
   expect([...document.querySelectorAll(".results .quiet")].map((each) => plain(each.textContent))).toEqual([
-    "Same file name as yours",
-    "Same release as this file, Latin American Spanish, for the hearing impaired",
-    "Same source as this file, machine translated, found by the title alone",
-    "Not known to fit this file",
+    "Spanish, same file name as yours",
+    "Latin American Spanish, same release as this file, for the hearing impaired",
+    "Spanish, same source as this file, machine translated, found by the title alone",
+    "Spanish, not known to fit this file",
   ]);
   // The number is wrong at times.
   for (const get of screen.getAllByRole("button", { name: "Get" }))
     expect(get.getAttribute("aria-disabled")).toBeNull();
   fireEvent.click(await button("Close what was found for Spanish"));
   expect(releases()).toEqual([]);
+});
+
+test("two of one release name are told apart by their language", async () => {
+  const release = "A.Film.2026.WEB-DL-GROUP";
+  const latin = { language: "es-419", language_name: "Latin American Spanish" };
+  const items = [item("a", { release, fit: "source" }), item("b", { release, fit: "source", ...latin })];
+  open({ "POST /files/5/searches": () => found(items) });
+  await search();
+  await screen.findByText(/subtitles found/);
+  expect([...document.querySelectorAll(".results .quiet")].map((each) => plain(each.textContent))).toEqual([
+    "Spanish, same source as this file",
+    "Latin American Spanish, same source as this file",
+  ]);
 });
 
 test("a file that the site knows says so, with what others made of it", async () => {
@@ -241,6 +263,17 @@ test("a file that the site knows says so, with what others made of it", async ()
   now.items = [download({ ...SAVED, same_file: true })];
   await pass(1.1);
   expect(state()).toContain("From Release.a, made for this file");
+});
+
+test.each([
+  [7, null, "7 downloads left."],
+  [999, 1000, "999 of 1,000 downloads left."],
+])("with %s of %s left it says only that", async (downloads_left, downloads_limit, says) => {
+  open({ "POST /files/5/searches": () => found([item("a")], { downloads_left, downloads_limit }) });
+  await search();
+  expect(plain((await screen.findByText(/subtitle found/)).textContent)).toBe(
+    `1 subtitle found. OpenSubtitles.com says that you have ${says}`,
+  );
 });
 
 test("a long list begins with ten, and the rest is one tap away", async () => {

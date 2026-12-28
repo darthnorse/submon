@@ -86,6 +86,7 @@ def search_for_file(id: Id, body: SearchBody, results: Searching) -> SearchItem:
         id=search.id,
         expires_at=search.expires_at,
         downloads_left=search.quota.remaining if search.quota else None,
+        downloads_limit=search.quota.limit if search.quota else None,
         items=[_item(found) for found in search.found],
     )
 

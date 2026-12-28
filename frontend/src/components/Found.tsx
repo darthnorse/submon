@@ -21,20 +21,26 @@ interface Props {
   onGet: (id: string) => void;
 }
 
+const allowance = (left: number, limit: number | null) => {
+  const downloads =
+    limit === null ? plural(left, "download") : `${count(left)} of ${plural(limit, "download")}`;
+  const says = `OpenSubtitles.com says that you have ${downloads} left.`;
+  return left > 0 ? says : `${says} Other apps that use your account, such as Bazarr, count too.`;
+};
+
 /** What a search found, the best first. What the profile would not count comes last, under a heading. */
 export function Found({ search, language, name, taken, held, onGet }: Props) {
-  const { items, downloads_left } = search;
+  const { items, downloads_left, downloads_limit } = search;
   // When it is so for all of them, that need not stand at each.
   const isByTitle = items.length > 0 && items.every(({ title_only }) => title_only);
+  const isMixed = new Set(items.map((item) => item.language)).size > 1;
   return (
     <>
       <p role="status">
         {items.length === 0
           ? `OpenSubtitles.com has no ${isolated(name)} subtitle for this video. New ones are added every day, so try again another time.`
           : `${plural(items.length, "subtitle")} found.`}
-        {downloads_left !== null &&
-          items.length > 0 &&
-          ` OpenSubtitles.com says that you have ${plural(downloads_left, "download")} left.`}
+        {downloads_left !== null && items.length > 0 && ` ${allowance(downloads_left, downloads_limit)}`}
       </p>
       {isByTitle && <p>They were found by the title alone. Compare the names before you take one.</p>}
       {items.length > 0 && isRarelyKnown(language) && <p>{RARELY_KNOWN}</p>}
@@ -46,6 +52,7 @@ export function Found({ search, language, name, taken, held, onGet }: Props) {
             items={its}
             language={language}
             isByTitle={isByTitle}
+            isMixed={isMixed}
             taken={taken}
             held={held}
             onGet={onGet}
@@ -70,9 +77,11 @@ export function Found({ search, language, name, taken, held, onGet }: Props) {
 interface ResultsProps extends Pick<Props, "language" | "taken" | "held" | "onGet"> {
   items: FoundSubtitle[];
   isByTitle: boolean;
+  /** Uploads in several variants of a language often share one release name. */
+  isMixed: boolean;
 }
 
-function Results({ items, language, isByTitle, taken, held, onGet }: ResultsProps) {
+function Results({ items, language, isByTitle, isMixed, taken, held, onGet }: ResultsProps) {
   const [isWhole, setIsWhole] = useState(false);
   const list = useRef<HTMLUListElement>(null);
   // The button for the rest goes, and the focus with it.
@@ -88,7 +97,7 @@ function Results({ items, language, isByTitle, taken, held, onGet }: ResultsProp
             <li key={item.id}>
               <div>
                 <bdi>{item.release ?? "Without a release name"}</bdi>
-                <span className="quiet block">{about(item, language, isByTitle)}</span>
+                <span className="quiet block">{about(item, language, isByTitle, isMixed)}</span>
                 {known && <span className="quiet block">{known}</span>}
               </div>
               <Button busy={taken === item.id} held={held} onClick={() => onGet(item.id)}>
@@ -107,11 +116,12 @@ function Results({ items, language, isByTitle, taken, held, onGet }: ResultsProp
   );
 }
 
-function about(item: FoundSubtitle, language: string, isByTitle: boolean): string {
+function about(item: FoundSubtitle, language: string, isByTitle: boolean, isMixed: boolean): string {
+  const fit = FITS[item.fit];
+  // A heading says it of those without a region.
+  const isNamed = (isMixed || item.language !== language) && item.apart !== "region_not_stated";
   const facts = [
-    FITS[item.fit],
-    // A heading says it of those without a region.
-    item.language !== language && item.apart !== "region_not_stated" && isolated(item.language_name),
+    ...(isNamed ? [isolated(item.language_name), fit.charAt(0).toLowerCase() + fit.slice(1)] : [fit]),
     item.hearing_impaired && "for the hearing impaired",
     item.machine_translated && "machine translated",
     item.forced && item.apart !== "forced_only" && "forced",

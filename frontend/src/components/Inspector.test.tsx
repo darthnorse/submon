@@ -45,7 +45,10 @@ function open(values: Partial<ListedTitle> = {}, now = { files: [file] }) {
     "GET /roots": () => page({ id: 1, may_write: true }),
     "GET /downloads": () => page(),
     "GET /timing-checks": () => page(),
-    "POST /files/5/searches": () => [201, { id: "s", downloads_left: null, items: [] }],
+    "POST /files/5/searches": () => [
+      201,
+      { id: "s", downloads_left: null, downloads_limit: null, items: [] },
+    ],
   });
   show(<Inspector title={{ ...title, ...values }} names={{ of, exact: of }} whyEmpty={() => ""} isListed />);
   return asked;

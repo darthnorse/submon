@@ -127,8 +127,8 @@ def test_without_an_app_key_nothing_can_be_entered(tmp_path: Path, site: FakeOpe
 def test_a_search_answers_without_the_link(place: Place) -> None:
     place.ask("PUT", ADDRESS, ACCOUNT)
     found = place.search()
-    assert found.keys() == {"id", "expires_at", "downloads_left", "items"}
-    assert found["downloads_left"] == 98
+    assert found.keys() == {"id", "expires_at", "downloads_left", "downloads_limit", "items"}
+    assert (found["downloads_left"], found["downloads_limit"]) == (98, 100)
     assert found["items"] == [
         {
             "id": "11",

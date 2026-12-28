@@ -981,6 +981,7 @@ class SearchItem(BaseModel):
     """From then on a result can no longer be used."""
     downloads_left: int | None
     """As the provider counts them, also for other apps."""
+    downloads_limit: int | None
     items: list[FoundItem]
     """The best first."""
 

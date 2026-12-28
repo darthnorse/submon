@@ -2259,6 +2259,8 @@ export interface components {
             expires_at: string;
             /** Downloads Left */
             downloads_left: number | null;
+            /** Downloads Limit */
+            downloads_limit: number | null;
             /** Items */
             items: components["schemas"]["FoundItem"][];
         };
