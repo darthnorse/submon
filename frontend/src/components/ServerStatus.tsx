@@ -2,10 +2,11 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, askAgain, ok, queryClient, type Server, serversQuery, useAction } from "../api";
 import { Button } from "./Button";
-import { inWordsOf, KINDS } from "./ConnectServer";
+import { inWordsOf } from "./ConnectServer";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
+import { SERVER_NAMES } from "./reasons";
 import { plural, when } from "./text";
 
 /** The connected media server: how it is, and the ways to change it. */
@@ -39,7 +40,7 @@ export function ServerStatus({ server }: { server: Server }) {
           <bdi>{name}</bdi>
         </dd>
         <dt>Kind</dt>
-        <dd>{KINDS[kind]}</dd>
+        <dd>{SERVER_NAMES[kind]}</dd>
         <dt>Address</dt>
         <dd>
           <Path>{server.address}</Path>

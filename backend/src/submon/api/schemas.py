@@ -377,7 +377,7 @@ class ProgressItem(BaseModel):
     checks: int
     evaluations: int
     on_server: int
-    """Languages of a video for which a subtitle of the media server is still to be checked."""
+    """Videos for which subtitles of the media server are still to be checked."""
     subtitles: int
     """Missing ones that a batch gets now or later. Not those that wait for the provider or the owner."""
     paused: bool
@@ -714,6 +714,8 @@ class ServerSubtitleItem(BaseModel):
     tag: str | None
     state: OnServer
     """Only `right` ones count. One stays `waiting` for as long as no language needs it."""
+    needed: bool
+    """Whether a language waits for it to be checked."""
 
 
 class FileItem(BaseModel):

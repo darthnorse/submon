@@ -125,6 +125,8 @@ class Outcome:
     choice: str | None
     by: tuple[Sub | str, ...] = ()
     """What satisfies the rule: subtitles, or languages of the audio."""
+    waits_for: tuple[Sub, ...] = ()
+    """With `SERVER_WAITING`, the subtitles that could satisfy it once they are judged."""
 
 
 def all_choices(language: str) -> tuple[str, ...]:
@@ -132,12 +134,12 @@ def all_choices(language: str) -> tuple[str, ...]:
     return language, *VARIANTS.get(language, {})
 
 
-@cache
 def as_stored(sub: Sub) -> tuple[Any, ...]:
     """As before there was `on_server` when it is not set, so that keys that are stored still hold."""
     fields = astuple(sub)
     return fields if sub.on_server else fields[:-1]
 
 
+@cache
 def _as_text(sub: Sub) -> str:
     return json.dumps(as_stored(sub))

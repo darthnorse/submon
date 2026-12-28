@@ -7,8 +7,9 @@ from typing import Any
 from sqlalchemy import ColumnElement, Row, and_, delete, func, insert, literal, select, update
 from sqlalchemy.orm import Session
 
-from submon.db.models import CheckState, MediaFile, SubtitleFile, SubtitleVideo
-from submon.kinds import Form, Match
+from submon.db.engine import among
+from submon.db.models import CheckState, MediaFile, ServerSubtitle, SubtitleFile, SubtitleVideo
+from submon.kinds import Form, Match, OnServer
 from submon.library.walk import Found
 from submon.names.subtitle import SubtitleName, parse_subtitle, stem_key
 
@@ -96,7 +97,7 @@ def attach(db: Session, root_id: int, folder: bytes) -> None:
         db.execute(update(SubtitleFile), changes)
     if added:
         db.execute(insert(SubtitleVideo), added)
-    mark_stale(db, stale)
+    mark_changed(db, stale)
 
 
 def links_of(db: Session, subtitles: Iterable[int]) -> dict[int, set[int]]:
@@ -111,6 +112,20 @@ def links_of(db: Session, subtitles: Iterable[int]) -> dict[int, set[int]]:
 def mark_stale(db: Session, videos: Collection[int]) -> None:
     if videos:
         db.execute(update(MediaFile), [{"id": video, "coverage_stale": True} for video in videos])
+
+
+def mark_changed(db: Session, videos: Collection[int]) -> None:
+    """For videos beside which a subtitle came, went or changed. The media server may have kept its own of a
+    text that is no longer there."""
+    if not videos:
+        return
+    mark_stale(db, videos)
+    db.execute(
+        update(ServerSubtitle)
+        .where(among(ServerSubtitle.media_file_id, videos), ServerSubtitle.state == OnServer.BESIDE)
+        .values(state=OnServer.WAITING, file_version=None),
+        execution_options={"synchronize_session": False},
+    )
 
 
 def _parse(

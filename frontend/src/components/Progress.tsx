@@ -82,7 +82,7 @@ export function Progress() {
     probes > 0 && `${plural(probes, "video")} to read`,
     checks > 0 && `${plural(checks, "subtitle")} whose language is to be checked`,
     evaluations > 0 && `${plural(evaluations, "video")} whose coverage is to be updated`,
-    on_server > 0 && `${plural(on_server, "subtitle")} of the media server to check`,
+    on_server > 0 && `${plural(on_server, "video")} with subtitles of the media server to check`,
   ].filter((line) => line !== false);
 
   return (

@@ -21,7 +21,7 @@ from submon.db.models import (
 )
 from submon.library.walk import Seen
 from submon.media import AudioTrack, MediaError, MediaInfo, SubtitleTrack
-from submon.names.tags import form_of, normalize, region_from_title
+from submon.names.tags import form_of, stated_language
 
 _OPENED_LAST = 20
 """How many opened titles are read before the others."""
@@ -159,12 +159,11 @@ def _subtitle(track: SubtitleTrack) -> dict[str, Any]:
 
 
 def _common(track: AudioTrack | SubtitleTrack) -> dict[str, Any]:
-    language = normalize(track.language) if track.language else None
     return {
         "stream_index": track.index,
         "codec": track.codec,
         "tag": track.language,
         "title": track.title,
-        "language": language and region_from_title(language, track.title),
+        "language": stated_language(track.language, track.title),
         "is_default": track.default,
     }

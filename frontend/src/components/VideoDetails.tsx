@@ -221,7 +221,6 @@ function ofServer(subtitle: ServerSubtitle, file: VideoFile, names: Names): Subt
   const countsFor = file.languages
     .filter(({ on_server }) => on_server.includes(id))
     .map((each) => names.of(each.language));
-  const isNeeded = file.languages.some(({ reason }) => reason === "server_waiting");
   return {
     key: `server ${id}`,
     language: nameIn(names, language, countsFor),
@@ -234,7 +233,7 @@ function ofServer(subtitle: ServerSubtitle, file: VideoFile, names: Names): Subt
     countsFor,
     mayBeOfAnother: false,
     checkable: undefined,
-    news: onServer(subtitle, isNeeded),
+    news: onServer(subtitle),
   };
 }
 

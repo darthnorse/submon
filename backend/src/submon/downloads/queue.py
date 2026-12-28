@@ -293,7 +293,6 @@ class Downloads:
         self.checks.settle()
         self._forget_handles()
         self._heard.clear()
-        self.on_server.forget_heard()
 
     def _forget_handles(self) -> None:
         """Of downloads that have ended or whose row is gone, as with its library folder."""
@@ -338,9 +337,12 @@ class Downloads:
                 if not recovered:
                     self.recover()
                     recovered = True
-                if self._step() or self.checks.step() or self.batches.step() or self.on_server.step():
+                if self._step() or self.checks.step() or self.batches.step():
                     continue
+                # Before what can go on for days in a large library.
                 self._tidy()
+                if self.on_server.step():
+                    continue
                 pause = self.batches.seconds_until_next(_TRY_AGAIN)
             except Exception as error:
                 if isinstance(error, OperationalError | CheckerFailed):

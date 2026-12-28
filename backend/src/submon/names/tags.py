@@ -495,6 +495,12 @@ def form_of(title: str | None, *, forced: bool, hearing_impaired: bool) -> Form:
     return Form.SDH if hearing_impaired else stated
 
 
+def stated_language(tag: str | None, title: str | None) -> str | None:
+    """What a tag says, with the region that the title may add."""
+    language = normalize(tag) if tag else None
+    return language and region_from_title(language, title)
+
+
 def region_from_title(language: str, title: str | None) -> str:
     variants = VARIANTS.get(language, {})
     stated = {tag for word in read_words(title or "") for tag in word.variants if tag in variants}

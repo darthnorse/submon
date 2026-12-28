@@ -41,6 +41,11 @@ class NotFound(ServerError):
     """The server does not have this address."""
 
 
+class Garbled(ServerError):
+    """The answer did not arrive whole, or is not of the form that was asked for. It says nothing of what was
+    asked about."""
+
+
 class Moved(ServerError):
     """The server sends visitors to another address."""
 
@@ -227,7 +232,7 @@ def read_json(address: str, content: bytes, otherwise: ErrorCode = "bad_answer")
     try:
         return json.loads(content)
     except ValueError, RecursionError:
-        raise ServerError(otherwise, f"{address} did not answer as expected.") from None
+        raise Garbled(otherwise, f"{address} did not answer as expected.") from None
 
 
 def _check_status(address: str, status: int, refusal: str | None, otherwise: ErrorCode) -> None:
@@ -254,7 +259,7 @@ def _read(address: str, response: requests.Response, limit: int, deadline: float
     except ReadTimeoutError:
         raise _too_slow(address) from None
     except HTTPError:
-        raise ServerError("bad_answer", f"{address} stopped in the middle of an answer.") from None
+        raise Garbled("bad_answer", f"{address} stopped in the middle of an answer.") from None
     return bytes(content)
 
 

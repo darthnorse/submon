@@ -27,11 +27,12 @@ from submon.api.schemas import (
 )
 from submon.api.service import Background, Database, Service
 from submon.db.engine import lock_writes, write_if_free
-from submon.db.models import MediaServer, Root, shown
+from submon.db.models import MediaServer, Root, ServerSubtitle, shown
 from submon.kinds import ServerKind
 from submon.library.connection import locate_stored, open_stored
 from submon.library.folders import SAMPLE, Looks, TooSlow, suggest_folders, to_relative
 from submon.library.roots import FolderProblem, check_new_root
+from submon.library.sidecars import mark_stale
 from submon.servers import base
 from submon.servers.base import Library, ServerError, ServerInfo, UntrustedCertificate, connect
 from submon.servers.http import SAMPLE_PAGES, clean_address, plain_forms
@@ -215,6 +216,9 @@ def store_server(
             unlinked = {"library_id": "", "server_folder": "", "library_gone": False}
             db.execute(update(Root).where(Root.server_id == server.id).values(unlinked))
             server.last_read = None
+            # The numbers of its subtitles can be those of others on the new one.
+            mark_stale(db, set(db.scalars(select(ServerSubtitle.media_file_id))))
+            db.execute(delete(ServerSubtitle))
         found.store(server)
         db.flush()
         item = _item(db, server, reading=True)

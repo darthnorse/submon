@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import Any, Literal
 
 from sqlalchemy import and_, delete, not_, select, update
@@ -39,6 +39,7 @@ from submon.downloads.place import (
     log_error,
     open_place,
     place_of,
+    place_to_read,
     require_video,
     told,
     write_surely,
@@ -258,8 +259,7 @@ class Checks:
             _, subtitle, file, root = _as_asked(db, id)
         if not self._store(id, TimingCheck.state.in_(_UNANSWERED), state=CheckOfTiming.CHECKING):
             return
-        # Nothing is written, so it need not be allowed.
-        place = place_of(root, file, os.fsencode(Path(os.fsdecode(root.raw_path)).resolve()))
+        place = place_to_read(root, file)
         require_video(self._sessions, place)
         original = read_beside(root, subtitle)
         ending = run.read_subtitle(original).kind

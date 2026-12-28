@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from submon.kinds import MediaKind
 from submon.language import MAX_BYTES
+from submon.library.folders import to_relative
 from submon.names.tags import form_of, normalize
 from submon.servers.base import (
     TEXTS,
@@ -296,13 +297,13 @@ def _subtitles(item: Mapping[str, Any], library: Library) -> dict[str, tuple[Ser
         file, source_id = path(source.get("Path")), text(source.get("Id"))
         if not id or not file or not source_id or "/" in id + source_id:
             continue
-        near = [_folder(file), *map(_plain, library.folders)]
+        near = [file[: max(file.rfind("/"), file.rfind("\\"))], *library.folders]
         subtitles = []
         for track in rows(source, "MediaStreams"):
             place, ending = path(track.get("Path")), _ending(track)
             if track.get("Type") != "Subtitle" or not track.get("IsExternal") or not place or not ending:
                 continue
-            if any(_plain(place).startswith(f"{folder}/") for folder in near):
+            if any(to_relative(folder, place) for folder in near):
                 continue
             tag, title = text(track.get("Language")), text(track.get("Title"))
             if tag is None and title and normalize(title):
@@ -330,14 +331,6 @@ def _ending(track: Mapping[str, Any]) -> str | None:
     """That of the file, as asking for another format would have the text converted."""
     place = path(track.get("Path"))
     return TEXTS.get(place.rpartition(".")[2].lower()) if place else None
-
-
-def _plain(place: str) -> str:
-    return place.replace("\\", "/").rstrip("/")
-
-
-def _folder(file: str) -> str:
-    return _plain(file).rpartition("/")[0]
 
 
 def _parted(ref: str) -> tuple[str, str, str]:

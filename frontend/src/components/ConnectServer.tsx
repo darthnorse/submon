@@ -19,8 +19,7 @@ import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 import { Field } from "./Field";
 import { PlexSignIn } from "./PlexSignIn";
-
-export const KINDS: Record<ServerKind, string> = { plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
+import { SERVER_NAMES } from "./reasons";
 
 /** The server that a new connection takes the place of, and that the owner wants that. */
 interface Replaces {
@@ -127,7 +126,7 @@ export function ConnectServer({ server, purpose: first, onConnected }: Props) {
         <Choice
           label="Kind"
           value={kind}
-          options={Object.entries(KINDS) as [ServerKind, string][]}
+          options={Object.entries(SERVER_NAMES) as [ServerKind, string][]}
           onChange={(chosen) => change(chosen, firstWay(chosen))}
         />
       )}
@@ -218,7 +217,7 @@ function WithPassword({ kind, server, connect, busy, problem }: FormProps & { ki
         label="User name"
         value={username}
         onChange={setUsername}
-        hint={`An administrator of ${KINDS[kind]}`}
+        hint={`An administrator of ${SERVER_NAMES[kind]}`}
       />
       <Field
         label="Password"

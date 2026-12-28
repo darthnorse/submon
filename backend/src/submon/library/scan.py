@@ -31,7 +31,7 @@ from submon.db.models import (
 from submon.kinds import Match
 from submon.library.folders import SAMPLE, enough
 from submon.library.roots import check_health, known_files, look_for, set_health
-from submon.library.sidecars import attach, below, inside, join_pairs, links_of, mark_stale
+from submon.library.sidecars import attach, below, inside, join_pairs, links_of, mark_changed
 from submon.library.walk import Folder, Found, Rules, SecondLook, position_of, walk
 
 _log = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ def store_removal(db: Session, root_id: int, raw_path: bytes) -> None:
         .returning(SubtitleFile.id)
     )
     ids = list(db.scalars(gone))
-    mark_stale(db, set().union(*links_of(db, ids).values()))
+    mark_changed(db, set().union(*links_of(db, ids).values()))
 
 
 class _Run:
@@ -354,7 +354,7 @@ class _Run:
                     db.execute(update(model), [{"id": file, "missing_since": now} for file in ids])
             videos = [file.id for file in files if file.model is MediaFile]
             links = links_of(db, [file.id for file in files if file.model is SubtitleFile])
-            mark_stale(db, set(videos).union(*links.values()))
+            mark_changed(db, set(videos).union(*links.values()))
             if videos:
                 attach(db, self._root_id, base)
             news = [_News(EventKind.GONE, reasons[file], file.model, file.raw_path) for file in files]
@@ -427,7 +427,7 @@ def _mark_videos_of(db: Session, root_id: int, base: bytes, news: Sequence[_News
     if paths:
         subtitles = _ids(db, SubtitleFile, root_id, base)
         links = links_of(db, [subtitles[path] for path in paths])
-        mark_stale(db, set().union(*links.values()))
+        mark_changed(db, set().union(*links.values()))
 
 
 def _record(db: Session, root_id: int, base: bytes, news: Sequence[_News], actor: Actor) -> None:

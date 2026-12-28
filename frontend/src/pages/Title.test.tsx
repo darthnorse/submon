@@ -253,6 +253,7 @@ test("a subtitle that waits for its check is not called missing", async () => {
 const onPlex = (values: Partial<ServerSubtitle> = {}): ServerSubtitle => ({
   ...{ id: 30, server: "plex", title: null, format: "srt", form: "full", language: "sv", tag: "swe" },
   state: "right",
+  needed: false,
   ...values,
 });
 
@@ -280,7 +281,7 @@ test.each([
     "It does not count: its timing does not fit this video.",
   ],
   [
-    onPlex({ state: "waiting", server: "jellyfin" }),
+    onPlex({ state: "waiting", server: "jellyfin", needed: true }),
     language("sv", { status: "unknown", reason: "server_waiting" }),
     "Your media server has one. SubMon still has to check its language and timing.",
     "Not checked yet.",

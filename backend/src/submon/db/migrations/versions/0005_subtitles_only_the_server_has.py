@@ -43,6 +43,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("file_version", sa.Integer(), nullable=True),
+        sa.Column("sha256", sa.String(), nullable=True),
         sa.Column("judged_at", sa.DateTime(), nullable=True),
         sa.Column("id", sa.Integer(), nullable=False),
         sa.ForeignKeyConstraint(

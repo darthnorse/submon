@@ -2652,6 +2652,8 @@ export interface components {
             /** Tag */
             tag: string | null;
             state: components["schemas"]["OnServer"];
+            /** Needed */
+            needed: boolean;
         };
         /** ServerTest */
         ServerTest: {

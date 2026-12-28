@@ -52,6 +52,11 @@ def place_of(root: Root, file: MediaFile, allowed: bytes) -> Place:
     )
 
 
+def place_to_read(root: Root, file: MediaFile) -> Place:
+    """When nothing is to be written, so that it need not be allowed."""
+    return place_of(root, file, os.fsencode(Path(os.fsdecode(root.raw_path)).resolve()))
+
+
 def require_video(sessions: sessionmaker[Session], place: Place) -> None:
     """Raises Ended unless the video is still the one that a scan saw."""
     if not place.folder.exists():

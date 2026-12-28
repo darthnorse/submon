@@ -3,12 +3,18 @@
 import math
 from time import monotonic
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.engine import lock_writes
 from submon.db.models import MediaServer as MediaServerRow
 from submon.servers.base import MediaServer, another_server, connect, lost_token
 from submon.servers.locate import locate, only_encrypts
+
+
+def the_server(db: Session) -> MediaServerRow | None:
+    """SubMon has one at a time."""
+    return db.scalars(select(MediaServerRow).order_by(MediaServerRow.id).limit(1)).first()
 
 
 def locate_stored(row: MediaServerRow, *, within: float | None = None) -> str:

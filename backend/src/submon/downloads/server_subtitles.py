@@ -1,15 +1,16 @@
 """Subtitles that only the media server has: whether one is right for a video that lacks its language."""
 
+import hashlib
 import logging
-import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from time import monotonic
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -18,7 +19,6 @@ from submon.db.models import (
     Coverage,
     Health,
     MediaFile,
-    MediaServer,
     Root,
     ServerSubtitle,
     SubtitleFile,
@@ -26,18 +26,27 @@ from submon.db.models import (
 )
 from submon.downloads import run
 from submon.downloads.checks import read_beside
-from submon.downloads.place import Place, compare_timing, log_error, place_of, require_video, write_surely
+from submon.downloads.place import (
+    Place,
+    compare_timing,
+    log_error,
+    place_to_read,
+    require_video,
+    write_surely,
+)
 from submon.downloads.run import Ended, Heard
-from submon.kinds import Form, OnServer
+from submon.kinds import OnServer
 from submon.language import LanguageResult, decode
-from submon.library.connection import open_stored
+from submon.library.connection import open_stored, the_server
 from submon.library.languages import is_picture, resolve_language
-from submon.library.server_subtitles import stated_language
+from submon.library.server_subtitles import described
 from submon.library.sidecars import mark_stale
-from submon.library.walk import Seen
+from submon.names.tags import stated_language
 from submon.process import Cancelled
+from submon.profiles.coverage import awaited
 from submon.profiles.model import CoverageReason
 from submon.servers.base import ServerError
+from submon.servers.http import Garbled
 from submon.sync.service import SyncResult, Verdict
 from submon.worker.checkers import CheckerFailed
 from submon.worker.schedule import read_settings
@@ -45,17 +54,16 @@ from submon.worker.schedule import read_settings
 _log = logging.getLogger(__name__)
 
 _SERVER_AGAIN = 300.0
+_ITEM_AGAIN = 3600.0
 _VIDEO_AGAIN = 600.0
 """Seconds. A scan notices meanwhile that the video or its folder is no longer what it was."""
+_LOOK_AGAIN = timedelta(days=7)
 
 
 @dataclass(frozen=True)
-class _Task:
+class _Video:
     id: int
-    ref: str
-    file_id: int
     version: int
-    stated: str | None
     place: Place
 
 
@@ -80,103 +88,142 @@ class ServerSubtitles:
         self._on_change = on_change
         self._no_server_before = 0.0
         self._held: dict[int, float] = {}
-        self._heard: tuple[Seen, Heard] | None = None
-        """Of the last video, as it may have several."""
+        self._failed: set[int] = set()
+        """Those that the server failed to give when it was last asked for them."""
 
     def step(self) -> bool:
-        """Judges one. False when there is none."""
+        """Judges those of one video, or sees whether one that was judged long ago is still the same. False
+        when there is nothing to do."""
         now = monotonic()
         self._held = {id: until for id, until in self._held.items() if until > now}
         if self._stopping.is_set() or now < self._no_server_before:
             return False
         with self._sessions() as db:
-            task = None if read_settings(db).paused else self._next(db)
-        if task is None:
+            if read_settings(db).paused:
+                return False
+            video = self._next_video(db)
+            old = None if video else self._judged_long_ago(db)
+        if old:
+            self._attempt(old, old.file_version, partial(self._look_again, old))
+        elif video:
+            heard: Heard = {}
+            while held := self._next_of(video):
+                if not self._attempt(held, video.version, partial(self._judge, video, held, heard)):
+                    break
+        else:
             return False
+        return not self._stopping.is_set()
+
+    def _attempt(self, held: ServerSubtitle, version: int | None, act: Callable[[], None]) -> bool:
+        """Whether the next one can follow."""
         try:
-            self._judge(task)
+            act()
         except Cancelled:
-            return not self._stopping.is_set()
+            return False
         except ServerError as error:
             _log.warning("A subtitle of the media server is judged later: %s", error)
             self._no_server_before = monotonic() + _SERVER_AGAIN
+            return False
         except Ended:
-            self._held[task.id] = monotonic() + _VIDEO_AGAIN
+            self._held[held.id] = monotonic() + _VIDEO_AGAIN
         except OperationalError, CheckerFailed:
             raise
         except Exception as error:
-            log_error(f"Judging subtitle {task.id} of the media server failed", error)
-            self._store(task, OnServer.UNREADABLE, task.stated)
+            log_error(f"Judging subtitle {held.id} of the media server failed", error)
+            self._store(held, version, OnServer.UNREADABLE, _stated(held))
         return True
 
-    def forget_heard(self) -> None:
-        self._heard = None
-
-    def _next(self, db: Session) -> _Task | None:
-        waits = or_(
-            ServerSubtitle.state == OnServer.WAITING,
-            ServerSubtitle.file_version.is_distinct_from(MediaFile.version),
-        )
-        fits = or_(
-            ServerSubtitle.language.is_(None),
-            ServerSubtitle.language == Coverage.language,
-            ServerSubtitle.language.startswith(Coverage.language.concat("-")),
+    def _next_video(self, db: Session) -> _Video | None:
+        waits = select(Coverage.id).where(
+            Coverage.media_file_id == MediaFile.id, Coverage.reason == CoverageReason.SERVER_WAITING
         )
         found = db.execute(
-            select(ServerSubtitle, MediaFile, Root)
-            .join(MediaFile, MediaFile.id == ServerSubtitle.media_file_id)
+            select(MediaFile, Root)
             .join(Root, Root.id == MediaFile.root_id)
-            .join(Coverage, Coverage.media_file_id == MediaFile.id)
+            .where(waits.exists(), MediaFile.missing_since.is_(None), ~MediaFile.coverage_stale)
+            .where(Root.health == Health.OK)
+            .order_by(MediaFile.mtime_ns.desc(), MediaFile.id)
+            .execution_options(yield_per=100)
+        )
+        for file, root in found:
+            if self._ready(db, file):
+                return _Video(file.id, file.version, place_to_read(root, file))
+        return None
+
+    def _next_of(self, video: _Video) -> ServerSubtitle | None:
+        with self._sessions() as db:
+            file = db.get(MediaFile, video.id)
+            ready = self._ready(db, file) if file and not read_settings(db).paused else None
+            return db.get(ServerSubtitle, min(ready)) if ready else None
+
+    def _ready(self, db: Session, file: MediaFile) -> set[int]:
+        return awaited(db, file) - self._held.keys()
+
+    def _judged_long_ago(self, db: Session) -> ServerSubtitle | None:
+        return db.scalars(
+            select(ServerSubtitle)
+            .join(MediaFile, MediaFile.id == ServerSubtitle.media_file_id)
             .where(
-                *(waits, fits, Coverage.reason == CoverageReason.SERVER_WAITING),
-                *(ServerSubtitle.form != Form.FORCED, ServerSubtitle.id.not_in(self._held)),
-                *(MediaFile.missing_since.is_(None), ~MediaFile.coverage_stale, Root.health == Health.OK),
+                *(ServerSubtitle.sha256.is_not(None), ServerSubtitle.state != OnServer.WAITING),
+                *(ServerSubtitle.file_version == MediaFile.version, MediaFile.missing_since.is_(None)),
+                ServerSubtitle.judged_at < datetime.now(UTC) - _LOOK_AGAIN,
+                ServerSubtitle.id.not_in(self._held),
             )
-            .order_by(MediaFile.mtime_ns.desc(), MediaFile.id, ServerSubtitle.id)
+            .order_by(ServerSubtitle.judged_at)
             .limit(1)
         ).first()
-        if found is None:
-            return None
-        held, file, root = found
-        # Nothing is written, so it need not be allowed.
-        place = place_of(root, file, os.fsencode(Path(os.fsdecode(root.raw_path)).resolve()))
-        return _Task(held.id, held.ref, file.id, file.version, stated_language(held), place)
 
-    def _judge(self, task: _Task) -> None:
-        require_video(self._sessions, task.place)
-        content = self._fetch(task.ref)
+    def _judge(self, video: _Video, held: ServerSubtitle, heard: Heard) -> None:
+        require_video(self._sessions, video.place)
+        content = self._fetch(held)
+        store = partial(self._store, held, video.version, sha256=_digest(content))
+        stated = _stated(held)
         try:
             ending = run.read_subtitle(content).kind
         except Ended:
-            self._store(task, OnServer.UNREADABLE, task.stated)
+            store(OnServer.UNREADABLE, stated)
             return
-        if self._is_beside(task.file_id, content):
-            self._store(task, OnServer.BESIDE, task.stated)
+        if not held.apart and self._is_beside(video.id, content):
+            store(OnServer.BESIDE, stated)
             return
-        language = resolve_language(task.stated, self._detect(content)).language
+        language = resolve_language(stated, self._detect(content)).language
         if language is None:
-            self._store(task, OnServer.WRONG_LANGUAGE, task.stated)
-            return
-        if self._heard is None or self._heard[0] != task.place.seen:
-            self._heard = task.place.seen, {}
-        result = compare_timing(
-            *(self._sessions, task.place, content, ending),
-            cancel=self._interrupt,
-            heard=self._heard[1],
-        )
-        self._store(task, _of_timing(result), language)
+            store(OnServer.WRONG_LANGUAGE, stated)
+        elif language != held.language:
+            # Perhaps none that the video lacks, which spares a pass over it.
+            store(OnServer.WAITING, language)
+        else:
+            result = compare_timing(
+                *(self._sessions, video.place, content, ending), cancel=self._interrupt, heard=heard
+            )
+            store(_of_timing(result), language)
 
-    def _fetch(self, ref: str) -> bytes:
-        """Empty when this one cannot be read. Raises ServerError when the server cannot be asked."""
+    def _look_again(self, held: ServerSubtitle) -> None:
+        content = self._fetch(held)
+        if content and _digest(content) != held.sha256:
+            self._store(held, None, OnServer.WAITING, _stated(held))
+        else:
+            self._store(held, held.file_version, held.state, held.language, sha256=held.sha256)
+
+    def _fetch(self, held: ServerSubtitle) -> bytes:
+        """Empty when this one cannot be read. Raises ServerError when it is to be asked for later."""
         with self._sessions() as db:
-            row = db.scalars(select(MediaServer).order_by(MediaServer.id).limit(1)).one()
+            row = the_server(db)
+        if row is None:
+            raise ServerError("unreachable", "There is no media server.")
         server = open_stored(self._sessions, row)
         try:
-            return server.subtitle(ref)
+            content = server.subtitle(held.ref)
         except ServerError as error:
-            if error.code != "bad_answer":
+            is_certain = error.code == "bad_answer" and not isinstance(error, Garbled)
+            if not is_certain and held.id not in self._failed:
+                # It did answer just before, so this can be about the one subtitle.
+                self._failed.add(held.id)
+                self._held[held.id] = monotonic() + _ITEM_AGAIN
                 raise
-            return b""
+            content = b""
+        self._failed.discard(held.id)
+        return content
 
     def _is_beside(self, file_id: int, content: bytes) -> bool:
         with self._sessions() as db:
@@ -197,21 +244,44 @@ class ServerSubtitles:
                 continue
         return False
 
-    def _store(self, task: _Task, state: OnServer, language: str | None) -> None:
+    def _store(
+        self,
+        held: ServerSubtitle,
+        version: int | None,
+        state: OnServer,
+        language: str | None,
+        *,
+        sha256: str | None = None,
+    ) -> None:
+        """Not when the server says something else of it since."""
+
         def write(db: Session) -> None:
             lock_writes(db)
-            same = ServerSubtitle.id == task.id, ServerSubtitle.ref == task.ref
+            same = [
+                getattr(ServerSubtitle, name).is_not_distinct_from(value)
+                for name, value in described(held).items()
+            ]
             values = {
                 "state": state,
                 "language": language,
-                "file_version": task.version,
+                "file_version": version,
+                "sha256": sha256,
                 "judged_at": datetime.now(UTC),
             }
-            if db.scalar(update(ServerSubtitle).where(*same).values(values).returning(ServerSubtitle.id)):
-                mark_stale(db, [task.file_id])
+            stored = update(ServerSubtitle).where(ServerSubtitle.id == held.id, *same).values(values)
+            if db.scalar(stored.returning(ServerSubtitle.id)):
+                mark_stale(db, [held.media_file_id])
 
         write_surely(self._sessions, self._stopping, write)
         self._on_change()
+
+
+def _stated(held: ServerSubtitle) -> str | None:
+    return stated_language(held.tag, held.title)
+
+
+def _digest(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
 
 
 def _of_timing(result: SyncResult) -> OnServer:

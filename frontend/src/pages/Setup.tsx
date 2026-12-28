@@ -21,7 +21,7 @@ import {
   useAction,
 } from "../api";
 import { Button } from "../components/Button";
-import { ConnectServer, KINDS } from "../components/ConnectServer";
+import { ConnectServer } from "../components/ConnectServer";
 import { Failure } from "../components/Failure";
 import { Field } from "../components/Field";
 import { Folders } from "../components/Folders";
@@ -29,6 +29,7 @@ import { Heading } from "../components/Heading";
 import { Languages } from "../components/Languages";
 import { Path } from "../components/Path";
 import { isScanning, stateOf } from "../components/RootFolder";
+import { SERVER_NAMES } from "../components/reasons";
 import { count, plural } from "../components/text";
 import { HOME } from "../shell";
 
@@ -220,7 +221,7 @@ function ServerStep({ server }: { server: Server | undefined }) {
               <bdi>{server.name}</bdi>
             </dd>
             <dt>Kind</dt>
-            <dd>{KINDS[server.kind]}</dd>
+            <dd>{SERVER_NAMES[server.kind]}</dd>
             <dt>Address</dt>
             <dd>
               <Path>{server.address}</Path>

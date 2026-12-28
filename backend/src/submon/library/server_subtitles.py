@@ -11,7 +11,7 @@ from submon.db.engine import among
 from submon.db.models import ServerSubtitle
 from submon.kinds import OnServer
 from submon.library.sidecars import mark_stale
-from submon.names.tags import normalize, region_from_title
+from submon.names.tags import stated_language
 from submon.servers import base
 
 _UNREADABLE_FOR = timedelta(days=1)
@@ -31,7 +31,7 @@ def store_listed(db: Session, listed: Mapping[int, Mapping[str, base.ServerSubti
             gone.append(row.id)
         else:
             known.add((row.media_file_id, row.ref))
-            values = _described(given)
+            values = described(given)
             again = (
                 row.state is OnServer.UNREADABLE and row.judged_at and now - row.judged_at > _UNREADABLE_FOR
             )
@@ -40,7 +40,7 @@ def store_listed(db: Session, listed: Mapping[int, Mapping[str, base.ServerSubti
             changed.append({"id": row.id, **values, **_unjudged(given)})
         stale.add(row.media_file_id)
     new = [
-        {"media_file_id": file, "ref": ref, **_described(given), **_unjudged(given)}
+        {"media_file_id": file, "ref": ref, **described(given), **_unjudged(given)}
         for file, subtitles in listed.items()
         for ref, given in subtitles.items()
         if (file, ref) not in known
@@ -54,15 +54,15 @@ def store_listed(db: Session, listed: Mapping[int, Mapping[str, base.ServerSubti
     mark_stale(db, stale | {row["media_file_id"] for row in new})
 
 
-def _described(given: base.ServerSubtitle) -> dict[str, Any]:
+def described(given: base.ServerSubtitle | ServerSubtitle) -> dict[str, Any]:
+    """What the server says of it."""
     names = ("tag", "title", "form", "ending", "apart")
     return {name: getattr(given, name) for name in names}
 
 
 def _unjudged(given: base.ServerSubtitle) -> dict[str, Any]:
-    return {"language": stated_language(given), "state": OnServer.WAITING, "file_version": None}
-
-
-def stated_language(subtitle: base.ServerSubtitle | ServerSubtitle) -> str | None:
-    language = normalize(subtitle.tag) if subtitle.tag else None
-    return language and region_from_title(language, subtitle.title)
+    return {
+        "language": stated_language(given.tag, given.title),
+        "state": OnServer.WAITING,
+        "file_version": None,
+    }

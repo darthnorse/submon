@@ -31,7 +31,7 @@ from submon.db.models import (
 from submon.language import LanguageResult
 from submon.library.artwork import refresh_artwork
 from submon.library.catalog import read_catalog
-from submon.library.connection import open_stored
+from submon.library.connection import open_stored, the_server
 from submon.library.languages import (
     CheckTask,
     count_checks,
@@ -192,7 +192,9 @@ class Worker:
         scans = select(func.count(Scan.id)).where(Scan.state.in_(ACTIVE_SCANS))
         videos = select(func.count(MediaFile.id))
         waiting = videos.where(MediaFile.identity == Identity.PENDING, MediaFile.missing_since.is_(None))
-        on_server = select(func.count(Coverage.id)).where(Coverage.reason == CoverageReason.SERVER_WAITING)
+        on_server = select(func.count(Coverage.media_file_id.distinct())).where(
+            Coverage.reason == CoverageReason.SERVER_WAITING
+        )
         return Progress(
             scans=db.scalar(scans) or 0,
             waiting=db.scalar(waiting) or 0,
@@ -409,7 +411,7 @@ class Worker:
     def _read_lists(self, *, ask_first: bool) -> tuple[MediaServer, MediaServerClient] | None:
         """Gives the server when it can be asked for pictures too."""
         with self._sessions() as db:
-            row = db.scalars(select(MediaServer).order_by(MediaServer.id).limit(1)).first()
+            row = the_server(db)
         if row is None:
             return None
         problem: ServerError | None = None

@@ -9,6 +9,7 @@ import type {
   Provider,
   ReviewItem,
   ReviewTab,
+  ServerKind,
   ServerSubtitle,
   Settings,
   SubtitleFile,
@@ -50,13 +51,14 @@ export const whyGap = ({ status, reason }: Pick<TitlePreview, "status" | "reason
     ? GAPS[reason]
     : null;
 
-/** Whether SubMon still has to read what tells it. */
+/** Whether SubMon still has to read what tells it. Not for a subtitle of the media server, which can be away
+ * for long: the owner can search meanwhile. */
 export const isWaitedFor = ({ reason }: FileLanguage, { state, subtitles }: VideoFile): boolean =>
   (reason === "not_read" && state === "pending") ||
   (reason === "language_unknown" &&
     subtitles.some((each) => each.match === "exact" && each.state === "pending"));
 
-export const SERVER_NAMES: Record<ServerSubtitle["server"], string> = {
+export const SERVER_NAMES: Record<ServerKind, string> = {
   plex: "Plex",
   jellyfin: "Jellyfin",
   emby: "Emby",
@@ -71,10 +73,10 @@ const ON_SERVER: Record<Exclude<ServerSubtitle["state"], "waiting" | "beside">, 
 };
 
 /** What SubMon knows of a subtitle that only the media server has. */
-export function onServer({ state }: ServerSubtitle, isNeeded: boolean): string | null {
+export function onServer({ state, needed }: ServerSubtitle): string | null {
   if (state === "beside") return null;
   if (state !== "waiting") return ON_SERVER[state];
-  return isNeeded ? "Not checked yet." : "Not checked, as nothing needs it.";
+  return needed ? "Not checked yet." : "Not checked, as nothing needs it.";
 }
 
 /** Why a language is not there. Null when it is, or is not needed. */

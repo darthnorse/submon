@@ -1348,7 +1348,7 @@ def test_every_problem_of_a_folder_has_a_message() -> None:
 
 def test_progress(home: Home) -> None:
     empty = home.ask("GET", "/progress")
-    counts = dict.fromkeys(("scans", "waiting", "probes", "checks", "evaluations"), 0)
+    counts = dict.fromkeys(("scans", "waiting", "probes", "checks", "evaluations", "on_server"), 0)
     assert empty == counts | {"subtitles": 0, "paused": False, "running": None}
     home.connect()
     root = home.add()

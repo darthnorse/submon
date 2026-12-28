@@ -27,6 +27,7 @@ from submon.db.models import (
 )
 from submon.kinds import CoverageStatus, MediaKind
 from submon.names.tags import base_of
+from submon.profiles.model import CoverageReason
 
 _IS_GAP = Coverage.status == CoverageStatus.MISSING, Profile.count_text, MediaFile.missing_since.is_(None)
 
@@ -115,6 +116,8 @@ def is_gap(db: Session, media_file_id: int, language: str) -> bool | None:
         select(Coverage.id)
         .join(MediaFile, MediaFile.id == Coverage.media_file_id)
         .join(Profile, Profile.id == MediaFile.profile_id)
-        .where(Coverage.media_file_id == media_file_id, Coverage.language == language, *_IS_GAP)
+        .where(Coverage.media_file_id == media_file_id, Coverage.language == language)
     )
-    return db.scalar(gap) is not None
+    if db.scalar(gap.where(Coverage.reason == CoverageReason.SERVER_WAITING)) is not None:
+        return None
+    return db.scalar(gap.where(*_IS_GAP)) is not None

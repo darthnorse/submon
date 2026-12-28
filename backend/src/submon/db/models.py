@@ -489,7 +489,10 @@ class ServerSubtitle(Base):
     state: Mapped[OnServer] = mapped_column(_one_of(OnServer), default=OnServer.WAITING)
     file_version: Mapped[int | None]
     """The video that it was judged for. It stays with the next one of the same name."""
+    sha256: Mapped[str | None]
+    """Of the text that was judged. Another can take its place under the same `ref`."""
     judged_at: Mapped[datetime | None]
+    """Or when it was last seen to have the same text still."""
 
 
 class Download(Base):

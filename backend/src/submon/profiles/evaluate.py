@@ -58,7 +58,9 @@ def _evaluate(facts: Facts, rule: Rule, policy: Policy) -> Outcome:
     if not facts.read:
         return Outcome(Status.UNKNOWN, CoverageReason.NOT_READ, None)
     closest = min((reason for _, reason in checked), key=_ORDER.index, default=CoverageReason.NONE)
-    return Outcome(Status.UNKNOWN if closest in _MAY_BE_PRESENT else Status.MISSING, closest, None)
+    status = Status.UNKNOWN if closest in _MAY_BE_PRESENT else Status.MISSING
+    waiting = tuple(sub for sub, reason in checked if reason is CoverageReason.SERVER_WAITING)
+    return Outcome(status, closest, None, waits_for=waiting)
 
 
 def _check(sub: Sub, rule: Rule, policy: Policy) -> CoverageReason:

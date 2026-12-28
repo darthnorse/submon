@@ -156,6 +156,8 @@ class Evidence:
     """By their `stream_index`."""
     subtitles: tuple[int, ...]
     on_server: tuple[int, ...] = ()
+    waits_for: tuple[int, ...] = ()
+    """Of the subtitles that only the media server has, those that decide whether it is satisfied."""
 
 
 def load_policy(db: Session, profile_id: int) -> Policy:
@@ -551,6 +553,16 @@ def evidence(db: Session, files: Sequence[Any], stored: Iterable[Coverage]) -> d
     return explained
 
 
+def awaited(db: Session, file: MediaFile) -> set[int]:
+    """The subtitles of the media server that decide whether the video lacks a language, by what is known
+    now, whatever coverage is stored."""
+    if file.profile_id is None:
+        return set()
+    found = _find(db, [file])[file.id]
+    outcomes = evaluate(found.facts, load_policy(db, file.profile_id))
+    return {id for outcome in outcomes for id in found.evidence(outcome).waits_for}
+
+
 def has_tracks(file: Any) -> bool:
     """Whether the stored tracks are those of the file as it is now. There may be more in a `partial` one."""
     return file.probe_state in _READ and file.tracks_version == file.version
@@ -702,6 +714,7 @@ class _Found:
             tuple(index for what, index in (*self.audio, *self.inside) if what in outcome.by),
             tuple(id for sub, id in self.beside if sub in outcome.by),
             tuple(id for sub, id in self.on_server if sub in outcome.by),
+            tuple(id for sub, id in self.on_server if sub in outcome.waits_for),
         )
 
 

@@ -40,7 +40,6 @@ from submon.db.models import (
     LanguageResult,
     MediaFile,
     MediaFileTitle,
-    MediaServer,
     MediaTitle,
     ProbeState,
     Profile,
@@ -53,6 +52,7 @@ from submon.db.models import (
     TrackKind,
 )
 from submon.kinds import CoverageStatus, Form, Match, MediaKind, OnServer
+from submon.library.connection import the_server
 from submon.library.languages import as_found, is_picture, resolve_language
 from submon.library.titles import common_folders
 from submon.names.tags import base_of
@@ -292,7 +292,6 @@ def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem
     for track in db.scalars(in_order):
         tracks[track.media_file_id].append(_track_item(track))
     subtitles = _subtitle_items(db, ids)
-    on_server = _server_items(db, ids)
     rows = (
         select(MediaFile, Root, Profile)
         .join(Root, Root.id == MediaFile.root_id)
@@ -303,6 +302,7 @@ def _file_items(db: Session, ids: Sequence[int], order: _Order) -> list[FileItem
     found = db.execute(rows).all()
     stored = db.scalars(select(Coverage).where(among(Coverage.media_file_id, ids))).all()
     explained = evidence(db, [file for file, _, _ in found], stored)
+    on_server = _server_items(db, ids, {id for why in explained.values() for id in why.waits_for})
     languages = defaultdict(list)
     for row in stored:
         why = explained.get(row.id, Evidence(None, (), ()))
@@ -448,9 +448,11 @@ def _subtitle_items(db: Session, files: Collection[int]) -> defaultdict[int, lis
     return found
 
 
-def _server_items(db: Session, files: Collection[int]) -> defaultdict[int, list[ServerSubtitleItem]]:
+def _server_items(
+    db: Session, files: Collection[int], needed: Collection[int]
+) -> defaultdict[int, list[ServerSubtitleItem]]:
     found: defaultdict[int, list[ServerSubtitleItem]] = defaultdict(list)
-    kind = db.scalar(select(MediaServer.kind).order_by(MediaServer.id).limit(1))
+    server = the_server(db)
     rows = (
         select(ServerSubtitle, MediaFile.version)
         .join(MediaFile, MediaFile.id == ServerSubtitle.media_file_id)
@@ -460,18 +462,19 @@ def _server_items(db: Session, files: Collection[int]) -> defaultdict[int, list[
     for held, version in db.execute(rows):
         state = state_on_server(held, version)
         may_be_beside = state is OnServer.WAITING and not held.apart
-        if kind is None or state is OnServer.BESIDE or may_be_beside:
+        if server is None or state is OnServer.BESIDE or may_be_beside:
             continue
         found[held.media_file_id].append(
             ServerSubtitleItem(
                 id=held.id,
-                server=kind,
+                server=server.kind,
                 title=held.title,
                 format=held.ending,
                 form=held.form,
                 language=held.language,
                 tag=held.tag,
                 state=state,
+                needed=held.id in needed,
             )
         )
     return found
