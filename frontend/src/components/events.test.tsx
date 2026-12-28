@@ -215,7 +215,7 @@ test("a saved subtitle says what was done to its timing, and against what", () =
   const kind = "subtitle_saved";
   const said = opened({ kind, actor: "owner", detail: { ...detail, ...compared } });
   expect(said).toContain("Swedish");
-  expect(said).toContain("The timing was moved 2.5 seconds earlier, and now fits the sound of the video.");
+  expect(said).toContain("Timing corrected: moved 2.5 seconds earlier to match the speech in the video.");
   expect(said).not.toContain("Your answer");
   const unsure = {
     ...detail,

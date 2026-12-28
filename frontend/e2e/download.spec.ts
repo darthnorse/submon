@@ -94,7 +94,9 @@ test("a Spanish subtitle without a region is found, saved without a question, an
   const saved = page.getByText(/^Saved today at \d\d:\d\d as/);
   await expect(saved).toBeVisible({ timeout: 60_000 });
   await expect(saved).toContainText(`${FILM}.es.srt`);
-  await expect(page.getByText("The timing fits a text inside the video.")).toBeVisible();
+  await expect(
+    page.getByText("Timing checked: it matches the subtitles built into the video."),
+  ).toBeVisible();
   expect(files(submon.files, FILM)).toContain(`${FILM}.es.srt`);
   const row = page.getByRole("listitem").filter({ hasText: "Spanish" }).first();
   await expect(row).toContainText("External");
@@ -120,9 +122,12 @@ test("each question is asked in words, and nothing is saved without an answer", 
   await spanish(page).click();
 
   await get(page, "OTHER-DIALOGUE");
-  await expect(said(page)).toContainText("could not confirm that the timing fits the sound of the video", {
-    timeout: 60_000,
-  });
+  await expect(said(page)).toContainText(
+    "could not confirm that the timing matches the speech in the video",
+    {
+      timeout: 60_000,
+    },
+  );
   await look(page, "10-question-timing");
   await discard(page);
   await expect(said(page)).toContainText("You discarded it.");
@@ -193,7 +198,7 @@ test("a subtitle that comes too early is moved, and the history tells it", async
   await spanish(page).click();
   await get(page, "3-SECONDS-EARLY");
   await expect(said(page)).toContainText(
-    "The timing was moved 3.0 seconds later, and now fits a text inside the video.",
+    "Timing corrected: moved 3.0 seconds later to match the subtitles built into the video.",
     { timeout: 60_000 },
   );
   await expect(page.getByRole("listitem").filter({ hasText: "Spanish" }).first()).toContainText("External", {
@@ -204,7 +209,7 @@ test("a subtitle that comes too early is moved, and the history tells it", async
     .getByRole("button", { name: /Subtitle downloaded and saved/ })
     .first()
     .click();
-  await expect(page.getByText("The timing was moved 3.0 seconds later")).toBeVisible();
+  await expect(page.getByText("Timing corrected: moved 3.0 seconds later")).toBeVisible();
   await look(page, "20-history");
 });
 
@@ -252,7 +257,9 @@ test("the timing of a subtitle that is there is checked, corrected and put back"
   await expect(page.getByText(/bak/)).toHaveCount(0);
   await look(page, "72-corrected");
   await timing(page).getByRole("button", { name: "Check timing" }).click();
-  await expect(timing(page)).toContainText("The timing fits a text inside the video.", { timeout: 60_000 });
+  await expect(timing(page)).toContainText("Timing checked: it matches the subtitles built into the video.", {
+    timeout: 60_000,
+  });
   await look(page, "73-fits-after-a-correction");
   await timing(page).getByRole("button", { name: "Undo" }).click();
   await expect(timing(page)).toContainText("The original subtitle is back.", { timeout: 20_000 });
@@ -260,7 +267,7 @@ test("the timing of a subtitle that is there is checked, corrected and put back"
   await look(page, "74-put-back");
   await page.goto("/activity?tab=history");
   await page.getByRole("button", { name: /Timing of a subtitle corrected/ }).click();
-  await expect(page.getByText("The timing was moved 3.0 seconds later")).toBeVisible();
+  await expect(page.getByText("Timing corrected: moved 3.0 seconds later")).toBeVisible();
   await expect(page.getByText("Original subtitle put back")).toBeVisible();
   await look(page, "75-history");
 });

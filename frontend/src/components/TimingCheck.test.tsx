@@ -222,7 +222,9 @@ test("from the button to a corrected file and back", async () => {
   now.items = [check("checking")];
   await screen.findByText(/takes minutes for a large one/);
   now.items = [off()];
-  await screen.findByText("The text comes 3.0 seconds too early, compared with a text inside the video.");
+  await screen.findByText(
+    "The text comes 3.0 seconds too early, compared with the subtitles built into the video.",
+  );
   expect(said()).toContain(
     "A correction moves the text 3.0 seconds later. The text stays as it is. SubMon keeps the original, so you can undo it.",
   );
@@ -237,11 +239,15 @@ test("from the button to a corrected file and back", async () => {
 });
 
 test.each<[string, Partial<Timing>, string]>([
-  ["fits", { verdict: "already_synced", offset: null }, "The timing fits a text inside the video."],
+  [
+    "fits",
+    { verdict: "already_synced", offset: null },
+    "Timing checked: it matches the subtitles built into the video.",
+  ],
   [
     "no clear answer",
     { verdict: "unconfirmed", reference: "audio", offset: null },
-    "SubMon could not confirm that the timing fits the sound of the video.",
+    "SubMon could not confirm that the timing matches the speech in the video.",
   ],
   [
     "nothing to compare with",
@@ -263,7 +269,7 @@ test.each<[string, Partial<Timing>, string]>([
 test("a likely correction is offered as likely", async () => {
   open([off({ timing: LIKELY })]);
   await button(/^Use this correction/);
-  expect(said()).toContain("SubMon could not confirm that the timing fits the sound of the video.");
+  expect(said()).toContain("SubMon could not confirm that the timing matches the speech in the video.");
   expect(said()).toContain("likely, but not certain: it moves the text 2.0 seconds earlier.");
   expect(screen.queryByRole("button", { name: /^Correct it/ })).toBeNull();
 });
@@ -306,7 +312,7 @@ test("a check after a correction leaves its undo", async () => {
   const { sent } = open([again, check("corrected", { timing: TIMING })], {
     "POST /timing-checks/3/undo": () => [200, check("undone")],
   });
-  await screen.findByText("The timing fits a text inside the video.");
+  await screen.findByText("Timing checked: it matches the subtitles built into the video.");
   fireEvent.click(await button(/^Undo/));
   await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["/timing-checks/3/undo"]));
 });
@@ -344,14 +350,17 @@ test("what cannot be read is said, with a way to try again", async () => {
 });
 
 test.each<[Partial<Timing>, string]>([
-  [{ offset: -1.26 }, "The text comes 1.3 seconds too late, compared with a text inside the video."],
+  [
+    { offset: -1.26 },
+    "The text comes 1.3 seconds too late, compared with the subtitles built into the video.",
+  ],
   [
     { offset: 0.01, scale: 25 / 23.976, reference: "audio" },
-    "The timing drifts away from the sound of the video, as it was made for another speed.",
+    "The timing drifts away from the speech in the video, as it was made for another speed.",
   ],
   [
     { offset: 4, scale: 0.959 },
-    "The timing drifts away from a text inside the video, as it was made for another speed. At the start, it is 4.0 seconds too early.",
+    "The timing drifts away from the subtitles built into the video, as it was made for another speed. At the start, it is 4.0 seconds too early.",
   ],
 ])("how far it is off", (timing, words) => {
   expect(isOff({ ...TIMING, ...timing })).toBe(words);

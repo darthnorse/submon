@@ -44,8 +44,8 @@ export function toldOf(downloads: readonly Download[], lacked: readonly string[]
 export type Timing = NonNullable<Download["timing"]>;
 
 const REFERENCES: Record<NonNullable<Timing["reference"]>, string> = {
-  subtitle: "a text inside the video",
-  audio: "the sound of the video",
+  subtitle: "the subtitles built into the video",
+  audio: "the speech in the video",
 };
 
 /** Less than this is not a change that anybody sees. */
@@ -91,19 +91,22 @@ export function isOff({ offset, scale, reference }: Pick<Timing, "offset" | "sca
     }.`;
   return shifted
     ? `The text comes ${shifted}, compared with ${against}.`
-    : `The timing does not fit ${against}.`;
+    : `The timing does not match ${against}.`;
 }
 
 /** What was done to the timing, and what it was compared with. */
 export function timingSaid({ verdict, reference, suggestion, too_few_lines, ...shift }: Timing): string {
   if (verdict === "not_checked") return "Timing not checked when it was saved.";
   const against = reference && REFERENCES[reference];
-  if (verdict === "already_synced") return `The timing fits ${against}.`;
-  if (verdict === "corrected") return `The timing was ${wasMoved(shift)}, and now fits ${against}.`;
+  if (verdict === "already_synced") return `Timing checked: it matches ${against}.`;
+  if (verdict === "corrected") {
+    const done = shiftSaid(shift, "moved", "adjusted to");
+    return `Timing corrected${done && `: ${done}`} to match ${against}.`;
+  }
   const unsure = too_few_lines
     ? "The timing could not be confirmed, as this subtitle has too few lines for that."
     : against
-      ? `SubMon could not confirm that the timing fits ${against}.`
+      ? `SubMon could not confirm that the timing matches ${against}.`
       : "SubMon found nothing in the video to compare the timing with.";
   return suggestion?.is_used
     ? `${unsure} You chose to have it ${wasMoved(suggestion)}. ${LIKELY_USED}`

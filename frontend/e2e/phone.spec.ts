@@ -290,7 +290,9 @@ test.describe("with the example library", () => {
     const check = timing.getByRole("button", { name: "Check timing" });
     expect((await check.boundingBox())?.height).toBeGreaterThanOrEqual(44);
     await tap(check);
-    await expect(timing).toContainText("The timing fits a text inside the video.", { timeout: 60_000 });
+    await expect(timing).toContainText("Timing checked: it matches the subtitles built into the video.", {
+      timeout: 60_000,
+    });
     await look(page, "28-checked");
     await tap(page.getByRole("button", { name: "Undo" }));
     await expect(page.getByText(/^Undone\./)).toBeVisible();

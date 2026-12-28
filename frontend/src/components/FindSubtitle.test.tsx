@@ -332,7 +332,7 @@ test("one tap gets it, and the steps are told until it is saved", async () => {
   now.items = [download(SAVED)];
   await pass(1.1);
   expect(state()).toMatch(/^Saved today at \d\d:\d\d as Die Hard \(1988\)\.es\.srt/);
-  expect(state()).toContain("moved 3.0 seconds later, and now fits the sound of the video.");
+  expect(state()).toContain("moved 3.0 seconds later to match the speech in the video.");
   expect(onAsked).toHaveBeenCalledTimes(1);
 });
 
@@ -380,7 +380,7 @@ test.each<[string, Partial<Download>, string[]]>([
   [
     "another language, and the timing",
     { question: "other_language", detected: looksLike("en", "detected"), timing: unsure },
-    ["looks like English", "could not confirm that the timing fits the sound of the video"],
+    ["looks like English", "could not confirm that the timing matches the speech in the video"],
   ],
   [
     "several languages",
@@ -390,7 +390,7 @@ test.each<[string, Partial<Download>, string[]]>([
   [
     "the timing",
     { question: "timing_unconfirmed", timing: unsure },
-    ["could not confirm that the timing fits the sound of the video", "play a part of the video"],
+    ["could not confirm that the timing matches the speech in the video", "play a part of the video"],
   ],
 ])("a question about %s is asked in words, with an answer for each button", async (_, values, words) => {
   const now = { items: [download({ state: "asking", ...values })] };
@@ -453,11 +453,11 @@ test("a likely correction is a choice of its own, which is told as a guess", asy
   expect(save.className).not.toContain("primary");
   expect(state()).toContain("moves the text 3.0 seconds later");
   expect(state()).toContain("some lines may stay wrong");
-  expect(state()).not.toContain("now fits");
+  expect(state()).not.toContain("Timing corrected");
   fireEvent.click(save);
   await waitFor(() => expect(state()).toContain("Saved"));
   expect(sent[0]?.body).toEqual({ answer: "save_corrected" });
-  expect(state()).toContain("could not confirm that the timing fits the sound of the video");
+  expect(state()).toContain("could not confirm that the timing matches the speech in the video");
   expect(state()).toContain(
     "You chose to have it moved 3.0 seconds later. This correction is likely, but not certain",
   );
@@ -720,13 +720,16 @@ test("the timing is told with what it was compared with", () => {
     ...TIMING,
     ...{ verdict: "corrected", reference: "subtitle", offset: 3.04, scale: 1 },
   };
-  const ending = ", and now fits a text inside the video.";
-  expect(timingSaid(timing)).toBe(`The timing was moved 3.0 seconds later${ending}`);
+  const ending = " to match the subtitles built into the video.";
+  expect(timingSaid(timing)).toBe(`Timing corrected: moved 3.0 seconds later${ending}`);
   expect(timingSaid({ ...timing, offset: -1.26, scale: 1.0427 })).toBe(
-    `The timing was moved 1.3 seconds earlier and adjusted to the speed of the video${ending}`,
+    `Timing corrected: moved 1.3 seconds earlier and adjusted to the speed of the video${ending}`,
+  );
+  expect(timingSaid({ ...timing, offset: 0.01 })).toBe(
+    "Timing corrected to match the subtitles built into the video.",
   );
   expect(timingSaid({ ...timing, verdict: "already_synced" })).toBe(
-    "The timing fits a text inside the video.",
+    "Timing checked: it matches the subtitles built into the video.",
   );
   expect(timingSaid({ ...TIMING, reference: null, verdict: "not_checked" })).toBe(
     "Timing not checked when it was saved.",
