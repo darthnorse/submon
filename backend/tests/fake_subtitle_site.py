@@ -25,6 +25,8 @@ from submon.providers.base import (
 PROVIDER = "opensubtitlescom"
 REFUSED_PASSWORD = "wrong"  # noqa: S105
 _ALLOWANCE = 20
+_OF_ANOTHER_CUT = 20
+"""Lines."""
 _SAME = frozenset({"source", "release_group"})
 _SOURCE = frozenset({"source"})
 
@@ -50,6 +52,7 @@ _OFFERS = (
     _Offer("3-SECONDS-EARLY", _SAME, downloads=1),
     _Offer("MADE-FOR-THIS-FILE", _SOURCE, same_file=True, trusted=True, downloads=14_200),
     _Offer("OTHER-DIALOGUE", _SOURCE, downloads=0),
+    _Offer("LIKELY-CORRECTION", _SOURCE),
     _Offer("OTHER-LANGUAGE", _SOURCE),
     _Offer("TWO-LANGUAGES", _SOURCE),
     _Offer("SLOW", _SOURCE, hearing_impaired=True),
@@ -145,6 +148,10 @@ class _Account:
             fitting = [cue for cue in shift(fitting, -3) if cue.start > 0]
         if group == "OTHER-DIALOGUE":
             fitting = make_cues(language, count=len(spoken), seed=77, start=40)
+        if group == "LIKELY-CORRECTION":
+            # The end comes from another cut.
+            early = [cue for cue in shift(fitting, -3) if cue.start > 0]
+            fitting = [*early[:-_OF_ANOTHER_CUT], *shift(early[-_OF_ANOTHER_CUT:], 5)]
         if group == "OTHER-LANGUAGE":
             other = "sv" if language == "en" else "en"
             fitting = translate_cues(spoken, other, seed=2) if other == "sv" else spoken

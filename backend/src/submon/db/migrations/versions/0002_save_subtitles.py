@@ -50,6 +50,7 @@ def upgrade() -> None:
         sa.Column("detected", sa.JSON(), nullable=True),
         sa.Column("sync", sa.JSON(), nullable=True),
         sa.Column("content", sa.LargeBinary(), nullable=True),
+        sa.Column("corrected", sa.LargeBinary(), nullable=True),
         sa.Column("ending", sa.String(), nullable=True),
         sa.Column("operation_id", sa.String(), nullable=True),
         sa.Column("saved_path", sa.LargeBinary(), nullable=True),

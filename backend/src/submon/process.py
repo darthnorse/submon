@@ -50,7 +50,7 @@ def run_tool(
         except subprocess.TimeoutExpired:
             raise ToolTimeout(f"{name} timed out after {timeout} s") from None
         finally:
-            # ffsubsync starts FFmpeg itself, so stop the whole group rather than only the tool.
+            # The process that listens starts FFmpeg itself, so stop the whole group and not only the tool.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()

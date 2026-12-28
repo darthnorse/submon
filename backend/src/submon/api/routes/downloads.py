@@ -34,6 +34,7 @@ _IMPOSSIBLE: dict[Impossible, str] = {
     **dict(WRITE_PROBLEMS.items()),
     "unknown_download": "This download does not exist.",
     "nothing_asked": "SubMon does not wait for an answer about this download any more.",
+    "nothing_suggested": "SubMon has no correction to suggest for this download.",
     "nothing_to_undo": "This download has no saved file to remove.",
     "changed_since": "The file was changed or removed after SubMon saved it, so it stays as it is.",
     "not_allowed": "SubMon may not change files in this library folder. Allow it in the settings.",

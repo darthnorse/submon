@@ -162,7 +162,8 @@ interface Saved {
   compared_with?: Timing["reference"];
   offset?: number;
   scale?: number;
-  split?: boolean;
+  suggestion?: Timing["suggestion"];
+  too_few_lines?: boolean;
   confirmed?: NonNullable<Download["question"]>;
 }
 
@@ -173,12 +174,13 @@ const CONFIRMED: Record<NonNullable<Saved["confirmed"]>, string> = {
 };
 
 function savedRows(saved: Saved, names: Names): Row[] {
-  const { language, timing, compared_with, offset = null, scale = null, split = false, confirmed } = saved;
+  const { language, timing: verdict, compared_with: reference = null, confirmed } = saved;
+  const { offset = null, scale = null, suggestion = null, too_few_lines = false } = saved;
+  const timing = verdict && { verdict, reference, offset, scale, suggestion, too_few_lines };
   return [
     ...(language ? [["Language", <bdi key="language">{countedName(names, language)}</bdi>] as Row] : []),
-    ...(timing && compared_with
-      ? [["Timing", timingSaid({ verdict: timing, reference: compared_with, offset, scale, split })] as Row]
-      : []),
+    // An older one has the verdict alone.
+    ...(timing && (reference || verdict === "unconfirmed") ? [["Timing", timingSaid(timing)] as Row] : []),
     ...(confirmed ? [["Your answer", CONFIRMED[confirmed]] as Row] : []),
   ];
 }

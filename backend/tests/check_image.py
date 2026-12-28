@@ -178,8 +178,8 @@ def test_what_is_in_the_image(image: str) -> None:
     listing = ("--entrypoint", "sh", image, "-c")
     packages = docker("run", "--rm", *listing, "pip --python /app/.venv/bin/python list --format json")
     names = {each["name"].lower(): each["version"] for each in json.loads(packages)}
-    assert "ffsubsync" in names
-    assert not {"auditok", "pytest", "ruff"} & names.keys()
+    assert "pysubs2" in names
+    assert not {"ffsubsync", "auditok", "webrtcvad-wheels", "pytest", "ruff"} & names.keys()
 
     folders = docker("run", "--rm", *listing, "ls /licenses/python")
     assert {folder.lower() for folder in folders.splitlines()} == {f"{n}-{v}" for n, v in names.items()}
@@ -197,6 +197,10 @@ def test_what_is_in_the_image(image: str) -> None:
         "./debian/doc/ffmpeg/copyright",
         "./debian/common-licenses/GPL-3",
     } <= set(files)
+    [silero] = fnmatch.filter(files, "./python/submon-*/silero.LICENSE")
+    texts = docker("run", "--rm", *listing, f"cat /licenses/{silero} /licenses/README")
+    assert "Silero Team" in texts
+    assert "https://github.com/snakers4/silero-vad" in texts
     assert not [name for name in files if name.endswith(".env")]
     for inside in ("cffi-*/bundled/libffi-*", "cryptography-*/bundled/openssl-*", "lingua-*/bundled/rust"):
         assert fnmatch.filter(files, f"./python/{inside}/LICENSE*"), inside

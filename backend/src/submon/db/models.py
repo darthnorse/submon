@@ -459,6 +459,8 @@ class Download(Base):
     sync: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     content: Mapped[bytes | None] = mapped_column(deferred=True)
     """What was fetched, then what is to be saved, until the download ends. So it is never fetched twice."""
+    corrected: Mapped[bytes | None] = mapped_column(deferred=True)
+    """The same with a correction that is likely but not confirmed, for as long as the owner is asked."""
     ending: Mapped[str | None]
     operation_id: Mapped[str | None]
     """In the journal of the library folder. Set before the first change there."""

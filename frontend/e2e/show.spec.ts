@@ -74,7 +74,7 @@ test("a show by season: order, what is missing, and what is open after a reload"
   await expect(season(page, "Specials")).toHaveAttribute("aria-expanded", "true");
   await episode(page, 2).click();
   const file = page.getByRole("region", { name: "Łódź S00E02.mkv" });
-  await expect(file.getByRole("img", { name: /^Swedish: 40 lines/ })).toBeVisible();
+  await expect(file.getByRole("img", { name: /^Swedish: 120 lines/ })).toBeVisible();
   await page.reload();
   await expect(file).toBeVisible();
   await expect(season(page, "Season 3")).toHaveAttribute("aria-expanded", "false");

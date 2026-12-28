@@ -5,6 +5,7 @@ import shutil
 import signal
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -25,7 +26,7 @@ from submon.downloads.search import Found, Results, Video
 from submon.files.journal import Journal
 from submon.language import detect_language
 from submon.providers.base import Candidate, MediaKind, Work
-from submon.sync.service import ReferenceKind, SyncResult, Verdict
+from submon.sync.service import ReferenceKind, Suggestion, SyncResult, Verdict
 from submon.worker.checkers import Checkers
 
 SUBTITLE = to_srt(translate_cues(make_cues("en", count=60, seed=1), "sv", seed=2)).encode()
@@ -36,11 +37,12 @@ VIDEO = "Film/Film.mkv"
 type Act = Callable[[Downloads], object]
 
 
-@pytest.fixture(autouse=True, params=["sure", "asks"])
+@pytest.fixture(autouse=True, params=["sure", "asks", "suggests"])
 def timing(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     sure = SyncResult(Verdict.CORRECTED, ReferenceKind.SUBTITLE, "corrected", 0.9, 3.0, content=CORRECTED)
     unsure = SyncResult(Verdict.REFUSED, ReferenceKind.AUDIO, "the match is too weak", 0.2)
-    said = sure if request.param == "sure" else unsure
+    likely = replace(unsure, suggestion=Suggestion(3.0, 1.0, CORRECTED))
+    said = {"sure": sure, "asks": unsure, "suggests": likely}[request.param]
     monkeypatch.setattr(Checkers, "detect", lambda _, content: detect_language(content))
     monkeypatch.setattr(run, "check_timing", lambda *_, **__: said)
     return cast(str, request.param)
@@ -115,7 +117,7 @@ class Place:
             listed = select(SubtitleFile.id).where(SubtitleFile.missing_since.is_(None))
             row = db.scalars(select(Download)).one_or_none()
             if row:
-                db.refresh(row, ["content"])
+                db.refresh(row, ["content", "corrected"])
             kinds = [event.kind for event in db.scalars(select(Event))]
             return row, [str(kind) for kind in kinds], db.scalar(listed) is not None
 
@@ -179,8 +181,14 @@ def all_of_it(downloads: Downloads) -> None:
     row = downloads.request("search", "11")
     downloads.work_off()
     if row_state(downloads, row.id) is DownloadState.ASKING:
-        downloads.answer(row.id, "save")
-        downloads.work_off()
+        answer(downloads, row.id)
+
+
+def answer(downloads: Downloads, id: int) -> None:
+    with downloads._sessions() as db:
+        is_likely = db.get_one(Download, id).corrected is not None
+    downloads.answer(id, "save_corrected" if is_likely else "save")
+    downloads.work_off()
 
 
 def row_state(downloads: Downloads, id: int) -> DownloadState:
@@ -201,7 +209,7 @@ def each_step(tmp_path: Path, start: Path, act: Act) -> Iterator[tuple[Place, in
 
 @pytest.mark.parametrize("again", [False, True], ids=["once", "also-while-recovering"])
 def test_killed_while_downloading(tmp_path: Path, timing: str, again: bool) -> None:
-    whole = CORRECTED if timing == "sure" else SUBTITLE
+    whole = SUBTITLE if timing == "asks" else CORRECTED
     ends: set[tuple[str, str | None]] = set()
     for place, steps in each_step(tmp_path, prepared(tmp_path / "start"), all_of_it):
         assert place.beside.get(TARGET, whole) == whole
@@ -215,22 +223,21 @@ def test_killed_while_downloading(tmp_path: Path, timing: str, again: bool) -> N
             if row and row.state is DownloadState.ASKING:
                 assert place.beside == {}
                 ends.add(("asking", None))
-                downloads.answer(row.id, "save")
-                downloads.work_off()
+                answer(downloads, row.id)
         row, events, listed = place.rows()
         assert place.fetched <= 1
         if row is None:
             assert (place.beside, place.fetched) == ({}, 0)
             continue
         ends.add((row.state, row.error_code))
-        assert row.content is None
+        assert (row.content, row.corrected) == (None, None)
         if row.state is DownloadState.SAVED:
             assert (place.beside, events, listed) == ({TARGET: whole}, [EventKind.SUBTITLE_SAVED], True)
         else:
             assert before is not None
             assert before.state in (DownloadState.WAITING, DownloadState.FETCHING)
             assert (place.beside, events, listed) == ({}, [], False)
-    asked = {("asking", None)} if timing == "asks" else set()
+    asked = {("asking", None)} if timing != "sure" else set()
     assert ends == {("failed", "interrupted"), ("saved", None)} | asked
 
 
@@ -240,7 +247,7 @@ def test_killed_while_undoing(tmp_path: Path, timing: str, again: bool) -> None:
     saved = copied(start, tmp_path / "saved")
     with saved.submon() as downloads:
         all_of_it(downloads)
-    whole = CORRECTED if timing == "sure" else SUBTITLE
+    whole = SUBTITLE if timing == "asks" else CORRECTED
     assert saved.beside == {TARGET: whole}
     # The journal holds the path of the library folder, so each run needs the same one.
     kept = saved.folder.rename(tmp_path / "kept")

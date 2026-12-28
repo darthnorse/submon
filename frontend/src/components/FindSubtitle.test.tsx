@@ -12,7 +12,7 @@ import {
   type VideoFile,
 } from "../api";
 import { type Answer, type Answers, later, page, pass, refusal, serve, show } from "../test-api";
-import { baseOf, isRarelyKnown, timingSaid } from "./downloads";
+import { baseOf, isRarelyKnown, type Timing, timingSaid } from "./downloads";
 import type { LaneAnswer } from "./Lanes";
 import { DOWNLOAD_PROBLEMS, whyNotSaved } from "./reasons";
 import { VideoDetails } from "./VideoDetails";
@@ -92,12 +92,20 @@ const download = (values: Partial<Download> = {}): Download => ({
   can_undo: false,
   ...values,
 });
+const TIMING: Timing = {
+  verdict: "unconfirmed",
+  reference: "audio",
+  offset: null,
+  scale: null,
+  suggestion: null,
+  too_few_lines: false,
+};
 const SAVED: Partial<Download> = {
   state: "saved",
   path: "Die Hard (1988)/Die Hard (1988).es.srt",
   ended_at: "2026-12-27T12:01:00Z",
   can_undo: true,
-  timing: { verdict: "corrected", reference: "audio", offset: 3, scale: 1, split: false },
+  timing: { ...TIMING, verdict: "corrected", offset: 3, scale: 1 },
 };
 const account: Provider = { problem: null, user_name: "ann", vip: false };
 const lanes: LaneAnswer = {
@@ -347,13 +355,8 @@ test("it is asked again only while a download goes on, and only for a page that 
   expect(asked).toHaveBeenCalledTimes(after);
 });
 
-const unsure = {
-  verdict: "unconfirmed",
-  reference: "audio",
-  offset: null,
-  scale: null,
-  split: false,
-} as const;
+const unsure = TIMING;
+const likely: Timing = { ...TIMING, suggestion: { offset: 3, scale: 1, is_used: false } };
 const looksLike = (language: string | null, reason: NonNullable<Download["detected"]>["reason"]) => ({
   ...{ language, reason, confidence: 0.9, runner_up: null },
 });
@@ -417,6 +420,35 @@ test("saving it anyway is told to the API, and an answer that comes too late is 
   expect((await screen.findByRole("alert")).textContent).toContain("does not wait");
   expect(sent[0]?.body).toEqual({ answer: "save" });
   expect(state()).toContain("You discarded it.");
+});
+
+test("a likely correction is a choice of its own, which is told as a guess", async () => {
+  const now = { items: [download({ state: "asking", question: "timing_unconfirmed", timing: likely })] };
+  const used = { ...likely, suggestion: { offset: 3, scale: 1, is_used: true } };
+  const { sent } = open(
+    {
+      "POST /downloads/3/answer": () => {
+        now.items = [download({ ...SAVED, question: "timing_unconfirmed", timing: used })];
+        return [200, now.items[0]];
+      },
+    },
+    now,
+  );
+  const save = await button("Save with this correction");
+  expect([...document.querySelectorAll(".download button")].map((each) => plain(each.textContent))).toEqual([
+    "Save with this correction",
+    "Save it as it is",
+    "Discard",
+  ]);
+  expect(save.className).not.toContain("primary");
+  expect(state()).toContain("moves the text 3.0 seconds later");
+  expect(state()).toContain("some lines may stay wrong");
+  expect(state()).not.toContain("now fits");
+  fireEvent.click(save);
+  await waitFor(() => expect(state()).toContain("Saved"));
+  expect(sent[0]?.body).toEqual({ answer: "save_corrected" });
+  expect(state()).toContain("could not confirm that the timing fits the sound of the video");
+  expect(state()).toContain("You chose to have it moved 3.0 seconds later.");
 });
 
 test("what waits says for what, and can be discarded", async () => {
@@ -640,23 +672,23 @@ test("every way to end has a sentence that ends", () => {
 });
 
 test("the timing is told with what it was compared with", () => {
-  const timing = {
-    verdict: "corrected",
-    reference: "subtitle",
-    offset: 3.04,
-    scale: 1,
-    split: false,
-  } as const;
+  const timing: Timing = {
+    ...TIMING,
+    ...{ verdict: "corrected", reference: "subtitle", offset: 3.04, scale: 1 },
+  };
   const ending = ", and now fits a text inside the video.";
   expect(timingSaid(timing)).toBe(`The timing was moved 3.0 seconds later${ending}`);
   expect(timingSaid({ ...timing, offset: -1.26, scale: 1.0427 })).toBe(
     `The timing was moved 1.3 seconds earlier and adjusted to the speed of the video${ending}`,
   );
-  expect(timingSaid({ ...timing, offset: null, scale: null, split: true })).toBe(
-    `The timing was moved in parts${ending}`,
-  );
   expect(timingSaid({ ...timing, verdict: "already_synced" })).toBe(
     "The timing fits a text inside the video.",
+  );
+  expect(timingSaid({ ...TIMING, reference: null })).toBe(
+    "SubMon found nothing in the video to compare the timing with.",
+  );
+  expect(timingSaid({ ...TIMING, reference: null, too_few_lines: true })).toBe(
+    "The timing could not be confirmed, as that takes at least 100 lines, and this subtitle has fewer.",
   );
 });
 

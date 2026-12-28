@@ -42,13 +42,12 @@ from submon.names.subtitle import suggest_name
 from submon.names.tags import form_of, normalize
 from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
-from submon.sync.service import SyncResult, Verdict
+from submon.sync.service import TOO_FEW_LINES, SyncResult, Verdict, time_limit
 from submon.worker.checkers import CheckerFailed, Checkers
 
 _log = logging.getLogger(__name__)
 
 _FETCH_LIMIT = 60.0
-_TIMING_LIMIT = 900.0
 _AFTER_ERROR = 10.0
 _FOLDER_AWAY_LIMIT = timedelta(hours=24)
 """From the moment the owner asked. What was fetched is kept that long for a folder that is away."""
@@ -59,9 +58,17 @@ _LONGEST_NAME = 255
 """Bytes, on the usual filesystems."""
 
 type Question = Literal["other_language", "mixed_languages", "timing_unconfirmed"]
-type Answer = Literal["save", "discard"]
+type Answer = Literal["save", "save_corrected", "discard"]
+"""`save_corrected`: with the correction that is likely but not confirmed."""
 type Impossible = (
-    Literal["unknown_download", "nothing_asked", "nothing_to_undo", "not_allowed", "folder_away"]
+    Literal[
+        "unknown_download",
+        "nothing_asked",
+        "nothing_suggested",
+        "nothing_to_undo",
+        "not_allowed",
+        "folder_away",
+    ]
     | UndoProblem
 )
 
@@ -185,10 +192,15 @@ class Downloads:
         with self._sessions(expire_on_commit=False) as db:
             lock_writes(db)
             row = _get(db, id)
-            if not (row.state is DownloadState.ASKING if answer == "save" else can_discard(row)):
+            if not (can_discard(row) if answer == "discard" else row.state is DownloadState.ASKING):
                 raise NotPossible("nothing_asked")
-            if answer == "save":
-                row.state = DownloadState.SAVING
+            if answer == "save_corrected":
+                if row.corrected is None or row.sync is None:
+                    raise NotPossible("nothing_suggested")
+                row.content = row.corrected
+                row.sync = row.sync | {"suggestion": row.sync["suggestion"] | {"is_used": True}}
+            if answer != "discard":
+                row.state, row.corrected = DownloadState.SAVING, None
             else:
                 _end(row, DownloadState.REFUSED, "discarded")
             db.commit()
@@ -394,8 +406,11 @@ class Downloads:
         if detected.reason is DetectionReason.UNREADABLE:
             raise Ended("not_subtitle")
 
+        # Two texts in the video and its sound are a pass over the file each.
+        limit = 3 * time_limit(place.seen.size)
+
         def compare(video: Path) -> SyncResult:
-            return run.check_timing(video, content, ending, cancel=self._stopping, limit=_TIMING_LIMIT)
+            return run.check_timing(video, content, ending, cancel=self._stopping, limit=limit)
 
         try:
             timing = place.seen.read(compare)
@@ -412,8 +427,8 @@ class Downloads:
             ending=ending,
             content=timing.content or content,
             detected={name: getattr(detected, name) for name in _DETECTED},
-            sync={name: getattr(timing, name) for name in _TIMING}
-            | {"verdict": "unconfirmed" if timing.verdict is Verdict.REFUSED else timing.verdict},
+            corrected=timing.suggestion.content if timing.suggestion else None,
+            sync=_told_of(timing),
         )
 
     def _save(self, id: int) -> None:
@@ -491,7 +506,7 @@ class Downloads:
                 "language": row.language,
                 "timing": timing.get("verdict"),
                 "compared_with": timing.get("reference"),
-                **{name: timing.get(name) for name in ("offset", "scale", "split")},
+                **{name: timing.get(name) for name in ("offset", "scale", "suggestion", "too_few_lines")},
                 "confirmed": row.question,
             }
             db.add(_event(row, EventKind.SUBTITLE_SAVED, about))
@@ -588,7 +603,17 @@ class Downloads:
 
 
 _DETECTED = ("language", "reason", "confidence", "runner_up")
-_TIMING = ("reference", "reason", "confidence", "offset", "scale", "split")
+_TIMING = ("reference", "reason", "confidence", "offset", "scale")
+
+
+def _told_of(timing: SyncResult) -> dict[str, Any]:
+    """What is kept of a comparison, without the texts."""
+    likely = timing.suggestion
+    return {name: getattr(timing, name) for name in _TIMING} | {
+        "verdict": "unconfirmed" if timing.verdict is Verdict.REFUSED else timing.verdict,
+        "suggestion": likely and {"offset": likely.offset, "scale": likely.scale, "is_used": False},
+        "too_few_lines": timing.reason == TOO_FEW_LINES,
+    }
 
 
 def can_discard(row: Download) -> bool:
@@ -650,7 +675,8 @@ def _log_error(what: str, error: BaseException) -> None:
 def _end(
     row: Download, state: DownloadState, error: str | None = None, retry_at: datetime | None = None
 ) -> None:
-    row.state, row.error_code, row.retry_at, row.content = state, error, retry_at, None
+    row.state, row.error_code, row.retry_at = state, error, retry_at
+    row.content = row.corrected = None
     row.ended_at = datetime.now(UTC)
 
 

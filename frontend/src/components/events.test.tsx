@@ -208,7 +208,7 @@ test("something of a kind that the page does not know well still has its file", 
 
 test("a saved subtitle says what was done to its timing, and against what", () => {
   const detail = { type: "subtitle", path: "a.sv.srt", language: "sv", timing: "corrected" };
-  const compared = { compared_with: "audio", offset: -2.5, scale: 1, split: false };
+  const compared = { compared_with: "audio", offset: -2.5, scale: 1 };
   const kind = "subtitle_saved";
   const said = opened({ kind, actor: "owner", detail: { ...detail, ...compared } });
   expect(said).toContain("Swedish");

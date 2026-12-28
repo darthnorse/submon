@@ -82,7 +82,7 @@ test("a Spanish subtitle without a region is found, saved without a question, an
   await expect(spanish(page)).toBeVisible();
   await look(page, "04-search");
   await spanish(page).click();
-  await expect(page.getByText("16 subtitles found.")).toBeVisible();
+  await expect(page.getByText("17 subtitles found.")).toBeVisible();
   await look(page, "05-found");
   const listed = page.locator(".results li");
   await expect(listed.first()).toContainText("MADE-FOR-THIS-FILE");
@@ -127,6 +127,20 @@ test("each question is asked in words, and nothing is saved without an answer", 
   await discard(page);
   await expect(said(page)).toContainText("You discarded it.");
   expect(files(submon.files, FILM).filter((name) => name.endsWith(".srt"))).toEqual([]);
+
+  await get(page, "LIKELY-CORRECTION");
+  await expect(said(page)).toContainText("likely, but not certain: it moves the text 3.0 seconds later", {
+    timeout: 60_000,
+  });
+  await look(page, "16-question-suggestion");
+  await said(page).getByRole("button", { name: "Save with this correction" }).click();
+  await expect(said(page)).toContainText("You chose to have it moved 3.0 seconds later.", {
+    timeout: 60_000,
+  });
+  await said(page).getByRole("button", { name: "Undo" }).click();
+  await expect(said(page)).toContainText("Undone.");
+  await expect(spanish(page)).toBeVisible({ timeout: 20_000 });
+  await spanish(page).click();
 
   await get(page, "TWO-LANGUAGES");
   await expect(said(page)).toContainText("The text is in more than one language", { timeout: 60_000 });
@@ -221,7 +235,7 @@ test("a movie is searched for from the list", async ({ page, submon }) => {
   await inspector.getByRole("button", { name: "Search for Danish" }).click();
   await expect(inspector).toContainText(/has no .Danish. subtitle for this video/);
   await inspector.getByRole("button", { name: "Search for Swedish" }).click();
-  await expect(inspector).toContainText("14 subtitles found.");
+  await expect(inspector).toContainText("15 subtitles found.");
   await look(page, "40-inspector-found", BESIDE);
   await get(page, FILM);
   await expect(inspector).toContainText(`${FILM}.sv.srt`, { timeout: 60_000 });
@@ -236,7 +250,7 @@ test("an episode is searched for in its show", async ({ page, submon }) => {
   await page.goto(`/library/${items[0].id}`);
   await page.getByRole("button", { name: "Episode 5", exact: true }).click();
   await spanish(page).click();
-  await expect(page.getByText("16 subtitles found.")).toBeVisible();
+  await expect(page.getByText("17 subtitles found.")).toBeVisible();
   await look(page, "50-episode-found");
   await get(page, "Łódź S03E05");
   await expect(said(page)).toContainText("Łódź S03E05.es.srt", { timeout: 60_000 });

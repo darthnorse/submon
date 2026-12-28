@@ -213,7 +213,7 @@ test.describe("with the example library", () => {
     const danish = page.getByRole("listitem").filter({ hasText: "Danish" });
     await expect(danish).toContainText("Missing");
     await expect(danish).toContainText("There is none.");
-    await expect(page.getByRole("img", { name: /^Swedish: 40 lines/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /^Swedish: 120 lines/ })).toBeVisible();
     await look(page, "21-movie");
     await page.goBack();
     await expect(page.getByRole("button", { name: "Search: die h" })).toBeVisible();

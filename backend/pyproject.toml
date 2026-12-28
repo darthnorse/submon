@@ -10,7 +10,6 @@ dependencies = [
     "chardet>=7.8.0",
     "cryptography>=51.0.1",
     "fastapi>=0.168.5",
-    "ffsubsync>=0.5.1",
     "lingua-language-detector>=2.2.0",
     "numpy>=2.5.5",
     "pysubs2>=1.9.1",
@@ -36,10 +35,6 @@ pythonpath = ["tests"]
 timeout = 120
 addopts = "-q"
 xfail_strict = true
-
-[tool.uv]
-# auditok is GPL-licensed. ffsubsync needs it only for a voice detector SubMon never selects.
-override-dependencies = ["auditok ; python_version < '0'"]
 
 [tool.ruff]
 line-length = 110

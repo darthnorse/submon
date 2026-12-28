@@ -6,7 +6,7 @@
 
 **Architecture:** A new package `submon/downloads/` joins three parts that exist from the spike: the provider adapter, the timing check and the safe file service. It is the only package that may import `submon.files`. Downloads are rows in the database, worked off one at a time by a thread of the worker, so a restart loses nothing.
 
-**Tech Stack:** As stage 1. Subliminal, ffsubsync and pysubs2 are locked already. No new dependency.
+**Tech Stack:** As stage 1. Subliminal and pysubs2 are locked already. No new dependency.
 
 **Spec:** `docs/05-DELIVERY-PLAN.md` (stage 2), `docs/03-ARCHITECTURE.md` (file service, provider pipeline, sync), `docs/decisions/0001-technical-spike.md`, `docs/decisions/provider-capabilities.md`.
 

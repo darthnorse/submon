@@ -60,7 +60,7 @@ test("a movie is found, and shows what it has and what is missing", async ({ pag
 
   await expect(lane(page, "English")).toContainText("Inside the video");
   await expect(lane(page, "Latin American Spanish")).toContainText("Inside the video, as pictures");
-  await expect(lane(page, "Swedish").getByRole("img")).toHaveAccessibleName(/^Swedish: 40 lines from 0:05/);
+  await expect(lane(page, "Swedish").getByRole("img")).toHaveAccessibleName(/^Swedish: 120 lines from 0:05/);
   await expect(lane(page, "Danish")).toContainText("Missing");
   const rows = page.getByRole("table").getByRole("row");
   await expect(rows).toHaveCount(4);
@@ -522,7 +522,7 @@ test("a movie with two versions, and one with subtitles of every kind", async ({
   await makeExample(page, submon);
   await openTitle(page, "Versions");
   const cut = page.getByRole("region", { name: "Versions (1982) Theatrical.mkv" });
-  await expect(cut.getByRole("img", { name: /^Swedish: 40 lines/ })).toBeVisible();
+  await expect(cut.getByRole("img", { name: /^Swedish: 120 lines/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "Versions (1982) Final cut.mkv" })).toContainText(
     "There is a subtitle whose language is not known.",
   );

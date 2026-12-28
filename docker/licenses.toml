@@ -11,9 +11,6 @@
 [wheels.chardet."7.8.0"]
 "mypyc/LICENSE" = { url = "https://raw.githubusercontent.com/python/mypy/v1.19.0/LICENSE", sha256 = "fdf1cd17f50e1305ed8cfd37467312d27a984648dba622cef70573b5512e4e1b" }
 
-[wheels.faust-cchardet."3.2.0"]
-"cchardet" = { url = "https://files.pythonhosted.org/packages/ce/1a/eacb35ca87e6133ee269eb60324f732e9a2933d4a4308fe2400e28eb2651/faust_cchardet-3.2.0.tar.gz", sha256 = "ffae2d6fccd414adf542931602b7b28239d6d85a22f493e54df02d6bbc7d3dcd" }
-
 [wheels.pyyaml."6.0.5"]
 "libyaml-0.2.6/LICENSE" = { url = "https://raw.githubusercontent.com/yaml/libyaml/0.2.6/License", sha256 = "c40112449f254b9753045925248313e9270efa36d226b22d82d4cc6c43c57f29" }
 

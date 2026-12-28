@@ -43,7 +43,7 @@ export function toldOf(downloads: readonly Download[], lacked: readonly string[]
 
 export type Timing = NonNullable<Download["timing"]>;
 
-const REFERENCES: Record<Timing["reference"], string> = {
+const REFERENCES: Record<NonNullable<Timing["reference"]>, string> = {
   subtitle: "a text inside the video",
   audio: "the sound of the video",
 };
@@ -52,18 +52,36 @@ const REFERENCES: Record<Timing["reference"], string> = {
 const LEAST_SHIFT = 0.05;
 const LEAST_DRIFT = 0.0005;
 
-/** What was done to the timing, and what it was compared with. */
-export function timingSaid({ verdict, reference, offset, scale, split }: Timing): string {
-  const against = REFERENCES[reference];
-  if (verdict === "already_synced") return `The timing fits ${against}.`;
-  if (verdict === "unconfirmed") return `SubMon could not confirm that the timing fits ${against}.`;
+interface Shift {
+  offset: number | null;
+  scale: number | null;
+}
+
+/** What a correction does, each way to say it: "moved … later", or "moves the text … later". */
+function shiftSaid({ offset, scale }: Shift, moved: string, adjusted: string): string {
   const changes = [];
-  if (split) changes.push("moved in parts");
   if (offset !== null && Math.abs(offset) >= LEAST_SHIFT)
-    changes.push(`moved ${Math.abs(offset).toFixed(1)} seconds ${offset > 0 ? "later" : "earlier"}`);
+    changes.push(`${moved} ${Math.abs(offset).toFixed(1)} seconds ${offset > 0 ? "later" : "earlier"}`);
   if (scale !== null && Math.abs(scale - 1) >= LEAST_DRIFT)
-    changes.push("adjusted to the speed of the video");
-  return `The timing was ${changes.join(" and ") || "corrected"}, and now fits ${against}.`;
+    changes.push(`${adjusted} the speed of the video`);
+  return changes.join(" and ");
+}
+
+export const wasMoved = (shift: Shift) => shiftSaid(shift, "moved", "adjusted to") || "corrected";
+export const moves = (shift: Shift) =>
+  shiftSaid(shift, "moves the text", "adjusts it to") || "changes the times of the text";
+
+/** What was done to the timing, and what it was compared with. */
+export function timingSaid({ verdict, reference, suggestion, too_few_lines, ...shift }: Timing): string {
+  const against = reference && REFERENCES[reference];
+  if (verdict === "already_synced") return `The timing fits ${against}.`;
+  if (verdict === "corrected") return `The timing was ${wasMoved(shift)}, and now fits ${against}.`;
+  const unsure = too_few_lines
+    ? "The timing could not be confirmed, as that takes at least 100 lines, and this subtitle has fewer."
+    : against
+      ? `SubMon could not confirm that the timing fits ${against}.`
+      : "SubMon found nothing in the video to compare the timing with.";
+  return suggestion?.is_used ? `${unsure} You chose to have it ${wasMoved(suggestion)}.` : unsure;
 }
 
 /** What the text itself says of its language, where that is not simply the one that was asked for. Related

@@ -980,15 +980,27 @@ class AnswerBody(BaseModel):
     answer: Answer
 
 
+class SuggestedTiming(BaseModel):
+    """The most likely correction where none could be confirmed. Some lines may stay wrong."""
+
+    offset: float
+    """Seconds by which it moves the text."""
+    scale: float
+    is_used: bool
+    """The owner took it."""
+
+
 class TimingItem(BaseModel):
     verdict: Literal["already_synced", "corrected", "unconfirmed"]
-    """`unconfirmed`: it may be right or wrong. It is saved as it was fetched."""
-    reference: Literal["subtitle", "audio"]
-    """What it was last compared with: a text in the video, or its sound."""
+    """`unconfirmed`: it may be right or wrong. It is saved as fetched, unless `suggestion` was used."""
+    reference: Literal["subtitle", "audio"] | None
+    """What it was compared with: a text in the video, or its sound. None when with neither."""
     offset: float | None
-    """Seconds by which it was moved. None when nothing was, or when parts were moved differently."""
+    """Seconds by which it was moved. None when nothing was."""
     scale: float | None
-    split: bool
+    suggestion: SuggestedTiming | None
+    too_few_lines: bool
+    """It has fewer lines than SubMon needs to confirm a timing."""
 
 
 class DownloadItem(BaseModel):

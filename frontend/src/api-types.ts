@@ -862,7 +862,7 @@ export interface components {
             without?: number[];
         };
         /** @enum {string} */
-        Answer: "save" | "discard";
+        Answer: "save" | "save_corrected" | "discard";
         /** AnswerBody */
         AnswerBody: {
             answer: components["schemas"]["Answer"];
@@ -2289,6 +2289,18 @@ export interface components {
             name_language: string | null;
             detected: components["schemas"]["Detected"] | null;
         };
+        /**
+         * SuggestedTiming
+         * @description The most likely correction where none could be confirmed. Some lines may stay wrong.
+         */
+        SuggestedTiming: {
+            /** Offset */
+            offset: number;
+            /** Scale */
+            scale: number;
+            /** Is Used */
+            is_used: boolean;
+        };
         /** Suggestion */
         Suggestion: {
             /** Name */
@@ -2303,17 +2315,15 @@ export interface components {
              * @enum {string}
              */
             verdict: "already_synced" | "corrected" | "unconfirmed";
-            /**
-             * Reference
-             * @enum {string}
-             */
-            reference: "subtitle" | "audio";
+            /** Reference */
+            reference: ("subtitle" | "audio") | null;
             /** Offset */
             offset: number | null;
             /** Scale */
             scale: number | null;
-            /** Split */
-            split: boolean;
+            suggestion: components["schemas"]["SuggestedTiming"] | null;
+            /** Too Few Lines */
+            too_few_lines: boolean;
         };
         /** TitleChange */
         TitleChange: {

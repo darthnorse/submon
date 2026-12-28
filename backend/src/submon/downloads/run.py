@@ -17,7 +17,8 @@ from submon.media import MediaError, MediaInfo, SubtitleTrack, extract_text, pro
 from submon.names.tags import form_of
 from submon.process import Cancelled
 from submon.sync.cues import CueError, TimedText
-from submon.sync.service import Reference, ReferenceKind, SyncResult, Verdict, check_sync
+from submon.sync.evidence import FEWEST_LINES
+from submon.sync.service import TOO_FEW_LINES, Reference, ReferenceKind, SyncResult, Verdict, check_sync
 
 __all__ = ["Cancelled", "Ended", "Files", "check_timing", "read_subtitle"]
 
@@ -109,9 +110,13 @@ def read_subtitle(content: bytes) -> TimedText:
         raise Ended("not_subtitle") from None
     if len(spans) > _MOST_CUES:
         raise Ended("too_large")
-    if sum(end > start for start, end in spans) < _FEWEST_CUES:
+    if _lines(timed) < _FEWEST_CUES:
         raise Ended("too_few_lines")
     return timed
+
+
+def _lines(timed: TimedText) -> int:
+    return sum(end > start for start, end in timed.spans())
 
 
 def check_timing(
@@ -119,10 +124,14 @@ def check_timing(
 ) -> SyncResult:
     """Compares it with the text in the video first, and then with its sound. Raises Cancelled.
 
-    The result is that of the last comparison. `refused` says only that the timing could not be confirmed.
+    `refused` says only that the timing could not be confirmed. The result is then that of the first
+    comparison with a suggestion, or else of the last.
     """
     end = monotonic() + limit
-    result = SyncResult(Verdict.REFUSED, ReferenceKind.AUDIO, "nothing to compare with")
+    if _lines(read_subtitle(subtitle)) < FEWEST_LINES:
+        # It would be refused anyway, but only after the whole video was read.
+        return SyncResult(Verdict.REFUSED, None, TOO_FEW_LINES)
+    result = SyncResult(Verdict.REFUSED, None, "nothing to compare with")
     try:
         info = probe(video, cancel=cancel)
     except MediaError:
@@ -138,12 +147,17 @@ def check_timing(
             except MediaError:
                 continue
             reference = Reference(text, ReferenceKind.SUBTITLE)
-            result = check_sync(file, reference, timeout=end - monotonic(), cancel=cancel)
+            result = _likelier(result, check_sync(file, reference, timeout=end - monotonic(), cancel=cancel))
             if result.verdict is not Verdict.REFUSED:
                 return result
         if info.audio and (left := end - monotonic()) > 0:
-            result = check_sync(file, Reference(video, ReferenceKind.AUDIO), timeout=left, cancel=cancel)
+            sound = Reference(video, ReferenceKind.AUDIO)
+            result = _likelier(result, check_sync(file, sound, timeout=left, cancel=cancel))
     return result
+
+
+def _likelier(before: SyncResult, now: SyncResult) -> SyncResult:
+    return before if before.suggestion and now.verdict is Verdict.REFUSED else now
 
 
 def _texts(info: MediaInfo) -> list[SubtitleTrack]:

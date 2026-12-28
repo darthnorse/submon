@@ -38,6 +38,8 @@ LIMITS = {
 }
 """Chosen on the six films of `spike/bench_sync_real.py`. How they did on others is in decision 0001."""
 
+TOO_FEW_LINES = "the subtitle has too few cues"
+
 LEFT_ALONE = {ReferenceKind.SUBTITLE: 0.3, ReferenceKind.AUDIO: 0.5}
 """Seconds. Subtitles that fit come up to 0.5 s before the speech, so moving by less makes none better."""
 
@@ -54,14 +56,13 @@ class Suggestion:
 @dataclass(frozen=True)
 class SyncResult:
     verdict: Verdict
-    reference: ReferenceKind
+    reference: ReferenceKind | None
+    """None when it was compared with nothing."""
     reason: str
     confidence: float | None = None
     """Share of the lines in stretches that want the same shift."""
     offset: float | None = None
     scale: float | None = None
-    split: bool = False
-    """Always False: parts are no longer moved differently."""
     content: bytes | None = None
     """Only of a confirmed correction, so that nobody saves a guess by mistake."""
     suggestion: Suggestion | None = None
@@ -145,7 +146,7 @@ def _usable_spans(timed: TimedText, name: str) -> list[Span]:
     if spans and max(map(max, spans)) > MAX_SECONDS:
         raise impossible
     if sum(end > start for start, end in spans) < FEWEST_LINES:
-        raise SyncError(f"the {name} has too few cues")
+        raise SyncError(TOO_FEW_LINES if name == "subtitle" else f"the {name} has too few cues")
     return spans
 
 

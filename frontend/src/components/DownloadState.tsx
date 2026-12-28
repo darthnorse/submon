@@ -10,7 +10,7 @@ import {
   useAction,
 } from "../api";
 import { Button } from "./Button";
-import { isRarelyKnown, languageSaid, RARELY_KNOWN, timingSaid } from "./downloads";
+import { isRarelyKnown, languageSaid, moves, RARELY_KNOWN, timingSaid } from "./downloads";
 import { Failure } from "./Failure";
 import type { Names } from "./LanguageTag";
 import { Path } from "./Path";
@@ -18,7 +18,7 @@ import { Repair } from "./Repair";
 import { whyNotSaved } from "./reasons";
 import { isolated, parted, when } from "./text";
 
-type Answer = "save" | "discard";
+type Answer = "save" | "save_corrected" | "discard";
 
 interface Props {
   download: Download;
@@ -130,19 +130,32 @@ interface QuestionProps {
   change: { busy: boolean; start: (answer: Answer) => void };
 }
 
-const CHOICES: readonly (readonly [Answer, string])[] = [
+type Choices = readonly (readonly [Answer, string])[];
+const CHOICES: Choices = [
   ["save", "Save it anyway"],
+  ["discard", "Discard"],
+];
+const WITH_CORRECTION: Choices = [
+  ["save_corrected", "Save with this correction"],
+  ["save", "Save it as it is"],
   ["discard", "Discard"],
 ];
 
 function Question({ download, names, change }: QuestionProps) {
   const { question, timing } = download;
   const isUnsure = timing?.verdict === "unconfirmed";
+  const suggestion = timing?.suggestion;
   return (
     <>
       {question !== "timing_unconfirmed" && <p className="need">{languageSaid(download, names.of)}</p>}
       {timing && (question === "timing_unconfirmed" || isUnsure) && (
         <p className={question === "timing_unconfirmed" ? "need" : undefined}>{timingSaid(timing)}</p>
+      )}
+      {suggestion && (
+        <p>
+          There is a correction that is likely, but not certain: it {moves(suggestion)}. Even then some lines
+          may stay wrong.
+        </p>
       )}
       <p>
         {isUnsure
@@ -150,7 +163,7 @@ function Question({ download, names, change }: QuestionProps) {
           : "If you save it, you can undo it."}
       </p>
       <div className="buttons">
-        {CHOICES.map(([answer, text]) => (
+        {(suggestion ? WITH_CORRECTION : CHOICES).map(([answer, text]) => (
           <Button key={answer} held={change.busy} onClick={() => change.start(answer)}>
             {text}
           </Button>

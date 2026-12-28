@@ -26,7 +26,7 @@ RUST = re.compile(rb"/rustc/([0-9a-f]{40})/")
 KNOWN = tomllib.loads(Path(__file__).with_suffix(".toml").read_text())
 
 # Compiled, but of their own code only, or with the texts of what they contain in the wheel itself.
-COMPLETE = {"charset-normalizer", "markupsafe", "numpy", "sqlalchemy", "webrtcvad-wheels"}
+COMPLETE = {"charset-normalizer", "markupsafe", "numpy", "sqlalchemy"}
 
 # What Rust's library links into a program for Linux.
 RUST_CRATES = {
@@ -78,10 +78,7 @@ def write(folder: Path, files: dict[str, bytes]) -> None:
 
 def write_known(folder: Path, entries: dict[str, dict[str, str]]) -> None:
     for name, source in entries.items():
-        if source["url"].endswith(".tar.gz"):
-            write(folder / name, from_archive(**source))
-        else:
-            write(folder, {name: fetch(**source)})
+        write(folder, {name: fetch(**source)})
 
 
 def write_crate(folder: Path, name: str, version: str, sha256: str) -> None:

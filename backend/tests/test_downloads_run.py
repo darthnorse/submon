@@ -50,7 +50,7 @@ from submon.media import probe
 from submon.profiles.coverage import refresh, save_policy
 from submon.profiles.model import Policy, Rule
 from submon.providers.base import Candidate, FailureKind, MediaKind, ProviderFailure, Work
-from submon.sync.service import ReferenceKind, SyncResult, Verdict
+from submon.sync.service import TOO_FEW_LINES, ReferenceKind, Suggestion, SyncResult, Verdict, time_limit
 from submon.worker.checkers import Checkers
 from submon.worker.schedule import request_scan
 
@@ -347,6 +347,83 @@ def test_timing_that_cannot_be_confirmed(shelf: Shelf, quick: Callable[[SyncResu
     assert (done["state"], done["timing"]["verdict"]) == ("saved", "unconfirmed")
     assert shelf.beside == {f"{NAME}.sv.srt": shelf.site.content}
     shelf.refused("POST", f"/downloads/{done['id']}/answer", {"answer": "save"}, 409, "nothing_asked")
+
+
+MOVED = to_srt(shift(SWEDISH, 3)).encode()
+SUGGESTING = replace(UNSURE, suggestion=Suggestion(3.0, 1.0, MOVED))
+
+
+def test_a_likely_correction_is_offered_and_named(shelf: Shelf, quick: Callable[[SyncResult], None]) -> None:
+    quick(SUGGESTING)
+    done = shelf.fetch()
+    assert (done["state"], done["question"]) == ("asking", "timing_unconfirmed")
+    assert done["timing"]["suggestion"] == {"offset": 3.0, "scale": 1.0, "is_used": False}
+    assert (done["timing"]["verdict"], done["timing"]["offset"]) == ("unconfirmed", None)
+    done = shelf.answer(done["id"], "save_corrected")
+    assert (done["state"], done["timing"]["verdict"]) == ("saved", "unconfirmed")
+    assert done["timing"]["suggestion"]["is_used"] is True
+    assert shelf.beside == {f"{NAME}.sv.srt": MOVED}
+    with sessions_of(shelf.client)() as db:
+        row = db.scalars(select(Download)).one()
+        assert (row.content, row.corrected) == (None, None)
+        detail = db.scalars(select(Event)).one().detail
+    assert (detail["timing"], detail["suggestion"]) == ("unconfirmed", done["timing"]["suggestion"])
+
+
+@pytest.mark.parametrize("answer", ["save", "discard"])
+def test_a_likely_correction_is_never_taken_unasked(
+    shelf: Shelf, quick: Callable[[SyncResult], None], answer: str
+) -> None:
+    quick(SUGGESTING)
+    done = shelf.answer(shelf.fetch()["id"], answer)
+    assert done["timing"]["suggestion"]["is_used"] is False
+    assert shelf.beside == ({f"{NAME}.sv.srt": shelf.site.content} if answer == "save" else {})
+    with sessions_of(shelf.client)() as db:
+        assert db.scalars(select(Download)).one().corrected is None
+
+
+def test_without_a_likely_correction_none_can_be_saved(
+    shelf: Shelf, quick: Callable[[SyncResult], None]
+) -> None:
+    quick(UNSURE)
+    done = shelf.fetch()
+    assert done["timing"]["suggestion"] is None
+    path = f"/downloads/{done['id']}/answer"
+    shelf.refused("POST", path, {"answer": "save_corrected"}, 409, "nothing_suggested")
+    assert shelf.work()["state"] == "asking"
+
+
+def test_the_limit_grows_with_the_video(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two texts and the sound are a pass over the file each."""
+    limits: list[float] = []
+
+    def note(*_: object, limit: float, **__: object) -> SyncResult:
+        limits.append(limit)
+        return IN_SYNC
+
+    monkeypatch.setattr(run, "check_timing", note)
+    shelf.fetch()
+    assert limits == [3 * time_limit(shelf.video.stat().st_size)]
+
+
+def test_a_correction_that_a_text_suggests_outlives_the_sound(
+    film: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    likely = replace(UNSURE, reference=ReferenceKind.SUBTITLE, suggestion=Suggestion(2.0, 1.0, MOVED))
+    results = {ReferenceKind.SUBTITLE: likely, ReferenceKind.AUDIO: UNSURE}
+    monkeypatch.setattr(run, "check_sync", lambda _, reference, **__: results[reference.kind])
+    assert timing(film, SWEDISH) == likely
+    results[ReferenceKind.AUDIO] = IN_SYNC
+    assert timing(film, SWEDISH) == IN_SYNC
+
+
+def test_too_few_lines_cost_no_look_at_the_video(film: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise AssertionError("the video was read")
+
+    monkeypatch.setattr(run, "probe", fail)
+    result = timing(film, SWEDISH[:99])
+    assert (result.verdict, result.reference, result.reason) == (Verdict.REFUSED, None, TOO_FEW_LINES)
 
 
 def test_what_is_discarded_leaves_nothing(shelf: Shelf, quick: Callable[[SyncResult], None]) -> None:

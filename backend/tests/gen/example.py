@@ -13,6 +13,9 @@ from gen.subtitles import BILINGUAL_LAYOUTS, Cue, make_cues, make_pgs, to_srt, w
 INJECTION = '<img src=x onerror="document.title=1">'
 FILMS = 36
 """More than one page of them."""
+LINES = 120
+"""Of each subtitle. SubMon confirms no timing with fewer than 100."""
+_SECONDS = 560
 
 
 @dataclass
@@ -52,13 +55,13 @@ def make_example(folder: Path) -> None:
     english, spanish = _srt("en"), _srt("es")
     plain = [SubSpec(english, "srt", "eng")]
     clips = {
-        "one.mkv": MediaSpec(200, [AudioSpec("eng")], plain),
+        "one.mkv": MediaSpec(_SECONDS, [AudioSpec("eng")], plain),
         "two.mkv": MediaSpec(
-            200, [AudioSpec("eng")], [*plain, SubSpec(spanish, "srt", "spa", title="Latino")]
+            _SECONDS, [AudioSpec("eng")], [*plain, SubSpec(spanish, "srt", "spa", title="Latino")]
         ),
-        "silent.mkv": MediaSpec(200, [AudioSpec("swe")]),
+        "silent.mkv": MediaSpec(_SECONDS, [AudioSpec("swe")]),
         "many.mkv": MediaSpec(
-            200,
+            _SECONDS,
             [AudioSpec("eng", default=True), AudioSpec("eng", title="Commentary"), AudioSpec("fre")],
             [
                 *(SubSpec(english, "srt", "eng", title="SDH", hearing_impaired=True), *plain),
@@ -201,15 +204,15 @@ def _episodes() -> list[tuple[int, int, tuple[str, ...], str, str]]:
 
 def lines_of_example(file_name: str) -> list[Cue]:
     """The English text inside the videos that have one."""
-    return make_cues("en", count=40, seed=1)
+    return make_cues("en", count=LINES, seed=1)
 
 
 def _srt(language: str) -> str:
-    return to_srt(make_cues(language, count=40, seed=1))
+    return to_srt(make_cues(language, count=LINES, seed=1))
 
 
 def _mixed() -> str:
-    first, second = ([cue.text for cue in make_cues(each, count=40, seed=2)] for each in ("en", "sv"))
+    first, second = ([cue.text for cue in make_cues(each, count=LINES, seed=2)] for each in ("en", "sv"))
     return to_srt(with_texts(BILINGUAL_LAYOUTS["alternating"](first, second)))
 
 

@@ -202,7 +202,6 @@ licences are as stated in each package's own metadata.
 | Package | Version | Licence |
 | --- | --- | --- |
 | **chardet** | 7.8.0 | 0BSD |
-| **ffsubsync** | 0.5.1 | MIT |
 | **lingua-language-detector** | 2.2.0 | Apache-2.0 |
 | **numpy** | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
 | **pysubs2** | 1.9.1 | MIT |
@@ -218,37 +217,27 @@ licences are as stated in each package's own metadata.
 | defusedxml | 0.7.1 | PSF-2.0 |
 | dogpile-cache | 1.5.0 | MIT |
 | enzyme | 0.5.2 | MIT |
-| faust-cchardet | 3.2.0 | MPL-1.1 OR GPL-2.0-or-later OR LGPL-2.1-or-later |
-| ffmpeg-python | 0.2.0 | Apache-2.0 |
-| future | 1.0.0 | MIT |
 | guessit | 4.5.5 | LGPL-3.0-or-later |
 | idna | 3.22 | BSD-3-Clause |
 | knowit | 0.8.2 | MIT |
-| markdown-it-py | 4.4.0 | MIT |
-| mdurl | 0.1.2 | MIT |
 | platformdirs | 4.16.0 | MIT |
 | pygments | 2.21.1 | BSD-2-Clause |
 | pymediainfo | 8.0.0 | MIT |
 | python-dateutil | 4.0.0 | BSD-3-Clause |
 | pyyaml | 6.0.5 | MIT |
 | rebulk | 6.0.6 | MIT |
-| rich | 15.0.0 | MIT |
 | soupsieve | 4.1.6 | MIT |
 | srt | 3.5.3 | MIT |
 | stevedore | 5.10.0 | Apache-2.0 |
 | tomlkit | 0.15.3 | MIT |
-| tqdm | 4.70.2 | MPL-2.0 AND MIT |
 | trakit | 0.7.0 | MIT |
 | typing-extensions | 4.16.0 | PSF-2.0 |
 | tzdata | 2026.6 | Apache-2.0 |
 | urllib3 | 2.8.1 | MIT |
-| webrtcvad-wheels | 2.0.14.post1 | MIT |
 
-- **ffsubsync is no longer used** and can be removed, with webrtcvad-wheels and the exclusion of auditok (GPL-3.0) that it
-  needs. Until then, the Docker image must be built with uv, where that exclusion works.
-- **Silero VAD's weights** (MIT) are part of SubMon's own package. Their licence text has to be in the image.
-- guessit is LGPL-3.0-or-later and faust-cchardet offers MPL, GPL or LGPL. Both are used unmodified as separate
-  packages. Include their licence texts in the image.
+- ffsubsync was removed with all that only it needed, and the exclusion of auditok (GPL-3.0) with it.
+- **Silero VAD's weights** (MIT) are part of SubMon's own package. Their licence text and origin are in the image.
+- guessit is LGPL-3.0-or-later. It is used unmodified as a separate package, with its licence text in the image.
 
 ### FFmpeg plan
 
