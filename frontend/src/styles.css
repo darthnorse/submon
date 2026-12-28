@@ -697,6 +697,14 @@ input[type="radio"] {
 .rows-of-fields .field > span {
   color: inherit;
 }
+.rows-of-fields .hinted {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.rows-of-fields .hinted > .field {
+  padding-bottom: 4px;
+  border-bottom: 0;
+}
 .pause {
   display: grid;
   justify-items: start;

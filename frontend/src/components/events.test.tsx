@@ -159,13 +159,14 @@ test("a changed profile and changed settings are told in words", () => {
     place: null,
     detail: {
       type: "settings",
-      from: { schedule: "nightly", probe_workers: 2, paused: false },
-      to: { schedule: "manual", probe_workers: 4, paused: true },
+      from: { schedule: "nightly", probe_workers: 2, paused: false, timing_check: "always" },
+      to: { schedule: "manual", probe_workers: 4, paused: true, timing_check: "never" },
     },
   });
   expect(settings).toContain("Look for changesEvery night at 04:00, now Only when I ask");
   expect(settings).toContain("Videos read at once2, now 4");
   expect(settings).toContain("PausedNo, now Yes");
+  expect(settings).toContain("Check the timing of downloadsAlways, now Never");
   const folders = opened({
     kind: "profile_folders_changed",
     actor: "owner",

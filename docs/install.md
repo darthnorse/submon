@@ -227,6 +227,13 @@ one folder if you like.
 
 A film or an episode with a missing subtitle now has the button *Search*.
 
+### When the timing is checked
+
+SubMon compares each subtitle it downloads with the video and moves the text when it comes too early or too late. For
+that it can read the whole video, which takes minutes for a large one on a slow disk. In *Settings*, then *Reading*, you
+can turn that off for all downloads, or only for those that the site knows for exactly your file. A subtitle that was
+saved without it says *Timing not checked*. Its language is checked in any case.
+
 If your media server does not show a new subtitle at once, let it scan its library.
 
 ## Good to know

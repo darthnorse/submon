@@ -106,7 +106,7 @@ function Said({ download }: { download: Download }) {
     case "fetching":
       return `Fetching the ${name} subtitle…`;
     case "checking":
-      return "Checking its language and timing. For a long film this can take some minutes.";
+      return "Checking it. If that includes the timing, a long film can take some minutes.";
     case "asking":
       return `The ${name} subtitle is here, but not saved yet.`;
     case "saving":

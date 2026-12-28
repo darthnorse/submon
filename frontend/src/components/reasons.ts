@@ -451,6 +451,12 @@ export const SCHEDULES: Record<Settings["schedule"], string> = {
   manual: "Only when I ask",
 };
 
+export const TIMING_CHECKS: Record<Settings["timing_check"], string> = {
+  always: "Always",
+  unless_exact_file: "Unless it was made for this file",
+  never: "Never",
+};
+
 export const PROFILE_OPTIONS = {
   count_text: "Subtitles as text",
   count_picture: "Subtitles as pictures",

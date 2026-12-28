@@ -73,6 +73,7 @@ export const moves = (shift: Shift) =>
 
 /** What was done to the timing, and what it was compared with. */
 export function timingSaid({ verdict, reference, suggestion, too_few_lines, ...shift }: Timing): string {
+  if (verdict === "not_checked") return "Timing not checked.";
   const against = reference && REFERENCES[reference];
   if (verdict === "already_synced") return `The timing fits ${against}.`;
   if (verdict === "corrected") return `The timing was ${wasMoved(shift)}, and now fits ${against}.`;

@@ -439,6 +439,7 @@ const settings = {
   language_workers: 2,
   schedule: "nightly",
   paused: false,
+  timing_check: "always",
   most_probe_workers: 16,
   most_language_workers: 8,
 };
@@ -461,6 +462,25 @@ test("only changed settings are saved, and a change made meanwhile is kept", asy
   expect(sent.map(({ body }) => body)).toEqual([{ probe_workers: 6 }]);
   expect(videos.value).toBe("6");
   expect(screen.getByLabelText<HTMLSelectElement>("Look for changes").value).toBe("manual");
+});
+
+test("when the timing is checked can be chosen, and what that costs is said", async () => {
+  const sent = open("reading", {
+    "GET /settings": () => [200, settings],
+    "PATCH /settings": () => [200, { ...settings, timing_check: "never" }],
+  });
+  const choice = await screen.findByLabelText<HTMLSelectElement>("Check the timing of downloads");
+  expect([...choice.options].map(({ text }) => text)).toEqual([
+    "Always",
+    "Unless it was made for this file",
+    "Never",
+  ]);
+  expect(document.getElementById(choice.getAttribute("aria-describedby") ?? "")?.textContent).toContain(
+    "read the whole video",
+  );
+  type("Check the timing of downloads", "never");
+  await press("Save");
+  await waitFor(() => expect(sent.map(({ body }) => body)).toEqual([{ timing_check: "never" }]));
 });
 
 test("reading is paused and goes on", async () => {

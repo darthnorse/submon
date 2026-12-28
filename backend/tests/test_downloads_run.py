@@ -393,6 +393,62 @@ def test_without_a_likely_correction_none_can_be_saved(
     assert shelf.work()["state"] == "asking"
 
 
+NOT_CHECKED = {
+    "verdict": "not_checked",
+    "reference": None,
+    "offset": None,
+    "scale": None,
+    "suggestion": None,
+    "too_few_lines": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("setting", "same_file", "is_checked"),
+    [
+        ("always", True, True),
+        ("unless_exact_file", True, False),
+        ("unless_exact_file", False, True),
+        ("never", True, False),
+        ("never", False, False),
+    ],
+)
+def test_the_owner_says_when_the_timing_is_checked(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, setting: str, same_file: bool, is_checked: bool
+) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(run, "check_timing", lambda *_, **__: calls.append(1) or UNSURE)
+    shelf.site.candidates = [candidate(same_file=same_file)]
+    shelf.ask("PATCH", "/settings", {"timing_check": setting})
+    done = shelf.fetch()
+    assert len(calls) == is_checked
+    if is_checked:
+        assert (done["state"], done["question"]) == ("asking", "timing_unconfirmed")
+        return
+    assert (done["state"], done["question"], done["timing"]) == ("saved", None, NOT_CHECKED)
+    assert shelf.beside == {f"{NAME}.sv.srt": shelf.site.content}
+    with sessions_of(shelf.client)() as db:
+        [detail] = [event.detail for event in db.scalars(select(Event)) if event.kind == "subtitle_saved"]
+    assert (detail["timing"], "compared_with" in detail) == ("not_checked", False)
+
+
+def test_the_language_is_checked_in_all_cases(shelf: Shelf) -> None:
+    shelf.ask("PATCH", "/settings", {"timing_check": "never"})
+    shelf.site.content = to_srt(TRUTH).encode()
+    done = shelf.fetch()
+    assert (done["state"], done["question"]) == ("asking", "other_language")
+    assert done["timing"] == NOT_CHECKED
+
+
+def test_the_setting_counts_when_the_check_would_begin(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    def detect_and_change_it(_: object, content: bytes) -> Any:
+        shelf.ask("PATCH", "/settings", {"timing_check": "never"})
+        return detect_language(content)
+
+    monkeypatch.setattr(Checkers, "detect", detect_and_change_it)
+    assert shelf.fetch()["timing"]["verdict"] == "not_checked"
+
+
 def test_the_limit_grows_with_the_video(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
     """Two texts and the sound are a pass over the file each."""
     limits: list[float] = []

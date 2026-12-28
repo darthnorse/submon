@@ -2233,6 +2233,7 @@ export interface components {
             schedule?: components["schemas"]["Schedule"] | null;
             /** Paused */
             paused?: boolean | null;
+            timing_check?: components["schemas"]["TimingCheck"] | null;
         };
         /** SettingsItem */
         SettingsItem: {
@@ -2243,6 +2244,7 @@ export interface components {
             schedule: components["schemas"]["Schedule"];
             /** Paused */
             paused: boolean;
+            timing_check: components["schemas"]["TimingCheck"];
             /** Most Probe Workers */
             most_probe_workers: number;
             /** Most Language Workers */
@@ -2308,13 +2310,15 @@ export interface components {
             /** Conflict */
             conflict: ("taken" | "twice") | null;
         };
+        /** @enum {string} */
+        TimingCheck: "always" | "unless_exact_file" | "never";
         /** TimingItem */
         TimingItem: {
             /**
              * Verdict
              * @enum {string}
              */
-            verdict: "already_synced" | "corrected" | "unconfirmed";
+            verdict: "already_synced" | "corrected" | "unconfirmed" | "not_checked";
             /** Reference */
             reference: ("subtitle" | "audio") | null;
             /** Offset */

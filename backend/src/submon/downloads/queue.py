@@ -44,6 +44,7 @@ from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
 from submon.sync.service import TOO_FEW_LINES, SyncResult, Verdict, time_limit
 from submon.worker.checkers import CheckerFailed, Checkers
+from submon.worker.schedule import read_settings
 
 _log = logging.getLogger(__name__)
 
@@ -406,17 +407,7 @@ class Downloads:
         if detected.reason is DetectionReason.UNREADABLE:
             raise Ended("not_subtitle")
 
-        # Two texts in the video and its sound are a pass over the file each.
-        limit = 3 * time_limit(place.seen.size)
-
-        def compare(video: Path) -> SyncResult:
-            return run.check_timing(video, content, ending, cancel=self._stopping, limit=limit)
-
-        try:
-            timing = place.seen.read(compare)
-        except NotAsSeen:
-            self._require_video(place)
-            raise Ended("video_changed") from None
+        timing = self._compare(place, content, ending) if self._wants_timing(row) else None
         question = _question(row.language, detected, timing)
         self._store(
             id,
@@ -425,11 +416,29 @@ class Downloads:
             state=DownloadState.ASKING if question else DownloadState.SAVING,
             question=question,
             ending=ending,
-            content=timing.content or content,
+            content=(timing and timing.content) or content,
             detected={name: getattr(detected, name) for name in _DETECTED},
-            corrected=timing.suggestion.content if timing.suggestion else None,
+            corrected=timing.suggestion.content if timing and timing.suggestion else None,
             sync=_told_of(timing),
         )
+
+    def _wants_timing(self, row: Download) -> bool:
+        with self._sessions() as db:
+            wanted = read_settings(db).timing_check
+        return wanted == "always" or (wanted == "unless_exact_file" and not row.candidate.get("same_file"))
+
+    def _compare(self, place: _Place, content: bytes, ending: str) -> SyncResult:
+        # Two texts in the video and its sound are a pass over the file each.
+        limit = 3 * time_limit(place.seen.size)
+
+        def compare(video: Path) -> SyncResult:
+            return run.check_timing(video, content, ending, cancel=self._stopping, limit=limit)
+
+        try:
+            return place.seen.read(compare)
+        except NotAsSeen:
+            self._require_video(place)
+            raise Ended("video_changed") from None
 
     def _save(self, id: int) -> None:
         with self._sessions() as db:
@@ -606,8 +615,11 @@ _DETECTED = ("language", "reason", "confidence", "runner_up")
 _TIMING = ("reference", "reason", "confidence", "offset", "scale")
 
 
-def _told_of(timing: SyncResult) -> dict[str, Any]:
-    """What is kept of a comparison, without the texts."""
+def _told_of(timing: SyncResult | None) -> dict[str, Any]:
+    """What is kept of a comparison, without the texts. None: there was none."""
+    if timing is None:
+        nothing = dict.fromkeys((*_TIMING, "suggestion"))
+        return nothing | {"verdict": "not_checked", "too_few_lines": False}
     likely = timing.suggestion
     return {name: getattr(timing, name) for name in _TIMING} | {
         "verdict": "unconfirmed" if timing.verdict is Verdict.REFUSED else timing.verdict,
@@ -691,9 +703,9 @@ def _event(row: Download, kind: EventKind, about: dict[str, Any]) -> Event:
     )
 
 
-def _question(language: str, detected: LanguageResult, timing: SyncResult) -> Question | None:
+def _question(language: str, detected: LanguageResult, timing: SyncResult | None) -> Question | None:
     """The language first, as the more serious one. The owner is asked once, and sees both."""
     resolved = resolve_language(language, detected)
     if resolved.needs_review:
         return "mixed_languages" if resolved.reason == DetectionReason.MIXED else "other_language"
-    return "timing_unconfirmed" if timing.verdict is Verdict.REFUSED else None
+    return "timing_unconfirmed" if timing and timing.verdict is Verdict.REFUSED else None

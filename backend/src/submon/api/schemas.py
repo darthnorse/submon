@@ -40,7 +40,7 @@ from submon.profiles.coverage import Tally
 from submon.profiles.model import CoverageReason
 from submon.servers.base import ErrorCode
 from submon.servers.user_sign_in import WithUsers
-from submon.worker.schedule import Schedule
+from submon.worker.schedule import Schedule, TimingCheck
 
 
 def _is_text[Value: (str, SecretStr)](value: Value) -> Value:
@@ -373,6 +373,8 @@ class SettingsItem(BaseModel):
     language_workers: int
     schedule: Schedule
     paused: bool
+    timing_check: TimingCheck
+    """Of downloads. One that the owner asks for himself is always made."""
     most_probe_workers: int
     most_language_workers: int
 
@@ -386,6 +388,7 @@ class SettingsChange(BaseModel):
     language_workers: StrictInt | None = None
     schedule: Schedule | None = None
     paused: StrictBool | None = None
+    timing_check: TimingCheck | None = None
 
 
 class Counts(BaseModel):
@@ -991,8 +994,9 @@ class SuggestedTiming(BaseModel):
 
 
 class TimingItem(BaseModel):
-    verdict: Literal["already_synced", "corrected", "unconfirmed"]
-    """`unconfirmed`: it may be right or wrong. It is saved as fetched, unless `suggestion` was used."""
+    verdict: Literal["already_synced", "corrected", "unconfirmed", "not_checked"]
+    """`unconfirmed`: it may be right or wrong. It is saved as fetched, unless `suggestion` was used.
+    `not_checked`: as the owner wants it in the settings, so nothing is known of it."""
     reference: Literal["subtitle", "audio"] | None
     """What it was compared with: a text in the video, or its sound. None when with neither."""
     offset: float | None

@@ -3,7 +3,14 @@ import type { Download, EventKind, HistoryEvent, Settings } from "../api";
 import { type Timing, timingSaid } from "./downloads";
 import { countedName, type Names } from "./LanguageTag";
 import { Path } from "./Path";
-import { EVENT_REASONS, type HEARING_IMPAIRED, optionSaid, PROFILE_OPTIONS, SCHEDULES } from "./reasons";
+import {
+  EVENT_REASONS,
+  type HEARING_IMPAIRED,
+  optionSaid,
+  PROFILE_OPTIONS,
+  SCHEDULES,
+  TIMING_CHECKS,
+} from "./reasons";
 import { isolated } from "./text";
 
 /** What the backend stores with an event, by its kind. Any of it can be missing in an older one. */
@@ -116,6 +123,7 @@ const SETTINGS: { [Name in keyof Settings]?: [label: string, said?: (value: Sett
   schedule: ["Look for changes", (value) => SCHEDULES[value]],
   probe_workers: ["Videos read at once"],
   language_workers: ["Subtitles checked at once"],
+  timing_check: ["Check the timing of downloads", (value) => TIMING_CHECKS[value]],
   paused: ["Paused", (value) => (value ? "Yes" : "No")],
 };
 
@@ -180,7 +188,9 @@ function savedRows(saved: Saved, names: Names): Row[] {
   return [
     ...(language ? [["Language", <bdi key="language">{countedName(names, language)}</bdi>] as Row] : []),
     // An older one has the verdict alone.
-    ...(timing && (reference || verdict === "unconfirmed") ? [["Timing", timingSaid(timing)] as Row] : []),
+    ...(timing && (reference || verdict === "unconfirmed" || verdict === "not_checked")
+      ? [["Timing", timingSaid(timing)] as Row]
+      : []),
     ...(confirmed ? [["Your answer", CONFIRMED[confirmed]] as Row] : []),
   ];
 }

@@ -1638,11 +1638,13 @@ def test_request_does_not_trust_a_scan_that_was_loaded_before(films: Path, sessi
 def test_settings_that_make_no_sense(sessions: Sessions) -> None:
     with sessions() as db:
         assert read_settings(db) == Settings(4, 4, "nightly", False)
-    set_to(sessions, probe_workers=16, language_workers=8, schedule="manual", paused=True)
+    set_to(
+        sessions, probe_workers=16, language_workers=8, schedule="manual", paused=True, timing_check="never"
+    )
     with sessions() as db:
-        assert read_settings(db) == Settings(16, 8, "manual", True)
+        assert read_settings(db) == Settings(16, 8, "manual", True, "never")
     for values in (
-        {"probe_workers": 17, "language_workers": 9, "schedule": "hourly", "paused": 2},
+        {"probe_workers": 17, "language_workers": 9, "schedule": "hourly", "paused": 2, "timing_check": True},
         {"probe_workers": 0, "language_workers": True, "schedule": None, "paused": "no"},
         {"probe_workers": "4", "language_workers": 2.5, "schedule": ["manual"], "paused": None},
     ):

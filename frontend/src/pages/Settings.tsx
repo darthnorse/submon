@@ -36,7 +36,7 @@ import { Heading } from "../components/Heading";
 import { PAUSED_TEXT, PauseButton } from "../components/Progress";
 import { ProviderAccount } from "../components/ProviderAccount";
 import { isScanning, RootFolder, UNFINISHED } from "../components/RootFolder";
-import { SCHEDULES } from "../components/reasons";
+import { SCHEDULES, TIMING_CHECKS } from "../components/reasons";
 import { optionsOf, Select } from "../components/Select";
 import { ServerStatus } from "../components/ServerStatus";
 import { leaveEverywhere } from "../components/signOut";
@@ -381,7 +381,7 @@ function Reading() {
 
 const upTo = (most: number) => Array.from({ length: most }, (_, n) => [`${n + 1}`, `${n + 1}`] as const);
 
-type Changes = Partial<Pick<Values, "probe_workers" | "language_workers" | "schedule">>;
+type Changes = Partial<Pick<Values, "probe_workers" | "language_workers" | "schedule" | "timing_check">>;
 
 function ReadingForm({ stored }: { stored: Values }) {
   const [changes, setChanges] = useState<Changes>({});
@@ -431,6 +431,13 @@ function ReadingForm({ stored }: { stored: Values }) {
             value={`${values.language_workers}`}
             options={upTo(stored.most_language_workers)}
             onChange={(chosen) => change({ language_workers: Number(chosen) })}
+          />
+          <Select
+            label="Check the timing of downloads"
+            value={values.timing_check}
+            options={optionsOf(TIMING_CHECKS)}
+            onChange={(timing_check) => change({ timing_check })}
+            hint="This can read the whole video, which takes minutes for a large one on a slow disk."
           />
         </div>
         {saving.problem && <Failure problem={saving.problem} />}

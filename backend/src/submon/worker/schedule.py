@@ -10,7 +10,11 @@ from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Event, EventKind, Root, Scan, ScanState, Setting
 
 type Schedule = Literal["nightly", "six_hours", "manual"]
+type TimingCheck = Literal["always", "unless_exact_file", "never"]
+"""When the timing of a download is checked, which reads the whole video. `unless_exact_file`: not when the
+provider knows the subtitle for a file with the same fingerprint."""
 SCHEDULES: tuple[str, ...] = get_args(Schedule.__value__)
+_TIMING_CHECKS: tuple[str, ...] = get_args(TimingCheck.__value__)
 MOST_PROBE_WORKERS = 16
 MOST_LANGUAGE_WORKERS = 8
 _NIGHTLY = time(4)
@@ -23,6 +27,7 @@ class Settings:
     language_workers: int = 4
     schedule: Schedule = "nightly"
     paused: bool = False
+    timing_check: TimingCheck = "always"
 
 
 def _count(most: int) -> Callable[[object], bool]:
@@ -34,6 +39,7 @@ _FITS: dict[str, Callable[[object], bool]] = {
     "language_workers": _count(MOST_LANGUAGE_WORKERS),
     "schedule": lambda value: value in SCHEDULES,
     "paused": lambda value: isinstance(value, bool),
+    "timing_check": lambda value: value in _TIMING_CHECKS,
 }
 
 

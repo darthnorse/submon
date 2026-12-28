@@ -310,7 +310,7 @@ test("one tap gets it, and the steps are told until it is saved", async () => {
   expect(screen.getByRole("button", { name: "Search for Swedish" })).toBeTruthy();
   for (const [step, words] of [
     ["fetching", "Fetching the Spanish subtitle…"],
-    ["checking", "Checking its language and timing."],
+    ["checking", "Checking it."],
     ["saving", "Saving it beside the video…"],
   ] as const) {
     now.items = [download({ state: step })];
@@ -684,6 +684,7 @@ test("the timing is told with what it was compared with", () => {
   expect(timingSaid({ ...timing, verdict: "already_synced" })).toBe(
     "The timing fits a text inside the video.",
   );
+  expect(timingSaid({ ...TIMING, reference: null, verdict: "not_checked" })).toBe("Timing not checked.");
   expect(timingSaid({ ...TIMING, reference: null })).toBe(
     "SubMon found nothing in the video to compare the timing with.",
   );

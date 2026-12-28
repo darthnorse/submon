@@ -208,6 +208,22 @@ test("a subtitle that comes too early is moved, and the history tells it", async
   await look(page, "20-history");
 });
 
+test("without a check of the timing, that is said and nothing is asked", async ({ page, submon }) => {
+  await makeExample(page, submon);
+  await allowDownloads(page, "movie");
+  await send(page, "PATCH", "/settings", { timing_check: "never" });
+  await open(page);
+  await spanish(page).click();
+  await get(page, "OTHER-DIALOGUE");
+  await expect(said(page)).toContainText(`${FILM}.es.srt`, { timeout: 60_000 });
+  await expect(said(page)).toContainText("Timing not checked.");
+  await expect(said(page)).not.toContainText("fits");
+  await look(page, "21-not-checked");
+  await page.goto("/settings/reading");
+  await expect(page.getByLabel("Check the timing of downloads")).toHaveValue("never");
+  await look(page, "22-setting");
+});
+
 test("a profile that wants a region sets those without one apart", async ({ page, submon }) => {
   await makeExample(page, submon);
   await allowDownloads(page, "movie");

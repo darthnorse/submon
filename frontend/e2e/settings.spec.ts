@@ -280,6 +280,7 @@ test("the settings for reading stay, and a pause can be ended", async ({ page })
   await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
   await page.getByLabel("Look for changes").selectOption("Every 6 hours");
   await page.getByLabel("Videos read at once").selectOption("6");
+  await page.getByLabel("Check the timing of downloads").selectOption("Never");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Saved")).toBeVisible();
   await page.getByRole("button", { name: "Pause reading" }).click();
@@ -287,6 +288,7 @@ test("the settings for reading stay, and a pause can be ended", async ({ page })
   await page.reload();
   await expect(page.getByLabel("Look for changes")).toHaveValue("six_hours");
   await expect(page.getByLabel("Videos read at once")).toHaveValue("6");
+  await expect(page.getByLabel("Check the timing of downloads")).toHaveValue("never");
   await page.getByRole("button", { name: "Resume reading" }).click();
   await expect(page.getByRole("button", { name: "Pause reading" })).toBeVisible();
 });
