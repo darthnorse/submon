@@ -20,6 +20,7 @@ from submon.db.models import (
     EventKind,
     Health,
     MediaFile,
+    MediaFileTitle,
     ProbeState,
     Root,
     Scan,
@@ -154,10 +155,12 @@ class _Run:
         if lost_meanwhile and len(known_before) > SAMPLE and (gone or self._first):
             return self._end(ScanState.FAILED, _WENT_AWAY)
         lost = sum(reason == "not_found" for files in gone.values() for reason in files.values())
-        # Who has a single title looked at knows what became of its files.
-        is_expected = self._accept_changes or self._within is not None
+        is_expected = self._accept_changes or (self._within is not None and self._is_of_one_title(gone))
         if not is_expected and _is_sharp_drop(lost, known):
-            return self._end(ScanState.NEEDS_CONFIRMATION, f"{lost} of {known} known files were not found.")
+            said = f"{lost} of {known} known files were not found."
+            if self._within is not None:
+                said += " Some may be of other titles. Scan the whole library folder instead."
+            return self._end(ScanState.NEEDS_CONFIRMATION, said)
         # A folder inside another goes first, while its subtitles are still linked to the videos above them.
         last = self._second_look()
         for path in sorted(gone, key=position_of, reverse=True):
@@ -259,7 +262,8 @@ class _Run:
             _record(db, self._root_id, base, news, self._actor)
 
     def _unseen(self) -> tuple[int, dict[PurePosixPath, list[_File]]]:
-        """How many files were known before this scan, and by folder those it did not come across.
+        """How many files were known before this scan where it looks, and by folder those it did not come
+        across.
 
         Files below a folder that could not be read are left out: nothing is known about them.
         """
@@ -277,12 +281,29 @@ class _Run:
                     .order_by(model.raw_path)
                 )
                 for file, raw_path, last_seen in rows:
+                    path = PurePosixPath(os.fsdecode(raw_path))
+                    if not self._covers(path):
+                        continue
                     known += 1
-                    if last_seen != self._id:
-                        path = PurePosixPath(os.fsdecode(raw_path))
-                        if unread.isdisjoint(path.parents) and self._covers(path):
-                            by_folder[path.parent].append(_File(model, file, raw_path))
+                    if last_seen != self._id and unread.isdisjoint(path.parents):
+                        by_folder[path.parent].append(_File(model, file, raw_path))
         return known, by_folder
+
+    def _is_of_one_title(self, gone: Mapping[PurePosixPath, Mapping[_File, str]]) -> bool:
+        """Who has a single title looked at knows what became of its files, but not of others beside them."""
+        lost = {
+            file.id
+            for files in gone.values()
+            for file, reason in files.items()
+            if file.model is MediaFile and reason == "not_found"
+        }
+        titles: defaultdict[int, set[int]] = defaultdict(set)
+        with self._sessions() as db:
+            links = select(MediaFileTitle.media_file_id, MediaFileTitle.title_id)
+            for ids in batched(lost, _BATCH, strict=False):
+                for file, title in db.execute(links.where(MediaFileTitle.media_file_id.in_(ids))):
+                    titles[file].add(title)
+        return not lost or bool(set.intersection(*(titles[file] for file in lost)))
 
     def _covers(self, path: PurePosixPath) -> bool:
         return self._within is None or any(path.is_relative_to(folder) for folder in self._within)

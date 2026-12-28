@@ -10,7 +10,7 @@ import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -1360,11 +1360,39 @@ def test_the_folders_of_a_title(owner: Owner, world: World) -> None:
         Video("Drama/Show/Season 2/2.mkv", shows, [(show, episodes[1])]),
         Video("Drama/Show 2/1.mkv", shows, [(other, its)]),
     )
+    mixed, [one] = world.title(MediaKind.SERIES, episodes=1, name="Mixed")
+    world.add(Video("Mixed/A/1.mkv", shows, [(mixed, one)]), Video("Mixed/Unknown.mkv", shows, []))
     film = world.film(path="Film.mkv")
     gone = world.film(path="Gone/Gone.mkv", gone=True)
     world.film(path="Gone.mkv")
     with world.sessions() as db:
         assert folders_to_scan(db, show) == {shows: ["Drama/Show"]}
         assert folders_to_scan(db, other) == {shows: ["Drama/Show 2"]}
+        assert folders_to_scan(db, mixed) == {shows: ["Mixed/A"]}
         assert folders_to_scan(db, film.places[0][0]) == {film.root: None}
         assert folders_to_scan(db, gone.places[0][0]) == {gone.root: ["Gone"]}
+
+
+def test_a_subtitle_at_the_same_path_in_another_root_says_nothing(owner: Owner, world: World) -> None:
+    title, _ = world.title(name="Film")
+    roots = [world.root(MediaKind.MOVIE), world.root(MediaKind.MOVIE)]
+    videos = [Video("Film/Film.mkv", root, [(title, None)]) for root in roots]
+    world.add(*videos)
+    for video in videos:
+        world.add_beside(video, Beside("en"))
+    with world.sessions.begin() as db:
+        db.execute(update(SubtitleFile).values(raw_path=b"Film/Film.en.srt", path="Film/Film.en.srt"))
+        for minute, video, type in ((1, videos[0], "video"), (2, videos[1], "subtitle")):
+            path = "Film/Film.mkv" if type == "video" else "Film/Film.en.srt"
+            db.add(
+                Event(
+                    at=NOW + timedelta(minutes=minute),
+                    kind="replaced",
+                    actor=Actor.SCHEDULE,
+                    media_file_id=video.id,
+                    detail={"type": type, "path": path},
+                )
+            )
+    files = owner.get(f"/titles/{title}")["files"]
+    older = {file["id"]: [each["older_than_video"] for each in file["subtitles"]] for file in files}
+    assert older == {videos[0].id: [True], videos[1].id: [False]}

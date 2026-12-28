@@ -6,8 +6,7 @@ downloads. What is not is left for the owner.
 
 import logging
 import threading
-from collections import Counter
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import get_args
@@ -42,7 +41,6 @@ from submon.downloads.place import (
 from submon.downloads.run import Ended, Unusable, take_correction
 from submon.downloads.search import Found, Results, why_unsure, wish_of
 from submon.downloads.siblings import confirmed_by_another
-from submon.names.tags import base_of
 from submon.providers.base import FailureKind, ProviderFailure
 
 _log = logging.getLogger(__name__)
@@ -52,7 +50,6 @@ _OF_THE_ACCOUNT: tuple[RefusalCode, ...] = ("no_app_key", "no_account", "auth", 
 _PUT_BACK = ("rate_limit", *_OF_THE_ACCOUNT)
 """A download that ends for one of these used up nothing, so that its gap waits again."""
 UNUSABLE: tuple[Unusable, ...] = get_args(Unusable.__value__)
-_NO_GOOD = ("discarded", "another_tried", *UNUSABLE)
 MOST_SUBTITLES = 5
 """Downloads for one gap, until the owner is asked."""
 _MOST_TRIES = 3
@@ -270,7 +267,7 @@ class Batches:
             if row is None:
                 return
             row.error_code = row.retry_at = None
-            refused = _no_good(db, item.media_file_id)
+            refused = _no_good(db, row)
             left = [each for each in found if each.candidate.id not in refused]
             sure = next((each for each in left if why_unsure(each, wish) is None), None)
             if sure is None:
@@ -281,8 +278,9 @@ class Batches:
                 else:
                     row.state, row.error_code = ItemState.NOTHING_FOUND, "none_left" if found else None
                 return
-            row.download_id = self._begin(db, sure).id
-            row.state, row.wish = ItemState.TAKEN, wish.stored
+            download = self._begin(db, sure)
+            download.batch_item_id, download.wish = row.id, wish.stored
+            row.state, row.download_id = ItemState.TAKEN, download.id
 
     def _note_failure(self, item: _Next, failure: ProviderFailure) -> None:
         if failure.kind is FailureKind.RATE_LIMIT:
@@ -354,20 +352,13 @@ class Batches:
         cancelled = BatchItem.batch_id.in_(select(Batch.id).where(Batch.is_cancelled))
         waiting = update(BatchItem).where(BatchItem.state == ItemState.WAITING, cancelled)
         db.execute(waiting.values(state=ItemState.CANCELLED, retry_at=None))
-        tried, later = aliased(Download), aliased(BatchItem)
+        tried = aliased(Download)
         failed_later = (
             select(BatchItem)
             .join(Download, Download.id == BatchItem.download_id)
             .where(
                 *(BatchItem.state == ItemState.TAKEN, Download.state == DownloadState.FAILED),
-                exists().where(
-                    tried.media_file_id == BatchItem.media_file_id,
-                    *(tried.error_code == "another_tried", tried.content.is_not(None)),
-                ),
-                ~exists().where(
-                    *(later.media_file_id == BatchItem.media_file_id, later.id > BatchItem.id),
-                    later.language == BatchItem.language,
-                ),
+                exists().where(tried.batch_item_id == BatchItem.id, tried.content.is_not(None)),
             )
         )
         for item in db.scalars(failed_later):
@@ -391,29 +382,21 @@ def try_another(db: Session, download_id: int) -> bool:
     return True
 
 
-def _tried(db: Session, item: BatchItem) -> list[Download]:
-    """The subtitles that did not surely fit this gap, since its batch began."""
-    file = db.get_one(MediaFile, item.media_file_id)
-    refused = db.scalars(
-        select(Download)
-        .join(Batch, Batch.id == item.batch_id)
-        .where(
-            *(Download.media_file_id == file.id, Download.file_version == file.version),
-            *(Download.state == DownloadState.REFUSED, Download.asked_at >= Batch.asked_at),
-            Download.error_code.in_(("another_tried", *UNUSABLE)),
-        )
-        .order_by(Download.id)
-    )
-    return [each for each in refused if base_of(each.language) == item.language]
+def _tried(db: Session, item: BatchItem) -> Sequence[Download]:
+    """What was fetched for this gap while it waits, none of which surely fitted."""
+    return db.scalars(select(Download).where(Download.batch_item_id == item.id).order_by(Download.id)).all()
 
 
 def _is_settled(db: Session, item: BatchItem) -> bool:
     """Whether what was tried already is enough, so that nothing more is fetched."""
     tried = _tried(db, item)
+    file = db.get_one(MediaFile, item.media_file_id)
+    wish = wish_of(db, file, item.language).stored
     for each in tried:
         is_likely = each.question == "timing_unconfirmed" and each.corrected is not None
-        if is_likely and confirmed_by_another(db, each, each.sync or {}):
-            take_correction(each)
+        fits = each.file_version == file.version and each.wish == wish
+        if is_likely and fits and confirmed_by_another(db, each):
+            take_correction(each, like_another=True)
             item.state, item.download_id = ItemState.TAKEN, each.id
             item.error_code = item.retry_at = None
             return True
@@ -426,7 +409,10 @@ def _is_settled(db: Session, item: BatchItem) -> bool:
 
 def _ask_about_best(db: Session, item: BatchItem) -> bool:
     """Asks the owner about the most promising of those that were tried. False when none can be used."""
-    usable = [each for each in _tried(db, item) if each.content is not None]
+    file = db.get_one(MediaFile, item.media_file_id)
+    usable = [
+        each for each in _tried(db, item) if each.content is not None and each.file_version == file.version
+    ]
     if not usable:
         return False
     best = max(usable, key=_promise)
@@ -450,7 +436,7 @@ def _forget_tried(db: Session) -> None:
         select(BatchItem.id)
         .outerjoin(its, its.id == BatchItem.download_id)
         .where(
-            BatchItem.media_file_id == Download.media_file_id,
+            BatchItem.id == Download.batch_item_id,
             or_(BatchItem.state == ItemState.WAITING, its.state.in_(goes_on)),
         )
     )
@@ -502,53 +488,53 @@ def _ready(now: datetime) -> Select[int, int, int, str]:
 
 
 def _tries_so_far() -> ScalarSelect[int]:
-    tried = (
-        select(func.count(Download.id))
-        .join(Batch, Batch.id == BatchItem.batch_id)
-        .where(
-            *(Download.media_file_id == BatchItem.media_file_id, Download.error_code == "another_tried"),
-            Download.asked_at >= Batch.asked_at,
-            or_(
-                Download.language == BatchItem.language,
-                Download.language.startswith(BatchItem.language + "-"),
-            ),
-        )
-    )
+    tried = select(func.count(Download.id)).where(Download.batch_item_id == BatchItem.id)
     return tried.correlate(BatchItem).scalar_subquery()
 
 
-def _no_good(db: Session, media_file_id: int) -> set[str]:
+def _no_good(db: Session, item: BatchItem) -> set[str]:
     """The results that were no subtitle for this video, or that the owner did not want to keep."""
-    file = db.get_one(MediaFile, media_file_id)
-    its = Download.media_file_id == file.id, Download.file_version == file.version
-    refused = and_(Download.state == DownloadState.REFUSED, Download.error_code.in_(_NO_GOOD))
+    file = db.get_one(MediaFile, item.media_file_id)
+    # Nobody was asked about what a batch set aside before it was stopped.
+    left_open = exists().where(
+        *(BatchItem.id == Download.batch_item_id, BatchItem.id != item.id),
+        BatchItem.state.in_((ItemState.CANCELLED, ItemState.SKIPPED, ItemState.FAILED)),
+    )
+    refused = or_(
+        Download.error_code.in_(("discarded", *UNUSABLE)),
+        and_(Download.error_code == "another_tried", ~left_open),
+    )
     return set(
         db.scalars(
-            select(Download.candidate_id).where(*its, or_(Download.state == DownloadState.UNDONE, refused))
+            select(Download.candidate_id).where(
+                *(Download.media_file_id == file.id, Download.file_version == file.version),
+                or_(
+                    Download.state == DownloadState.UNDONE,
+                    and_(Download.state == DownloadState.REFUSED, refused),
+                ),
+            )
         )
     )
 
 
-def others_tried(db: Session, batch_id: int, files: Collection[int]) -> Counter[tuple[int, str]]:
-    """How many subtitles were fetched and set aside, by video and language."""
-    since = select(Batch.asked_at).where(Batch.id == batch_id).scalar_subquery()
+def others_tried(db: Session, items: Collection[int]) -> dict[int, int]:
+    """How many subtitles were fetched and set aside for each of these gaps that had any."""
     rows = db.execute(
-        select(Download.media_file_id, Download.language).where(
-            among(Download.media_file_id, files),
-            *(Download.error_code == "another_tried", Download.asked_at >= since),
-        )
+        select(Download.batch_item_id, func.count(Download.id))
+        .where(among(Download.batch_item_id, items), Download.error_code == "another_tried")
+        .group_by(Download.batch_item_id)
     )
-    return Counter((file, base_of(language)) for file, language in rows)
+    return {item: count for item, count in rows if item is not None}
 
 
 def batch_of(db: Session, download_id: int) -> int | None:
     return db.scalar(select(BatchItem.batch_id).where(BatchItem.download_id == download_id))
 
 
-def still_wanted(db: Session, download_id: int, file: MediaFile) -> bool | None:
+def still_wanted(db: Session, row: Download, file: MediaFile) -> bool | None:
     """Whether the profile asks for the same as when a batch chose this download, and the video lacks it. None
     while that is being worked out."""
-    item = db.scalars(select(BatchItem).where(BatchItem.download_id == download_id)).one()
-    if wish_of(db, file, item.language).stored != item.wish:
+    item = db.get_one(BatchItem, row.batch_item_id)
+    if wish_of(db, file, item.language).stored != row.wish:
         return False
     return is_gap(db, file.id, item.language)

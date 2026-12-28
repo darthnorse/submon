@@ -33,7 +33,9 @@ from submon.db.models import (
     LanguageResult,
     Match,
     MediaFile,
+    MediaFileTitle,
     MediaKind,
+    MediaTitle,
     ProbeState,
     Root,
     Scan,
@@ -185,10 +187,8 @@ def on_folder(monkeypatch: pytest.MonkeyPatch, act: Callable[[Folder], None]) ->
     """Calls `act` after each folder is read and before it is saved."""
     seen: list[str] = []
 
-    def watched(
-        root: Path, kind: MediaKind, exclusions: Sequence[str], *, after: PurePosixPath | None = None
-    ) -> Iterator[Folder]:
-        for folder in walk(root, kind, exclusions, after=after):
+    def watched(root: Path, kind: MediaKind, exclusions: Sequence[str], **where: Any) -> Iterator[Folder]:
+        for folder in walk(root, kind, exclusions, **where):
             seen.append(str(folder.path))
             act(folder)
             yield folder
@@ -1597,7 +1597,10 @@ def scan_of(sessions: Sessions, root_id: int, *folders: str, stop: Callable[[], 
 
 
 def test_a_scan_of_one_folder_leaves_the_others_alone(films: Path, sessions: Sessions) -> None:
-    make_library(films, {"A/A.mkv": b"1", "A/Subs/A.sv.srt": b"1", "AB/AB.mkv": b"1", "C/C.mkv": b"1"})
+    others = {f"D/{n}.mkv": b"1" for n in range(3)}
+    make_library(
+        films, {"A/A.mkv": b"1", "A/Subs/A.sv.srt": b"1", "AB/AB.mkv": b"1", "C/C.mkv": b"1"} | others
+    )
     root_id = add_root(sessions, films)
     scan(sessions, root_id)
     with sessions() as db:
@@ -1607,19 +1610,48 @@ def test_a_scan_of_one_folder_leaves_the_others_alone(films: Path, sessions: Ses
         (films / path).unlink()
     done = scan_of(sessions, root_id, "A")
     assert (done.state, done.files_seen, done.added, done.missing) == (ScanState.DONE, 2, 1, 1)
-    assert paths(sessions) == ["A/A2.mkv", "A/Subs/A.sv.srt", "AB/AB.mkv", "C/C.mkv"]
+    assert paths(sessions) == ["A/A2.mkv", "A/Subs/A.sv.srt", "AB/AB.mkv", "C/C.mkv", *others]
     assert paths(sessions, missing=True) == ["A/A.mkv"]
     with sessions() as db:
         assert db.get_one(Root, root_id).last_complete_scan == before
 
 
 def test_a_title_whose_files_are_all_gone_needs_no_confirmation(films: Path, sessions: Sessions) -> None:
-    make_library(films, {f"Show/Season 1/{n}.mkv": b"1" for n in range(30)} | {"Other/O.mkv": b"1"})
-    root_id = add_root(sessions, films)
-    scan(sessions, root_id)
-    shutil.rmtree(films / "Show")
+    root_id = show_and_others(films, sessions, titles=1)
     done = scan_of(sessions, root_id, "Show")
     assert (done.state, done.missing) == (ScanState.DONE, 30)
+
+
+@pytest.mark.parametrize("titles", [0, 2])
+def test_a_folder_with_files_of_others_may_be_a_lost_disk(
+    films: Path, sessions: Sessions, titles: int
+) -> None:
+    root_id = show_and_others(films, sessions, titles=titles)
+    done = scan_of(sessions, root_id, "Show")
+    assert (done.state, done.missing) == (ScanState.NEEDS_CONFIRMATION, 0)
+    assert "30 of 30" in (done.error or "")
+    assert paths(sessions, missing=True) == []
+
+
+def show_and_others(films: Path, sessions: Sessions, *, titles: int) -> int:
+    """A folder with 30 files that are gone after a scan, of so many titles. With none, nobody knows them."""
+    make_library(films, {f"Show/{n}.mkv": b"1" for n in range(30)} | {f"O/{n}.mkv": b"1" for n in range(40)})
+    root_id = add_root(sessions, films)
+    scan(sessions, root_id)
+    with sessions.begin() as db:
+        rows = [
+            MediaTitle(kind=MediaKind.MOVIE, name="A", search_name="a", sort_name="a") for _ in range(titles)
+        ]
+        db.add_all(rows)
+        db.flush()
+        shows = db.scalars(select(MediaFile.id).where(MediaFile.path.startswith("Show/"))).all()
+        if titles:
+            db.add_all(
+                MediaFileTitle(media_file_id=file, title_id=rows[n % titles].id)
+                for n, file in enumerate(shows)
+            )
+    shutil.rmtree(films / "Show")
+    return root_id
 
 
 def test_a_disk_that_is_away_loses_nothing_of_one_folder(films: Path, sessions: Sessions) -> None:

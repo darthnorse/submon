@@ -51,7 +51,6 @@ from submon.downloads.run import (
     event_detail,
     take_correction,
     told_of,
-    used,
 )
 from submon.downloads.search import Found, Results
 from submon.downloads.siblings import confirmed_by_another, confirmed_by_this
@@ -75,8 +74,8 @@ _FOLDER_AWAY_LIMIT = timedelta(hours=24)
 """From the moment the owner asked. What was fetched is kept that long for a folder that is away."""
 _TRY_AGAIN = 30.0
 """Seconds before SubMon looks again whether an interrupted change of a file can be finished."""
-_MOST_HEARD = 32
-"""Videos, at up to 2 MB each. The gaps of a season are tried in turn, so that each comes back later."""
+_MOST_HEARD = 64_000_000
+"""Bytes, which is enough for a season. Its gaps are tried in turn, so that each video comes back later."""
 _LONGEST_NAME = 255
 """Bytes, on the usual filesystems."""
 
@@ -226,9 +225,8 @@ class Downloads:
             if answer == "save_corrected":
                 if row.corrected is None or row.sync is None:
                     raise NotPossible("nothing_suggested")
-                row.content = row.corrected
-                row.sync = used(row.sync)
-            if answer != "discard":
+                take_correction(row)
+            elif answer == "save":
                 row.state, row.corrected = DownloadState.SAVING, None
             else:
                 _end(row, DownloadState.REFUSED, "discarded")
@@ -452,35 +450,31 @@ class Downloads:
             if is_automatic or self._wants_timing(row)
             else None
         )
+        self._forget_heard()
         question = _question(row.language, detected, timing, must_be_sure=is_automatic)
-        sync = told_of(timing)
         likely = timing.suggestion if timing else None
-        text = (timing and timing.content) or content
-        if likely and is_automatic and question == "timing_unconfirmed":
-            with self._sessions() as db:
-                if confirmed_by_another(db, _get(db, id), sync):
-                    question, text, likely = None, likely.content, None
-                    sync = used(sync, like_another=True)
         values = {
             "error_code": None,
             "state": DownloadState.ASKING if question else DownloadState.SAVING,
             "question": question,
             "ending": ending,
-            "content": text,
+            "content": (timing and timing.content) or content,
             "detected": {name: getattr(detected, name) for name in _DETECTED},
             "corrected": likely.content if likely else None,
-            "sync": sync,
+            "sync": told_of(timing),
         }
 
         def store(db: Session) -> None:
             lock_writes(db)
             change = update(Download).where(Download.id == id, Download.state == DownloadState.CHECKING)
-            is_there = db.scalar(change.values(**values).returning(Download.id)) is not None
-            if is_there and _another_may_be_better(question, timing) and try_another(db, id):
-                aside = {"state": DownloadState.REFUSED, "error_code": "another_tried"}
-                db.execute(
-                    update(Download).where(Download.id == id).values(**aside, ended_at=datetime.now(UTC))
-                )
+            if db.scalar(change.values(**values).returning(Download.id)) is None or not is_automatic:
+                return
+            now = _get(db, id)
+            if likely and question == "timing_unconfirmed" and confirmed_by_another(db, now):
+                take_correction(now, like_another=True)
+            elif _another_may_be_better(question, timing) and try_another(db, id):
+                now.state, now.error_code = DownloadState.REFUSED, "another_tried"
+                now.ended_at = datetime.now(UTC)
 
         write_surely(self._sessions, self._stopping, store)
         if timing and timing.verdict is Verdict.CORRECTED:
@@ -489,9 +483,14 @@ class Downloads:
     def _heard_of(self, place: Place) -> Heard:
         heard = self._heard.setdefault(place.seen, {})
         self._heard.move_to_end(place.seen)
-        while len(self._heard) > _MOST_HEARD:
-            self._heard.popitem(last=False)
         return heard
+
+    def _forget_heard(self) -> None:
+        """The oldest, but never the last one."""
+        sizes = {video: _size_of(heard) for video, heard in self._heard.items()}
+        while len(self._heard) > 1 and sum(sizes.values()) > _MOST_HEARD:
+            video, _ = self._heard.popitem(last=False)
+            del sizes[video]
 
     def _settle_others(self, id: int) -> None:
         """Saves what the batches asked the owner about, when this one confirms the same correction."""
@@ -501,7 +500,7 @@ class Downloads:
             for other in confirmed_by_this(db, _get(db, id)):
                 if other.corrected is None or other.sync is None or batch_of(db, other.id) is None:
                     continue
-                take_correction(other)
+                take_correction(other, like_another=True)
 
         write_surely(self._sessions, self._stopping, settle)
 
@@ -531,7 +530,7 @@ class Downloads:
                     raise Ended("not_allowed")
                 # An answer of the owner is a choice, as for a download by hand.
                 if now.question is None and batch_of(db, id) is not None:
-                    is_wanted = still_wanted(db, id, file)
+                    is_wanted = still_wanted(db, now, file)
                     if is_wanted is None:
                         raise _Later
                     if not is_wanted:
@@ -650,10 +649,14 @@ class Downloads:
         write_surely(self._sessions, self._stopping, end)
 
 
+def _size_of(heard: Heard) -> int:
+    return sum(each.speech.nbytes for each in heard.values() if each.speech is not None)
+
+
 def _another_may_be_better(question: Question | None, timing: SyncResult | None) -> bool:
     """Not when the video cannot be compared with, as no other subtitle would be confirmed either."""
     if question == "timing_unconfirmed":
-        return timing is not None and timing.confidence is not None
+        return timing is not None and (timing.confidence is not None or timing.bad_subtitle)
     return question in ("other_language", "mixed_languages")
 
 

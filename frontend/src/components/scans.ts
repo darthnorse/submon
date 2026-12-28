@@ -1,6 +1,8 @@
 import type { Scan } from "../api";
 import { plural } from "./text";
 
+export const goesOn = ({ state }: Pick<Scan, "state">) => state === "queued" || state === "running";
+
 /** What a scan found that is not as it was. */
 export function foundSaid({ added, changed, missing }: Pick<Scan, "added" | "changed" | "missing">): string {
   const found = [

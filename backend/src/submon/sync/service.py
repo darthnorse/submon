@@ -78,6 +78,8 @@ class SyncResult:
     content: bytes | None = None
     """Only of a confirmed correction, so that nobody saves a guess by mistake."""
     suggestion: Suggestion | None = None
+    bad_subtitle: bool = False
+    """It cannot be compared with anything, whatever the video has."""
 
 
 def time_limit(size: int) -> float:
@@ -104,6 +106,9 @@ def check_sync(
     try:
         original = _read(subtitle, exact=True)
         before = _usable_spans(original, "subtitle")
+    except SyncError as error:
+        return SyncResult(Verdict.REFUSED, kind, str(error), bad_subtitle=True)
+    try:
         if reference.speech is None:
             reference.speech = (
                 speech_mask(spoken(_usable_spans(_read(reference.path), "reference")))

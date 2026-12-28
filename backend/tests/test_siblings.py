@@ -3,6 +3,7 @@
 import shutil
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -34,9 +35,11 @@ LIKELY = replace(UNSURE, suggestion=Suggestion(-2.5, SPEED, FIXED))
 def season(shelf: Shelf, quick: object, monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[int, Any]]:
     """Gets the Swedish subtitles of episodes. Each has a result of the timing, and the names can differ."""
 
-    def get(timings: dict[int, SyncResult], names: dict[int, str], texts: dict[int, str]) -> dict[int, Any]:
-        folder = shelf.films / "Show"
-        folder.mkdir()
+    def get(
+        timings: dict[int, SyncResult], names: dict[int, str], texts: dict[int, str], *, below: str = "Show"
+    ) -> dict[int, Any]:
+        folder = shelf.films / below
+        folder.mkdir(parents=True)
         for number in timings:
             name = f"Show.S01E{number:02}.Name.{number}.{names.get(number, VIDEO)}.mkv"
             shutil.copy2(shelf.video, folder / name)
@@ -103,8 +106,9 @@ def test_the_same_correction_is_used_for_both(
         (CONFIRMED, {2: "1080p.NF.WEB-DL.DDP5.1.H.264-ONE"}, {}),
         (CONFIRMED, {}, {2: "1080p.BluRay.DDP5.1.H.265-TWO"}),
         (CONFIRMED, {1: "1080p", 2: "1080p"}, {}),
+        (CONFIRMED, {}, {1: f"{TEXT}.AB1", 2: f"{TEXT}.CD2"}),
     ],
-    ids=["shift", "speed", "not confirmed", "video", "subtitle", "says too little"],
+    ids=["shift", "speed", "not confirmed", "video", "subtitle", "says too little", "end of the name"],
 )
 def test_another_one_says_nothing(
     season: Callable[..., dict[int, Any]], other: SyncResult, names: dict[int, str], texts: dict[int, str]
@@ -115,6 +119,36 @@ def test_another_one_says_nothing(
 def test_what_the_owner_undid_confirms_nothing(season: Callable[..., dict[int, Any]], shelf: Shelf) -> None:
     done = season({1: replace(LIKELY, suggestion=None), 2: CONFIRMED}, {}, {})
     shelf.ask("POST", f"/downloads/{done[2]['download']['id']}/undo")
-    timing = run.told_of(LIKELY)
+    assert not is_confirmed(shelf, done)
+
+
+def is_confirmed(shelf: Shelf, done: dict[int, Any]) -> bool:
     with sessions_of(shelf.client)() as db:
-        assert not confirmed_by_another(db, db.get_one(Download, done[1]["download"]["id"]), timing)
+        row = db.get_one(Download, done[1]["download"]["id"])
+        row.sync = run.told_of(LIKELY)
+        return confirmed_by_another(db, row)
+
+
+def test_a_folder_that_names_the_resolution(season: Callable[..., dict[int, Any]]) -> None:
+    done = season({1: LIKELY, 2: CONFIRMED}, {}, {}, below="Show.S01.1080p.AMZN.WEB-DL.DDP5.1.H.264-ONE")
+    assert done[1]["outcome"] == "saved"
+
+
+@pytest.mark.parametrize("change", ["nothing", "replaced", "gone", "same episode"])
+def test_only_another_episode_that_is_still_there_confirms(
+    season: Callable[..., dict[int, Any]], shelf: Shelf, change: str
+) -> None:
+    done = season({1: replace(LIKELY, suggestion=None), 2: CONFIRMED}, {}, {})
+    with sessions_of(shelf.client).begin() as db:
+        first, second = (db.get_one(MediaFile, done[number]["file_id"]) for number in (1, 2))
+        if change == "replaced":
+            second.version += 1
+        elif change == "gone":
+            second.missing_since = datetime.now(UTC)
+        elif change == "same episode":
+            links = db.scalars(select(MediaFileTitle).where(MediaFileTitle.media_file_id == first.id))
+            [link] = links
+            db.add(
+                MediaFileTitle(media_file_id=second.id, title_id=link.title_id, episode_id=link.episode_id)
+            )
+    assert is_confirmed(shelf, done) is (change == "nothing")

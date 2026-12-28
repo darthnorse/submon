@@ -36,10 +36,10 @@ def inside(model: type[MediaFile | SubtitleFile], root_id: int, folder: bytes) -
     """Files directly in a folder, given as its path below the root; b"" is the root itself."""
     begin = len(folder) + 2 if folder else 1
     directly = func.instr(func.substr(model.raw_path, begin), literal(b"/")) == 0
-    return and_(_below(model, root_id, folder), directly)
+    return and_(below(model, root_id, folder), directly)
 
 
-def _below(model: type[MediaFile | SubtitleFile], root_id: int, folder: bytes) -> ColumnElement[bool]:
+def below(model: type[MediaFile | SubtitleFile], root_id: int, folder: bytes) -> ColumnElement[bool]:
     """Files at any depth in a folder. As a range, because an index can answer that."""
     conditions = [model.root_id == root_id]
     if folder:
@@ -156,14 +156,14 @@ def _subtitles(
 
 def _subtitle_folders(db: Session, root_id: int, folder: bytes) -> Iterator[bytes]:
     """The folders named "Subs" or "Subtitles" directly in this one that hold subtitles."""
-    below = folder + b"/" if folder else b""
+    base = folder + b"/" if folder else b""
     present = select(SubtitleFile.raw_path).where(
-        _below(SubtitleFile, root_id, folder), SubtitleFile.missing_since.is_(None)
+        below(SubtitleFile, root_id, folder), SubtitleFile.missing_since.is_(None)
     )
-    names = {raw_path[len(below) :].partition(b"/")[0] for raw_path in db.scalars(present)}
+    names = {raw_path[len(base) :].partition(b"/")[0] for raw_path in db.scalars(present)}
     for name in sorted(names):
         if _is_for_subtitles(name):
-            yield below + name
+            yield base + name
 
 
 def _is_for_subtitles(folder: bytes) -> bool:

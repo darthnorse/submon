@@ -366,7 +366,8 @@ _NEW_TEXT = (
 def _replaced_since(db: Session, files: Collection[int]) -> set[tuple[int, str]]:
     """By video, the paths of the subtitles beside it that are as they were before it was replaced."""
     changes = (
-        select(Event.media_file_id, Event.at, Event.detail)
+        select(Event.media_file_id, MediaFile.root_id, Event.at, Event.detail)
+        .join(MediaFile, MediaFile.id == Event.media_file_id)
         .where(
             *(among(Event.media_file_id, files), Event.kind.in_(_NEW_TEXT)),
             # One that comes back as it was is not new.
@@ -375,14 +376,14 @@ def _replaced_since(db: Session, files: Collection[int]) -> set[tuple[int, str]]
         .order_by(Event.id)
     )
     video_at: dict[int, datetime] = {}
-    subtitle_at: dict[str, datetime] = {}
-    for file, at, detail in db.execute(changes):
+    subtitle_at: dict[tuple[int, str], datetime] = {}
+    for file, root, at, detail in db.execute(changes):
         if file is not None and detail["type"] == "video":
             video_at[file] = at
         else:
-            subtitle_at[detail["path"]] = at
+            subtitle_at[root, detail["path"]] = at
     beside = (
-        select(SubtitleVideo.media_file_id, SubtitleFile.path)
+        select(SubtitleVideo.media_file_id, SubtitleFile.root_id, SubtitleFile.path)
         .join(SubtitleFile, SubtitleFile.id == SubtitleVideo.subtitle_file_id)
         .join(MediaFile, MediaFile.id == SubtitleVideo.media_file_id)
         .where(
@@ -398,8 +399,8 @@ def _replaced_since(db: Session, files: Collection[int]) -> set[tuple[int, str]]
     )
     return {
         (file, path)
-        for file, path in db.execute(beside)
-        if path not in subtitle_at or subtitle_at[path] < video_at[file]
+        for file, root, path in db.execute(beside)
+        if (root, path) not in subtitle_at or subtitle_at[root, path] < video_at[file]
     }
 
 

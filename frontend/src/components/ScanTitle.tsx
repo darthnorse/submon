@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { api, begunScansQuery, ok, type Scan, useAction } from "../api";
+import { api, begunScansQuery, forget, ok, type Scan, useAction } from "../api";
 import { Button } from "./Button";
 import { Failure } from "./Failure";
 import { lookAgain } from "./Progress";
-import { foundSaid } from "./scans";
+import { foundSaid, goesOn } from "./scans";
 
 interface Props {
   id: number;
@@ -13,8 +13,6 @@ interface Props {
   /** Loads the title anew. */
   onEnded: () => Promise<unknown>;
 }
-
-const goesOn = ({ state }: Scan) => state === "queued" || state === "running";
 
 /** Looks only at the folders of one title. */
 export function ScanTitle({ id, of, onEnded }: Props) {
@@ -37,7 +35,10 @@ export function ScanTitle({ id, of, onEnded }: Props) {
   });
   const wasGoingOn = useRef(false);
   useEffect(() => {
-    if (wasGoingOn.current && !isGoingOn) latest.current().catch(() => {});
+    if (wasGoingOn.current && !isGoingOn) {
+      forget({ queryKey: ["timing checks"] }, { queryKey: ["downloads"] });
+      latest.current().catch(() => {});
+    }
     wasGoingOn.current = isGoingOn;
   }, [isGoingOn]);
 

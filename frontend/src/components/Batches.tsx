@@ -10,6 +10,7 @@ import {
   batchesQuery,
   batchItemsQuery,
   batchQuery,
+  type Doubt,
   forget,
   forgetBatches,
   noteBatch,
@@ -265,7 +266,7 @@ function Item({ item, names, isOwn, onTouched }: ItemProps) {
 }
 
 /** What speaks against the best that was found. */
-const DOUBTS: Record<string, string> = {
+const DOUBTS: Record<Doubt, string> = {
   title_only: "What was found has only the title in common, so it may be for something else.",
   machine_translated: "What was found was translated by a machine.",
   forced_only: "What was found covers only the parts in another language.",
@@ -274,6 +275,8 @@ const DOUBTS: Record<string, string> = {
   other_form:
     "Your profile asks for one with or without descriptions of sounds, and what was found is not surely that.",
 };
+
+const isDoubt = (error: BatchItem["error"]): error is Doubt => error !== null && error in DOUBTS;
 
 /** What became of one for which nothing was fetched. */
 function outcomeSaid({ outcome, error }: BatchItem): string {
@@ -285,7 +288,7 @@ function outcomeSaid({ outcome, error }: BatchItem): string {
     case "working":
       return "SubMon is working on it.";
     case "unsure":
-      return `Nothing was fetched. ${DOUBTS[error ?? ""] ?? "SubMon is not sure that what it found fits."} Open the title and search there to choose one.`;
+      return `Nothing was fetched. ${isDoubt(error) ? DOUBTS[error] : "SubMon is not sure that what it found fits."} Open the title and search there to choose one.`;
     case "nothing_found":
       return error === "none_left"
         ? "OpenSubtitles.com has only those that you did not keep, or that could not be used."

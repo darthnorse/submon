@@ -80,6 +80,7 @@ export type TimingCheck = Schemas["TimingCheckItem"];
 export type Gaps = Schemas["GapsItem"];
 export type Batch = Schemas["BatchDetail"];
 export type BatchItem = Schemas["BatchItemDetail"];
+export type Doubt = Schemas["Doubt"];
 export type BatchShow = NonNullable<QueryOf<"/api/v1/batches/{id}/items">["show"]>;
 export type PlexSignInState = Schemas["PlexSignInState"];
 

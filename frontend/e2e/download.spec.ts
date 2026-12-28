@@ -294,12 +294,15 @@ test("a scan of one title sees that its video was replaced, and that a subtitle 
   await timing(page).getByRole("button", { name: "Check timing" }).click();
   await expect(timing(page)).toContainText("The text comes 3.0 seconds too early", { timeout: 60_000 });
   await expect(older).toHaveCount(0);
+  // The check from before says nothing about a video that is replaced once more.
+  utimesSync(`${folder}/${FILM}.mkv`, new Date(), new Date());
+  await scan.click();
+  await expect(older).toBeVisible({ timeout: 60_000 });
   rmSync(`${folder}/${FILM}.es.srt`);
   await scan.click();
   await expect(page.getByText("Scanned. 1 file gone.")).toBeVisible({ timeout: 60_000 });
-  await page.reload();
-  await expect(spanish(page)).toBeVisible({ timeout: 20_000 });
   await expect(said(page)).toHaveCount(0);
+  await expect(spanish(page)).toBeVisible({ timeout: 20_000 });
   await page.goto("/activity?tab=scans");
   await expect(page.getByRole("list", { name: "Scans" })).toContainText(FILM);
   await look(page, "77-scans-of-one-title");

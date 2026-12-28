@@ -162,7 +162,7 @@ def check_timing(
     end = monotonic() + limit
     if not has_enough_lines(read_subtitle(subtitle).spans()):
         # It would be refused anyway, but only after the whole video was read.
-        return SyncResult(Verdict.REFUSED, None, TOO_FEW_LINES)
+        return SyncResult(Verdict.REFUSED, None, TOO_FEW_LINES, bad_subtitle=True)
     result = SyncResult(Verdict.REFUSED, None, "nothing to compare with")
     try:
         info = probe(video, cancel=cancel)
@@ -227,12 +227,14 @@ def used(timing: dict[str, Any], *, like_another: bool = False) -> dict[str, Any
     return timing | {"suggestion": timing["suggestion"] | {"is_used": True, "like_another": like_another}}
 
 
-def take_correction(row: Download) -> None:
-    """Saves the suggested one, as another episode of the same release confirms it."""
-    row.state, row.question = DownloadState.SAVING, None
-    row.error_code = row.ended_at = None
+def take_correction(row: Download, *, like_another: bool = False) -> None:
+    """Has the suggested one saved. `like_another`: nobody chose it, but another episode of the same release
+    confirms it."""
+    if like_another:
+        row.question = None
+    row.state, row.error_code, row.ended_at = DownloadState.SAVING, None, None
     row.content, row.corrected = row.corrected, None
-    row.sync = used(row.sync or {}, like_another=True)
+    row.sync = used(row.sync or {}, like_another=like_another)
 
 
 def event_detail(timing: dict[str, Any] | None) -> dict[str, Any]:

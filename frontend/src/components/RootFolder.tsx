@@ -15,6 +15,7 @@ import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
+import { goesOn } from "./scans";
 import { KIND_NAMES } from "./scope";
 import { count, plural, when } from "./text";
 
@@ -35,7 +36,7 @@ export function stateOf({ scan, health_message }: Root): { text: string; isProbl
   }
 }
 
-export const isScanning = ({ scan }: Root) => scan?.state === "queued" || scan?.state === "running";
+export const isScanning = ({ scan }: Root) => !!scan && goesOn(scan);
 
 /** The API could not finish a change of a file, and the owner may give that up. */
 export const UNFINISHED = "unfinished_changes";

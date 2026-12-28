@@ -102,7 +102,7 @@ def list_items(
     asked: Asked,
     show: Annotated[Literal["all", "for_you", "saved", "not_saved"], Query()] = "all",
 ) -> Part[BatchItemDetail]:
-    """In the order in which they are worked on."""
+    """In the order in which each gets its first try."""
     if db.get(Batch, id) is None:
         raise not_found("batch")
     where: list[ColumnElement[bool]] = [BatchItem.batch_id == id]
@@ -121,7 +121,7 @@ def list_items(
         .limit(asked.limit)
     ).all()
     places = places_of(db, {item.media_file_id for item, *_ in rows})
-    others = others_tried(db, id, places)
+    others = others_tried(db, [item.id for item, *_ in rows])
     items = [
         BatchItemDetail.model_validate(
             {
@@ -132,7 +132,7 @@ def list_items(
                 "language": item.language,
                 "outcome": outcome,
                 "error": item.error_code,
-                "others_tried": others[item.media_file_id, item.language],
+                "others_tried": others.get(item.id, 0),
                 "download": download and download_item(download),
             }
         )

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.api.errors import ApiError, not_found
@@ -327,8 +327,9 @@ def accept_root(id: Id, body: ScanToAccept, db: Database, worker: Background) ->
     lock_writes(db)
     root = _get(db, id)
     scan = latest_scans(db, [id]).get(id)
-    # After a second click the scan that accepts is there already.
-    if not (scan and scan.state in ACTIVE_SCANS and scan.accept_changes):
+    # After a second click the scan that accepts is there already. It can wait for one of a single title.
+    accepts = Scan.root_id == id, Scan.state.in_(ACTIVE_SCANS), Scan.accept_changes
+    if not db.scalar(select(exists().where(*accepts))):
         if scan and scan.id != body.scan_id:
             message = "This folder was scanned again. Look at the result of the last scan first."
             raise ApiError(409, "newer_scan", message)
@@ -420,10 +421,14 @@ def _patterns(given: Iterable[str]) -> list[str]:
 
 
 def latest_scans(db: Session, roots: Iterable[int]) -> dict[int, Scan]:
-    """One of single folders counts only while it lasts, as it says nothing about the rest."""
+    """The one that runs, or else the last. One of single folders counts only while it lasts, as it says
+    nothing about the rest."""
     counts = or_(Scan.folders.is_(None), Scan.state.in_(ACTIVE_SCANS))
     latest = select(func.max(Scan.id)).where(Scan.root_id.in_(roots), counts).group_by(Scan.root_id)
-    return {scan.root_id: scan for scan in db.scalars(select(Scan).where(Scan.id.in_(latest)))}
+    running = and_(Scan.root_id.in_(roots), Scan.state == ScanState.RUNNING)
+    found = db.scalars(select(Scan).where(or_(Scan.id.in_(latest), running)))
+    # At most one of a root runs.
+    return {scan.root_id: scan for scan in sorted(found, key=lambda each: each.state is ScanState.RUNNING)}
 
 
 def needs_accept(root: Root, latest: Scan | None) -> bool:

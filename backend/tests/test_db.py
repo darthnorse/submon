@@ -885,32 +885,58 @@ def test_folders_from_before_may_not_be_written(
     factory.kw["bind"].dispose()
 
 
-def test_downloads_from_before_there_were_several_at_once(
-    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    second = tmp_path / "second"
-    shutil.copytree(migrations.MIGRATIONS, second, ignore=shutil.ignore_patterns("__pycache__", "000[3-9]_*"))
-    with monkeypatch.context() as before:
-        before.setattr(migrations, "MIGRATIONS", second)
+def until(version: int, config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The database as that version of it was, with one video."""
+    before = tmp_path / "before"
+    newer = shutil.ignore_patterns("__pycache__", f"000[{version + 1}-9]_*")
+    shutil.copytree(migrations.MIGRATIONS, before, ignore=newer)
+    with monkeypatch.context() as patched:
+        patched.setattr(migrations, "MIGRATIONS", before)
         migrate(config)
     factory = open_database(config.database, Vault(read_key(config)))
     with factory.begin() as db:
-        file = add_file(db, add_root(db))
-        values = {"file_version": 1, "language": "sv", "form": "full", "provider": "p", "candidate_id": "1"}
-        add(
-            db,
-            models.Download(
-                media_file_id=file.id,
-                candidate={},
-                asked_at=datetime.now(UTC),
-                saved_path="A/A.sv.srt",
-                **values,
-            ),
-        )
+        add_file(db, add_root(db))
     factory.kw["bind"].dispose()
+
+
+OLD_DOWNLOAD = (
+    "INSERT INTO download (id, media_file_id, file_version, language, form, provider, candidate_id,"
+    " candidate, state, saved_path, undoing, asked_at) VALUES"
+    " (?, (SELECT id FROM media_file), 1, 'sv', 'full', 'p', '1', '{}', 'saved', 'A/A.sv.srt', 0,"
+    " '2026-12-27')"
+)
+
+
+def test_downloads_from_before_there_were_several_at_once(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    until(2, config, monkeypatch, tmp_path)
+    with closing(sqlite3.connect(config.database)) as database, database:
+        database.execute(OLD_DOWNLOAD, (1,))
     migrate(config)
     factory = open_database(config.database, Vault(read_key(config)))
     with factory() as db:
         assert db.scalars(select(models.Download.saved_path)).all() == ["A/A.sv.srt"]
         assert count(db, models.Batch) == 0
+    factory.kw["bind"].dispose()
+
+
+def test_a_download_of_a_batch_from_before_knows_its_gap(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    until(3, config, monkeypatch, tmp_path)
+    with closing(sqlite3.connect(config.database)) as database, database:
+        database.executemany(OLD_DOWNLOAD, [(1,), (2,)])
+        database.execute(
+            "INSERT INTO batch (id, titles, asked_at, is_cancelled) VALUES (1, 1, '2026-12-27', 0)"
+        )
+        database.execute(
+            "INSERT INTO batch_item (id, batch_id, media_file_id, language, state, tries, wish, download_id)"
+            " VALUES (5, 1, (SELECT id FROM media_file), 'sv', 'taken', 0, '{\"a\": 1}', 2)"
+        )
+    migrate(config)
+    factory = open_database(config.database, Vault(read_key(config)))
+    with factory() as db:
+        rows = db.execute(select(models.Download.id, models.Download.batch_item_id, models.Download.wish))
+        assert [tuple(row) for row in rows] == [(1, None, None), (2, 5, {"a": 1})]
     factory.kw["bind"].dispose()

@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import numpy as np
 import pytest
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import OperationalError
@@ -31,13 +32,23 @@ from submon.db.models import (
 )
 from submon.downloads import accounts as account_module
 from submon.downloads import batches as batches_module
+from submon.downloads import queue as queue_module
 from submon.downloads import run
+from submon.downloads.run import Heard
 from submon.kinds import MediaKind as TitleKind
 from submon.library.scan import run_scan
+from submon.library.walk import Seen
 from submon.profiles.coverage import refresh, save_policy
 from submon.profiles.model import HearingImpaired, Policy, Rule
 from submon.providers.base import FailureKind, ProviderFailure, Quota, Work
-from submon.sync.service import ReferenceKind, Suggestion, SyncResult, Verdict
+from submon.sync.service import (
+    TOO_FEW_LINES,
+    Reference,
+    ReferenceKind,
+    Suggestion,
+    SyncResult,
+    Verdict,
+)
 from submon.worker.schedule import request_scan
 
 SPANISH = translate_cues(TRUTH, "es", seed=2)
@@ -367,6 +378,93 @@ def test_the_tries_outlive_a_restart(shelf: Shelf, say: Say) -> None:
     downloads.recover()
     assert work(shelf)["sv"]["outcome"] == "asking"
     assert shelf.site.fetched == ["sv1", "sv2"]
+
+
+def test_a_subtitle_that_cannot_be_compared_with_anything_is_followed_by_the_next(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = SyncResult(Verdict.REFUSED, None, TOO_FEW_LINES, bad_subtitle=True)
+    offer(shelf, *several(2))
+    timings(monkeypatch, shelf, {"sv1": bad, "sv2": IN_SYNC})
+    start(shelf, languages=["sv"])
+    assert work(shelf)["sv"]["outcome"] == "saved"
+    assert shelf.site.fetched == ["sv1", "sv2"]
+
+
+def test_what_was_no_subtitle_counts_as_a_try(shelf: Shelf, say: Say) -> None:
+    offer(shelf, *several(2), candidate("es1", "es", matches=GOOD))
+    fetch = shelf.site.fetch
+    shelf.site.fetch = lambda found, *, timeout: (  # type: ignore[method-assign]
+        fetch(found, timeout=timeout),
+        b"<html>",
+    )[1]
+    start(shelf)
+    work(shelf)
+    assert shelf.site.fetched == ["sv1", "es1", "sv2"]
+
+
+def test_a_new_video_does_not_begin_the_count_anew(shelf: Shelf, say: Say) -> None:
+    offer(shelf, *several(9))
+    say(UNSURE)
+    downloads = service_of(shelf.client).downloads
+    start(shelf, languages=["sv"])
+    for _ in range(3):
+        assert downloads.batches.step()
+        assert downloads._step()
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(MediaFile).values(version=MediaFile.version + 1))
+    shelf.settle()
+    assert work(shelf)["sv"]["outcome"] == "asking"
+    # What did not fit the video before may fit this one.
+    assert shelf.site.fetched == ["sv1", "sv2", "sv3", "sv1", "sv2"]
+
+
+def test_what_a_stopped_batch_set_aside_can_be_tried_again(shelf: Shelf, say: Say) -> None:
+    offer(shelf, *several(1))
+    say(UNSURE)
+    downloads = service_of(shelf.client).downloads
+    batch = start(shelf, languages=["sv"])
+    assert downloads.batches.step()
+    assert downloads._step()
+    shelf.ask("POST", f"/batches/{batch['id']}/cancel")
+    start(shelf, languages=["sv"])
+    done = work(shelf)["sv"]
+    assert (done["outcome"], done["others_tried"]) == ("asking", 0)
+    [old] = shelf.get(f"/batches/{batch['id']}/items")["items"]
+    assert (old["outcome"], old["others_tried"]) == ("cancelled", 1)
+
+
+def test_a_correction_of_what_another_wish_chose_is_not_used_by_itself(
+    shelf: Shelf, say: Say, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    offer(shelf, *several(2))
+    say(replace(UNSURE, suggestion=Suggestion(-2.0, 1.0, b"moved")))
+    downloads = service_of(shelf.client).downloads
+    start(shelf, languages=["sv"])
+    assert downloads.batches.step()
+    assert downloads._step()
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(Download).values(wish={"another": "wish"}))
+    monkeypatch.setattr(batches_module, "confirmed_by_another", lambda *_: True)
+    say(IN_SYNC)
+    assert work(shelf)["sv"]["outcome"] == "saved"
+    assert shelf.site.fetched == ["sv1", "sv2"]
+
+
+def test_what_was_heard_is_forgotten_when_it_takes_too_much(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    downloads = service_of(shelf.client).downloads
+    monkeypatch.setattr(queue_module, "_MOST_HEARD", 25)
+    for number in range(4):
+        speech = np.zeros(10, dtype=np.bool_)
+        heard: Heard = {None: Reference(shelf.video, ReferenceKind.AUDIO, speech)}
+        downloads._heard[Seen(shelf.video, number, 0)] = heard
+        downloads._forget_heard()
+    assert len(downloads._heard) == 2
+    monkeypatch.setattr(queue_module, "_MOST_HEARD", 1)
+    downloads._forget_heard()
+    assert len(downloads._heard) == 1
 
 
 def test_each_gap_has_its_first_try_before_one_has_its_second(shelf: Shelf, say: Say) -> None:

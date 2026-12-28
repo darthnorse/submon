@@ -5,15 +5,16 @@ same one is confirmed for another of the same release, it is right for both.
 """
 
 import re
+from pathlib import PurePath
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
 from submon.db.models import Download, DownloadState, Episode, MediaFile, MediaFileTitle
+from submon.extensions import SUBTITLES, VIDEOS
 from submon.names.fold import fold
 
 _PICTURE = re.compile(r"(?<![0-9a-z])[0-9]{3,4}[pi](?![0-9a-z])", re.IGNORECASE)
-_ENDING = re.compile(r"\.[0-9a-z]{2,4}$", re.IGNORECASE)
 _FEWEST_WORDS = 4
 """Names that a program gave often say no more than "1080p", which is so of many releases."""
 _SAME = 0.3
@@ -21,9 +22,9 @@ _SAME = 0.3
 _KEPT = (DownloadState.CHECKING, DownloadState.ASKING, DownloadState.SAVING, DownloadState.SAVED)
 
 
-def confirmed_by_another(db: Session, row: Download, timing: dict[str, object]) -> bool:
-    """Whether another episode confirms the correction that is suggested in `timing`."""
-    return any(_agree(timing, other.sync) for other in _of_the_same_release(db, row))
+def confirmed_by_another(db: Session, row: Download) -> bool:
+    """Whether another episode confirms the correction that is suggested for this one."""
+    return any(_agree(row.sync, other.sync) for other in _of_the_same_release(db, row))
 
 
 def confirmed_by_this(db: Session, row: Download) -> list[Download]:
@@ -52,7 +53,12 @@ def _agree(likely: dict[str, object] | None, confirmed: dict[str, object] | None
 def _of_the_same_release(db: Session, row: Download) -> list[Download]:
     """Those for other episodes of the season, where both video and subtitle are of the same release."""
     its, others = aliased(Episode), aliased(Episode)
-    link = aliased(MediaFileTitle)
+    link, same = aliased(MediaFileTitle), aliased(MediaFileTitle)
+    of_its_episodes = (
+        select(same.media_file_id)
+        .join(link, link.episode_id == same.episode_id)
+        .where(link.media_file_id == row.media_file_id)
+    )
     found = db.execute(
         select(Download, MediaFile.path)
         .join(MediaFile, MediaFile.id == Download.media_file_id)
@@ -62,7 +68,8 @@ def _of_the_same_release(db: Session, row: Download) -> list[Download]:
         .join(link, link.episode_id == its.id)
         .where(
             link.media_file_id == row.media_file_id,
-            Download.media_file_id != row.media_file_id,
+            Download.media_file_id.not_in(of_its_episodes),
+            *(Download.file_version == MediaFile.version, MediaFile.missing_since.is_(None)),
             Download.state.in_(_KEPT),
         )
         .distinct()
@@ -80,7 +87,9 @@ def _of_the_same_release(db: Session, row: Download) -> list[Download]:
 
 def _release(name: str | None) -> str | None:
     """What stands behind the name of the episode, such as "1080p AMZN WEB-DL H 264-FLUX"."""
-    plain = _ENDING.sub("", name or "")
+    file = PurePath(name or "")
+    is_ending = file.suffix.lower().removeprefix(".") in VIDEOS | SUBTITLES
+    plain = file.stem if is_ending else file.name
     if not (picture := _PICTURE.search(plain)):
         return None
     said = plain[picture.start() :]

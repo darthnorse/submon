@@ -604,21 +604,36 @@ const begun: Scan = {
 test("the folder of a title is scanned, and then the page is asked for again", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let now = begun;
-  let loaded = 0;
+  let [loaded, checks, downloads] = [0, 0, 0];
   open(
     () => {
       loaded += 1;
       return title;
     },
-    { "POST /titles/1/scans": () => page(begun), "GET /scans/9": () => [200, now] },
+    {
+      "POST /titles/1/scans": () => page(begun),
+      "GET /scans/9": () => [200, now],
+      "GET /timing-checks": () => {
+        checks += 1;
+        return page();
+      },
+      "GET /downloads": () => {
+        downloads += 1;
+        return page();
+      },
+    },
   );
   fireEvent.click(await screen.findByRole("button", { name: /^Scan now/ }));
   expect(await screen.findByRole("button", { name: /^Scanning/ })).toBeTruthy();
-  const before = loaded;
+  const before = [loaded, checks, downloads];
   now = { ...begun, state: "done", added: 2, missing: 1 };
   await pass(3);
   expect(await screen.findByText("Scanned. 2 new files, 1 file gone.")).toBeTruthy();
-  expect(loaded).toBeGreaterThan(before);
+  expect([loaded, checks, downloads].map((times, place) => times > (before[place] ?? 0))).toEqual([
+    true,
+    true,
+    true,
+  ]);
   expect(screen.getByRole("button", { name: /^Scan now/ })).toBeTruthy();
 });
 

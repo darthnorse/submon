@@ -506,6 +506,11 @@ class Download(Base):
     retry_at: Mapped[datetime | None]
     asked_at: Mapped[datetime]
     ended_at: Mapped[datetime | None]
+    batch_item_id: Mapped[int | None] = mapped_column(index=True)
+    """The gap that a batch got it for, also when a later one took its place there. No foreign key, as that
+    table has one to this already. An id is never used again."""
+    wish: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """What the profile asked for when a batch chose it."""
 
 
 class Batch(Base):
@@ -547,8 +552,6 @@ class BatchItem(Base):
     tries: Mapped[int] = mapped_column(default=0)
     """Searches to which no answer came."""
     retry_at: Mapped[datetime | None]
-    wish: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    """What the profile asked for when its download was chosen."""
     download_id: Mapped[int | None] = _ref("download.id", ondelete="SET NULL", index=True)
 
 

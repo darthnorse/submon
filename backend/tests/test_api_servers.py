@@ -58,7 +58,7 @@ from submon.library.roots import FolderProblem
 from submon.library.scan import run_scan
 from submon.servers.base import ServerError, ServerInfo
 from submon.servers.http import plain_forms
-from submon.worker.schedule import SCHEDULES, read_settings
+from submon.worker.schedule import SCHEDULES, read_settings, request_scan
 
 
 @pytest.fixture
@@ -1858,3 +1858,31 @@ def test_a_path_is_stored_without_dots(home: Home, tmp_path: Path) -> None:
     (media / "films").rename(media / "cinema")
     changed = home.ask("PATCH", f"/roots/{root['id']}", {"path": f"{media}/tv/../cinema", "confirm": True})
     assert changed["path"] == f"{media}/cinema"
+
+
+def test_the_scan_that_runs_is_shown_before_the_one_that_waits(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+    for name in FILMS[:4]:
+        (home.media / "films" / name).unlink()
+    home.ask("POST", "/scans", {"root_id": root})
+    home.scan()
+    seen = last_scan(home)
+    with sessions_of(home.client).begin() as db:
+        running = request_scan(db, root, Actor.OWNER, folders=["A"])
+        running.state = ScanState.RUNNING
+    [found] = home.get("/roots")["items"]
+    assert found["scan"]["id"] == running_id(home)
+    with sessions_of(home.client).begin() as db:
+        waiting = request_scan(db, root, Actor.OWNER, accept_changes=True).id
+    [found] = home.get("/roots")["items"]
+    assert found["scan"]["id"] == running_id(home) != waiting
+    again = home.ask("POST", f"/roots/{root}/accept", seen)
+    assert again["scan"]["id"] == running_id(home)
+    assert len(home.get("/scans")["items"]) == 4
+
+
+def running_id(home: Home) -> int:
+    with sessions_of(home.client)() as db:
+        return db.scalars(select(Scan.id).where(Scan.state == ScanState.RUNNING)).one()

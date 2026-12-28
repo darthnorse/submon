@@ -30,6 +30,7 @@ from submon.db.models import (
 )
 from submon.kinds import CoverageStatus, MediaKind
 from submon.language import MAX_BYTES, cue_times
+from submon.library.sidecars import below
 from submon.library.walk import NotAsSeen, open_seen
 from submon.names.fold import fold
 from submon.profiles.coverage import SEGMENTS, Segment, in_scope, per_video
@@ -269,9 +270,8 @@ def folders_to_scan(db: Session, title_id: int) -> dict[int, list[str] | None]:
     own = select(MediaFileTitle.media_file_id).where(MediaFileTitle.title_id == title_id)
 
     def has_others(root_id: int, folder: bytes) -> bool:
-        others = its.where(
-            MediaFile.root_id == root_id,
-            *(MediaFile.raw_path > folder + b"/", MediaFile.raw_path < folder + b"0"),
+        others = select(MediaFile.id).where(
+            below(MediaFile, root_id, folder),
             *(MediaFile.missing_since.is_(None), MediaFile.id.not_in(own)),
         )
         return db.execute(others.limit(1)).first() is not None

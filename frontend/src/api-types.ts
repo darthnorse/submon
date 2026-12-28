@@ -1071,7 +1071,7 @@ export interface paths {
         };
         /**
          * List Items
-         * @description In the order in which they are worked on.
+         * @description In the order in which each gets its first try.
          */
         get: operations["list_items_api_v1_batches__id__items_get"];
         put?: never;
