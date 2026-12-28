@@ -177,8 +177,10 @@ test("by keyboard: from the filters to a title and back", async ({ page, submon 
   await page.goto("/library?q=die+hard");
   await expect(chosen(page)).toBeVisible();
   await searched(page).focus();
-  // The end of the search, three selects, two tabs, and then the one row that is chosen.
+  // The end of the search, three selects, two tabs, the box for all, and then the one row that is chosen.
   for (let step = 0; step < 7; step += 1) await page.keyboard.press("Tab");
+  await expect(page.getByRole("columnheader").getByRole("checkbox")).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(chosen(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
@@ -218,11 +220,11 @@ test("the table can be read with one language, with eight, and with two profiles
   await makeExample(page, submon, ["sv"]);
   await page.goto("/library");
   const headers = page.getByRole("columnheader");
-  await expect(headers).toHaveText(["Title", "Swedish"]);
+  await expect(headers).toHaveText(["", "Title", "Swedish"]);
   await want(page, ["sv", "en", "es", "da", "fi", "nb", "he", "ar"]);
   await untilIdle(page);
   await page.reload();
-  await expect(headers).toHaveText(["Title", "Subtitles"]);
+  await expect(headers).toHaveText(["", "Title", "Subtitles"]);
   await expect(page.getByRole("list", { name: "Legend" })).toContainText("Missing");
   await want(page, ["sv", "en"]);
   const [profile] = (await (await page.request.get("/api/v1/profiles")).json()).items;

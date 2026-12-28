@@ -96,6 +96,8 @@ test("a show by keyboard: seasons, tags and episodes", async ({ page, submon }) 
   await openShow(page);
   await season(page, "Season 3").focus();
   await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Get missing subtitles of Season 3" })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Episode 1", exact: true })).toBeFocused();
   await page.keyboard.press("ArrowRight");
   const tag = episode(page, 1).getByRole("img", { name: "English: missing" });

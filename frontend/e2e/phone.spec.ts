@@ -224,8 +224,9 @@ test.describe("with the example library", () => {
 
     await page.goto("/library?kind=series");
     await tap(page.getByRole("link", { name: "Łódź" }));
-    await tap(page.getByRole("button", { name: "Season 2" }));
-    await expect(page.getByRole("button", { name: "Season 2" })).toHaveAttribute("aria-expanded", "true");
+    const second = page.getByRole("button", { name: "Season 2", exact: true });
+    await tap(second);
+    await expect(second).toHaveAttribute("aria-expanded", "true");
     const fourth = page
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: "Episode 4", exact: true }) })
