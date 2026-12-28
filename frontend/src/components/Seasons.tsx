@@ -9,7 +9,16 @@ import {
   useState,
 } from "react";
 import { useLocation, useSearchParams } from "react-router";
-import { type Episode, type Profile, profilesQuery, type Season, type Title, type VideoFile } from "../api";
+import {
+  type Batch,
+  type Episode,
+  type Profile,
+  profilesQuery,
+  type Season,
+  type Title,
+  type VideoFile,
+} from "../api";
+import { Begun, MissingQuestion } from "./GetMissing";
 import { NameList } from "./Inspector";
 import { useLanes } from "./Lanes";
 import { LanguageTags, type Names, tagged } from "./LanguageTag";
@@ -19,7 +28,7 @@ import { useIsNarrow } from "./narrow";
 import { seasonName, videoKey } from "./PlaceName";
 import { keepPlace, onScrolling, placeBefore, visitOf } from "./place";
 import { fileProblems, isAway, seasonGaps, whyNoLanguagesOf, withReason } from "./reasons";
-import { count, parted, plural } from "./text";
+import { count, isolated, parted, plural } from "./text";
 import { VideoDetails } from "./VideoDetails";
 
 interface Props {
@@ -278,9 +287,11 @@ export function Seasons({ title, names, onAsked }: Props) {
   const { stopOf, handlers } = useStops();
   const files = useFilesById(title.files);
   const columns = isNarrow ? 2 : 4;
+  const [asked, setAsked] = useState<Group | null>(null);
+  const [begun, setBegun] = useState<Batch | null>(null);
 
   function onToggle(target: Element) {
-    if (target.closest("a, .details")) return;
+    if (target.closest("a, .details, .get")) return;
     const row = target.closest<HTMLElement>("tr[data-key]");
     const key = row?.dataset.key;
     if (!key) return;
@@ -320,6 +331,21 @@ export function Seasons({ title, names, onAsked }: Props) {
           </div>
         )}
       </div>
+      <p className="notice" role="status">
+        {begun && <Begun batch={begun} />}
+      </p>
+      {asked && (
+        <MissingQuestion
+          titles={[title.id]}
+          season={Number(asked.key)}
+          of={`${isolated(title.name)}, ${asked.name.toLowerCase()}`}
+          onClose={() => setAsked(null)}
+          onBegun={(batch) => {
+            setAsked(null);
+            setBegun(batch);
+          }}
+        />
+      )}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: Each row has a button, whose clicks arrive here too. */}
       <table
         ref={table}
@@ -369,6 +395,11 @@ export function Seasons({ title, names, onAsked }: Props) {
                   <span className="lacks">
                     <Lacks group={group} files={files} profiles={profiles} names={names} />
                   </span>
+                  {group.key !== "other" && group.languages.some(({ missing }) => missing > 0) && (
+                    <button type="button" className="get" onClick={() => setAsked(group)}>
+                      Get missing <span className="hidden">subtitles of {group.name}</span>
+                    </button>
+                  )}
                 </th>
               </tr>
               {shown.map((episode, place) => {

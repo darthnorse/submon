@@ -8,6 +8,7 @@ import {
   firstOf,
   forget,
   progressQuery,
+  queryClient,
   type Title,
   titleQuery,
 } from "../api";
@@ -27,6 +28,8 @@ import { VideoDetails } from "../components/VideoDetails";
 const SETTLING = 5_000;
 /** After this long without any news it asks less often. */
 const PATIENCE = 30_000;
+/** While several subtitles are fetched. */
+const LEAST_BETWEEN = 10_000;
 
 const isBeingRead = ({ files }: Title) =>
   files.some(
@@ -80,6 +83,16 @@ function Known({ id }: { id: number }) {
   useEffect(() => {
     if (endedAt) forget(titleQuery(id));
   }, [endedAt, id]);
+  const subtitles = progress?.subtitles ?? 0;
+  const seen = useRef(subtitles);
+  useEffect(() => {
+    if (seen.current === subtitles) return;
+    seen.current = subtitles;
+    forget({ queryKey: ["downloads"] });
+    // The page of a long show is over a megabyte.
+    const { dataUpdatedAt = 0 } = queryClient.getQueryState(titleQuery(id).queryKey) ?? {};
+    if (Date.now() - dataUpdatedAt > LEAST_BETWEEN) forget(titleQuery(id));
+  }, [subtitles, id]);
   if (error instanceof ApiProblem && error.code === "not_found") return <NotThere />;
   if (error && !title) return <Failure problem={error} onRetry={refetch} />;
   if (!title || !names) return null;

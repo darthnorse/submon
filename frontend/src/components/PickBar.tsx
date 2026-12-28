@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, type ReactNode, useRef, useState } from "react";
 import {
   ApiProblem,
   api,
@@ -18,6 +18,7 @@ import {
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
+import { Begun, MissingQuestion } from "./GetMissing";
 import { useAboveKeyboard } from "./keyboard";
 import type { Names } from "./LanguageTag";
 import { MissingChange } from "./MissingChange";
@@ -33,7 +34,7 @@ interface Props {
   others: number;
   onClear: () => void;
   /** Tells what was done. */
-  onSet: (said: string) => void;
+  onSet: (said: ReactNode) => void;
 }
 
 interface Asked {
@@ -43,13 +44,14 @@ interface Asked {
   profile: Profile | null;
 }
 
-/** For the titles that are ticked: how many there are, and the profile to give them. */
+/** For the titles that are ticked: how many there are, what to get for them, and the profile to give them. */
 export function PickBar({ selected, titles, profiles, names, others, onClear, onSet }: Props) {
   const bar = useRef<HTMLElement>(null);
   const [chosen, setChosen] = useState("");
   const [asked, setAsked] = useState<Asked | null>(null);
   // The last title can go from the library while the dialog is open.
-  const isShown = selected > 0 || asked !== null;
+  const [lacking, setLacking] = useState<Omit<Asked, "profile"> | null>(null);
+  const isShown = selected > 0 || asked !== null || lacking !== null;
   useAboveKeyboard(bar, isShown);
   const profile = profiles.find(({ id }) => `${id}` === chosen) ?? null;
   if (!isShown) return null;
@@ -60,23 +62,37 @@ export function PickBar({ selected, titles, profiles, names, others, onClear, on
         {others > 0 && <span className="quiet block">Without {count(others)} from other filters</span>}
       </p>
       <Button onClick={onClear}>Clear</Button>
-      <span className="set">
-        <select
-          aria-label="Profile to set"
-          value={profile ? chosen : ""}
-          onChange={({ target }) => setChosen(target.value)}
-        >
-          <option value="">{AS_ITS_FOLDER}</option>
-          {profiles.map(({ id, name }) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
-        <Button primary onClick={() => setAsked({ titles, number: selected, profile })}>
-          Set profile
-        </Button>
-      </span>
+      <Button onClick={() => setLacking({ titles, number: selected })}>Get missing subtitles</Button>
+      {profiles.length > 1 && (
+        <span className="set">
+          <select
+            aria-label="Profile to set"
+            value={profile ? chosen : ""}
+            onChange={({ target }) => setChosen(target.value)}
+          >
+            <option value="">{AS_ITS_FOLDER}</option>
+            {profiles.map(({ id, name }) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <Button primary onClick={() => setAsked({ titles, number: selected, profile })}>
+            Set profile
+          </Button>
+        </span>
+      )}
+      {lacking && (
+        <MissingQuestion
+          titles={lacking.titles}
+          of={plural(lacking.number, "title")}
+          onClose={() => setLacking(null)}
+          onBegun={(batch) => {
+            setLacking(null);
+            onSet(<Begun batch={batch} />);
+          }}
+        />
+      )}
       {asked && (
         <Question
           asked={asked}

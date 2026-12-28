@@ -15,6 +15,7 @@ test.each<[Partial<Progress>, string | undefined]>([
   [{ waiting: 1 }, "Asking the media server about 1 video"],
   [{ checks: 1 }, "Checking the language of 1 subtitle"],
   [{ evaluations: 12 }, "Updating the coverage of 12 videos"],
+  [{ subtitles: 9 }, "Getting 9 missing subtitles"],
   [{ probes: 7, paused: true }, "Paused with 7 videos to read"],
   [{ checks: 7, paused: true }, "Paused with 7 subtitles to check"],
   [{ scans: 1, paused: true }, "Paused with 1 folder to scan"],

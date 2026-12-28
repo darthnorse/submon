@@ -375,7 +375,7 @@ class ProgressItem(BaseModel):
     checks: int
     evaluations: int
     subtitles: int
-    """Missing ones that a batch is still to get. Not those that wait for the provider or the owner."""
+    """Missing ones that a batch gets now or later. Not those that wait for the provider or the owner."""
     paused: bool
     running: RunningScan | None
 

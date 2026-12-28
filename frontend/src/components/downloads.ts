@@ -128,6 +128,8 @@ export function languageSaid(
     case "low_confidence":
       return `SubMon could not tell from the text whether it is ${wanted}.`;
     default:
+      if (question === "language_unconfirmed")
+        return `SubMon cannot tell from the text for certain that it is ${wanted}.`;
       return question === "other_language" ? `The text does not look like ${wanted}.` : null;
   }
 }

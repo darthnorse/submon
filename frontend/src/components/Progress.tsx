@@ -18,6 +18,7 @@ import {
 } from "../api";
 import { Button } from "./Button";
 import { Failure } from "./Failure";
+import { DOWNLOADS } from "./GetMissing";
 import { isScanning } from "./RootFolder";
 import { isolated, plural } from "./text";
 
@@ -71,7 +72,7 @@ export function Progress() {
   const [stopped, setStopped] = useState<Stopped | null>(null);
   if (error && !progress) return <Failure problem={error} onRetry={refetch} />;
   if (!progress) return null;
-  const { probes, checks, waiting, evaluations, paused, running } = progress;
+  const { probes, checks, waiting, evaluations, subtitles, paused, running } = progress;
   const scanning = roots.filter(isScanning);
   if (stopped && roots.some(({ id, scan }) => id === stopped.root && scan && scan.id > stopped.scan))
     setStopped(null);
@@ -99,6 +100,11 @@ export function Progress() {
         {rest.map((line) => (
           <li key={line.replace(/^\S+/, "")}>{line}</li>
         ))}
+        {subtitles > 0 && (
+          <li>
+            {plural(subtitles, "missing subtitle")} to get <Link to={DOWNLOADS}>Downloads</Link>
+          </li>
+        )}
         {waiting > 0 && (
           <li>
             {plural(waiting, "new video")} to be named by the media server
@@ -117,7 +123,7 @@ export function Progress() {
           </>
         )}
       </p>
-      {(paused || isWorking(progress)) && <PauseButton paused={paused} />}
+      {(paused || isWorking({ ...progress, subtitles: 0 })) && <PauseButton paused={paused} />}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
   type Scan,
   scansQuery,
 } from "../api";
+import { Batches, isShow, OneBatch, useForOwner } from "../components/Batches";
 import { Empty } from "../components/Empty";
 import { EventList } from "../components/EventList";
 import { Failure } from "../components/Failure";
@@ -28,7 +29,7 @@ import { numberIn } from "../components/scope";
 import { Tabs } from "../components/Tabs";
 import { plural, runningTime, when } from "../components/text";
 
-const FILTERS = { tab: "scans", kind: "", type: "", from: "", to: "", title: "", q: "" };
+const FILTERS = { tab: "scans", kind: "", type: "", from: "", to: "", title: "", q: "", batch: "", show: "" };
 const TYPES: Record<NonNullable<EventFilters["type"]>, string> = {
   video: "Videos",
   subtitle: "Subtitles",
@@ -37,9 +38,14 @@ const TYPES: Record<NonNullable<EventFilters["type"]>, string> = {
   settings: "Settings",
 };
 
+const DOWNLOADS_TAB = "?tab=downloads";
+
 export default function Activity() {
   const [filters, change] = useFilters(FILTERS);
   const isHistory = filters.tab === "history";
+  const isDownloads = filters.tab === "downloads";
+  const batch = numberIn(filters.batch);
+  const forOwner = useForOwner();
   const { data: progress } = useQuery(progressQuery);
   const changedAt = progress?.changedAt ?? 0;
   useEffect(() => {
@@ -53,19 +59,35 @@ export default function Activity() {
         {isHistory ? (
           <HistoryFilters filters={filters} change={change} />
         ) : (
-          <div className="buttons">
-            <ScanNow />
-          </div>
+          !isDownloads && (
+            <div className="buttons">
+              <ScanNow />
+            </div>
+          )
         )}
       </div>
       <Tabs
         label="Activity"
         tabs={[
-          { to: "?tab=scans", text: "Scans", current: !isHistory },
+          { to: "?tab=scans", text: "Scans", current: !isHistory && !isDownloads },
+          {
+            to: DOWNLOADS_TAB,
+            text: "Downloads",
+            current: isDownloads,
+            ...(forOwner > 0 && { count: forOwner }),
+          },
           { to: "?tab=history", text: "History", current: isHistory },
         ]}
       />
-      {isHistory ? <Events asked={askedBy(filters)} isBusy={isBusy} /> : <Scans isBusy={isBusy} />}
+      {isHistory ? (
+        <Events asked={askedBy(filters)} isBusy={isBusy} />
+      ) : !isDownloads ? (
+        <Scans isBusy={isBusy} />
+      ) : batch ? (
+        <OneBatch key={batch} id={batch} show={isShow(filters.show) ? filters.show : "all"} />
+      ) : (
+        <Batches />
+      )}
     </>
   );
 }

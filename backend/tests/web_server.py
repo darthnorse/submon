@@ -28,7 +28,7 @@ from fake_media_server import (
     serving,
 )
 from fake_plex_tv import FakePlexTv, connection, resource
-from fake_subtitle_site import FakeSubtitleSite
+from fake_subtitle_site import ALLOWANCE, FakeSubtitleSite
 from gen.example import Example, example, lines_of_example, make_example
 from gen.household import MOVIES, SERIES, household, lines_of_household, make_household
 from gen.library import die_hard, make_library
@@ -195,6 +195,7 @@ def main() -> None:
                     "write thirty days": lambda: store(write_past),
                     "write many events": lambda: store(write_many_events),
                     "write many titles": lambda: store(write_many_titles),
+                    "leave two downloads": lambda: setattr(site, "used", ALLOWANCE - 2),
                     "make the first library anew": lambda: setattr(found[0], "id", "7"),
                 }
                 for line in sys.stdin:

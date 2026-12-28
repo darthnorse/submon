@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { api, ok, type Profile, profilesQuery, queryClient, type Title, titleQuery, useAction } from "../api";
 import { Failure } from "./Failure";
+import { GetMissing } from "./GetMissing";
 import { Heading } from "./Heading";
 import { NameList } from "./Inspector";
 import type { Names } from "./LanguageTag";
@@ -76,6 +77,9 @@ export function TitleHeader({ title, names, onAsked }: Props) {
             {!isGone && <PickedProfile title={title} names={names} onAsked={onAsked} />}
             <Ids title={title} />
           </dl>
+          {!isGone && languages.some(({ missing }) => missing > 0) && (
+            <GetMissing titles={[title.id]} of={isolated(name)} />
+          )}
         </div>
       </div>
     </header>

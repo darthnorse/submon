@@ -124,14 +124,21 @@ interface Obstacle {
   link: string;
 }
 
-/** Why nothing can be searched for, with the setting that changes it. */
-function obstacleTo(provider: Provider | undefined, root: Root | undefined): Obstacle | null {
+/** What of the account keeps SubMon from searching, with the setting that changes it. */
+export function accountObstacle(provider: Provider | undefined): Obstacle | null {
   const to = "/settings/providers";
   if (provider?.problem === "no_app_key")
     return { text: "SubMon cannot search for subtitles yet.", to, link: "What it needs" };
   if (provider?.user_name === null)
     return { text: "SubMon can search OpenSubtitles.com for what is missing.", to, link: "Add your account" };
   if (provider?.problem) return { text: whyNotSaved(provider.problem, null), to, link: "Subtitle providers" };
+  return null;
+}
+
+/** Why nothing can be searched for. */
+function obstacleTo(provider: Provider | undefined, root: Root | undefined): Obstacle | null {
+  const ofAccount = accountObstacle(provider);
+  if (ofAccount) return ofAccount;
   if (root && !root.may_write)
     return {
       text: "SubMon may not save subtitles in this library folder yet.",

@@ -181,6 +181,7 @@ const CONFIRMED: Record<NonNullable<Saved["confirmed"]>, string> = {
   other_language: "You saved it although the text looks like another language.",
   mixed_languages: "You saved it although the text is in more than one language.",
   timing_unconfirmed: "You saved it although the timing was not confirmed.",
+  language_unconfirmed: "You saved it although the text did not confirm the language.",
 };
 
 function savedRows(saved: Saved, names: Names): Row[] {

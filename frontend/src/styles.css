@@ -491,6 +491,26 @@ input[type="radio"] {
   font-size: 0.9375rem;
   overflow-wrap: anywhere;
 }
+.get > p {
+  margin-top: 6px;
+}
+.get > p:empty {
+  margin: 0;
+}
+.wanted-languages {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.wanted-languages > legend {
+  padding: 0 0 4px;
+  font-weight: 600;
+}
+.wanted-languages > label {
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+}
 .buttons {
   display: flex;
   flex-wrap: wrap;
@@ -1591,6 +1611,10 @@ tbody .below {
 .season th > * {
   margin-right: 16px;
 }
+.season th > .get {
+  float: right;
+  margin: -4px 0 -4px 16px;
+}
 .season h2 {
   display: inline-block;
   font-size: 1.1875rem;
@@ -1604,7 +1628,7 @@ tbody .below {
 button[aria-expanded] {
   gap: 10px;
 }
-.season button,
+.season h2 > button,
 .episode button {
   min-height: 0;
   padding: 0;
@@ -1937,6 +1961,32 @@ button[aria-expanded="true"]::before {
   padding: 11px 0;
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
+}
+
+.batches > li,
+.batch-items > li:not(.gap) {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 6px 24px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.batches > li > :not(h3),
+.batch-items > li > :not(h3) {
+  grid-column: 2;
+}
+.batch-items h3 > .quiet {
+  font-weight: 400;
+}
+.batches button {
+  justify-self: start;
+}
+.batch {
+  margin-bottom: 18px;
+}
+.batch > * + * {
+  margin-top: 10px;
 }
 
 .event h3 {
@@ -2564,6 +2614,18 @@ dialog > * + * {
   }
   .seasons col.number {
     width: 3.6rem;
+  }
+  .season th > .get {
+    float: none;
+    margin: 0 0 12px;
+  }
+  .batches > li,
+  .batch-items > li:not(.gap) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .batches > li > :not(h3),
+  .batch-items > li > :not(h3) {
+    grid-column: 1;
   }
   .season .lacks,
   .lacks > * {

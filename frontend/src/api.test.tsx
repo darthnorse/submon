@@ -140,6 +140,7 @@ test("progress is asked for often only while it moves, and not at all without wo
     probes: 5,
     checks: 0,
     evaluations: 0,
+    subtitles: 0,
     paused: false,
     running: null,
   };

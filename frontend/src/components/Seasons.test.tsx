@@ -487,3 +487,37 @@ test("on a phone the languages stand below the name", async () => {
   expect(cells[0]?.textContent).toMatch(/^Part 1/);
   expect(tags(row("Episode 1"))).toHaveLength(3);
 });
+
+test("a season that lacks something has a button for it, which does not open the season", async () => {
+  const bodies: unknown[] = [];
+  const seasons = [season(1, [episode(1, [full(11)])]), season(3, third)];
+  const files = [full(11), lacking, unclear, full(33)];
+  serve({
+    "GET /titles/1": () => [200, shown(seasons, files)],
+    "GET /profiles": () => page(profile(1, WANTED)),
+    "GET /languages": () => page(...languages),
+    "GET /progress": () => [200, idle],
+    "GET /activity": () => page(),
+    "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
+    "GET /providers/opensubtitles/allowance": () => [200, { left: 9, limit: 20, resets_at: null }],
+    "POST /batches/preview": ({ body }) => {
+      bodies.push(body);
+      return [
+        200,
+        { languages: [{ language: "sv", missing: 1, required: true }], not_allowed: 0, under_way: 0 },
+      ];
+    },
+  });
+  show(
+    <Routes>
+      <Route path="/library/:id" element={<TitlePage />} />
+    </Routes>,
+    "/library/1?open=none",
+  );
+  const buttons = await screen.findAllByRole("button", { name: /^Get missing subtitles of Season/ });
+  expect(buttons.map(({ textContent }) => textContent)).toEqual(["Get missing subtitles of Season 3"]);
+  fireEvent.click(buttons[0] as HTMLElement);
+  await screen.findByRole("dialog", { name: /Get missing subtitles of .Show., season 3\?/ });
+  await waitFor(() => expect(bodies).toEqual([{ titles: [1], season: 3 }]));
+  expect(address.query).toBe("?open=none");
+});

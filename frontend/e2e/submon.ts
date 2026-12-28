@@ -39,6 +39,8 @@ export interface SubMon extends Addresses {
   endSignIns: () => Promise<unknown>;
   /** The library of the films gets another id at every server. */
   makeLibraryAnew: () => Promise<unknown>;
+  /** Of those that the subtitle site allows. */
+  leaveTwoDownloads: () => Promise<unknown>;
   switchJellyfinOff: () => Promise<unknown>;
   /** Thirty days of coverage and events, once everything is read. */
   writeThirtyDays: () => Promise<unknown>;
@@ -130,6 +132,7 @@ export const test = base.extend<Fixtures>({
       allowAtPlex: () => server.ask("allow at Plex"),
       endSignIns: () => server.ask("end the sign-ins at Jellyfin"),
       makeLibraryAnew: () => server.ask("make the first library anew"),
+      leaveTwoDownloads: () => server.ask("leave two downloads"),
       switchJellyfinOff: () => server.ask("switch Jellyfin off"),
       writeThirtyDays: () => server.ask("write thirty days"),
       writeManyEvents: () => server.ask("write many events"),

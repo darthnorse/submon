@@ -21,7 +21,7 @@ interface Props {
   onGet: (id: string) => void;
 }
 
-const allowance = (left: number, limit: number | null) => {
+export const allowance = (left: number, limit: number | null) => {
   const downloads =
     limit === null ? plural(left, "download") : `${count(left)} of ${plural(limit, "download")}`;
   const says = `OpenSubtitles.com says that you have ${downloads} left.`;

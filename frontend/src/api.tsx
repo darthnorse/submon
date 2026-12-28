@@ -77,6 +77,10 @@ export type Search = Schemas["SearchItem"];
 export type FoundSubtitle = Schemas["FoundItem"];
 export type Download = Schemas["DownloadItem"];
 export type TimingCheck = Schemas["TimingCheckItem"];
+export type Gaps = Schemas["GapsItem"];
+export type Batch = Schemas["BatchDetail"];
+export type BatchItem = Schemas["BatchItemDetail"];
+export type BatchShow = NonNullable<QueryOf<"/api/v1/batches/{id}/items">["show"]>;
 export type PlexSignInState = Schemas["PlexSignInState"];
 
 /** What went wrong, in words for the owner. */
@@ -386,6 +390,60 @@ export const pickPreviewQuery = (body: PickQuestion) =>
     gcTime: 0,
   });
 
+/** What several downloads at once could get. Always asked anew, because it is about to be done. */
+export const gapsQuery = (body: { titles: TitleSelection; season: number | null }) =>
+  queryOptions({
+    queryKey: ["gaps", body],
+    queryFn: ({ signal }) => ok(api.POST("/api/v1/batches/preview", { body, signal })),
+    staleTime: 0,
+    gcTime: 0,
+  });
+
+/** How many downloads the provider still allows. It is asked, so this can take a moment. */
+export const allowanceQuery = queryOptions({
+  queryKey: ["allowance"],
+  queryFn: ({ signal }) => ok(api.GET("/api/v1/providers/opensubtitles/allowance", { signal })),
+  staleTime: 0,
+  gcTime: 0,
+  retry: false,
+});
+
+/** The last ones, the newest first. */
+export const batchesQuery = queryOptions({
+  queryKey: ["batches"],
+  queryFn: async ({ signal }) => (await ok(api.GET("/api/v1/batches", { signal }))).items,
+  staleTime: 1_000,
+});
+
+export const batchQuery = (id: number) =>
+  queryOptions({
+    queryKey: ["batch", id],
+    queryFn: ({ signal }) => ok(api.GET("/api/v1/batches/{id}", { params: { path: { id } }, signal })),
+  });
+
+export const batchItemsQuery = (id: number, show: BatchShow) =>
+  listQuery("batch items", { id, show }, (range, signal) =>
+    ok(
+      api.GET("/api/v1/batches/{id}/items", {
+        params: { path: { id }, query: { show, ...range } },
+        signal,
+      }),
+    ),
+  );
+
+export async function noteBatch(batch: Batch) {
+  await note(batchQuery(batch.id).queryKey, () => batch);
+  if (queryClient.getQueryData(batchesQuery.queryKey)) await noteRow(batchesQuery.queryKey, batch);
+}
+
+/** After one was begun, cancelled or answered. */
+export const forgetBatches = () =>
+  forget(
+    progressQuery,
+    batchesQuery,
+    ...["batch", "batch items", "downloads"].map((key) => ({ queryKey: [key] })),
+  );
+
 export const activityQuery = (query: EventFilters) =>
   listQuery("activity", query, (range, signal) =>
     ok(api.GET("/api/v1/activity", { params: { query: { ...query, ...range } }, signal })),
@@ -397,7 +455,13 @@ export const scansQuery = listQuery("scans", null, (range, signal) =>
 
 export const isWorking = (progress: Progress | undefined): boolean =>
   progress !== undefined &&
-  progress.scans + progress.waiting + progress.probes + progress.checks + progress.evaluations > 0;
+  progress.scans +
+    progress.waiting +
+    progress.probes +
+    progress.checks +
+    progress.evaluations +
+    progress.subtitles >
+    0;
 
 /** Whether files are being read. What only waits for the media server can wait for days. */
 export const isReading = ({ scans, probes, checks, paused, running }: Progress): boolean =>
@@ -423,7 +487,8 @@ function watched(now: Progress, before: Watched | undefined): Watched {
   const hasEnded =
     (isChanging(before) && !isChanging(now)) ||
     (!isAtRest(before) && isAtRest(now)) ||
-    (before.waiting > 0 && now.waiting === 0);
+    (before.waiting > 0 && now.waiting === 0) ||
+    (before.subtitles > 0 && now.subtitles === 0);
   const hasChanged = hasEnded || now.waiting < before.waiting;
   return {
     ...now,

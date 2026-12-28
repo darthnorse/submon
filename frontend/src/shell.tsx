@@ -149,7 +149,7 @@ function Bar({ pages }: { pages: Page[] }) {
 
 /** One thing at a time, the one that others wait for first. `kind` stays while only its numbers change. */
 export function workingOn(progress: Progress): { kind: string; text: string } | undefined {
-  const { scans, waiting, probes, checks, evaluations, paused, running } = progress;
+  const { scans, waiting, probes, checks, evaluations, subtitles, paused, running } = progress;
   if (running) {
     const kind = `Scanning ${isolated(running.root_name)}`;
     return { kind, text: `${kind}: ${plural(running.files_seen, "file")}` };
@@ -163,6 +163,7 @@ export function workingOn(progress: Progress): { kind: string; text: string } | 
   const going = [
     { left: waiting, kind: "Asking the media server about", of: "video" },
     { left: evaluations, kind: "Updating the coverage of", of: "video" },
+    { left: subtitles, kind: "Getting", of: "missing subtitle" },
   ].find(({ left }) => left > 0);
   if (going) return { kind: going.kind, text: `${going.kind} ${plural(going.left, going.of)}` };
   if (held) return { kind: "Paused", text: `Paused with ${plural(held.left, held.of)} to ${held.todo}` };

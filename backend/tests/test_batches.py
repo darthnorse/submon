@@ -275,6 +275,7 @@ def test_a_restart_before_and_during_a_download(shelf: Shelf) -> None:
     start(shelf)
     assert downloads.batches.step()
     assert outcomes(shelf) == {"sv": "working", "es": "waiting"}
+    assert shelf.get("/progress")["subtitles"] == 2
     downloads._found.clear()
     downloads.recover()
     assert outcomes(shelf) == {"sv": "waiting", "es": "waiting"}

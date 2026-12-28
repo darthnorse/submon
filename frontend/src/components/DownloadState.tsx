@@ -26,10 +26,12 @@ interface Props {
   /** The owner has just asked for it, so that the focus goes along with it. */
   isOwn: boolean;
   onTouched: () => void;
+  /** After an answer or Undo. */
+  onChanged?: () => void;
 }
 
 /** Where a download is, what it asks, and how it ended. */
-export function DownloadState({ download, names, isOwn, onTouched }: Props) {
+export function DownloadState({ download, names, isOwn, onTouched, onChanged }: Props) {
   const { id, file_id, state, release, language } = download;
   const said = useRef<HTMLParagraphElement>(null);
   const change = useAction(async (what: Answer | "undo") => {
@@ -43,6 +45,7 @@ export function DownloadState({ download, names, isOwn, onTouched }: Props) {
             : api.POST("/api/v1/downloads/{id}/answer", { params, body: { answer: what } }),
         ),
       );
+      onChanged?.();
     } catch (error) {
       // It can have gone on meanwhile, here or from another device.
       if (error instanceof ApiProblem && error.code.startsWith("nothing_"))

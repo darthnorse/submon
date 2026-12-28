@@ -83,3 +83,15 @@ Profile editor has Requirements / Preferences / Assignment tabs, plain-language 
 ## Scoring
 
 Normalize provider-native scores through a documented adapter (unknown is not zero or a fabricated percent). Use exact hash if supported, edition/release, season/episode identity, year, runtime compatibility where available, language variant, forced/HI preference and source. Avoid overclaiming timing quality: match score is not verified sync. Hard filters first; rank acceptable candidates second. Prefer verified exact match, then release compatibility; weights and threshold documented, reproducible and unit tested. Manual override is explicit and audited; cannot override safe path or content-validation constraints. Preserve negative search history per file fingerprint, language, provider and policy version; recognize profile/media changes and allow user re-search.
+
+## What is saved without a question
+
+When the owner asks for several subtitles at once, one is saved without a question only when all of this holds:
+
+- The provider's ids name the movie or episode, not only its title.
+- It was made for this file, has the same file name, or is of the same release.
+- It was not machine translated, and its language, region and form are those that the profile wants.
+- Its text confirms the language. Languages that are too much alike to tell apart, and those that the detection does not know, are always asked about.
+- Its timing is confirmed, or was corrected with certainty, whatever the setting for the timing says.
+
+Where no result is good enough nothing is fetched, and the owner is told to choose. A result that the owner discarded or undid is not taken again for the same video.

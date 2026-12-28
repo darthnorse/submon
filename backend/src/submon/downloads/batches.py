@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.engine import lock_writes
 from submon.db.models import (
+    ACTIVE_DOWNLOADS,
     Batch,
     BatchItem,
     Download,
@@ -183,9 +184,19 @@ class Batches:
         return True
 
     def left(self, db: Session) -> int:
-        """How many gaps are waiting, of batches that are not held up."""
-        waiting = select(func.count(BatchItem.id)).join(Batch, Batch.id == BatchItem.batch_id)
-        return db.scalar(waiting.where(BatchItem.state == ItemState.WAITING, Batch.held_by.is_(None))) or 0
+        """How many gaps are still to be worked on or are being. Not those that are held up."""
+        goes_on = set(ACTIVE_DOWNLOADS) - {DownloadState.ASKING}
+        waits = and_(BatchItem.state == ItemState.WAITING, Batch.held_by.is_(None))
+        left = (
+            select(func.count(BatchItem.id))
+            .join(Batch, Batch.id == BatchItem.batch_id)
+            .outerjoin(Download, Download.id == BatchItem.download_id)
+            .where(
+                BatchItem.state.in_((ItemState.WAITING, ItemState.TAKEN)),
+                or_(waits, Download.state.in_(goes_on)),
+            )
+        )
+        return db.scalar(left) or 0
 
     def seconds_until_next(self, most: float) -> float:
         """Until something that was put off or held up can be worked on."""

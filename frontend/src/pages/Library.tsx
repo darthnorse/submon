@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ComponentProps, lazy, useEffect, useRef, useState } from "react";
+import { type ComponentProps, lazy, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useSearchParams } from "react-router";
 import {
   forget,
@@ -164,7 +164,6 @@ function Library() {
     data !== undefined && data.askedAt >= Math.max(changedAt, openedAt) && roots.dataUpdatedAt >= changedAt;
 
   const offered = languagesOf(profilesFor(asked, profiles), { isRequired: true });
-  const canPick = profiles.length > 1;
   // While the list from before is still shown, its boxes are about that one.
   const found: Found = {
     filters: filtersOf(data?.asked ?? asked),
@@ -267,25 +266,23 @@ function Library() {
               isNarrow={isNarrow}
               selected={filters.selected}
               onSelect={(selected) => change({ selected })}
-              {...(canPick && {
-                ticks: {
-                  isOn: (id: number) => isTicked(picks, id),
-                  onTick: picking.tick,
-                  onTickRange: (first: number, last: number) =>
-                    picking.tickAwaited(
-                      // The first is not in this list when it was ticked in another one.
-                      idsBetween(data.asked, first, last).then((ids) => (ids.length > 0 ? ids : [last])),
-                    ),
-                  reach: picking.reach,
-                  onTickAll: picking.tickAll,
-                },
-                ticked: number,
-              })}
+              ticks={{
+                isOn: (id: number) => isTicked(picks, id),
+                onTick: picking.tick,
+                onTickRange: (first: number, last: number) =>
+                  picking.tickAwaited(
+                    // The first is not in this list when it was ticked in another one.
+                    idsBetween(data.asked, first, last).then((ids) => (ids.length > 0 ? ids : [last])),
+                  ),
+                reach: picking.reach,
+                onTickAll: picking.tickAll,
+              }}
+              ticked={number}
             />
           )}
         </>
       )}
-      {canPick && names && (
+      {names && (
         <PickBar
           selected={number}
           titles={selectionOf(picks)}
@@ -332,7 +329,7 @@ function Searched({ query, onEnd }: { query: string; onEnd: () => void }) {
 interface Picking {
   picks: Picks;
   /** What was done with the last ones that were ticked, or became of them. */
-  said: { text: string; isDone: boolean };
+  said: { text: ReactNode; isDone: boolean };
 }
 const NOTHING = { text: "", isDone: false };
 
@@ -375,7 +372,7 @@ function usePicking(found: Found) {
     reach: reachOf(picks, found),
     others: picks.all ? [...picks.ids.values()].filter((each) => each !== filters).length : 0,
     clear: () => end({ picks: NO_PICKS, said: NOTHING }),
-    finish: (text: string) => end({ picks: NO_PICKS, said: { text, isDone: true } }),
+    finish: (text: ReactNode) => end({ picks: NO_PICKS, said: { text, isDone: true } }),
     tick(ids: number[], isOn: boolean) {
       if (isOn) return add(ids);
       awaited.current = {};
@@ -498,13 +495,13 @@ interface TitlesProps {
   profiles: Profile[];
   isNarrow: boolean;
   selected: string;
-  ticks?: ComponentProps<typeof TitleTable>["ticks"];
-  ticked?: number;
+  ticks: NonNullable<ComponentProps<typeof TitleTable>["ticks"]>;
+  ticked: number;
   onSelect: (id: string) => void;
 }
 
 function Titles(props: TitlesProps) {
-  const { list, part, names, profiles, isNarrow, ticks, ticked = 0 } = props;
+  const { list, part, names, profiles, isNarrow, ticks, ticked } = props;
   const { items, asked } = part;
   const [selected, onSelect] = useChosen(props.selected, props.onSelect);
   const shown = profilesFor(asked, profiles);
@@ -553,7 +550,7 @@ function Titles(props: TitlesProps) {
               columns={columns}
               showsProfile={profiles.length > 1}
               whyEmpty={whyEmpty}
-              {...(ticks && { ticks })}
+              ticks={ticks}
               {...(!isNarrow && { selection: { id: isListed ? current?.id : undefined, onSelect, place } })}
             />
           </div>

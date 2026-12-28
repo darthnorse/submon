@@ -121,7 +121,7 @@ afterEach(() => {
 test("the languages of the profile are the columns, in its order", async () => {
   open(() => listed(THREE));
   await screen.findByRole("grid");
-  expect(headers()).toEqual(["Title", "English", "Swedish"]);
+  expect(headers()).toEqual(["", "Title", "English", "Swedish"]);
 });
 
 test.each([
@@ -446,7 +446,7 @@ test("only languages that a profile requires can be chosen", async () => {
   await screen.findByRole("grid");
   const field = screen.getByLabelText<HTMLSelectElement>("Language");
   expect([...field.options].map(({ text }) => text)).toEqual(["Any", "English"]);
-  expect(headers()).toEqual(["Title", "English", "Swedish"]);
+  expect(headers()).toEqual(["", "Title", "English", "Swedish"]);
 });
 
 /** How often the list was asked for, with a clock that the test turns. */
@@ -783,10 +783,54 @@ const press = (key: string, more = {}) =>
   fireEvent.keyDown(document.activeElement as HTMLElement, { key, ...more });
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
-test("with one profile there is nothing to select titles for", async () => {
-  open(() => listed(THREE));
+const batch = (values: object = {}) => ({
+  id: 7,
+  title_id: null,
+  name: null,
+  season: null,
+  titles: 2,
+  asked_at: "2026-12-28T01:00:00Z",
+  counts: { waiting: 3, working: 0, for_you: 0, saved: 0, not_saved: 0 },
+  held_by: null,
+  retry_at: null,
+  ...values,
+});
+
+test("with one profile, titles are selected to get what they lack", async () => {
+  const bodies: unknown[] = [];
+  const keep =
+    (answer: [number, unknown]) =>
+    ({ body }: Asked): [number, unknown] => {
+      bodies.push(body);
+      return answer;
+    };
+  open(() => listed(THREE), {
+    "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
+    "GET /providers/opensubtitles/allowance": () => [200, { left: 20, limit: 20, resets_at: null }],
+    "POST /batches/preview": keep([
+      200,
+      { languages: [{ language: "en", missing: 3, required: true }], not_allowed: 0, under_way: 0 },
+    ]),
+    "POST /batches": keep([202, batch()]),
+  });
   await screen.findByRole("grid");
-  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(box("Alien"));
+  fireEvent.click(box("Brazil"));
+  expect(screen.queryByRole("combobox", { name: "Profile to set" })).toBeNull();
+  click("Get missing subtitles");
+  const dialog = within(await screen.findByRole("dialog", { name: "Get missing subtitles of 2 titles?" }));
+  await dialog.findByText(/at most 3 downloads/);
+  fireEvent.click(dialog.getByRole("button", { name: /^Get subtitles/ }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(bodies).toEqual([
+    { titles: [1, 2], season: null },
+    { titles: [1, 2], season: null, languages: ["en"], most: 3 },
+  ]);
+  expect(ticked()).toEqual([]);
+  expect(screen.getByText(/looking for 3 missing subtitles/).getAttribute("role")).toBe("status");
+  expect(screen.getByRole("link", { name: "See how far it is" }).getAttribute("href")).toBe(
+    "/activity?tab=downloads&batch=7",
+  );
 });
 
 test("a box ticks, and the rest of its row chooses the title as ever", async () => {

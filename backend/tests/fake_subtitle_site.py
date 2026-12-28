@@ -24,7 +24,7 @@ from submon.providers.base import (
 
 PROVIDER = "opensubtitlescom"
 REFUSED_PASSWORD = "wrong"  # noqa: S105
-_ALLOWANCE = 20
+ALLOWANCE = 20
 _OF_ANOTHER_CUT = 20
 """Lines."""
 _SAME = frozenset({"source", "release_group"})
@@ -137,6 +137,8 @@ class _Account:
         handle = candidate.handle
         assert isinstance(handle, tuple)
         file_name, language, group = handle
+        if self.site.used >= ALLOWANCE:
+            raise ProviderFailure(FailureKind.RATE_LIMIT, "answered 406", retry_after=3600)
         spoken = self.site.lines_of(file_name)
         fitting = spoken if language == "en" else translate_cues(spoken, language, seed=2)
         if group == "DOES-NOT-ANSWER":
@@ -165,7 +167,7 @@ class _Account:
 
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         self._sign_in()
-        return Quota(max(0, _ALLOWANCE - self.site.used), _ALLOWANCE, None)
+        return Quota(max(0, ALLOWANCE - self.site.used), ALLOWANCE, None)
 
     def _sign_in(self) -> None:
         if self.password == REFUSED_PASSWORD:

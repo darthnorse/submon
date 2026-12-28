@@ -291,6 +291,7 @@ export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
     "SubMon may not save subtitles in this library folder. Allow it in the settings, then try again.",
   name_too_long:
     "With a language added, the name of this video is too long for the disk. Give it a shorter one.",
+  not_wanted: "By the time it was here the video had one, or its profile no longer asked for it.",
   discarded: "You discarded it.",
   interrupted:
     "SubMon ended before it had the subtitle. Search again. OpenSubtitles.com may have counted this download.",
