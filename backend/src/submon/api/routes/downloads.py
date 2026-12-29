@@ -87,13 +87,13 @@ def search_for_file(id: Id, body: SearchBody, results: Searching) -> SearchItem:
         id=search.id,
         expires_at=search.expires_at,
         sites=[
-            SiteAnswer.model_validate(
-                {
-                    **{"id": id, "name": results.sites.name_of(id)},
-                    "left": said.quota.remaining if said.quota else None,
-                    "limit": said.quota.limit if said.quota else None,
-                    **{"problem": said.problem, "retry_at": said.retry_at},
-                }
+            SiteAnswer(
+                id=id,
+                name=results.sites.name_of(id),
+                left=said.quota.remaining if said.quota else None,
+                limit=said.quota.limit if said.quota else None,
+                problem=said.problem,
+                retry_at=said.retry_at,
             )
             for id, said in search.answers.said.items()
         ],
@@ -205,7 +205,8 @@ def list_downloads(file: Id, db: Snapshot) -> Page[DownloadItem]:
     if video is None:
         raise not_found("file")
     of_file = select(Download).where(
-        Download.media_file_id == file, Download.error_code.is_distinct_from("another_tried")
+        Download.media_file_id == file,
+        or_(Download.error_code.is_(None), Download.error_code.not_in(("another_tried", "same_text"))),
     )
     gone = (
         select(SubtitleFile.id)

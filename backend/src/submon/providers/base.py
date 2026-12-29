@@ -67,7 +67,6 @@ class Capabilities:
     media: frozenset[MediaKind]
     languages: frozenset[str]
     reports_region: bool
-    needs_credentials: bool
 
 
 @dataclass(frozen=True)

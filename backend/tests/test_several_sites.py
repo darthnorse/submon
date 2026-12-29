@@ -10,14 +10,15 @@ import pytest
 from sqlalchemy import select, update
 
 from api import service_of, sessions_of
-from fakes import FakeOpenSubtitles, FakeSite
+from fakes import FakeAccount, FakeOpenSubtitles, FakeSite
 from gen.subtitles import to_srt, translate_cues
 from shelf import IN_SYNC, SWEDISH, TRUTH, UNSURE, Shelf, account_of, candidate, end_waits
 from submon.db.models import Batch, BatchItem, Download
 from submon.downloads import run
 from submon.downloads.accounts import Refused
 from submon.downloads.search import query_for
-from submon.providers.base import FailureKind, ProviderFailure, Quota
+from submon.providers.base import FailureKind, MediaKind, ProviderFailure, Quota
+from submon.providers.sites import Credentials
 from submon.sync.service import SyncResult
 from submon.worker.schedule import change_settings
 from test_automatic import arrived, wants
@@ -411,6 +412,216 @@ def test_what_the_automation_got_no_answer_to_does_not_hold_up_the_owner(shelf: 
     account._rests["search", True] = (3, time.monotonic() + 600)
     assert account.wait_for_batch("batch")[0] == 0
     assert account.wait_for_batch("automation")[0] > 500
+
+
+def only_there(shelf: Shelf, free: FakeSite) -> None:
+    """Swedish is only at the first site, and the free one has Spanish."""
+    both(shelf)
+    free.capabilities = replace(free.capabilities, languages=frozenset({"es"}))
+    free.candidates = [of("free", "2", language="es")]
+    free.content = to_srt(SPANISH).encode()
+
+
+@pytest.mark.parametrize(
+    ("kind", "outcome"),
+    [
+        (FailureKind.RATE_LIMIT, "waiting"),
+        (FailureKind.TRANSIENT, "waiting"),
+        (FailureKind.AUTH, "failed"),
+    ],
+)
+def test_one_site_in_trouble_holds_up_only_what_it_alone_offers(
+    shelf: Shelf, free: FakeSite, kind: FailureKind, outcome: str
+) -> None:
+    only_there(shelf, free)
+    shelf.site.failure = ProviderFailure(kind, "no", retry_after=5 * 3600)
+    start(shelf)
+    assert work(shelf) == {"sv": outcome, "es": "saved"}
+    assert (newest(shelf)["held_by"], item(shelf).error_code) == (None, kind.value)
+    assert item(shelf).tries == (kind is FailureKind.TRANSIENT)
+
+
+def test_the_batch_goes_on_when_the_first_site_does(shelf: Shelf, free: FakeSite) -> None:
+    only_there(shelf, free)
+    search(shelf, "es")
+    account_of(shelf, "free")._pauses["search"] = time.monotonic() + 2 * 3600
+    shelf.site.failure = ProviderFailure(FailureKind.RATE_LIMIT, "no", retry_after=5 * 3600)
+    start(shelf)
+    work(shelf)
+    held, gap = datetime.fromisoformat(newest(shelf)["retry_at"]), item(shelf).retry_at
+    assert gap is not None
+    hours = [(each - datetime.now(UTC)).total_seconds() / 3600 for each in (held, gap)]
+    assert hours == [pytest.approx(2, abs=0.1), pytest.approx(5, abs=0.1)]
+
+
+def test_what_waits_for_a_site_is_not_left_to_do(shelf: Shelf, free: FakeSite) -> None:
+    only_there(shelf, free)
+    shelf.site.failure = ProviderFailure(FailureKind.RATE_LIMIT, "no", retry_after=5 * 3600)
+    start(shelf)
+    work(shelf)
+    with sessions_of(shelf.client)() as db:
+        assert service_of(shelf.client).downloads.batches.left(db) == 0
+        db.execute(update(BatchItem).values(retry_at=datetime.now(UTC)))
+        assert service_of(shelf.client).downloads.batches.left(db) == 1
+
+
+def test_a_site_that_says_how_long_it_is_away_is_left_alone_as_long(shelf: Shelf) -> None:
+    shelf.site.failure = ProviderFailure(FailureKind.TRANSIENT, "answered 503", retry_after=3600)
+    start(shelf, languages=["sv"])
+    work(shelf)
+    assert account_of(shelf).wait_for_batch("batch")[0] == pytest.approx(3600, abs=5)
+
+
+def test_a_site_for_the_other_kind_of_video_is_free(shelf: Shelf, free: FakeSite) -> None:
+    both(shelf)
+    account = account_of(shelf, "free")
+    account.site = replace(account.site, media=frozenset({MediaKind.EPISODE}))
+    shelf.site.failure = ProviderFailure(FailureKind.RATE_LIMIT, "no", retry_after=5 * 3600)
+    start(shelf)
+    assert work(shelf) == {"sv": "waiting", "es": "waiting"}
+    assert newest(shelf)["held_by"] is None
+
+
+def test_what_holds_the_automation_does_not_hold_the_owner(shelf: Shelf, free: FakeSite) -> None:
+    both(shelf)
+    automatic(shelf)
+    free.candidates = [of("free", "2", language="es")]
+    free.content = to_srt(SPANISH).encode()
+    until = datetime.now(UTC) + timedelta(hours=5)
+    work(shelf)
+    # The gap of the standing batch is due, but the batch is held.
+    due(shelf)
+    with sessions_of(shelf.client).begin() as db:
+        held = update(Batch).where(Batch.root_id.is_not(None))
+        assert db.execute(held.values(held_by="rate_limit", retry_at=until).returning(Batch.id)).all()
+    wants(shelf, "sv", "es")
+    start(shelf, languages=["es"], most=1)
+    service_of(shelf.client).downloads.work_off()
+    assert free.fetched == ["2"]
+
+
+@pytest.mark.parametrize("first", [2, 5])
+def test_a_download_that_was_refused_waits_for_the_first_reset(
+    shelf: Shelf, free: FakeSite, first: int
+) -> None:
+    both(shelf)
+    shelf.site.candidates, free.candidates = [candidate("1", matches=GOOD)], [of("free", "2")]
+    refuse(shelf.site, FailureKind.RATE_LIMIT, first * 3600)
+    refuse(free, FailureKind.RATE_LIMIT, (7 - first) * 3600)
+    start(shelf, languages=["sv"])
+    work(shelf)
+    left = datetime.fromisoformat(newest(shelf)["retry_at"]) - datetime.now(UTC)
+    assert timedelta(hours=1.9) < left < timedelta(hours=2.1)
+
+
+def test_a_new_site_does_not_bring_back_what_failed_long_ago(shelf: Shelf, free: FakeSite) -> None:
+    shelf.site.candidates, free.candidates = [candidate("1")], [of("free", "2")]
+    refuse(shelf.site, FailureKind.TRANSIENT)
+    start(shelf, languages=["sv"])
+    assert work(shelf) == {"sv": "failed"}
+    both(shelf)
+    assert work(shelf) == {"sv": "failed"}
+    assert free.fetched == []
+
+
+@pytest.mark.parametrize("kind", [FailureKind.RATE_LIMIT, FailureKind.TRANSIENT])
+def test_what_waits_for_a_site_goes_on_when_the_owner_changes_the_sites(
+    shelf: Shelf, free: FakeSite, keyed: FakeSite, kind: FailureKind
+) -> None:
+    only_there(shelf, free)
+    shelf.site.failure = ProviderFailure(kind, "no", retry_after=5 * 3600)
+    start(shelf, languages=["sv"])
+    assert work(shelf) == {"sv": "waiting"}
+    keyed.candidates = [of("keyed", "3")]
+    shelf.ask("PUT", KEYED, {"secret": "k3y"})
+    assert work(shelf) == {"sv": "saved"}
+
+
+@pytest.mark.parametrize("kind", [FailureKind.RATE_LIMIT, FailureKind.TRANSIENT])
+def test_a_site_that_does_not_say_what_is_left_is_not_asked_each_time(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, kind: FailureKind
+) -> None:
+    asked = []
+
+    def quota(*_: Any, **__: Any) -> Quota:
+        asked.append(1)
+        raise ProviderFailure(kind, "no", retry_after=3600 if kind is FailureKind.RATE_LIMIT else None)
+
+    monkeypatch.setattr(FakeAccount, "quota", quota)
+    sites = service_of(shelf.client).sites
+    waits = [sites.waits("automation", 20)["opensubtitlescom"] for _ in range(3)]
+    assert len(asked) == 1
+    assert [hold and hold.code for hold in waits] == [kind.value] * 3
+    account_of(shelf)._rests = {what: (n, 0.0) for what, (n, _) in account_of(shelf)._rests.items()}
+    # Only the reserve needs to know it.
+    assert sites.waits("batch") == {"opensubtitlescom": None}
+    if kind is FailureKind.TRANSIENT:
+        search(shelf)
+        again = sites.waits("automation", 20)["opensubtitlescom"]
+        assert again is not None
+        assert again.seconds == pytest.approx(120, abs=5)
+
+
+def test_copies_of_one_text_are_not_fetched_without_end(
+    shelf: Shelf, free: FakeSite, quick: Callable[[SyncResult], None]
+) -> None:
+    both(shelf)
+    quick(UNSURE)
+    shelf.site.candidates = [candidate("1", matches=GOOD)]
+    free.candidates = [of("free", f"b{n}", release=f"B{n}") for n in range(10)]
+    start(shelf, languages=["sv"])
+    assert work(shelf) == {"sv": "asking"}
+    assert len(free.fetched) == 5
+    [shown] = shelf.get(f"/downloads?file={shelf.file}")["items"]
+    assert shown["state"] == "asking"
+
+
+def test_a_site_is_removed_during_a_search(
+    shelf: Shelf, free: FakeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both(shelf)
+    shelf.site.candidates = [candidate("1")]
+    sites = service_of(shelf.client).sites
+    on = sites.on()
+    monkeypatch.setattr(sites, "on", lambda: on)
+    shelf.ask("DELETE", FREE, status=204)
+    found = search(shelf)
+    assert [each["id"] for each in found["sites"]] == ["opensubtitlescom"]
+    shelf.ask("DELETE", "/providers/opensubtitlescom", status=204)
+    shelf.refused("POST", f"/files/{shelf.file}/searches", {"language": "sv"}, 409, "no_account")
+
+
+def test_a_site_switched_on_during_a_search_is_first_asked_what_is_left(
+    shelf: Shelf, free: FakeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both(shelf)
+    free.candidates = [of("free", "2")]
+    automatic(shelf)
+    batches = service_of(shelf.client).downloads.batches
+    monkeypatch.setattr(batches, "_waits", lambda _: {"opensubtitlescom": None})
+    work(shelf)
+    assert free.fetched == []
+    monkeypatch.undo()
+    due(shelf)
+    work(shelf)
+    assert free.fetched == ["2"]
+
+
+def test_a_removed_site_leaves_no_key_in_memory(shelf: Shelf, keyed: FakeSite) -> None:
+    shelf.ask("PUT", KEYED, {"secret": "k3y"})
+    search(shelf)
+    shelf.ask("DELETE", KEYED, status=204)
+    kept = {name: value for name, value in vars(account_of(shelf, "keyed")).items() if name != "site"}
+    assert "k3y" not in str(kept)
+    assert not any(isinstance(value, Credentials) for value in kept.values())
+
+
+def test_an_answer_that_will_not_change_is_not_waited_for(shelf: Shelf, free: FakeSite) -> None:
+    both(shelf)
+    free.failure = ProviderFailure(FailureKind.PERMANENT, "answered 400")
+    start(shelf, languages=["sv"])
+    assert work(shelf) == {"sv": "failed"}
+    assert (item(shelf).error_code, item(shelf).tries) == ("permanent", 0)
 
 
 def test_a_search_without_a_language_that_any_site_has(shelf: Shelf) -> None:

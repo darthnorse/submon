@@ -360,7 +360,6 @@ class _OpenSubtitlesVipProvider(_OpenSubtitlesProvider):
 class _SubliminalAdapter:
     reports_region = False
     also_not_found: tuple[int, ...] = ()
-    needs_credentials = False
 
     def __init__(self, name: str, provider: Any) -> None:
         self.id = name
@@ -372,7 +371,6 @@ class _SubliminalAdapter:
             ),
             languages=frozenset(_tag(language) for language in provider.languages),
             reports_region=self.reports_region,
-            needs_credentials=self.needs_credentials,
         )
         self._provider = provider
         self._lock = threading.Lock()
@@ -508,7 +506,6 @@ class _OpenSubtitles(_SubliminalAdapter):
     """Logs in itself: Subliminal shares one token between accounts and drops the last allowed download."""
 
     reports_region = True
-    needs_credentials = True
     _login_expires = 0.0
     _last_download: Quota | None = None
     _refused_until = datetime.min.replace(tzinfo=UTC)

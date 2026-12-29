@@ -31,7 +31,6 @@ class FakeProvider:
             media=frozenset({MediaKind.MOVIE}),
             languages=frozenset({"en", "es", "sv"}),
             reports_region=False,
-            needs_credentials=False,
         )
     )
     allowance: Quota | None = None
@@ -97,7 +96,6 @@ class FakeSite(FakeProvider):
             media=frozenset(MediaKind),
             languages=frozenset({"en", "es", "sv"}),
             reports_region=False,
-            needs_credentials=False,
         )
     )
     accepted: str | None = None
@@ -137,7 +135,6 @@ class FakeOpenSubtitles(FakeProvider):
             media=frozenset(MediaKind),
             languages=frozenset({"en", "es", "es-419", "es-ES", "no", "sv"}),
             reports_region=True,
-            needs_credentials=True,
         )
     )
     accepted: str = "right password"

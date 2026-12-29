@@ -1,9 +1,11 @@
 """The connection to one subtitle site."""
 
+import hashlib
 import logging
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Literal
@@ -40,7 +42,7 @@ _LONGEST_WAIT = 48 * 3600.0
 _NO_ANSWER = timedelta(minutes=1)
 _LONGEST_NO_ANSWER = timedelta(hours=1)
 
-type _Asked = Literal["search", "download"]
+type _Asked = Literal["search", "download", "quota"]
 type Asker = Literal["owner", "batch", "automation"]
 """Who asks: the owner by hand, a batch of theirs, or SubMon by itself."""
 type AccountProblem = Literal["auth", "password_lost"]
@@ -72,8 +74,8 @@ class Account:
         self._changing = threading.Lock()
         """For `_open` and `_removals`, and never held for long."""
         self._removals = 0
-        self._user: Credentials | None = None
-        """Those that the pauses are for."""
+        self._user: str | None = None
+        """Who the pauses are for, as a digest."""
         self._pauses: dict[_Asked, float] = {}
         """Until when the site itself wants to be left alone."""
         self._rests: dict[tuple[_Asked, bool], tuple[int, float]] = {}
@@ -90,11 +92,9 @@ class Account:
         """Switches the site on if it accepts these, and it was not switched off meanwhile."""
         self._require_app_key()
         removals = self._removals
-        end = monotonic() + SIGN_IN_LIMIT
-        self._wait_for_turn(SIGN_IN_LIMIT)
-        try:
+        with self._turn(SIGN_IN_LIMIT) as left:
             adapter = self.site.connect(credentials, self._app_key)
-            adapter.prove(timeout=max(0.1, end - monotonic()))
+            adapter.prove(timeout=left())
             with self._sessions.begin() as db:
                 lock_writes(db)
                 if self._removals != removals:
@@ -105,11 +105,6 @@ class Account:
                 db.add(row)
                 self._keep((credentials, adapter), removals)
             self._note_user(credentials)
-        except ProviderFailure as failure:
-            failure.site = self.site.name
-            raise
-        finally:
-            self._asking.release()
 
     def remove(self) -> None:
         """Does not wait for a request that is being made. What that one learns is not kept."""
@@ -148,9 +143,13 @@ class Account:
 
         return self.use(ask, within=within)
 
-    def allowance(self) -> Quota | None:
+    def allowance(self, *, asker: Asker = "owner") -> Quota | None:
         """What is left of the downloads. Raises Refused or ProviderFailure."""
-        quota = self.use(lambda adapter, within: adapter.quota(timeout=within), within=_ALLOWANCE_LIMIT)
+
+        def ask(adapter: ProviderAdapter, within: float) -> Quota | None:
+            return self._heeding("quota", asker, lambda: adapter.quota(timeout=within))
+
+        quota = self.use(ask, within=_ALLOWANCE_LIMIT)
         self._last_quota = quota
         return quota
 
@@ -159,12 +158,13 @@ class Account:
         return self._wait("download")
 
     def wait_for_batch(self, asker: Asker) -> tuple[float, FailureKind]:
-        """Seconds until a batch may use the site, and why it has to wait."""
+        """Seconds until a batch may use the site, and why it has to wait. Not for the site to say what is
+        left, which only the reserve needs."""
         limited = max(self._wait("download"), self._wait("search"))
         rests = [
             until
-            for (_, by_itself), (_, until) in self._rests.items()
-            if asker == "automation" or not by_itself
+            for (what, by_itself), (_, until) in list(self._rests.items())
+            if what != "quota" and (asker == "automation" or not by_itself)
         ]
         rested = max(rests, default=0.0) - monotonic()
         if limited >= rested:
@@ -177,7 +177,11 @@ class Account:
         if not reserve:
             return 0.0
         if self._left is None or monotonic() - self._left[0] > _ASK_WHAT_IS_LEFT_EVERY:
-            self._left = monotonic(), self.allowance()
+            rested = self._rests.get(("quota", True), (0, 0.0))[1] - monotonic()
+            if rested > 0:
+                message = "did not say what is left a moment ago"
+                raise ProviderFailure(FailureKind.TRANSIENT, message, retry_after=rested)
+            self._left = monotonic(), self.allowance(asker="automation")
         quota = self._left[1]
         if quota is None or quota.remaining is None:
             return 0.0
@@ -211,7 +215,8 @@ class Account:
                 self._pauses[what] = monotonic() + wait_after(failure)
             elif failure.kind is FailureKind.TRANSIENT and asker != "owner":
                 before = self._rests.get(rest, (0, 0.0))[0]
-                pause = growing_pause(before, _NO_ANSWER, _LONGEST_NO_ANSWER).total_seconds()
+                grown = growing_pause(before, _NO_ANSWER, _LONGEST_NO_ANSWER).total_seconds()
+                pause = max(grown, wait_after(failure) if failure.retry_after else 0.0)
                 self._rests[rest] = before + 1, monotonic() + pause
                 failure.retry_after = pause
             raise
@@ -221,26 +226,30 @@ class Account:
 
     def use[Answer](self, ask: Callable[[ProviderAdapter, float], Answer], *, within: float) -> Answer:
         """Calls `ask` with the connection and the seconds it may take. Raises Refused or ProviderFailure."""
-        end = monotonic() + within
-        self._wait_for_turn(within)
-        try:
+        with self._turn(within) as left:
             credentials, adapter = self._connection()
             try:
-                return ask(adapter, max(0.1, end - monotonic()))
+                return ask(adapter, left())
             except ProviderFailure as failure:
-                failure.site = self.site.name
                 _log.warning("%s: %s (%s)", self.site.name, failure, failure.kind)
                 if failure.kind is FailureKind.AUTH:
                     self._mark_refused(credentials)
                 raise
-        finally:
-            self._asking.release()
 
-    def _wait_for_turn(self, within: float) -> None:
-        if not self._asking.acquire(timeout=within):
-            busy = ProviderFailure(FailureKind.TRANSIENT, "is still busy with another request")
-            busy.site = self.site.name
-            raise busy
+    @contextmanager
+    def _turn(self, within: float) -> Iterator[Callable[[], float]]:
+        """Gives what is left of these seconds."""
+        end = monotonic() + within
+        try:
+            if not self._asking.acquire(timeout=within):
+                raise ProviderFailure(FailureKind.TRANSIENT, "is still busy with another request")
+            try:
+                yield lambda: max(0.1, end - monotonic())
+            finally:
+                self._asking.release()
+        except ProviderFailure as failure:
+            failure.site = self.site.name
+            raise
 
     def _connection(self) -> tuple[Credentials, ProviderAdapter]:
         self._require_app_key()
@@ -272,14 +281,12 @@ class Account:
                 self._open = opened
 
     def _note_user(self, credentials: Credentials) -> None:
-        before = self._user
-        is_same = before is not None and (
-            (before.user_name, before.options) == (credentials.user_name, credentials.options)
-            # Without a name, only the key tells one user from another.
-            and (credentials.user_name is not None or before.secret == credentials.secret)
-        )
-        self._user = credentials
-        if not is_same:
+        # Without a name, only the key tells one user from another.
+        who = credentials.secret if credentials.user_name is None else credentials.user_name
+        told = repr((credentials.user_name is None, who, sorted(credentials.options.items())))
+        user = hashlib.sha256(told.encode()).hexdigest()
+        if user != self._user:
+            self._user = user
             self._left = self._last_quota = None
             self._pauses.clear()
             self._rests.clear()
@@ -304,7 +311,8 @@ class Account:
     def _quota(self, adapter: ProviderAdapter, left: float) -> Quota | None:
         """Worth neither a failed search nor a long wait."""
         try:
-            return adapter.quota(timeout=max(0.1, min(left, _QUOTA_LIMIT)))
+            within = max(0.1, min(left, _QUOTA_LIMIT))
+            return self._heeding("quota", "owner", lambda: adapter.quota(timeout=within))
         except ProviderFailure as failure:
             _log.info("%s did not say what is left: %s", self.site.name, failure)
             return None

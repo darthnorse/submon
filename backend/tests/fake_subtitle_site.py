@@ -99,7 +99,6 @@ class _Account:
             media=frozenset(MediaKind),
             languages=frozenset({"en", "es", "es-419", "es-ES", "sv", "da"}),
             reports_region=True,
-            needs_credentials=True,
         )
     )
 

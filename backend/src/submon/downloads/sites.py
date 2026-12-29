@@ -16,6 +16,8 @@ from submon.providers.sites import SITES, Site
 
 type HoldCode = Literal["rate_limit", "transient", "reserve"]
 
+_WILL_PASS = (FailureKind.TRANSIENT, FailureKind.RATE_LIMIT)
+
 
 @dataclass(frozen=True)
 class Said:
@@ -28,7 +30,7 @@ class Said:
     @property
     def is_missing(self) -> bool:
         """It may still have something. One that refused the account says nothing until that is changed."""
-        return isinstance(self.problem, FailureKind) and self.problem is not FailureKind.AUTH
+        return self.problem in _WILL_PASS
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,11 @@ class Answers:
     @property
     def missing(self) -> list[Said]:
         return [said for said in self.said.values() if said.is_missing]
+
+    @property
+    def has_failed(self) -> bool:
+        """Whether a site could not answer, and would not the next time either."""
+        return any(said.problem is FailureKind.PERMANENT for said in self.said.values())
 
 
 @dataclass(frozen=True)
@@ -85,11 +92,14 @@ class Sites:
         outcomes = _side_by_side(
             [lambda account=account: _ask(account, video, languages, asker) for account in asked]
         )
+        is_removed = False
         found: list[Candidate] = []
         said: dict[str, Said] = {}
         problems: list[Refused | ProviderFailure] = []
         for account, outcome in zip(asked, outcomes, strict=True):
-            if isinstance(outcome, Refused):
+            if isinstance(outcome, Refused) and outcome.code == "no_account":
+                is_removed = True
+            elif isinstance(outcome, Refused):
                 said[account.site.id] = Said(problem=outcome.code)
                 problems.append(outcome)
             elif isinstance(outcome, ProviderFailure):
@@ -98,6 +108,8 @@ class Sites:
             elif outcome is not None:
                 found += outcome[0]
                 said[account.site.id] = Said(quota=outcome[1])
+        if not said and is_removed:
+            raise Refused("no_account", "The subtitle site was switched off during the search.")
         if not said:
             raise Refused("language_not_offered", "No subtitle site has this language for this video.")
         if len(problems) == len(said):
@@ -118,12 +130,12 @@ class Sites:
 
     def waits(self, asker: Asker, reserve: int = 0) -> dict[str, Hold | None]:
         """For each site that can be used, what a batch has to wait for there. Raises Refused or
-        ProviderFailure when a site had to be asked for that and none can be used."""
+        ProviderFailure when a site had to be asked for that, refused the account and was the last."""
         waits: dict[str, Hold | None] = {}
         problem: Refused | ProviderFailure | None = None
         for account in self._usable():
             seconds, why = account.wait_for_batch(asker)
-            code: HoldCode = "rate_limit" if why is FailureKind.RATE_LIMIT else "transient"
+            code = _hold_code(why)
             if not seconds and reserve:
                 try:
                     seconds, code = account.wait_for_reserve(reserve), "reserve"
@@ -131,9 +143,9 @@ class Sites:
                     problem = problem or error
                     if isinstance(error, Refused) or error.kind is FailureKind.AUTH:
                         continue
-                    seconds, code = wait_after(error), "transient"
+                    seconds, code = wait_after(error), _hold_code(error.kind)
             waits[account.site.id] = Hold(code, seconds) if seconds else None
-        if problem and all(waits.values()):
+        if problem and not waits:
             raise problem
         return waits
 
@@ -154,6 +166,10 @@ class Sites:
         ]
 
 
+def _hold_code(why: FailureKind) -> HoldCode:
+    return "rate_limit" if why is FailureKind.RATE_LIMIT else "transient"
+
+
 def soonest(holds: Iterable[Hold | None]) -> Hold | None:
     """None when one of them is free, or there are none."""
     waiting: list[Hold] = []
@@ -172,9 +188,7 @@ def _ask(account: Account, video: VideoQuery, languages: frozenset[str], asker: 
         # A site that did not answer is not asked again for each of many gaps.
         seconds, why = account.wait_for_batch(asker)
         if seconds and why is FailureKind.TRANSIENT:
-            failure = ProviderFailure(why, "did not answer a moment ago", retry_after=seconds)
-            failure.site = account.site.name
-            return failure
+            return ProviderFailure(why, "did not answer a moment ago", retry_after=seconds)
     try:
         return account.search(video, languages, asker=asker)
     except (Refused, ProviderFailure) as problem:
@@ -194,8 +208,6 @@ def _failed(failure: ProviderFailure) -> Said:
 
 def _hopelessness(problem: Refused | ProviderFailure) -> tuple[bool, float]:
     """The one to tell is the one that waiting helps against, the soonest first."""
-    waits = isinstance(problem, ProviderFailure) and problem.kind in (
-        FailureKind.TRANSIENT,
-        FailureKind.RATE_LIMIT,
-    )
-    return not waits, wait_after(problem) if isinstance(problem, ProviderFailure) else 0.0
+    if isinstance(problem, Refused):
+        return True, 0.0
+    return problem.kind not in _WILL_PASS, wait_after(problem)

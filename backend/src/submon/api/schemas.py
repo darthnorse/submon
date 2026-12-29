@@ -27,7 +27,7 @@ from submon.db.models import (
     ScanState,
     TrackKind,
 )
-from submon.downloads.accounts import AccountProblem
+from submon.downloads.accounts import AccountProblem, RefusalCode
 from submon.downloads.outcomes import Outcome
 from submon.downloads.queue import Answer, Question
 from submon.downloads.run import CheckProblem, Problem
@@ -40,6 +40,7 @@ from submon.library.titles import LaneProblem, Place, Show
 from submon.names.tags import known_languages
 from submon.profiles.coverage import Tally
 from submon.profiles.model import CoverageReason
+from submon.providers.base import FailureKind
 from submon.providers.sites import Needs
 from submon.servers.base import ErrorCode
 from submon.servers.user_sign_in import WithUsers
@@ -1040,7 +1041,7 @@ class SiteAnswer(BaseModel):
     left: int | None
     """Downloads, as the site counts them, also for other apps."""
     limit: int | None
-    problem: Literal["transient", "rate_limit", "auth", "permanent", "no_app_key", "password_lost"] | None
+    problem: FailureKind | RefusalCode | None
     """Why its results are not here."""
     retry_at: datetime | None
 

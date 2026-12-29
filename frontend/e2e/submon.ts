@@ -436,7 +436,7 @@ export async function makeExample(page: Page, submon: SubMon, languages = ["en",
 
 /** An account at OpenSubtitles.com, and saving allowed in the folder of the movies or series. */
 export async function allowDownloads(page: Page, ...kinds: ("movie" | "series")[]) {
-  await send(page, "PUT", "/providers/opensubtitles", { user_name: "pat-example", password: "r1ght" });
+  await send(page, "PUT", "/providers/opensubtitlescom", { user_name: "pat-example", secret: "r1ght" });
   const { items } = await (await page.request.get("/api/v1/roots")).json();
   for (const { id, kind, path } of items)
     if (kinds.includes(kind))

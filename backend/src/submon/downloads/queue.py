@@ -770,6 +770,8 @@ class Downloads:
                 _end(row, state, ended.code, ended.retry_at)
                 if ended.code in UNUSABLE and (gap := gap_of(db, id)):
                     try_another(db, gap)
+                if ended.code == "transient":
+                    self.batches.go_on_elsewhere(db, row)
                 if ended.code == "changed_since":
                     scan_beside(db, db.get_one(MediaFile, row.media_file_id))
 
