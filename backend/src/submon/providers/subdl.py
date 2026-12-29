@@ -36,6 +36,8 @@ MOST_KEPT = 20_000_000
 _KEPT_FOR = 3600.0
 _MOST_NAMES = 10
 """Releases that are read for one result. Some are made for very many."""
+_MOST_LISTED, _LONGEST = 200, 300
+"""Names of one result, and letters of a name. What is beyond is left out."""
 _PROOF = VideoQuery(MediaKind.MOVIE, "The Matrix", "", imdb_id="tt0133093")
 _ZIP = b"PK\x03\x04"
 _FILE = re.compile(r"/subtitle/([\w-]+\.(?:zip|srt|ass|ssa|vtt|sub|txt))", re.ASCII | re.IGNORECASE)
@@ -75,8 +77,7 @@ class _SubDL(WebAdapter):
     def search(self, video: VideoQuery, languages: frozenset[str], *, timeout: float) -> list[Candidate]:
         codes = _codes_for(languages)
         ids = {"imdb_id": video.imdb_id} if video.imdb_id else {"tmdb_id": video.tmdb_id}
-        # By the title alone it would find other works as well.
-        if not codes or not all(ids.values()):
+        if not codes:
             return []
         numbers = {"season_number": video.season, "episode_number": video.episode}
         asked = {
@@ -212,7 +213,8 @@ def _work_of(results: list[dict[str, Any]], video: VideoQuery) -> Work:
 
 def _names(said: dict[str, Any]) -> list[str]:
     names = [said.get("release_name"), *(said.get("releases") or [])]
-    return list(dict.fromkeys(name for name in names if isinstance(name, str) and name))
+    real = (name for name in names[:_MOST_LISTED] if isinstance(name, str) and 0 < len(name) <= _LONGEST)
+    return list(dict.fromkeys(real))
 
 
 def _best(

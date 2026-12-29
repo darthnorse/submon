@@ -1,9 +1,9 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import type { Gaps } from "../api";
 import {
   type Answers,
   batch,
+  gaps,
   idle,
   openSubtitles,
   page,
@@ -16,20 +16,6 @@ import {
 } from "../test-api";
 import { GetMissing } from "./GetMissing";
 
-const gaps = (values: Partial<Gaps> = {}): [number, Gaps] => [
-  200,
-  {
-    languages: [
-      { language: "sv", missing: 12, required: true },
-      { language: "da", missing: 30, required: false },
-    ],
-    most_each: 5,
-    not_allowed: 0,
-    under_way: 0,
-    media: ["episode"],
-    ...values,
-  },
-];
 const language = (code: string, name: string) => ({ code, name, variants: [], files: 1 });
 
 async function ask(more: Answers = {}) {
@@ -115,9 +101,13 @@ test("what is left out is told, with the way to change it", async () => {
 });
 
 test("when nothing can be fetched there is no button to begin", async () => {
-  const { text } = await ask({ "POST /batches/preview": () => gaps({ languages: [], not_allowed: 8 }) });
+  const { dialog, text } = await ask({
+    "GET /providers": () => page(subVault({ is_on: true })),
+    "POST /batches/preview": () => gaps({ languages: [], not_allowed: 8, media: [] }),
+  });
   expect(text()).toContain("There is nothing that SubMon can get now.");
   expect(text()).toContain("8 are missing in library folders");
+  expect(dialog.queryByRole("link", { name: "Turn one on" })).toBeNull();
   expect(start()).toBeNull();
 });
 

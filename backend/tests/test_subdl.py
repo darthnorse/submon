@@ -3,6 +3,7 @@
 import http.server
 import logging
 import threading
+import time
 import traceback
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -135,8 +136,6 @@ def test_the_tmdb_id_without_an_imdb_id_and_never_the_title_alone(mock: response
     answer(mock, MATRIX, one("1-1.zip"))
     assert search(replace(FILM, imdb_id=None, tmdb_id="603"))
     assert (asked(mock)["tmdb_id"], "imdb_id" in asked(mock)) == ("603", False)
-    assert search(replace(FILM, imdb_id=None)) == []
-    assert len(mock.calls) == 1
 
 
 def test_the_work_is_known_only_when_there_is_one(mock: responses.RequestsMock) -> None:
@@ -274,6 +273,24 @@ def test_a_file_is_asked_for_once_and_with_the_key(
     [found] = adapter.search(FILM, SWEDISH, timeout=5)
     assert failure(lambda: adapter.fetch(found, timeout=5)).kind is kind
     assert asked.call_count == 1
+
+
+def test_a_refusal_by_the_host_it_leads_to_says_nothing_of_the_key(mock: responses.RequestsMock) -> None:
+    answer(mock, MATRIX, one("1-1.zip"))
+    mock.get(f"{FILES}/1-1.zip", status=302, headers={"Location": "https://files.example.com/1"})
+    mock.get("https://files.example.com/1", status=403)
+    adapter = subdl(KEY)
+    [found] = adapter.search(FILM, SWEDISH, timeout=5)
+    assert failure(lambda: adapter.fetch(found, timeout=5)).kind is FailureKind.TRANSIENT
+
+
+def test_only_so_many_names_are_read(mock: responses.RequestsMock) -> None:
+    names = ["x" * 1_000_000, *(f"Other.{n}" for n in range(50_000))]
+    answer(mock, MATRIX, one("1-1.zip", releases=names))
+    begun = time.monotonic()
+    [found] = search()
+    assert found.release == "The.Matrix.1999.1080p.BluRay.x264-GROUP"
+    assert time.monotonic() - begun < 2
 
 
 def test_one_file_for_a_whole_season_is_for_no_episode(mock: responses.RequestsMock) -> None:

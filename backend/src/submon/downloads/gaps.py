@@ -5,7 +5,7 @@ It can get texts only, so nothing is a gap for a profile that counts none.
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.orm import Session
@@ -28,9 +28,11 @@ from submon.db.models import (
     ProfileRule,
     Root,
 )
-from submon.kinds import CoverageStatus, MediaKind
+from submon.kinds import CoverageStatus
+from submon.kinds import MediaKind as TitleKind
 from submon.names.tags import base_of
 from submon.profiles.model import CoverageReason
+from submon.providers.base import MediaKind
 
 IS_GAP = Coverage.status == CoverageStatus.MISSING, Profile.count_text, MediaFile.missing_since.is_(None)
 
@@ -51,14 +53,14 @@ class Gaps:
     """Those in folders where SubMon may not save."""
     under_way: int = 0
     """Those that another batch or a download is about."""
-    media: frozenset[Literal["movie", "episode"]] = frozenset()
-    """Of all of these."""
+    media: frozenset[MediaKind] = frozenset()
+    """Of the open ones."""
 
 
 def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -> Gaps:
     """`season` is only for shows. A video cannot be searched for unless the server says what it is."""
     is_known = (
-        or_(MediaTitle.kind == MediaKind.MOVIE, Episode.id.is_not(None))
+        or_(MediaTitle.kind == TitleKind.MOVIE, Episode.id.is_not(None))
         if season is None
         else Episode.season == season
     )
@@ -87,16 +89,16 @@ def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -
     busy = _under_way(db)
     gaps: dict[tuple[int, str], Gap] = {}
     not_allowed, under_way = set[tuple[int, str]](), set[tuple[int, str]]()
-    media = set[Literal["movie", "episode"]]()
+    media = set[MediaKind]()
     for file, language, required, allowed_place, kind in db.execute(found):
         key = file, language
-        media.add("movie" if kind == MediaKind.MOVIE else "episode")
         if allowed_place is None:
             not_allowed.add(key)
         elif key in busy:
             under_way.add(key)
         else:
             gaps.setdefault(key, Gap(file, language, required))
+            media.add(MediaKind.MOVIE if kind == TitleKind.MOVIE else MediaKind.EPISODE)
     return Gaps(tuple(gaps.values()), len(not_allowed), len(under_way), frozenset(media))
 
 

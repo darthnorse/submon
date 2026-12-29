@@ -114,14 +114,14 @@ def test_a_size_that_is_not_true() -> None:
 
 
 def test_what_a_false_size_hides_is_not_unpacked() -> None:
-    size = 200_000_000
+    size = 20_000_000
     whole = packed({"film.srt": b"0" * size}, zipfile.ZIP_DEFLATED)
     false = whole.replace(size.to_bytes(4, "little"), (1000).to_bytes(4, "little"))
     tracemalloc.start()
     try:
         with pytest.raises(Unfit):
             subtitle_in(false, season=None, episode=None)
-        assert tracemalloc.get_traced_memory()[1] < 5_000_000
+        assert tracemalloc.get_traced_memory()[1] < 2_000_000
     finally:
         tracemalloc.stop()
 

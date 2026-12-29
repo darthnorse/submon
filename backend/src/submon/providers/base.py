@@ -122,12 +122,13 @@ def base_language(tag: str) -> str:
 def answering(tag: str, stated: Iterable[str]) -> set[str]:
     """The languages of results that will do for `tag`: for one with a region also those stated without, and
     for one without a region all."""
-    base, last = base_language(tag), tag.rpartition("-")[2].upper()
+    base = base_language(tag)
     related = {each for each in stated if base_language(each) == base}
-    is_region = "-" in tag and re.fullmatch(r"[A-Z]{2}|\d{3}", last)
-    if base == "es" and is_region and last != "ES" and "es-419" in related:
-        last = "419"
-    exact = f"{base}-{last}" if is_region else tag
-    if "-" not in tag or not (is_region or exact in related):
+    if "-" not in tag:
         return related
-    return related & {exact, base} or related
+    last = tag.rpartition("-")[2].upper()
+    if not re.fullmatch(r"[A-Z]{2}|\d{3}", last):
+        return related & {tag, base} if tag in related else related
+    if base == "es" and last != "ES" and "es-419" in related:
+        last = "419"
+    return related & {f"{base}-{last}", base} or related

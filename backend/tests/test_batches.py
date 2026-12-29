@@ -672,7 +672,7 @@ def test_what_the_owner_did_not_keep_is_not_fetched_again(shelf: Shelf, say: Say
 def test_nothing_is_taken_twice(shelf: Shelf, say: Say) -> None:
     start(shelf)
     preview = shelf.ask("POST", "/batches/preview", {"titles": [title(shelf)]})
-    assert (preview["languages"], preview["under_way"]) == ([], 2)
+    assert (preview["languages"], preview["under_way"], preview["media"]) == ([], 2, [])
     assert start(shelf, status=409)["error"]["code"] == "nothing_missing"
     say(UNSURE)
     work(shelf)
@@ -689,7 +689,7 @@ def test_a_folder_where_nothing_may_be_saved(shelf: Shelf) -> None:
     start(shelf, languages=["sv"])
     shelf.change_root(allowed_place=None)
     preview = shelf.ask("POST", "/batches/preview", {"titles": [title(shelf)]})
-    assert (preview["languages"], preview["not_allowed"]) == ([], 2)
+    assert (preview["languages"], preview["not_allowed"], preview["media"]) == ([], 2, [])
     done = work(shelf)["sv"]
     assert (done["outcome"], done["error"]) == ("failed", "not_allowed")
     assert shelf.site.asked == []

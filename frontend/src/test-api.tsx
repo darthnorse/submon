@@ -3,7 +3,7 @@ import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { vi } from "vitest";
-import { type Batch, type Download, type Progress, type Provider, queryClient } from "./api";
+import { type Batch, type Download, type Gaps, type Progress, type Provider, queryClient } from "./api";
 
 /** `query` is only for the one who answers. */
 export type Asked = Sent & { query: Record<string, string> };
@@ -51,6 +51,21 @@ export const batch = (
   ...values,
   counts: { waiting: 0, later: 0, working: 0, for_you: 0, saved: 0, not_saved: 0, ...counts },
 });
+
+export const gaps = (values: Partial<Gaps> = {}): [number, Gaps] => [
+  200,
+  {
+    languages: [
+      { language: "sv", missing: 12, required: true },
+      { language: "da", missing: 30, required: false },
+    ],
+    most_each: 5,
+    not_allowed: 0,
+    under_way: 0,
+    media: ["episode"],
+    ...values,
+  },
+];
 
 const SITE = { is_on: false, problem: null, user_name: null, vip: false } as const;
 export const openSubtitles = (values: Partial<Provider> = {}): Provider => ({

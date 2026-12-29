@@ -8,6 +8,7 @@ import {
   type Asked,
   address,
   batch,
+  gaps,
   idle,
   later,
   page,
@@ -810,16 +811,7 @@ test("with one profile, titles are selected to get what they lack", async () => 
   open(() => listed(THREE), {
     "GET /providers": () => page(signedIn()),
     "GET /providers/opensubtitlescom/allowance": () => [200, { left: 20, limit: 20, resets_at: null }],
-    "POST /batches/preview": keep([
-      200,
-      {
-        languages: [{ language: "en", missing: 3, required: true }],
-        most_each: 5,
-        not_allowed: 0,
-        under_way: 0,
-        media: ["episode"],
-      },
-    ]),
+    "POST /batches/preview": keep(gaps({ languages: [{ language: "en", missing: 3, required: true }] })),
     "POST /batches": keep([202, batch({ season: null }, { waiting: 3 })]),
   });
   await screen.findByRole("grid");

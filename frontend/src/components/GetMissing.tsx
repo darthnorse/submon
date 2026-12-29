@@ -81,7 +81,9 @@ export function MissingQuestion({ titles, season = null, of, onClose, onBegun }:
   const { data: gaps, error, isFetching, refetch } = useQuery(query);
   const sites = useQuery(providersQuery);
   // Not those that have nothing of the kind.
-  const suited = sites.data?.filter(({ media }) => !gaps || media.some((kind) => gaps.media.includes(kind)));
+  const suited = sites.data?.filter(
+    ({ media }) => !gaps?.media.length || media.some((kind) => gaps.media.includes(kind)),
+  );
   const obstacle = siteObstacle(suited);
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
   const names = useLanguageNames();

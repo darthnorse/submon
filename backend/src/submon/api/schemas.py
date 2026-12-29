@@ -988,11 +988,15 @@ class ProviderBody(BaseModel):
     """VIP accounts have an address of their own."""
 
 
+VideoKind = Literal["movie", "episode"]
+"""By the values of the provider's MediaKind, whose name the API uses for the kind of a title."""
+
+
 class ProviderItem(BaseModel):
     id: str
     name: str
     address: str
-    media: list[Literal["movie", "episode"]]
+    media: list[VideoKind]
     needs: Needs
     limit: Limit
     is_on: bool
@@ -1191,8 +1195,8 @@ class GapsItem(BaseModel):
     """Missing ones in folders where SubMon may not save. They are not in `languages`, nor are the next."""
     under_way: int
     """Those that another batch or a download is about, which can also wait for the owner's answer."""
-    media: list[Literal["movie", "episode"]]
-    """What all of these videos are. Some sites have only one of the two."""
+    media: list[VideoKind]
+    """What the videos of `languages` are. Some sites have only one of the two."""
 
 
 class BatchBody(GapsBody):

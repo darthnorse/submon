@@ -11,7 +11,7 @@ import {
   type VideoFile,
 } from "../api";
 import TitlePage from "../pages/Title";
-import { type Answers, address, idle, page, serve, show, signedIn } from "../test-api";
+import { type Answers, address, gaps, idle, page, serve, show, signedIn } from "../test-api";
 import { device } from "../test-setup";
 
 type Status = FileLanguage["status"];
@@ -504,16 +504,7 @@ test("a season that lacks something has a button for it, which does not open the
     "GET /providers/opensubtitlescom/allowance": () => [200, { left: 9, limit: 20, resets_at: null }],
     "POST /batches/preview": ({ body }) => {
       bodies.push(body);
-      return [
-        200,
-        {
-          languages: [{ language: "sv", missing: 1, required: true }],
-          most_each: 5,
-          not_allowed: 0,
-          under_way: 0,
-          media: ["episode"],
-        },
-      ];
+      return gaps({ languages: [{ language: "sv", missing: 1, required: true }] });
     },
   });
   show(

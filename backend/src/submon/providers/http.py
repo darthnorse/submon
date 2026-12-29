@@ -113,7 +113,8 @@ class Session(requests.Session):
                 self._require_public(address)
             response = self._send(str(method), address, *args, **kwargs)
             if not response.is_redirect:
-                return self._checked(response)
+                is_own = urlsplit(address)[:2] == urlsplit(str(url))[:2]
+                return self._checked(response, has_login=self.has_login and is_own)
             kwargs.pop("params", None)
             address = self._next_address(str(method), response)
         raise self.failure(FailureKind.PERMANENT, "redirected too many times")
@@ -180,13 +181,13 @@ class Session(requests.Session):
             raise self.failure(FailureKind.PERMANENT, "redirected to an unsafe address")
         return new
 
-    def _checked(self, response: requests.Response) -> requests.Response:
+    def _checked(self, response: requests.Response, *, has_login: bool) -> requests.Response:
         self.status = response.status_code
         if self.status >= 400 and self.status not in self.not_found:
             default = FailureKind.TRANSIENT if self.status >= 500 else FailureKind.PERMANENT
             kind = _KINDS.get(self.status, default)
-            # Without a login a refusal means that the link expired.
-            if kind is FailureKind.AUTH and not self.has_login:
+            # Without a login, as on another host, a refusal means that the link expired.
+            if kind is FailureKind.AUTH and not has_login:
                 kind = FailureKind.TRANSIENT
             raise self.failure(kind, f"answered {self.status}", _retry_after(response))
         return response

@@ -2888,7 +2888,8 @@ dialog > * + * {
     padding-block: 0;
   }
   .lines + .onward,
-  .use > .onward {
+  .use > .onward,
+  .provider > p + .buttons {
     margin-top: 14px;
   }
 }

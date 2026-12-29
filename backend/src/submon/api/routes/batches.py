@@ -46,12 +46,14 @@ def preview_batch(body: GapsBody, db: Snapshot) -> GapsItem:
         )
         its.missing += 1
         its.required = its.required or gap.required
-    return GapsItem(
-        languages=list(languages.values()),
-        most_each=MOST_SUBTITLES,
-        not_allowed=gaps.not_allowed,
-        under_way=gaps.under_way,
-        media=sorted(gaps.media),
+    return GapsItem.model_validate(
+        {
+            "languages": list(languages.values()),
+            "most_each": MOST_SUBTITLES,
+            "not_allowed": gaps.not_allowed,
+            "under_way": gaps.under_way,
+            "media": sorted(gaps.media),
+        }
     )
 
 
