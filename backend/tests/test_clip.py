@@ -143,6 +143,7 @@ def test_plays_on_a_phone(tmp_path: Path) -> None:
                         "-c:v", "libx265", "-preset", "ultrafast", "-ac", 6, "-c:a", "ac3")  # fmt: skip
     assert (video["codec_name"], video["pix_fmt"], video["has_b_frames"]) == ("h264", "yuv420p", 0)
     assert (video["width"], video["height"]) == (852, 480)
+    assert video["level"] == 40
     assert (sound["codec_name"], sound["channels"], sound["sample_rate"]) == ("aac", 2, "48000")
 
 

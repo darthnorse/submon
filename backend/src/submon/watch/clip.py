@@ -37,6 +37,9 @@ def make_clip(
     # The capital V leaves out covers.
     command += ["-map", "0:V:0", "-vf", f"{part.picture},{_PICTURE}"]
     command += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "3M", "-bufsize", "6M"]
+    # The filters lose the rate of the pictures. FFmpeg then assumes 1000 a second and names a level for 8K,
+    # which a decoder in hardware can refuse.
+    command += ["-level:v", "4.0"]
     # Without reordered pictures, no player has to make up for their delay.
     command += ["-bf", "0", "-threads", _THREADS]
     if audio_track is not None:
