@@ -50,6 +50,10 @@ class SubtitleTrack:
             return True
         return False if self.codec in _IMAGE_CODECS else None
 
+    @property
+    def is_extractable(self) -> bool:
+        return self.codec in _EXTRACT_AS
+
 
 @dataclass(frozen=True)
 class MediaInfo:
@@ -127,7 +131,7 @@ def extract_text(
     timeout: float = 300,
     cancel: threading.Event | None = None,
 ) -> Path:
-    if track.codec not in _EXTRACT_AS:
+    if not track.is_extractable:
         raise NotExtractable(f"{track.codec} cannot be extracted as text")
     suffix, codec = _EXTRACT_AS[track.codec]
     target = dest_dir / f"track-{track.index}{suffix}"

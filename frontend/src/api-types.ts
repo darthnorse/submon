@@ -912,7 +912,9 @@ export interface paths {
         put?: never;
         /**
          * Add Timing Check
-         * @description Gives the one there is while it goes on. Only reads, also where SubMon may not save.
+         * @description Gives the one there is while it goes on. It only reads, also where SubMon may not save, unless
+         *     `correct` is set: then a correction follows if it is confirmed, no other video has the same subtitle, and
+         *     SubMon may save.
          */
         post: operations["add_timing_check_api_v1_files__id__timing_checks_post"];
         delete?: never;
@@ -1574,6 +1576,8 @@ export interface components {
             /** Has Speech */
             has_speech: boolean | null;
             error: components["schemas"]["ClipProblem"] | null;
+            /** Texts */
+            texts: components["schemas"]["ClipText"][] | null;
             /** Is Active */
             is_active: boolean;
         };
@@ -1583,6 +1587,16 @@ export interface components {
         ClipProblem: "folder_away" | "video_changed" | "unreadable" | "too_slow" | "no_space" | "unexpected";
         /** @enum {string} */
         ClipState: "waiting" | "listening" | "making" | "ready" | "no_speech" | "failed";
+        /**
+         * ClipText
+         * @description What a text inside a video shows during a clip.
+         */
+        ClipText: {
+            /** Track */
+            track: number;
+            /** Lines */
+            lines: components["schemas"]["TextLine"][];
+        };
         /**
          * Counts
          * @description How many videos have a status. A movie or an episode is one video, whatever number of files it has.

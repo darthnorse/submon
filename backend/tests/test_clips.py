@@ -16,12 +16,13 @@ import pytest
 from sqlalchemy import update
 
 from api import service_of, sessions_of
-from gen.media import AudioSpec, make_media
+from gen.media import AudioSpec, SubSpec, make_media
 from gen.speech import speak
-from gen.subtitles import make_cues
+from gen.subtitles import make_cues, to_srt
 from shelf import Shelf
 from submon.db.models import MediaFile
 from submon.downloads import run
+from submon.language import Line
 from submon.media import MediaError
 from submon.process import ToolTimeout
 from submon.sync.engine import SyncError
@@ -120,7 +121,8 @@ def is_gone(shelf: Shelf, id: str) -> bool:
 def test_from_asking_to_playing(shelf: Shelf, tmp_path: Path) -> None:
     voice = tmp_path / "voice.wav"
     cues = speak(make_cues("en", count=20, seed=3), "en", voice)
-    make_media(shelf.video, duration=100, audio=[AudioSpec("eng", source=voice)], subtitles=[])
+    texts = [SubSpec(to_srt(cues), "srt", "eng")]
+    make_media(shelf.video, duration=100, audio=[AudioSpec("eng", source=voice)], subtitles=texts)
     scan(shelf)
     asked = ask(shelf)
     assert (asked["state"], asked["is_active"], asked["places"]) == ("waiting", True, ["start"])
@@ -129,6 +131,10 @@ def test_from_asking_to_playing(shelf: Shelf, tmp_path: Path) -> None:
     clip = shelf.get(f"/clips/{asked['id']}")
     assert (clip["state"], clip["has_speech"], clip["seconds"], clip["error"]) == ("ready", True, 20, None)
     assert any(0 <= cue.start - clip["start"] <= 1.5 for cue in cues)
+    shown = [cue for cue in cues if cue.end > clip["start"] and cue.start < clip["start"] + 20]
+    [text] = clip["texts"]
+    assert (text["track"], [line["text"] for line in text["lines"]]) == (2, [cue.text for cue in shown])
+    assert text["lines"][0]["start"] == pytest.approx(shown[0].start, abs=0.02)
 
     address = f"/api/v1/clips/{asked['id']}/video"
     part = shelf.client.get(address, headers={"Range": "bytes=0-1"})
@@ -322,6 +328,39 @@ def test_a_minute_for_all_of_it(shelf: Shelf, reel: Film, clock: Clock, monkeypa
 
     monkeypatch.setattr(clips_module, "hear_part", slow)
     assert make(shelf)["error"] == "too_slow"
+
+
+def test_texts_that_cannot_be_read_leave_the_clip(
+    shelf: Shelf, reel: Film, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: Any, **__: Any) -> None:
+        raise MediaError("no")
+
+    reel.talk(0, 3600)
+    monkeypatch.setattr(clips_module, "lines_near", fail)
+    clip = make(shelf)
+    assert (clip["state"], clip["error"], clip["texts"]) == ("ready", None, None)
+
+
+def test_no_time_is_left_for_the_texts(shelf: Shelf, reel: Film, clock: Clock) -> None:
+    def take_long() -> None:
+        clock.ahead += 61
+
+    reel.talk(0, 3600)
+    reel.during = take_long
+    clip = make(shelf)
+    assert (clip["state"], clip["error"], clip["texts"]) == ("ready", None, None)
+
+
+def test_a_clip_that_is_there_already_has_its_texts_too(
+    shelf: Shelf, reel: Film, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clips_module, "lines_near", lambda *_, **__: {4: [Line(364, 365, "Hello")]})
+    reel.talk(0, 3600)
+    make(shelf)
+    clips_of(shelf)._clips.clear()
+    told = [{"track": 4, "lines": [{"start": 364, "end": 365, "text": "Hello"}]}]
+    assert (make(shelf)["texts"], len(reel.made)) == (told, 1)
 
 
 def test_no_space(shelf: Shelf, reel: Film, monkeypatch: pytest.MonkeyPatch) -> None:

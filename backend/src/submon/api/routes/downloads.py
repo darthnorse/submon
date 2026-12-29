@@ -214,16 +214,12 @@ def _watched(
 ) -> WatchedText:
     return WatchedText(
         sha256=hashlib.sha256(content).hexdigest(),
-        found=_lines(content),
-        corrected=None if corrected is None else _lines(corrected),
+        found=TextLine.all_of(shown_lines(content)),
+        corrected=None if corrected is None else TextLine.all_of(shown_lines(corrected)),
         video_version=video_version,
         check_id=check_id,
         can_move=can_be_moved(content),
     )
-
-
-def _lines(content: bytes) -> list[TextLine]:
-    return [TextLine(start=line.start, end=line.end, text=line.text) for line in shown_lines(content)]
 
 
 def _timing_check(db: Session, row: TimingCheck, owed: Collection[int]) -> TimingCheckItem:

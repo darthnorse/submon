@@ -19,12 +19,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from submon.db.models import Health, MediaFile, Root
 from submon.downloads.place import log_error, place_to_read, read_same, require_video
 from submon.downloads.run import Ended
+from submon.language import Line
 from submon.media import MediaError, MediaInfo, probe
 from submon.process import Cancelled, ToolTimeout
 from submon.sync.engine import SyncError, hear_part
 from submon.sync.evidence import RATE
 from submon.sync.service import sound_of
 from submon.watch.clip import make_clip
+from submon.watch.lines import lines_near
 from submon.watch.moments import (
     CLIP,
     FEWEST_SPOKEN,
@@ -82,6 +84,8 @@ class Clip:
     looked_until: float = 0.0
     """Where the next moment is looked for."""
     name: str | None = None
+    texts: dict[int, list[Line]] | None = None
+    """What those inside the video show in it, by the index of the track. None: they could not be read."""
 
     @property
     def is_active(self) -> bool:
@@ -291,7 +295,18 @@ class Clips:
             "has_speech": found and found.spoken >= FEWEST_SPOKEN,
             "looked_until": start + seconds,
             "name": name,
+            "texts": self._texts(video, info, start, seconds, deadline),
         }
+
+    def _texts(
+        self, video: Path, info: MediaInfo, start: float, seconds: float, deadline: float
+    ) -> dict[int, list[Line]] | None:
+        """The clip is also of use without them."""
+        try:
+            return lines_near(video, info, start, seconds, timeout=_left(deadline), cancel=self._stopping)
+        except (MediaError, ToolTimeout) as error:
+            _log.info("The texts inside a video could not be read: %s", error)
+            return None
 
     def _listen(
         self,

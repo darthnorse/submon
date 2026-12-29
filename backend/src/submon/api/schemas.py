@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import date, datetime
 from typing import Annotated, Any, Literal, Self
 
@@ -33,7 +34,7 @@ from submon.downloads.queue import Answer, Question
 from submon.downloads.run import CheckProblem, Problem
 from submon.downloads.search import Apart, Doubt, Fit
 from submon.kinds import CoverageStatus, Form, HearingImpaired, Match, MediaKind, OnServer, ServerKind
-from submon.language import DetectionReason
+from submon.language import DetectionReason, Line
 from submon.library.review import Suggestion
 from submon.library.roots import FolderProblem
 from submon.library.titles import LaneProblem, Place, Show
@@ -1090,6 +1091,10 @@ class TextLine(BaseModel):
     text: str
     """Without its markup. It comes from strangers."""
 
+    @classmethod
+    def all_of(cls, lines: Iterable[Line]) -> list[Self]:
+        return [cls(start=line.start, end=line.end, text=line.text) for line in lines]
+
 
 class WatchedText(BaseModel):
     """A subtitle to be shown with its video."""
@@ -1117,6 +1122,14 @@ class ClipBody(BaseModel):
     """How often another moment was wanted there."""
 
 
+class ClipText(BaseModel):
+    """What a text inside a video shows during a clip."""
+
+    track: int
+    """Its index, as in `tracks` of the video."""
+    lines: list[TextLine]
+
+
 class ClipItem(BaseModel):
     """A short part of a video, to judge a subtitle by."""
 
@@ -1134,6 +1147,8 @@ class ClipItem(BaseModel):
     has_speech: bool | None
     """None: SubMon could not listen to it."""
     error: ClipProblem | None
+    texts: list[ClipText] | None
+    """None: they could not be read, or the clip is not ready."""
     is_active: bool
     """It goes on."""
 

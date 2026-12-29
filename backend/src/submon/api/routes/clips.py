@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse
 
 from submon.api.errors import not_found
-from submon.api.schemas import ClipBody, ClipItem, Id
+from submon.api.schemas import ClipBody, ClipItem, ClipText, Id, TextLine
 from submon.api.service import Service
 from submon.watch.clips import Clip, Clips, UnknownClip
 
@@ -63,5 +63,8 @@ def _item(clip: Clip) -> ClipItem:
         seconds=clip.seconds,
         has_speech=clip.has_speech,
         error=clip.problem,
+        texts=None
+        if clip.texts is None
+        else [ClipText(track=track, lines=TextLine.all_of(lines)) for track, lines in clip.texts.items()],
         is_active=clip.is_active,
     )

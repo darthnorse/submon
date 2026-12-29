@@ -19,6 +19,7 @@ const CORRECTED = { corrected: [{ start: 104, end: 106, text: "Rättad" }], chec
 const clip = (values: Partial<ClipItem> = {}): ClipItem => ({
   ...{ id: "c1", file_id: 5, place: "start", number: 0, places: ["start", "middle", "end"] },
   ...{ state: "ready", start: 100, seconds: 20, has_speech: true, error: null, is_active: false },
+  texts: null,
   ...values,
 });
 const wanted = ({ body }: { body: Record<string, unknown> }) =>
