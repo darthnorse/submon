@@ -105,7 +105,7 @@ All sites that are on are searched side by side, at most one request at a time f
 
 Each site is an entry in `providers/sites.py`, which says what it has and what it needs: an account, a key or nothing. SubDL puts the key of the user in the links to its files, so SubMon keeps only the name of a file, and the log leaves such keys out.
 
-Providers in use: OpenSubtitles.com, SubVault and SubDL. The plan for more was: OpenSubtitles.com, SubVault (formerly Gestdown; Subliminal's `gestdown`, episodes only) and Subtis (Spanish, movies only) from Subliminal, plus an original SubDL adapter. Add more where measured coverage shows gaps, especially Swedish and Spanish. Do not enable Subliminal's BSPlayer or OpenSubtitles.org providers: they identify themselves as other applications. Verify user may bring credentials/API key. Match quality scoring is a heuristic; sync testing cannot be implied by an exact language match. Do not fetch user media from any external source.
+Providers in use: OpenSubtitles.com and SubVault (formerly Gestdown, episodes only) from Subliminal, and an original SubDL adapter. Subtis (Spanish, movies only) from Subliminal is next. Add more where measured coverage shows gaps, especially Swedish and Spanish. Do not enable Subliminal's BSPlayer or OpenSubtitles.org providers: they identify themselves as other applications. Verify user may bring credentials/API key. Match quality scoring is a heuristic; sync testing cannot be implied by an exact language match. Do not fetch user media from any external source.
 
 ## Subtitle sync
 

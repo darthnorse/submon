@@ -135,6 +135,7 @@ def test_a_film_gets_all_that_it_lacks(shelf: Shelf) -> None:
         "most_each": 5,
         "not_allowed": 0,
         "under_way": 0,
+        "media": ["movie"],
     }
     begun = start(shelf)
     assert (begun["name"], begun["season"], begun["counts"]["waiting"]) == ("The Matrix", None, 2)

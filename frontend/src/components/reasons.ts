@@ -282,7 +282,7 @@ type DownloadProblem = NonNullable<Download["error"]>;
 
 /** Why there is no subtitle, and what the owner can do. The refusals of a search have the same codes. `{site}`
  * is the one it is about, or all of them. */
-export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
+export const DOWNLOAD_PROBLEMS: Record<Exclude<DownloadProblem, "rate_limit">, string> = {
   too_large: "This file is too large for a subtitle. Take another result.",
   web_page: "{site} sent a web page in place of the subtitle. Try again later, or take another result.",
   archive: "This file is an archive and not a subtitle. Take another result.",
@@ -310,7 +310,7 @@ export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
   password_lost:
     "SubMon can no longer read the stored password or key for {site}. Enter it again in the settings.",
   language_not_offered:
-    "None of the sites that are on has this language for this kind of video, so another search will not help.",
+    "None of the sites that are on can look for this language and this video, so another search will not help.",
   unknown_file: "This video is no longer there. Scan its folder to see what became of it.",
   not_identified:
     "The media server does not say which film or episode this is. Correct it there, then search again.",
@@ -331,7 +331,6 @@ export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
     "SubMon ended before it had the subtitle, which {site} may have counted as a download. Search again.",
   unexpected: "Something went wrong in SubMon. Look into its log for the reason, or try again.",
   transient: "{site} did not answer properly. Try again in a moment.",
-  rate_limit: "No more is allowed for now. Try again later.",
   permanent: "{site} gave an answer that SubMon cannot use. Take another result.",
 };
 /** Why the timing of a subtitle that is there could not be checked. */
@@ -362,7 +361,8 @@ export function siteProblem(problem: NonNullable<Provider["problem"]>, { name, n
   if (problem === "auth") return `${name} refused your ${needs}. Enter it again.`;
   return `SubMon can no longer read the stored ${needs === "key" ? "key" : "password"} for ${name}. Enter it again.`;
 }
-const isDownloadProblem = (code: string): code is DownloadProblem => Object.hasOwn(DOWNLOAD_PROBLEMS, code);
+const isDownloadProblem = (code: string): code is keyof typeof DOWNLOAD_PROBLEMS =>
+  Object.hasOwn(DOWNLOAD_PROBLEMS, code);
 
 /** Without a `site` it is about all of them. `other` is for a code that has no sentence here. */
 export function whyNotSaved(code: string, retryAt: string | null, site?: string, other = ""): string {

@@ -113,7 +113,7 @@ export function ProviderSite({ provider }: { provider: Provider }) {
   );
 }
 
-function about({ name, address, media, needs, is_on, problem, has_limit, says_left }: Provider): ReactNode {
+function about({ name, address, media, needs, is_on, problem, limit }: Provider): ReactNode {
   const isNew = !is_on && problem === null;
   const site = (
     <a href={address} target="_blank" rel="noopener noreferrer">
@@ -130,8 +130,7 @@ function about({ name, address, media, needs, is_on, problem, has_limit, says_le
         <>Needs your account, and a free one is enough. You can make one on {site}.</>
       )}
       {is_on &&
-        has_limit &&
-        !says_left &&
+        limit === "untold" &&
         `${name} does not say how many downloads are left, so nothing is kept back for you there.`}
     </>
   );

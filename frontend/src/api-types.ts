@@ -1698,6 +1698,8 @@ export interface components {
             not_allowed: number;
             /** Under Way */
             under_way: number;
+            /** Media */
+            media: ("movie" | "episode")[];
         };
         /**
          * Health
@@ -1877,6 +1879,8 @@ export interface components {
             /** Episodes */
             episodes: number | null;
         };
+        /** @enum {string} */
+        Limit: "none" | "told" | "untold";
         /** Link */
         Link: {
             /** Library Id */
@@ -2403,10 +2407,7 @@ export interface components {
             /** Media */
             media: ("movie" | "episode")[];
             needs: components["schemas"]["Needs"];
-            /** Has Limit */
-            has_limit: boolean;
-            /** Says Left */
-            says_left: boolean;
+            limit: components["schemas"]["Limit"];
             /** Is On */
             is_on: boolean;
             /** Problem */

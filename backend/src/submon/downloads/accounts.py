@@ -119,11 +119,13 @@ class Account:
         self, video: VideoQuery, languages: frozenset[str], *, asker: Asker = "owner"
     ) -> tuple[list[Candidate], Quota | None] | None:
         """What was found, and for the owner what is left of the allowance if that can be learned, which can
-        take a request of its own. None when the site has nothing in these languages."""
+        take a request of its own. None when the site cannot look for that."""
 
         def ask(adapter: ProviderAdapter, within: float) -> tuple[list[Candidate], Quota | None] | None:
             offered = {base_language(tag) for tag in adapter.capabilities.languages}
             if offered.isdisjoint(base_language(tag) for tag in languages):
+                return None
+            if adapter.capabilities.needs_id and not (video.imdb_id or video.tmdb_id):
                 return None
             end = monotonic() + within
             found = self._heeding("search", asker, lambda: adapter.search(video, languages, timeout=within))
@@ -193,7 +195,7 @@ class Account:
     def room(self) -> float:
         """How freely it can be used: more than 1 without a limit, else the share that was last known to be
         left, and nothing when that is not known."""
-        if not self.site.has_limit:
+        if self.site.limit == "none":
             return 2.0
         quota = self._last_quota
         if quota is None or quota.remaining is None or not quota.limit:

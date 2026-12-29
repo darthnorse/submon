@@ -373,7 +373,7 @@ function Providers() {
       {data?.map((provider) => (
         <ProviderSite key={provider.id} provider={provider} />
       ))}
-      {data?.some(({ is_on, says_left }) => is_on && says_left) && <Reserve />}
+      {data?.some(({ is_on, limit }) => is_on && limit === "told") && <Reserve />}
     </>
   );
 }

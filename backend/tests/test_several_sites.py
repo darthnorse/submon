@@ -13,7 +13,7 @@ from api import service_of, sessions_of
 from fakes import FakeAccount, FakeOpenSubtitles, FakeSite
 from gen.subtitles import to_srt, translate_cues
 from shelf import IN_SYNC, SWEDISH, TRUTH, UNSURE, Shelf, account_of, candidate, end_waits
-from submon.db.models import Batch, BatchItem, Download
+from submon.db.models import Batch, BatchItem, Download, MediaTitle
 from submon.downloads import run
 from submon.downloads.accounts import Refused
 from submon.downloads.search import query_for
@@ -271,6 +271,17 @@ def test_a_refused_key_stops_only_its_site(shelf: Shelf, keyed: FakeSite) -> Non
     calls = keyed.calls
     search(shelf)
     assert keyed.calls == calls
+
+
+def test_a_site_that_needs_an_id_does_not_answer_without_one(shelf: Shelf, free: FakeSite) -> None:
+    both(shelf)
+    free.capabilities = replace(free.capabilities, needs_id=True)
+    assert [each["id"] for each in search(shelf)["sites"]] == ["opensubtitlescom", "free"]
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(MediaTitle).values(imdb_id=None, tmdb_id=None))
+    calls = free.calls
+    assert [each["id"] for each in search(shelf)["sites"]] == ["opensubtitlescom"]
+    assert free.calls == calls
 
 
 def test_the_better_fit_wins_over_the_site_without_a_limit(shelf: Shelf, free: FakeSite) -> None:

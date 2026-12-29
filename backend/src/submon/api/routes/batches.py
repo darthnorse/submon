@@ -51,6 +51,7 @@ def preview_batch(body: GapsBody, db: Snapshot) -> GapsItem:
         most_each=MOST_SUBTITLES,
         not_allowed=gaps.not_allowed,
         under_way=gaps.under_way,
+        media=sorted(gaps.media),
     )
 
 

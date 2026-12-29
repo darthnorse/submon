@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 
 from subliminal.video import Video
 
+from submon.names.fold import is_name_of
 from submon.providers.archive import Unfit, subtitle_in
 from submon.providers.base import (
     QUOTA_TIMEOUT,
@@ -23,10 +24,10 @@ from submon.providers.base import (
     Quota,
     VideoQuery,
     Work,
-    base_language,
+    answering,
 )
 from submon.providers.http import WebAdapter
-from submon.providers.releases import MATCHING_LIMIT, is_name_of, matches_of, video_of
+from submon.providers.releases import matches_of, video_of
 
 API = "https://api.subdl.com/api/v1/subtitles"
 FILES = "https://dl.subdl.com/subtitle"
@@ -58,8 +59,12 @@ class _File:
 
 
 class _SubDL(WebAdapter):
+    files_need_login = True
     capabilities = Capabilities(
-        media=frozenset(_KINDS), languages=frozenset(_LANGUAGES.values()), reports_region=False
+        media=frozenset(_KINDS),
+        languages=frozenset(_LANGUAGES.values()),
+        reports_region=False,
+        needs_id=True,
     )
 
     def __init__(self, key: str) -> None:
@@ -89,7 +94,7 @@ class _SubDL(WebAdapter):
                 return self._refused(str(said.get("error") or said.get("message") or ""))
             work = _work_of(said.get("results") or [], video)
             target = video_of(video)
-            end = min(time.monotonic() + MATCHING_LIMIT, self._api.deadline - 1)
+            end = self._until_matched()
             found = (self._candidate(each, video, target, work, end) for each in said.get("subtitles") or [])
             return [each for each in found if each and each.language in {_LANGUAGES[code] for code in codes}]
 
@@ -98,6 +103,8 @@ class _SubDL(WebAdapter):
         with self._call(timeout):
             content = self._content_of(file)
             if not content.startswith(_ZIP):
+                if file.whole_season:
+                    raise self._api.failure(FailureKind.PERMANENT, "gave one file for a whole season")
                 return content
             try:
                 return subtitle_in(
@@ -115,6 +122,10 @@ class _SubDL(WebAdapter):
         self.search(_PROOF, frozenset({"en"}), timeout=timeout)
 
     def _refused(self, why: str) -> list[Candidate]:
+        # Some of its errors are codes, such as api_download_limit_exceeded.
+        why = why.replace("_", " ")
+        if re.search(r"\blimit\b|\btoo many\b", why, re.IGNORECASE):
+            raise self._api.failure(FailureKind.RATE_LIMIT, "allows no more searches")
         if re.search(r"\bkey\b", why, re.IGNORECASE):
             raise self._api.failure(FailureKind.AUTH, "refused the key")
         if re.search(r"\bfind\b|\bfound\b", why, re.IGNORECASE):
@@ -164,14 +175,8 @@ def subdl(key: str) -> ProviderAdapter:
 
 
 def _codes_for(languages: Iterable[str]) -> list[str]:
-    """For a tag with a region also what is stated without one, and for one without a region all."""
-    wanted = set[str]()
-    for tag in languages:
-        base = base_language(tag)
-        related = {code: stated for code, stated in _LANGUAGES.items() if base_language(stated) == base}
-        same = {code for code, stated in related.items() if stated in (tag, base)}
-        wanted |= same if "-" in tag and same else set(related)
-    return sorted(wanted)
+    stated = {tag for each in languages for tag in answering(each, _LANGUAGES.values())}
+    return sorted(code for code, tag in _LANGUAGES.items() if tag in stated)
 
 
 def _is_for(said: dict[str, Any], video: VideoQuery) -> bool:

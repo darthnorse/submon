@@ -22,7 +22,7 @@ from submon.kinds import MediaKind as TitleKind
 from submon.library.folders import Looks, TooSlow
 from submon.library.titles import places_of
 from submon.library.walk import NotAsSeen, open_seen
-from submon.names.fold import fold
+from submon.names.fold import fold, is_name_of
 from submon.names.tags import VARIANTS, base_of, normalize, plain_name
 from submon.profiles.model import all_choices
 from submon.providers.base import Candidate, MediaKind, VideoQuery, Work, base_language
@@ -282,8 +282,11 @@ def _is_same(query: VideoQuery, work: Work) -> Literal["id", "title"] | None:
         [_number(id) for id in (each.imdb_id, each.tmdb_id, each.tvdb_id)] for each in (query, work)
     )
     ids = [one == other for one, other in zip(asked, said, strict=True) if one and other]
-    if ids:
-        return "id" if any(ids) else None
+    if ids and not any(ids):
+        return None
+    # Those that contradict each other are no better than the title.
+    if ids and all(ids):
+        return "id"
     if not work.title or fold(work.title) != fold(query.title):
         return None
     if query.kind is MediaKind.MOVIE and query.year and work.year not in (None, query.year):
@@ -302,17 +305,12 @@ def _fit(query: VideoQuery, candidate: Candidate) -> Fit:
         return "hash"
     same_group = "release_group" in candidate.matches
     # A name without a release group, such as "The Matrix (1999)", is that of many different files.
-    if same_group and fold(PurePath(query.file_name).stem) in _names(candidate):
+    names = [name for name in (candidate.release, candidate.file_name) if name]
+    if same_group and any(is_name_of(name, query.file_name) for name in names):
         return "file"
     if "source" not in candidate.matches:
         return "other"
     return "release" if same_group else "source"
-
-
-def _names(candidate: Candidate) -> set[str]:
-    """With and without what stands behind the last dot, which need not be the ending of a file."""
-    names = [name for name in (candidate.release, candidate.file_name) if name]
-    return {fold(form) for name in names for form in (name, PurePath(name).stem)}
 
 
 def _language(stated: str, wish: Wish) -> str:

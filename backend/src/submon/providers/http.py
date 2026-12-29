@@ -1,6 +1,5 @@
 """Requests to subtitle sites, with limits on time, size and where they lead."""
 
-import logging
 import socket
 import threading
 import time
@@ -18,11 +17,14 @@ import requests
 import urllib3
 from requests.adapters import HTTPAdapter
 
+from submon.logs import hide_requests_with
 from submon.providers.base import FailureKind, ProviderFailure
 
 USER_AGENT = "SubMon v0.1"
 MAX_RESPONSE_BYTES = 20_000_000
 MAX_REDIRECTS = 5
+MATCHING_LIMIT = 5.0
+"""Seconds for reading the names of all results of a search. Real ones take a few milliseconds each."""
 EXPIRED = (401, 403, 404, 410)
 _NAT64 = ip_network("64:ff9b::/96")
 
@@ -37,15 +39,8 @@ _KINDS = {
 }
 
 
-class _WithoutKeys(logging.Filter):
-    """SubDL wants the key in the address, which urllib3 logs."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return "api_key=" not in record.getMessage()
-
-
-for _name in ("connectionpool", "util.retry"):
-    logging.getLogger(f"urllib3.{_name}").addFilter(_WithoutKeys())
+# SubDL wants the key in the address.
+hide_requests_with("api_key=")
 
 
 class _Adapter(HTTPAdapter):
@@ -91,7 +86,12 @@ class Session(requests.Session):
     """Raises failures itself, because some Subliminal providers turn them into empty results."""
 
     def __init__(
-        self, provider: str, *, for_files: bool = False, also_not_found: tuple[int, ...] = ()
+        self,
+        provider: str,
+        *,
+        for_files: bool = False,
+        has_login: bool = True,
+        also_not_found: tuple[int, ...] = (),
     ) -> None:
         super().__init__()
         self.headers["User-Agent"] = USER_AGENT
@@ -100,6 +100,7 @@ class Session(requests.Session):
             self.mount(scheme, self.adapter)
         self.provider = provider
         self.for_files = for_files
+        self.has_login = has_login
         self.not_found = (404, *also_not_found)
         self.deadline = 0.0
         self.status: int | None = None
@@ -184,8 +185,8 @@ class Session(requests.Session):
         if self.status >= 400 and self.status not in self.not_found:
             default = FailureKind.TRANSIENT if self.status >= 500 else FailureKind.PERMANENT
             kind = _KINDS.get(self.status, default)
-            # Files are requested without a login, so a refusal means the link expired.
-            if self.for_files and kind is FailureKind.AUTH:
+            # Without a login a refusal means that the link expired.
+            if kind is FailureKind.AUTH and not self.has_login:
                 kind = FailureKind.TRANSIENT
             raise self.failure(kind, f"answered {self.status}", _retry_after(response))
         return response
@@ -208,11 +209,14 @@ class Session(requests.Session):
 class WebAdapter:
     """What the adapters have in common. One thing at a time is asked of a site."""
 
+    files_need_login = False
+    """Then each request for a file is made as the user, and may count as a download."""
+
     def __init__(self, id: str, *, also_not_found: tuple[int, ...] = ()) -> None:
         self.id = id
         self._lock = threading.Lock()
         self._api = Session(id, also_not_found=also_not_found)
-        self._files = Session(id, for_files=True)
+        self._files = Session(id, for_files=True, has_login=self.files_need_login)
 
     @contextmanager
     def _call(self, timeout: float) -> Iterator[None]:
@@ -230,12 +234,18 @@ class WebAdapter:
         finally:
             self._lock.release()
 
+    def _until_matched(self) -> float:
+        """When to stop reading the names of results. One can take most of a second, and the search has to
+        end in time."""
+        return min(time.monotonic() + MATCHING_LIMIT, self._api.deadline - 1)
+
     def _read(self, link: str) -> bytes:
         try:
             response = self._files.get(link)
         except ProviderFailure as failure:
             expired = self._files.status in EXPIRED
-            if failure.kind is not FailureKind.TRANSIENT or expired or failure.retry_after:
+            may_count = self.files_need_login
+            if failure.kind is not FailureKind.TRANSIENT or expired or may_count or failure.retry_after:
                 raise
             response = self._files.get(link)
         if response.status_code == 404 or not response.content:

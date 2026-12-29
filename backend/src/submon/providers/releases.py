@@ -9,8 +9,6 @@ from subliminal.video import Episode, Movie, Video
 
 from submon.providers.base import MediaKind, VideoQuery
 
-MATCHING_LIMIT = 5.0
-"""Seconds for reading the names of all results of a search. Real ones take a few milliseconds each."""
 LONGEST_NAME = 150
 """For guessit, which takes far longer with each character of an odd name."""
 HASH_NAME = "opensubtitlescom"
@@ -55,7 +53,3 @@ def matches_of(release: str, video: Video) -> frozenset[str]:
     kind = MediaKind.EPISODE if isinstance(video, Episode) else MediaKind.MOVIE
     guess = safely_guessit(release[:LONGEST_NAME], {"type": kind.value})
     return frozenset(guess_matches(video, guess, partial=True))
-
-
-def is_name_of(release: str, file_name: str) -> bool:
-    return release.casefold() == PureWindowsPath(file_name).stem.casefold()

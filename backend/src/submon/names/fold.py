@@ -1,4 +1,5 @@
 import unicodedata
+from pathlib import PurePath
 
 _APOSTROPHES = "'’‘ʼ`´"
 # Letters that Unicode does not take apart into a plain letter and a mark.
@@ -22,6 +23,11 @@ def fold(text: str) -> str:
 def same_name(text: str) -> str:
     """Equal for file names that differ only in letter case or Unicode form."""
     return unicodedata.normalize("NFC", text).casefold()
+
+
+def is_name_of(name: str, file_name: str) -> bool:
+    """What stands behind the last dot of `name` need not be the ending of a file."""
+    return fold(PurePath(file_name).stem) in (fold(name), fold(PurePath(name).stem))
 
 
 def _is_accent(character: str) -> bool:

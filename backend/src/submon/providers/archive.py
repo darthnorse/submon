@@ -37,7 +37,9 @@ def subtitle_in(
                 raise Unfit("encrypted or packed in an unusual way")
             if chosen.file_size > min(LARGEST, MOST_PACKED * chosen.compress_size):
                 raise Unfit("too large")
-            return archive.read(chosen)
+            # Without a number all is unpacked first, whatever size it says it has.
+            with archive.open(chosen) as file:
+                return file.read(chosen.file_size)
     except (
         *(zipfile.BadZipFile, zlib.error, StructError, EOFError, OSError),
         *(RuntimeError, ValueError, OverflowError),

@@ -26,6 +26,7 @@ const gaps = (values: Partial<Gaps> = {}): [number, Gaps] => [
     most_each: 5,
     not_allowed: 0,
     under_way: 0,
+    media: ["episode"],
     ...values,
   },
 ];
@@ -168,4 +169,14 @@ test("a site without a limit needs no word about what is left", async () => {
   const { text } = await ask({ "GET /providers": () => page(subVault({ is_on: true })) });
   expect(text()).toContain("This uses about 12 downloads, and at most 60:");
   expect(text()).not.toMatch(/left|used up/);
+});
+
+test("a site that has only series is no help for films", async () => {
+  const { dialog, text } = await ask({
+    "GET /providers": () => page(signedIn(), subVault({ is_on: true })),
+    "GET /providers/opensubtitlescom/allowance": () => [200, { left: 5, limit: 20, resets_at: null }],
+    "POST /batches/preview": () => gaps({ media: ["movie"] }),
+  });
+  await dialog.findByText(/When they are used up SubMon waits until OpenSubtitles\.com allows more/);
+  expect(text()).not.toContain("other sites");
 });

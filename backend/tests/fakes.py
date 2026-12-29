@@ -111,8 +111,7 @@ class FakeSite(FakeProvider):
             media=self.capabilities.media,
             needs="key" if self.accepted else "nothing",
             connect=self.connect,
-            has_limit=self.accepted is not None,
-            says_left=self.accepted is not None,
+            limit="told" if self.accepted else "none",
         )
 
     def connect(self, credentials: Credentials, app_key: str | None) -> FakeSite:

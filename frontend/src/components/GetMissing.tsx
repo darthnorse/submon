@@ -80,7 +80,9 @@ export function MissingQuestion({ titles, season = null, of, onClose, onBegun }:
   const query = gapsQuery({ titles, season });
   const { data: gaps, error, isFetching, refetch } = useQuery(query);
   const sites = useQuery(providersQuery);
-  const obstacle = siteObstacle(sites.data);
+  // Not those that have nothing of the kind.
+  const suited = sites.data?.filter(({ media }) => !gaps || media.some((kind) => gaps.media.includes(kind)));
+  const obstacle = siteObstacle(suited);
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
   const names = useLanguageNames();
 
@@ -156,9 +158,7 @@ export function MissingQuestion({ titles, season = null, of, onClose, onBegun }:
             </fieldset>
           )}
           {offered.length === 0 && <p>{nothingSaid(gaps)}</p>}
-          {canStart && (
-            <Uses missing={most} each={gaps.most_each} sites={(sites.data ?? []).filter(isUsable)} />
-          )}
+          {canStart && <Uses missing={most} each={gaps.most_each} sites={(suited ?? []).filter(isUsable)} />}
           <LeftOut gaps={gaps} isAll={offered.length === 0} />
           {canStart && (
             <p>
@@ -184,7 +184,7 @@ const nothingSaid = ({ not_allowed, under_way }: Gaps) =>
 
 /** What it may use of the allowance, and what happens when that is not enough. */
 function Uses({ missing, each, sites }: { missing: number; each: number; sites: Provider[] }) {
-  const telling = sites.filter(({ says_left }) => says_left);
+  const telling = sites.filter(({ limit }) => limit === "told");
   const answers = useQueries({ queries: telling.map(({ id }) => allowanceQuery(id)) });
   const asked = telling.map(({ name }, index) => ({ name, answer: answers[index] }));
   const known = asked.flatMap(({ name, answer }) =>
@@ -192,7 +192,7 @@ function Uses({ missing, each, sites }: { missing: number; each: number; sites: 
   );
   const isAsking = answers.some(({ isPending }) => isPending);
   const unknown = asked.filter(({ answer }) => !answer?.isPending && (answer?.data?.left ?? null) === null);
-  const silent = sites.filter(({ has_limit, says_left }) => has_limit && !says_left);
+  const silent = sites.filter(({ limit }) => limit === "untold");
   const most = missing * each;
   const isShort = known.length > 0 && most > known.reduce((sum, { left }) => sum + left, 0);
   return (

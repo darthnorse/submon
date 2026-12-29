@@ -133,8 +133,7 @@ def _item(db: Session, account: Account) -> ProviderItem:
     problem = problem_of(row, site) if row else None
     return ProviderItem.model_validate(
         {
-            **{name: getattr(site, name) for name in ("id", "name", "address", "needs")},
-            **{"has_limit": site.has_limit, "says_left": site.says_left},
+            **{name: getattr(site, name) for name in ("id", "name", "address", "needs", "limit")},
             "media": sorted(site.media, reverse=True),
             "is_on": row is not None,
             "problem": "no_app_key" if account.lacks_app_key else problem,

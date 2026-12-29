@@ -5,7 +5,7 @@ It can get texts only, so nothing is a gap for a profile that counts none.
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.orm import Session
@@ -51,6 +51,8 @@ class Gaps:
     """Those in folders where SubMon may not save."""
     under_way: int = 0
     """Those that another batch or a download is about."""
+    media: frozenset[Literal["movie", "episode"]] = frozenset()
+    """Of all of these."""
 
 
 def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -> Gaps:
@@ -61,7 +63,9 @@ def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -
         else Episode.season == season
     )
     found = (
-        select(Coverage.media_file_id, Coverage.language, Coverage.required, Root.allowed_place)
+        select(
+            Coverage.media_file_id, Coverage.language, Coverage.required, Root.allowed_place, MediaTitle.kind
+        )
         .join(MediaFile, MediaFile.id == Coverage.media_file_id)
         .join(Root, Root.id == MediaFile.root_id)
         .join(MediaFileTitle, MediaFileTitle.media_file_id == MediaFile.id)
@@ -83,15 +87,17 @@ def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -
     busy = _under_way(db)
     gaps: dict[tuple[int, str], Gap] = {}
     not_allowed, under_way = set[tuple[int, str]](), set[tuple[int, str]]()
-    for file, language, required, allowed_place in db.execute(found):
+    media = set[Literal["movie", "episode"]]()
+    for file, language, required, allowed_place, kind in db.execute(found):
         key = file, language
+        media.add("movie" if kind == MediaKind.MOVIE else "episode")
         if allowed_place is None:
             not_allowed.add(key)
         elif key in busy:
             under_way.add(key)
         else:
             gaps.setdefault(key, Gap(file, language, required))
-    return Gaps(tuple(gaps.values()), len(not_allowed), len(under_way))
+    return Gaps(tuple(gaps.values()), len(not_allowed), len(under_way), frozenset(media))
 
 
 def _under_way(db: Session) -> set[tuple[int, str]]:

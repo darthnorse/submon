@@ -60,8 +60,7 @@ export const openSubtitles = (values: Partial<Provider> = {}): Provider => ({
   address: "https://www.opensubtitles.com",
   media: ["movie", "episode"],
   needs: "account",
-  has_limit: true,
-  says_left: true,
+  limit: "told",
   ...values,
 });
 export const subVault = (values: Partial<Provider> = {}): Provider => ({
@@ -71,8 +70,7 @@ export const subVault = (values: Partial<Provider> = {}): Provider => ({
   address: "https://www.subvault.tv",
   media: ["episode"],
   needs: "nothing",
-  has_limit: false,
-  says_left: false,
+  limit: "none",
   ...values,
 });
 export const subDl = (values: Partial<Provider> = {}): Provider => ({
@@ -82,8 +80,7 @@ export const subDl = (values: Partial<Provider> = {}): Provider => ({
   address: "https://subdl.com",
   media: ["movie", "episode"],
   needs: "key",
-  has_limit: true,
-  says_left: false,
+  limit: "untold",
   ...values,
 });
 /** OpenSubtitles.com with an account. */

@@ -7,6 +7,9 @@ from typing import Any, Literal
 from submon.providers.base import MediaKind, ProviderAdapter
 
 type Needs = Literal["account", "key", "nothing"]
+type Limit = Literal["none", "told", "untold"]
+"""Of the downloads in a day: whether there is one, and whether the site tells what is left of it. Where it
+does not, none can be kept back for the owner."""
 
 
 @dataclass(frozen=True)
@@ -27,10 +30,7 @@ class Site:
     connect: Callable[[Credentials, str | None], ProviderAdapter]
     """With the key of the app, for a site that wants one."""
     needs_app_key: bool = False
-    has_limit: bool = True
-    """Whether it is known to allow only so many downloads a day."""
-    says_left: bool = True
-    """Whether it says how many of them are left, so that some can be kept back."""
+    limit: Limit = "told"
 
 
 def _opensubtitles(credentials: Credentials, app_key: str | None) -> ProviderAdapter:
@@ -74,8 +74,7 @@ SUBVAULT = Site(
     media=frozenset({MediaKind.EPISODE}),
     needs="nothing",
     connect=_subvault,
-    has_limit=False,
-    says_left=False,
+    limit="none",
 )
 
 SUBDL = Site(
@@ -85,7 +84,7 @@ SUBDL = Site(
     media=frozenset(MediaKind),
     needs="key",
     connect=_subdl,
-    says_left=False,
+    limit="untold",
 )
 
 SITES: tuple[Site, ...] = (OPENSUBTITLES, SUBVAULT, SUBDL)

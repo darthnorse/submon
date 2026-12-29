@@ -125,7 +125,7 @@ class World:
             return title.id, [row.id for row in rows]
 
     def film(self, **values: Any) -> Video:
-        about = {name: values.pop(name) for name in ("name", "year", "imdb_id") if name in values}
+        about = {name: values.pop(name) for name in ("name", "year", "imdb_id", "tmdb_id") if name in values}
         title, _ = self.title(**about)
         root = values.pop("root", None) or next(iter(self.kinds))
         path = values.pop("path", f"Film {title}/Film.mkv")

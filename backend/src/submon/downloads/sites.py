@@ -37,7 +37,7 @@ class Said:
 class Answers:
     found: list[Candidate] = field(default_factory=list)
     said: dict[str, Said] = field(default_factory=dict)
-    """By site. One that has nothing in the language, or not this kind of video, is not among them."""
+    """By site. One that cannot look for the language or the video is not among them."""
 
     @property
     def missing(self) -> list[Said]:
@@ -111,7 +111,9 @@ class Sites:
         if not said and is_removed:
             raise Refused("no_account", "The subtitle site was switched off during the search.")
         if not said:
-            raise Refused("language_not_offered", "No subtitle site has this language for this video.")
+            raise Refused(
+                "language_not_offered", "No subtitle site can look for this language and this video."
+            )
         if len(problems) == len(said):
             raise min(problems, key=_hopelessness)
         return Answers(found, said)

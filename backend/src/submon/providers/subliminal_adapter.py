@@ -1,4 +1,3 @@
-import re
 import time
 from collections.abc import Callable, Set
 from copy import copy
@@ -31,7 +30,7 @@ from submon.providers.base import (
     Quota,
     VideoQuery,
     Work,
-    base_language,
+    answering,
 )
 from submon.providers.http import (
     ALLOWANCE_USED,
@@ -43,7 +42,7 @@ from submon.providers.http import (
     now,
     seconds_until,
 )
-from submon.providers.releases import HASH_NAME, LONGEST_NAME, MATCHING_LIMIT, video_of
+from submon.providers.releases import HASH_NAME, LONGEST_NAME, video_of
 
 MAX_RESULT_PAGES = 2
 _NAMES = ("release", "file_name", "release_group", "title")
@@ -237,14 +236,14 @@ class _SubliminalAdapter(WebAdapter):
         provider.session = self._api
 
     def search(self, video: VideoQuery, languages: frozenset[str], *, timeout: float) -> list[Candidate]:
-        wanted = {language for tag in languages for language in self._languages(tag)}
+        tags = {tag for each in languages for tag in answering(each, self.capabilities.languages)}
+        wanted = {language for language in self._provider.languages if _tag(language) in tags}
         if video.kind not in self.capabilities.media or not wanted:
             return []
         target = video_of(video)
         with self._call(timeout):
             found = self._find(target, wanted)
-            # Each name can take most of a second, and the search has to end in time.
-            end = min(time.monotonic() + MATCHING_LIMIT, self._api.deadline - 1)
+            end = self._until_matched()
             return [self._candidate(subtitle, target, end) for subtitle in found]
 
     def fetch(self, candidate: Candidate, *, timeout: float) -> bytes:
@@ -294,16 +293,6 @@ class _SubliminalAdapter(WebAdapter):
 
     def _id(self, subtitle: Any) -> str:
         return str(subtitle.id)
-
-    def _languages(self, tag: str) -> set[Any]:
-        """A tag without a region accepts every region; one with a region also accepts unlabelled results."""
-        base, last = base_language(tag), tag.rpartition("-")[2].upper()
-        region = last if "-" in tag and re.fullmatch(r"[A-Z]{2}|\d{3}", last) else ""
-        if base == "es" and region not in ("", "ES"):
-            region = "419"
-        related = {language for language in self._provider.languages if base_language(_tag(language)) == base}
-        named = {language for language in related if _tag(language) in (f"{base}-{region}", base)}
-        return named if region and named else related
 
 
 class _SubVault(_SubliminalAdapter):

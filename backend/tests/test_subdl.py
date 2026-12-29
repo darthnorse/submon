@@ -171,7 +171,15 @@ def test_what_cannot_be_opened_or_asked_for_is_left_out(mock: responses.Requests
 
 @pytest.mark.parametrize(
     ("tag", "codes"),
-    [("es-419", "ES"), ("es", "ES"), ("pt-BR", "BR_PT,PT"), ("pt-PT", "PT"), ("nb", "NO"), ("zh-Hans", "ZH")],
+    [
+        ("es-419", "ES"),
+        ("es", "ES"),
+        ("pt-BR", "BR_PT,PT"),
+        ("pt-PT", "PT"),
+        ("nb", "NO"),
+        ("zh-Hans", "ZH"),
+        ("zh", "ZH,ZH_BG"),
+    ],
 )
 def test_languages(mock: responses.RequestsMock, tag: str, codes: str) -> None:
     answer(mock, MATRIX)
@@ -239,6 +247,9 @@ def test_used_up_says_until_when(mock: responses.RequestsMock) -> None:
         ({"json": {"status": False, "error": "Invalid API key"}}, FailureKind.AUTH),
         ({"status": 403, "json": {"status": False}}, FailureKind.AUTH),
         ({"status": 401}, FailureKind.AUTH),
+        ({"json": {"status": False, "error": "invalid_api_key"}}, FailureKind.AUTH),
+        ({"json": {"status": False, "error": "api_key not found"}}, FailureKind.AUTH),
+        ({"json": {"status": False, "error": "api_search_limit_exceeded"}}, FailureKind.RATE_LIMIT),
         ({"json": {"status": False, "error": "something else"}}, FailureKind.PERMANENT),
         ({"json": ["odd"]}, FailureKind.PERMANENT),
         ({"status": 502}, FailureKind.TRANSIENT),
@@ -248,6 +259,29 @@ def test_a_key_is_proved_by_a_search(mock: responses.RequestsMock, said: Any, ki
     mock.get(API, **said)
     assert failure(lambda: subdl("wrong").prove(timeout=5)).kind is kind
     assert len(mock.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [(401, FailureKind.AUTH), (403, FailureKind.AUTH), (502, FailureKind.TRANSIENT)],
+)
+def test_a_file_is_asked_for_once_and_with_the_key(
+    mock: responses.RequestsMock, status: int, kind: FailureKind
+) -> None:
+    mock.get(API, json={"status": True, "results": [MATRIX], "subtitles": [one("1-1.zip")]})
+    asked = mock.get(f"{FILES}/1-1.zip", status=status)
+    adapter = subdl(KEY)
+    [found] = adapter.search(FILM, SWEDISH, timeout=5)
+    assert failure(lambda: adapter.fetch(found, timeout=5)).kind is kind
+    assert asked.call_count == 1
+
+
+def test_one_file_for_a_whole_season_is_for_no_episode(mock: responses.RequestsMock) -> None:
+    mock.get(API, json={"status": True, "results": [SHOW], "subtitles": [pack("1-1.srt")]})
+    mock.get(f"{FILES}/1-1.srt", body=SRT)
+    adapter = subdl(KEY)
+    [found] = adapter.search(EPISODE, SWEDISH, timeout=5)
+    assert failure(lambda: adapter.fetch(found, timeout=5)).kind is FailureKind.PERMANENT
 
 
 def test_a_film_it_does_not_know(mock: responses.RequestsMock) -> None:

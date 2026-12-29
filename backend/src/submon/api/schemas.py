@@ -41,7 +41,7 @@ from submon.names.tags import known_languages
 from submon.profiles.coverage import Tally
 from submon.profiles.model import CoverageReason
 from submon.providers.base import FailureKind
-from submon.providers.sites import Needs
+from submon.providers.sites import Limit, Needs
 from submon.servers.base import ErrorCode
 from submon.servers.user_sign_in import WithUsers
 from submon.worker.schedule import Schedule, TimingCheck
@@ -994,10 +994,7 @@ class ProviderItem(BaseModel):
     address: str
     media: list[Literal["movie", "episode"]]
     needs: Needs
-    has_limit: bool
-    """It allows only so many downloads a day."""
-    says_left: bool
-    """It says how many are left. Where it does not, none can be kept back for the owner."""
+    limit: Limit
     is_on: bool
     problem: Literal["no_app_key"] | AccountProblem | None
     """`no_app_key`: this SubMon cannot use the provider, so there is nothing to fill in. `auth`: it refused
@@ -1194,6 +1191,8 @@ class GapsItem(BaseModel):
     """Missing ones in folders where SubMon may not save. They are not in `languages`, nor are the next."""
     under_way: int
     """Those that another batch or a download is about, which can also wait for the owner's answer."""
+    media: list[Literal["movie", "episode"]]
+    """What all of these videos are. Some sites have only one of the two."""
 
 
 class BatchBody(GapsBody):

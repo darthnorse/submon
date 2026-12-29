@@ -1,3 +1,5 @@
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -68,6 +70,8 @@ class Capabilities:
     media: frozenset[MediaKind]
     languages: frozenset[str]
     reports_region: bool
+    needs_id: bool = False
+    """It finds nothing by the title alone."""
 
 
 @dataclass(frozen=True)
@@ -113,3 +117,17 @@ def base_language(tag: str) -> str:
     base = tag.split("-")[0].lower()
     # Providers list Norwegian as one language, without saying Bokmål or Nynorsk.
     return "no" if base in ("nb", "nn") else base
+
+
+def answering(tag: str, stated: Iterable[str]) -> set[str]:
+    """The languages of results that will do for `tag`: for one with a region also those stated without, and
+    for one without a region all."""
+    base, last = base_language(tag), tag.rpartition("-")[2].upper()
+    related = {each for each in stated if base_language(each) == base}
+    is_region = "-" in tag and re.fullmatch(r"[A-Z]{2}|\d{3}", last)
+    if base == "es" and is_region and last != "ES" and "es-419" in related:
+        last = "419"
+    exact = f"{base}-{last}" if is_region else tag
+    if "-" not in tag or not (is_region or exact in related):
+        return related
+    return related & {exact, base} or related

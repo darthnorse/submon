@@ -131,14 +131,16 @@ def test_other_films_are_left_out(world: World, results: Results, site: FakeOpen
         result("no title", work=Work(MediaKind.MOVIE, None, 1999)),
         result("a malformed id", work=replace(MATRIX, imdb_id="ttx")),
         result("a malformed id beside a good one", work=replace(MATRIX, tmdb_id="none")),
+        result("ids that contradict each other", work=replace(MATRIX, tmdb_id="604")),
     ]
-    found = results.search(matrix(world).id, "es").found
+    found = results.search(matrix(world, tmdb_id="603").id, "es").found
     assert {each.candidate.id: each.title_only for each in found} == {
         "same": False,
         "other title, same id": False,
         "no id": True,
         "a malformed id": True,
         "a malformed id beside a good one": False,
+        "ids that contradict each other": True,
     }
 
 

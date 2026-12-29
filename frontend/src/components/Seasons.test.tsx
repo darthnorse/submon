@@ -511,6 +511,7 @@ test("a season that lacks something has a button for it, which does not open the
           most_each: 5,
           not_allowed: 0,
           under_way: 0,
+          media: ["episode"],
         },
       ];
     },

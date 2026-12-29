@@ -14,6 +14,7 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from submon.kinds import ServerKind
+from submon.logs import hide_requests_with
 from submon.servers.base import (
     ServerError,
     ServerInfo,
@@ -51,14 +52,8 @@ up the name of an encrypted one can take more than a moment the first time."""
 _log = logging.getLogger(__name__)
 
 
-class _WithoutPins(logging.Filter):
-    """The address of a PIN is as good as a password until the owner has chosen a server."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return f"{_PINS}/" not in record.getMessage()
-
-
-logging.getLogger("urllib3.connectionpool").addFilter(_WithoutPins())
+# The address of a PIN is as good as a password until the owner has chosen a server.
+hide_requests_with(f"{_PINS}/")
 
 
 @dataclass(frozen=True)

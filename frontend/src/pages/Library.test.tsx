@@ -817,6 +817,7 @@ test("with one profile, titles are selected to get what they lack", async () => 
         most_each: 5,
         not_allowed: 0,
         under_way: 0,
+        media: ["episode"],
       },
     ]),
     "POST /batches": keep([202, batch({ season: null }, { waiting: 3 })]),
