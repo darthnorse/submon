@@ -104,7 +104,7 @@ class Checks:
         self._changing: set[int] = set()
         self._turn = threading.Lock()
 
-    def request(self, file_id: int, subtitle_id: int) -> TimingCheck:
+    def request(self, file_id: int, subtitle_id: int, *, automatic: bool = False) -> TimingCheck:
         """Gives the one there is while it goes on. Raises CheckRefused."""
         with self._sessions(expire_on_commit=False) as db:
             lock_writes(db)
@@ -126,6 +126,7 @@ class Checks:
                 media_file_id=file_id,
                 file_version=file.version,
                 asked_at=datetime.now(UTC),
+                is_automatic=automatic,
             )
             db.add(row)
             db.flush()
@@ -202,11 +203,11 @@ class Checks:
             problem = self._files.undo(*begin_undo(self._sessions, self._stopping, look, CheckRefused))
             return self._settled(id, CheckOfTiming.UNDONE, problem)
 
-    def step(self) -> bool:
-        """Makes one check. False when there is none."""
+    def step(self, *, automatic: bool = False) -> bool:
+        """Makes one check that the owner asked for, or else one that nobody did. False when there is none."""
         with self._sessions() as db:
-            ready = TimingCheck.state.in_(_UNANSWERED)
-            id = db.scalar(select(TimingCheck.id).where(ready).order_by(TimingCheck.id).limit(1))
+            ready = TimingCheck.state.in_(_UNANSWERED), TimingCheck.is_automatic.is_(automatic)
+            id = db.scalar(select(TimingCheck.id).where(*ready).order_by(TimingCheck.id).limit(1))
         if id is None or self._stopping.is_set():
             return False
         try:
@@ -354,11 +355,12 @@ class Checks:
                 kind, about = EventKind.SUBTITLE_RETIMED, event_detail(row.sync)
             else:
                 kind, about = EventKind.SUBTITLE_RESTORED, {}
+            is_own = row.is_automatic and state is CheckOfTiming.CORRECTED
             db.add(
                 Event(
                     at=datetime.now(UTC),
                     kind=kind,
-                    actor=Actor.OWNER,
+                    actor=Actor.SCHEDULE if is_own else Actor.OWNER,
                     media_file_id=row.media_file_id,
                     detail={"type": "subtitle", "path": shown(path)}
                     | {name: value for name, value in about.items() if value},

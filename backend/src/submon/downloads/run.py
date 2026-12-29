@@ -34,7 +34,7 @@ type Problem = (
     | SaveProblem
     | RefusalCode
     | Literal["video_changed", "folder_away", "not_allowed", "name_too_long", "discarded", "not_wanted"]
-    | Literal["another_tried"]
+    | Literal["another_tried", "changed_since"]
     | Literal["interrupted", "unexpected", "transient", "rate_limit", "permanent"]
 )
 """Why a download ended without a file. `auth` is one of `RefusalCode`. `not_wanted`: by the time a batch

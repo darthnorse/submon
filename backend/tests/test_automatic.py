@@ -368,8 +368,8 @@ def test_a_disk_that_is_away_uses_up_no_try(shelf: Shelf) -> None:
 
 def test_it_goes_on_after_a_restart(shelf: Shelf) -> None:
     downloads = service_of(shelf.client).downloads
-    assert downloads.automatic.step()
-    assert downloads.batches.step()
+    while not downloads.batches.step():
+        assert downloads.automatic.step()
     downloads._found.clear()
     downloads.recover()
     work(shelf)

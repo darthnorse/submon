@@ -23,6 +23,7 @@ from submon.db.models import (
     LanguageFrom,
     MediaFile,
     Root,
+    SubtitleFile,
     shown,
 )
 from submon.downloads import run
@@ -34,6 +35,7 @@ from submon.downloads.batches import (
     batch_of,
     has_gap,
     is_for_standing,
+    replaced_by,
     still_wanted,
     try_another,
 )
@@ -151,7 +153,7 @@ class Downloads:
             wake=self._wake.set,
         )
         """They wait for all that the owner asked for one by one."""
-        self.automatic = Automatic(sessions, self._stopping)
+        self.automatic = Automatic(sessions, self.checks, self._stopping)
         self.on_server = ServerSubtitles(
             *(sessions, self._checkers.detect, self._stopping),
             interrupt=self._wake,
@@ -427,7 +429,7 @@ class Downloads:
         row, place = self._read(id)
         require_video(self._sessions, place)
         # The ending is known only later, but it is nearly always this one.
-        target = self._free_name(place, row, "srt")
+        target, _ = self._target(place, row, "srt")
         if problem := self._files.why_not_savable(place.root_id, place.folder, place.allowed, target):
             raise Ended(told(problem))
         self._found.pop(id, None)
@@ -548,7 +550,7 @@ class Downloads:
             return
         row, place = self._read(id)
         require_video(self._sessions, place)
-        target = self._free_name(place, row, row.ending or "srt")
+        target, before = self._target(place, row, row.ending or "srt")
         reserved: list[str] = []
 
         def reserve(operation: str) -> None:
@@ -571,8 +573,9 @@ class Downloads:
             write_surely(self._sessions, self._stopping, note)
             reserved.append(operation)
 
-        problem = self._files.save(
-            place.root_id, place.folder, place.allowed, target, row.content or b"", reserve
+        where = place.root_id, place.folder, place.allowed, target, row.content or b""
+        problem = (
+            self._files.replace(*where, before, reserve) if before else self._files.save(*where, reserve)
         )
         if reserved and self._is_saved(id, root_id, reserved[0]):
             return
@@ -626,6 +629,11 @@ class Downloads:
         self._on_change()
 
     def _note_undone(self, id: int) -> None:
+        with self._sessions() as db:
+            row = _get(db, id)
+            root = db.get_one(Root, db.get_one(MediaFile, row.media_file_id).root_id)
+            path = PurePosixPath(row.saved_path or "")
+        listed = look_into(root, path.parent)
         with self._sessions.begin() as db:
             lock_writes(db)
             row = _get(db, id)
@@ -634,7 +642,11 @@ class Downloads:
             db.add(_event(row, EventKind.SUBTITLE_UNDONE, {"language": row.language}))
             row.state, row.undoing = DownloadState.UNDONE, False
             root_id = db.get_one(MediaFile, row.media_file_id).root_id
-            store_removal(db, root_id, os.fsencode(row.saved_path or ""))
+            if any(file.name == path.name for file in listed.files):
+                # The one that was there before is back.
+                store_subtitles(db, db.get_one(Root, root_id), listed, told=os.fsencode(path))
+            else:
+                store_removal(db, root_id, os.fsencode(path))
 
     def _read(self, id: int) -> tuple[Download, Place]:
         """The download and where it goes, if that is still as it was when the owner searched."""
@@ -642,6 +654,18 @@ class Downloads:
             row, file, root = _rows(db, id)
             db.refresh(row, ["content"])
         return row, place_of(root, file, open_place(root))
+
+    def _target(
+        self, place: Place, row: Download, ending: str
+    ) -> tuple[PurePosixPath, tuple[int, str] | None]:
+        """Where it goes, with the size and the SHA-256 of what it takes the place of."""
+        with self._sessions() as db:
+            check = replaced_by(db, row)
+            if check and check.size is not None and check.sha256 is not None:
+                old = PurePosixPath(os.fsdecode(db.get_one(SubtitleFile, check.subtitle_file_id).raw_path))
+                if old.suffix.lower() == f".{ending}":
+                    return old, (check.size, check.sha256)
+        return self._free_name(place, row, ending), None
 
     def _free_name(self, place: Place, row: Download, ending: str) -> PurePosixPath:
         target = place.named(row.language, row.form, ending)

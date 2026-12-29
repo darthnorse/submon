@@ -1,6 +1,7 @@
 """New videos of the library folders where the owner switched it on: what they lack goes into the standing
 batch of their folder."""
 
+import logging
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
@@ -27,12 +28,16 @@ from submon.db.models import (
     SubtitleFile,
     SubtitleVideo,
 )
+from submon.downloads.beside import to_compare, to_correct, to_replace
+from submon.downloads.checks import CheckRefused, Checks
 from submon.downloads.gaps import IS_GAP, with_profile
 from submon.downloads.place import Place, open_place, place_of, require_video
 from submon.downloads.run import Ended
 from submon.names.tags import base_of
 from submon.profiles.model import CoverageReason
 from submon.worker.schedule import read_settings, request_scan
+
+_log = logging.getLogger(__name__)
 
 SETTLES = timedelta(minutes=15)
 """A file that did not change for so long is complete."""
@@ -54,17 +59,22 @@ _IS_NEW = (
 class Automatic:
     """In the thread of the downloads, after all that the owner asked for."""
 
-    def __init__(self, sessions: sessionmaker[Session], stopping: threading.Event) -> None:
+    def __init__(self, sessions: sessionmaker[Session], checks: Checks, stopping: threading.Event) -> None:
         self._sessions = sessions
+        self._checks = checks
         self._stopping = stopping
         self._not_before: dict[int, float] = {}
         """Videos that were not as a scan saw them."""
+        self._subtitles_not_before: dict[int, float] = {}
+        self._corrections_not_before: dict[int, float] = {}
 
     def step(self) -> bool:
         """Takes up one new video, or all gaps of those that were. False when there is nothing to do."""
         if self._stopping.is_set():
             return False
-        self._not_before = {id: until for id, until in self._not_before.items() if until > monotonic()}
+        for held in (self._not_before, self._subtitles_not_before, self._corrections_not_before):
+            for id in [id for id, until in held.items() if until <= monotonic()]:
+                del held[id]
         with self._sessions() as db:
             if read_settings(db).paused:
                 return False
@@ -73,7 +83,29 @@ class Automatic:
             found = [each for root in roots if (each := self._next(db, root))]
         for place, file_id, version in found:
             self._take_up(place, file_id, version)
-        return self._add_gaps() or bool(found)
+        return bool(found) or self._judge_beside() or self._add_gaps()
+
+    def _judge_beside(self) -> bool:
+        """Compares one subtitle that is there with its video, or corrects one."""
+        with self._sessions() as db:
+            check = to_correct(db, skip=self._corrections_not_before)
+        if check is not None:
+            # Also after it worked, as a scan may not have seen that yet.
+            self._corrections_not_before[check] = monotonic() + _AWAY_AGAIN
+            try:
+                self._checks.correct(check)
+            except CheckRefused as refused:
+                _log.info("Check %d leads to no correction now: %s", check, refused.code)
+            return True
+        with self._sessions() as db:
+            beside = to_compare(db, skip=self._subtitles_not_before)
+        if beside is not None:
+            self._subtitles_not_before[beside.subtitle_id] = monotonic() + _AWAY_AGAIN
+            try:
+                self._checks.request(beside.media_file_id, beside.subtitle_id, automatic=True)
+            except CheckRefused:
+                return True
+        return self._checks.step(automatic=True) or beside is not None
 
     def _next(self, db: Session, root: Root) -> tuple[Place, int, int] | None:
         if too_many(db, root):
@@ -111,12 +143,11 @@ class Automatic:
     def _add_gaps(self) -> bool:
         """Also later ones, as when the profile wants more or a subtitle went away."""
         with self._sessions.begin() as db:
-            missing = _uncovered(db)
-            if not missing:
+            if not _uncovered(db):
                 return False
             lock_writes(db)
             missing = _uncovered(db)
-            for file, language in missing:
+            for file, language, replaces in missing:
                 batch = _standing_batch(db, file.root_id)
                 same = select(BatchItem).where(
                     BatchItem.batch_id == batch.id,
@@ -129,6 +160,7 @@ class Automatic:
                     db.add(item)
                 item.state, item.tries, item.file_version = ItemState.WAITING, 0, file.version
                 item.error_code = item.retry_at = item.first_try = item.download_id = None
+                item.replaces_id = replaces
                 db.flush()
             return bool(missing)
 
@@ -182,8 +214,14 @@ def _is_read() -> ColumnElement[bool]:
     )
 
 
-def _uncovered(db: Session) -> list[tuple[MediaFile, str]]:
-    """Gaps of videos that were taken up and that no standing batch has for the same video."""
+def _uncovered(db: Session) -> list[tuple[MediaFile, str, int | None]]:
+    """Gaps of videos that were taken up and that no standing batch has for the same video. Also a language
+    whose only subtitle is to be replaced, with that."""
+    beside = [
+        (file, each.language, each.subtitle_id)
+        for each in to_replace(db)
+        if (file := db.get(MediaFile, each.media_file_id)) and not _has_item(db, file, each.language)
+    ]
     its = (
         select(BatchItem.id)
         .join(Batch, Batch.id == BatchItem.batch_id)
@@ -215,7 +253,21 @@ def _uncovered(db: Session) -> list[tuple[MediaFile, str]]:
             .where(Download.state == DownloadState.UNDONE, Download.file_version == MediaFile.version)
         )
     }
-    return [(file, language) for file, language in rows if (file.id, language) not in undone]
+    missing = [(file, language, None) for file, language in rows if (file.id, language) not in undone]
+    return [*missing, *beside]
+
+
+def _has_item(db: Session, file: MediaFile, language: str) -> bool:
+    its = (
+        select(BatchItem.id)
+        .join(Batch, Batch.id == BatchItem.batch_id)
+        .where(
+            Batch.root_id == file.root_id,
+            *(BatchItem.media_file_id == file.id, BatchItem.language == language),
+            *(BatchItem.file_version == file.version, BatchItem.state != ItemState.SKIPPED),
+        )
+    )
+    return db.scalar(its) is not None
 
 
 def _standing_batch(db: Session, root_id: int) -> Batch:

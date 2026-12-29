@@ -30,8 +30,10 @@ from submon.db.models import (
     MediaFile,
     MediaTitle,
     Root,
+    TimingCheck,
 )
 from submon.downloads.accounts import Accounts, RefusalCode, Refused, wait_after
+from submon.downloads.beside import compared
 from submon.downloads.gaps import find_gaps, is_gap, is_under_way
 from submon.downloads.place import (
     folder_problem,
@@ -465,6 +467,9 @@ def _go_on_standing(db: Session) -> None:
 
 def _rest(db: Session, item: BatchItem, code: str | None) -> None:
     rest(db, item, code)
+    if item.replaces_id is not None:
+        # There is nothing to ask: what is there is no worse than another that is not confirmed.
+        return
     if is_past_first_day(item, datetime.now(UTC)) or item.state is not ItemState.WAITING:
         tried = _tried(db, item)
         usable = [each for each in tried if each.content is not None]
@@ -566,7 +571,7 @@ def _still_open(db: Session, item: _Next) -> BatchItem | None:
     row = db.get(BatchItem, item.id)
     if row is None or row.state is not ItemState.WAITING:
         return None
-    is_missing = is_gap(db, item.media_file_id, item.language)
+    is_missing = _is_open(db, row)
     if is_missing is None:
         row.retry_at = datetime.now(UTC) + _WORKED_OUT_AGAIN
     elif not is_missing:
@@ -576,6 +581,15 @@ def _still_open(db: Session, item: _Next) -> BatchItem | None:
     else:
         return row
     return None
+
+
+def _is_open(db: Session, item: BatchItem) -> bool | None:
+    """Whether the video lacks the language, or has nothing better than the subtitle to be replaced. None
+    while that is being worked out."""
+    is_missing = is_gap(db, item.media_file_id, item.language)
+    if is_missing is False and item.replaces_id is not None:
+        return compared(db, item.media_file_id, item.replaces_id) is not None
+    return is_missing
 
 
 def _let_go(db: Session) -> None:
@@ -659,4 +673,12 @@ def still_wanted(db: Session, row: Download, file: MediaFile) -> bool | None:
     item = db.get_one(BatchItem, row.batch_item_id)
     if wish_of(db, file, item.language).stored != row.wish:
         return False
-    return is_gap(db, file.id, item.language)
+    return _is_open(db, item)
+
+
+def replaced_by(db: Session, row: Download) -> TimingCheck | None:
+    """The check of the subtitle whose place this download takes, if that is still there."""
+    item = db.get(BatchItem, row.batch_item_id) if row.batch_item_id is not None else None
+    if item is None or item.replaces_id is None:
+        return None
+    return compared(db, item.media_file_id, item.replaces_id)
