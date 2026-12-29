@@ -1,7 +1,7 @@
-import { focusManager } from "@tanstack/react-query";
+import { focusManager, useQuery } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ClipItem, Download, WatchedText } from "../api";
+import { type ClipItem, type Download, timingChecksQuery, type WatchedText } from "../api";
 import { type Answer, type Answers, download, later, page, pass, refusal, serve, show } from "../test-api";
 import { type Subject, useWatch } from "./Watch";
 
@@ -28,6 +28,7 @@ const BESIDE: Subject = { kind: "beside", fileId: 5, rootId: 1, subtitle: { id: 
 
 function Opener({ subject }: { subject: Subject }) {
   const watch = useWatch();
+  useQuery({ ...timingChecksQuery(5), enabled: subject.kind === "beside" });
   return (
     <button type="button" onClick={() => watch(subject)}>
       Open
@@ -177,6 +178,21 @@ test("it was answered on another device", async () => {
   screen.getByRole("button", { name: /Pause|Play/ });
 });
 
+test("a look at the downloads that fails does not say that it was answered", async () => {
+  let looks = 0;
+  open({
+    "GET /downloads": () => {
+      looks += 1;
+      return looks === 1 ? refusal(403, "nope", "No.") : page(download({ state: "saved" }));
+    },
+  });
+  await waitFor(() => expect(looks).toBe(1));
+  await screen.findByRole("button", { name: "Save it anyway" });
+  expect(screen.queryByText(/answered already/)).toBeNull();
+  await pass(6);
+  await screen.findByText(/answered already/);
+});
+
 test("it was answered between two looks", async () => {
   open({ "POST /downloads/3/answer": () => refusal(409, "nothing_asked", "No.") });
   await press("Save it anyway");
@@ -201,6 +217,22 @@ test("a subtitle beside the video is only corrected once it was moved", async ()
   await press("Correct the timing");
   await waitFor(() => expect(document.querySelector("dialog")).toBeNull());
   expect(answersIn(sent)).toEqual([{ shift: 0.1, sha256: "a".repeat(64), video_version: 2, check_id: null }]);
+});
+
+test("a correction without an answer can have been made, so its checks are read again", async () => {
+  const checks = vi.fn(() => page());
+  open(
+    {
+      "GET /timing-checks": checks,
+      "POST /files/5/subtitles/8/move": () => refusal(502, "no_answer", "No answer."),
+    },
+    BESIDE,
+  );
+  await press("Later");
+  expect(checks).toHaveBeenCalledTimes(1);
+  await press("Correct the timing");
+  await screen.findByText("No answer.");
+  expect(checks).toHaveBeenCalledTimes(2);
 });
 
 test("the correction of a check can be saved as it is", async () => {
@@ -228,6 +260,15 @@ test("times that cannot be changed have no buttons for it", async () => {
   await screen.findByText(/SubMon cannot move this text/);
   expect(screen.queryByRole("button", { name: "Later" })).toBeNull();
   expect(buttons()).toEqual(["Save it anyway", "Discard", "Close"]);
+});
+
+test("a text that turns out not to be movable is saved where it was", async () => {
+  const { answer, give } = later();
+  const { sent } = open({ "GET /downloads/3/text": () => answer });
+  await press("Later");
+  await act(async () => give(text({ can_move: false })));
+  await press("Save it anyway");
+  await waitFor(() => expect(answersIn(sent)).toEqual([{ answer: "save", shift: 0 }]));
 });
 
 test("the first clip plays while the others are made", async () => {
@@ -316,7 +357,7 @@ test("a short video has no choice of places", async () => {
 
 test.each<[Partial<ClipItem>, RegExp]>([
   [{ state: "no_speech", start: null }, /found no speech here. Try another moment/],
-  [{ state: "failed", error: "folder_away" }, /folder of this video is not available/],
+  [{ state: "failed", error: "folder_away" }, /folder of this video was not available/],
   [{ has_speech: null }, /could not listen to this video/],
   [{ start: 500 }, /There is speech here, but this subtitle has no text for it/],
 ])("%o is told", async (values, words) => {

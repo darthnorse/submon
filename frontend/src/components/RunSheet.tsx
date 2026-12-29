@@ -29,7 +29,7 @@ interface Props {
 
 /** The videos of a season or decade as rows, from the bottom of a phone. */
 export function RunSheet({ title, run, language, names, onClose }: Props) {
-  const dialog = useModal();
+  const { dialog, guard, leave } = useModal(false, onClose);
   const heading = useId();
   const [open, setOpen] = useState<string | null>(null);
   const drawn = useGrowing(run.squares.length);
@@ -39,12 +39,12 @@ export function RunSheet({ title, run, language, names, onClose }: Props) {
       ref={dialog}
       className="sheet"
       aria-labelledby={heading}
-      onClose={onClose}
-      onClick={({ target }) => target === dialog.current && dialog.current.close()}
+      {...guard}
+      onClick={({ target }) => target === dialog.current && leave()}
     >
       <div className="sheet-head">
         <h2 id={heading}>{title}</h2>
-        <button type="button" onClick={() => dialog.current?.close()}>
+        <button type="button" onClick={leave}>
           Close
         </button>
       </div>

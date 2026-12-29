@@ -451,14 +451,17 @@ export async function allowDownloads(page: Page, ...kinds: ("movie" | "series")[
       await send(page, "PATCH", `/roots/${id}`, { may_write: true, shown_path: path });
 }
 
-export async function openWinterLight(page: Page) {
+/** The id of *Winter Light*. */
+export async function winterLight(page: Page): Promise<number> {
   const { items } = await (await page.request.get("/api/v1/titles?kind=movie&q=winter+light")).json();
-  await page.goto(`/library/${items.find(({ name }: { name: string }) => name === "Winter Light").id}`);
+  return items.find(({ name }: { name: string }) => name === "Winter Light").id;
 }
+export const openWinterLight = async (page: Page) => page.goto(`/library/${await winterLight(page)}`);
 
 /** Gets the Spanish subtitle of *Winter Light* with this in its name, about which SubMon has a question. */
 export async function askAbout(page: Page, group: string) {
   await page.getByRole("button", { name: "Search for Spanish" }).click();
+  await expect(page.locator(".results li").first()).toBeVisible();
   const show = page.getByRole("button", { name: /^Show all/ });
   if (await show.isVisible()) await show.click();
   await page.locator(".results li").filter({ hasText: group }).getByRole("button", { name: "Get" }).click();

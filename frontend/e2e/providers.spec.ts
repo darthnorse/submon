@@ -6,6 +6,7 @@ import {
   expectAccessible,
   expectNoSidewaysScrolling,
   makeExample,
+  openWinterLight,
   PICTURES,
   photograph,
   type SubMon,
@@ -37,11 +38,6 @@ const spanish = (submon: SubMon, folder: string) =>
 const SEASON = "tv/Łódź/Season 1";
 const turnOnSubVault = (page: Page) => send(page, "PUT", "/providers/subvault", {});
 
-async function openFilm(page: Page) {
-  const found = await page.request.get("/api/v1/titles?kind=movie&q=winter+light");
-  const { items } = await found.json();
-  await page.goto(`/library/${items.find((each: { name: string }) => each.name === "Winter Light").id}`);
-}
 async function openShow(page: Page) {
   const { items } = await (await page.request.get("/api/v1/titles?kind=series")).json();
   await page.goto(`/library/${items[0].id}`);
@@ -69,7 +65,7 @@ test("a wrong key, then a right one, and a subtitle from the second site that ou
   expect(await page.content()).not.toContain("r1ght");
   await look(page, "102-sites-on");
 
-  await openFilm(page);
+  await openWinterLight(page);
   await page.getByRole("button", { name: "Search for Spanish" }).click();
   await expect(page.getByText("20 subtitles found.")).toBeVisible();
   await page.getByRole("button", { name: /^Show all/ }).click();
@@ -90,7 +86,7 @@ test("a wrong key, then a right one, and a subtitle from the second site that ou
   await expect(subdl.getByText("SubDL is on.")).toBeVisible();
   await subdl.getByRole("button", { name: "Remove key SubDL" }).click();
   await expect(subdl.getByText("The key was removed.")).toBeFocused();
-  await openFilm(page);
+  await openWinterLight(page);
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByText(/^Undone\./)).toBeVisible();
   expect(spanish(submon, folder)).toHaveLength(0);

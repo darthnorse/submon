@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ReactNode, type SyntheticEvent, useEffect, useId, useRef } from "react";
 import { Button } from "./Button";
 
 interface Props {
@@ -11,17 +11,34 @@ interface Props {
   onClose: () => void;
 }
 
-export function useModal() {
+/** `guard` belongs on the dialog. `leave` closes it, also while it is busy. Only a dialog that is closed gives the
+ * focus back, and not one that is taken away. */
+export function useModal(busy: boolean, onClose: () => void) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const isLeft = useRef(false);
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
-  return dialog;
+  const guard = {
+    onCancel(event: SyntheticEvent) {
+      if (busy) event.preventDefault();
+    },
+    onClose() {
+      // Chromium lets a second Escape close it all the same.
+      if (busy && !isLeft.current) dialog.current?.showModal();
+      else onClose();
+    },
+  };
+  function leave() {
+    isLeft.current = true;
+    dialog.current?.close();
+  }
+  return { dialog, guard, leave };
 }
 
 /** A question that must be answered first. The browser keeps the focus inside and gives it back. */
 export function Dialog({ title, children, action, busy, onClose }: Props) {
-  const dialog = useModal();
+  const { dialog, guard, leave } = useModal(busy, onClose);
   const heading = useId();
   const hasAction = Boolean(action);
   // It can go while it has the focus.
@@ -31,23 +48,12 @@ export function Dialog({ title, children, action, busy, onClose }: Props) {
       open?.querySelector<HTMLElement>(".buttons > :last-child")?.focus();
   }, [hasAction, dialog]);
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={heading}
-      onCancel={(event) => {
-        if (busy) event.preventDefault();
-      }}
-      onClose={() => {
-        // Chromium lets a second Escape close it all the same.
-        if (busy) dialog.current?.showModal();
-        else onClose();
-      }}
-    >
+    <dialog ref={dialog} aria-labelledby={heading} {...guard}>
       <h2 id={heading}>{title}</h2>
       {children}
       <div className="buttons">
         {action}
-        <Button busy={busy} onClick={onClose}>
+        <Button busy={busy} onClick={leave}>
           Cancel
         </Button>
       </div>

@@ -176,11 +176,13 @@ test.each<[Timing, RegExp]>([
     { ...TIMING, moved: -0.4 },
     /the text was moved 3.0 seconds later. You moved the text 0.4 seconds earlier./,
   ],
-  [{ ...LIKELY, moved: 0 }, /the text was moved 2.0 seconds earlier. The original is kept/],
+  [
+    { ...LIKELY, moved: 0 },
+    /moved 2.0 seconds earlier. This correction is likely, but not certain, so some lines may stay wrong. The original/,
+  ],
 ])("a correction that the owner watched: %o", async (timing, words) => {
   open([check("corrected", { timing })]);
   await waitFor(() => expect(said()).toMatch(words));
-  expect(said()).not.toContain("not certain");
 });
 
 test("a subtitle that is older than its video says so until its timing was checked", async () => {

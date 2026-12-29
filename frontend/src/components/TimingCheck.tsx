@@ -267,7 +267,7 @@ function Said({ check: { state, timing, error, ended_at, is_active } }: { check:
 function correctedBy({ suggestion, moved, ...timing }: Timing): string {
   const byHand = movedByHand(moved);
   if (byHand && !suggestion && timing.verdict !== "corrected") return `. ${byHand}`;
-  const likely = suggestion && moved == null ? ` ${LIKELY_USED}` : "";
+  const likely = suggestion ? ` ${LIKELY_USED}` : "";
   return `: the text was ${wasMoved(suggestion ?? timing)}.${likely}${byHand && ` ${byHand}`}`;
 }
 

@@ -51,8 +51,7 @@ from submon.worker.schedule import change_settings
 
 OFF = {path: Reply(502) for path in ("/System/Info/Public", "/System/Info", "/Library/VirtualFolders")}
 SPANISH_FILM = "/data/films/Winter Light (1980)/Winter Light (1980).mkv"
-WINTER_LIGHT = Path("films/Winter Light (1980)/Winter Light (1980).mkv")
-"""The same as SubMon sees it."""
+WINTER_LIGHT = Path(SPANISH_FILM).relative_to("/data")
 USER, USER_PASSWORD = "pat-example", "r1ght password"
 
 
@@ -140,7 +139,7 @@ def let_it_speak(folder: Path, media: Path) -> None:
     spoken = folder.with_name(f"{folder.name}-spoken.mkv")
     if not spoken.exists():
         make_spoken_film(spoken, lines_of_example(SPANISH_FILM), "en")
-    shutil.copyfile(spoken, media / WINTER_LIGHT.with_suffix(".mkv"))
+    shutil.copyfile(spoken, media / WINTER_LIGHT)
 
 
 def put_early_text(media: Path, seconds: float) -> None:
@@ -150,7 +149,7 @@ def put_early_text(media: Path, seconds: float) -> None:
 
 
 def replace_film(media: Path) -> None:
-    with (media / WINTER_LIGHT.with_suffix(".mkv")).open("ab") as film:
+    with (media / WINTER_LIGHT).open("ab") as film:
         film.write(b"\0" * 100)
 
 

@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext, useId, useRef, useState } from "react";
+import { createContext, type ReactNode, useContext, useId, useState } from "react";
 import { Link, useLocation } from "react-router";
 import {
   ApiProblem,
   api,
+  askAgain,
   type ClipItem,
   clipQuery,
   type Download,
@@ -14,6 +15,7 @@ import {
   ok,
   rootsQuery,
   type SubtitleFile,
+  timingChecksQuery,
   useAction,
   type WatchedLine,
   watchedTextQuery,
@@ -24,9 +26,10 @@ import { useModal } from "./Dialog";
 import { paceOf } from "./downloads";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
+import { CLIP_PROBLEMS } from "./reasons";
 import { isolated, parted } from "./text";
 import { WatchPlayer } from "./WatchPlayer";
-import { type Chosen, CLIP_PROBLEMS, hasLine, inSeconds, MOST_MOVED, movedSaid, savingSaid } from "./watch";
+import { type Chosen, hasLine, inSeconds, movedSaid, savingSaid } from "./watching";
 
 export type Subject =
   | { kind: "download"; download: Download }
@@ -64,14 +67,11 @@ const CHANGED: Record<string, string> = {
   video_changed: "The video was changed since you opened this. Close this and open it again.",
 };
 
-const isAnswered = (problem: Error | null) =>
-  problem instanceof ApiProblem && problem.code === "nothing_asked";
+const isAnswered = (problem: unknown) => problem instanceof ApiProblem && problem.code === "nothing_asked";
 const explained = (problem: ApiProblem) => new Error(CHANGED[problem.code] ?? problem.message);
 
 function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) {
-  const dialog = useModal();
   const heading = useId();
-  const isDone = useRef(false);
   const download = subject.kind === "download" ? subject.download : null;
   const beside = subject.kind === "beside" ? subject : null;
   const fileId = download ? download.file_id : (beside?.fileId ?? 0);
@@ -87,23 +87,25 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
     ...downloadsQuery(fileId),
     enabled: download !== null,
     refetchOnMount: "always",
-    refetchInterval: ({ state }) => paceOf(state.data),
+    refetchInterval: ({ state }) => (state.data ? paceOf(state.data) : 5_000),
   });
   const roots = useQuery({ ...rootsQuery, enabled: beside !== null });
   const mayWrite = roots.data?.find(({ id }) => id === beside?.rootId)?.may_write;
 
   const [picked, setPicked] = useState<Chosen>("corrected");
-  const [tenths, setTenths] = useState(0);
+  const [wanted, setWanted] = useState(0);
   const chosen = text.data?.corrected ? picked : "found";
   const canMove = text.data?.can_move !== false;
+  const tenths = canMove ? wanted : 0;
 
-  const act = useAction(async (what: "save" | "discard") => {
+  async function send(what: "save" | "discard") {
     const shift = inSeconds(tenths);
     if (subject.kind === "download") {
       const answer = what === "save" && chosen === "corrected" ? ("save_corrected" as const) : what;
       const params = { path: { id: subject.download.id } };
       const body = { answer, shift: what === "save" ? shift : 0 };
       const answered = await ok(api.POST("/api/v1/downloads/{id}/answer", { params, body }));
+      // Before the page behind tells what came of it, so that the focus is there by then.
       leave();
       await noteDownload(answered);
       forgetBatches();
@@ -120,35 +122,28 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
       leave();
       await noteTimingCheck(moved);
     }
-  });
-
-  /** Before the page behind tells what came of it, so that the focus is there by then. */
-  function leave() {
-    isDone.current = true;
-    dialog.current?.close();
   }
+  const act = useAction(async (what: "save" | "discard") => {
+    try {
+      await send(what);
+    } catch (error) {
+      // It can have gone on meanwhile, here or from another device, also when no answer came.
+      if (beside) await askAgain(timingChecksQuery(fileId)).catch(() => {});
+      else if (isAnswered(error)) forgetBatches();
+      throw error;
+    }
+  });
+  const { dialog, guard, leave } = useModal(act.busy, onClose);
 
   const row = downloads.data?.find(({ id }) => id === download?.id);
   const isOver =
     isAnswered(act.problem) ||
     isAnswered(text.error) ||
-    (download !== null && downloads.isFetchedAfterMount && row?.state !== "asking");
+    (download !== null && downloads.isFetchedAfterMount && row && row.state !== "asking");
   const isChanged = tenths !== 0 || chosen === "corrected";
 
   return (
-    <dialog
-      ref={dialog}
-      className="watch"
-      aria-labelledby={heading}
-      onCancel={(event) => {
-        if (act.busy) event.preventDefault();
-      }}
-      onClose={() => {
-        // Chromium lets a second Escape close it all the same.
-        if (act.busy && !isDone.current) dialog.current?.showModal();
-        else onClose();
-      }}
-    >
+    <dialog ref={dialog} className="watch" aria-labelledby={heading} {...guard}>
       <h2 id={heading}>
         {subject.kind === "download" ? (
           `Watch the ${isolated(subject.download.language_name)} subtitle`
@@ -168,11 +163,7 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
           <legend className="hidden">Move the text</legend>
           <div className="steps">
             {STEPS.map(([step, name]) => (
-              <button
-                key={step}
-                type="button"
-                onClick={() => setTenths((now) => Math.max(-MOST_MOVED, Math.min(MOST_MOVED, now + step)))}
-              >
+              <button key={step} type="button" onClick={() => setWanted((now) => now + step)}>
                 {name}
               </button>
             ))}
@@ -182,7 +173,7 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
             <button
               type="button"
               className={tenths === 0 ? "unseen" : undefined}
-              onClick={() => setTenths(0)}
+              onClick={() => setWanted(0)}
             >
               Reset
             </button>
@@ -218,7 +209,7 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
             Correct the timing
           </Button>
         )}
-        <Button held={act.busy} onClick={onClose}>
+        <Button held={act.busy} onClick={leave}>
           Close
         </Button>
       </div>

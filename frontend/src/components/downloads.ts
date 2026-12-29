@@ -96,10 +96,8 @@ export function isOff({ offset, scale, reference }: Pick<Timing, "offset" | "sca
 
 /** Empty when they left it where it was. */
 export const movedByHand = (moved: Timing["moved"]) => {
-  const by = Math.abs(moved ?? 0);
-  return by < LEAST_SHIFT
-    ? ""
-    : `You moved the text ${by.toFixed(1)} seconds ${(moved ?? 0) > 0 ? "later" : "earlier"}.`;
+  const said = shiftSaid({ offset: moved ?? null, scale: null }, "moved the text", "");
+  return said && `You ${said}.`;
 };
 
 /** What was done to the timing, and what it was compared with. */

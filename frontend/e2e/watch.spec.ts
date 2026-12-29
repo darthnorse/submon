@@ -12,6 +12,7 @@ import {
   photograph,
   scanFilms,
   test,
+  winterLight,
 } from "./submon";
 
 test.use({ options: { hasExample: true, has_speech: true } });
@@ -98,9 +99,7 @@ test("from the question to a moved text, and back", async ({ page, submon }) => 
 
 /** The download that SubMon asks about. */
 async function askedFor(page: Page): Promise<number> {
-  const { items } = await (await page.request.get("/api/v1/titles?kind=movie&q=winter+light")).json();
-  const title = items.find(({ name }: { name: string }) => name === "Winter Light");
-  const { files } = await (await page.request.get(`/api/v1/titles/${title.id}`)).json();
+  const { files } = await (await page.request.get(`/api/v1/titles/${await winterLight(page)}`)).json();
   const downloads = await (await page.request.get(`/api/v1/downloads?file=${files[0].id}`)).json();
   return downloads.items.find(({ state }: { state: string }) => state === "asking").id;
 }

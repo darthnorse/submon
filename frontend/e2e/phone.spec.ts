@@ -795,6 +795,7 @@ test.describe("watching", () => {
     await tap(page.getByRole("button", { name: "Close", exact: true }));
     await expect(window).toHaveCount(0);
     expect(await page.evaluate(() => scrollY)).toBe(before);
+    await expect(open).toBeFocused();
     await tap(open);
     const button = (name: string) => window.getByRole("button", { name, exact: true });
     await expect(button("Pause").or(button("Play"))).toBeVisible({ timeout: 60_000 });

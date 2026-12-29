@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { hasLine, inSeconds, movedSaid, savingSaid, textAt } from "./watch";
+import { hasLine, inSeconds, movedSaid, savingSaid, textAt } from "./watching";
 
 const line = (start: number, end: number, text = `${start}`) => ({ start, end, text });
 const LINES = [line(10, 12), line(11, 13), line(20, 22)];

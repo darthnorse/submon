@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { ClipItem, WatchedLine } from "../api";
 import { clock } from "./text";
-import { textAt } from "./watch";
+import { textAt } from "./watching";
 
 interface Props {
   /** Without one, `children` say why there is no picture. */

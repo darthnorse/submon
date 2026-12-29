@@ -1,5 +1,6 @@
 import type {
   Attention,
+  ClipItem,
   Download,
   EventKind,
   FileLanguage,
@@ -352,6 +353,15 @@ export const CHECK_PROBLEMS: Record<NonNullable<TimingCheck["error"]>, string> =
   unexpected: DOWNLOAD_PROBLEMS.unexpected,
   unfinished_changes:
     "The correction was not finished, and its library folder no longer waits for that. If the subtitle is missing, its original is beside the video, in a file with a hidden name that starts with .submon-",
+};
+/** Why there is no clip to watch. */
+export const CLIP_PROBLEMS: Record<NonNullable<ClipItem["error"]>, string> = {
+  folder_away: CHECK_PROBLEMS.folder_away,
+  video_changed: CHECK_PROBLEMS.video_changed,
+  unreadable: "SubMon cannot make a clip of this video, as it cannot read it.",
+  too_slow: "Making the clip took too long, so SubMon gave it up.",
+  no_space: "There is too little space in the config folder of SubMon for a clip. Make room, then try again.",
+  unexpected: "The clip could not be made. The log of SubMon says more.",
 };
 /** In the settings, beside the site itself. */
 export function siteProblem(problem: NonNullable<Provider["problem"]>, { name, needs }: Provider): string {
