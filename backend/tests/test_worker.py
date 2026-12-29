@@ -1807,13 +1807,13 @@ def test_names_of_tracks_are_read_outside_the_transaction(
     die_hard(films)
     scan_before(sessions, add_root(sessions, films))
     readers: list[threading.Thread] = []
-    real = tracks.region_from_title
+    real = tracks.stated_language
 
-    def read(language: str, title: str | None) -> str:
+    def read(tag: str | None, title: str | None) -> str | None:
         readers.append(threading.current_thread())
-        return real(language, title)
+        return real(tag, title)
 
-    monkeypatch.setattr(tracks, "region_from_title", read)
+    monkeypatch.setattr(tracks, "stated_language", read)
     with working(sessions, tmp_path) as worker:
         until(idle(worker))
         assert readers
