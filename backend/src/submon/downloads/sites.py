@@ -80,8 +80,8 @@ class Sites:
 
     def on(self) -> list[Account]:
         with self._sessions() as db:
-            stored = set(db.scalars(select(Provider.site)))
-        return [account for id, account in self._accounts.items() if id in stored]
+            on = set(db.scalars(select(Provider.site).where(Provider.is_on)))
+        return [account for id, account in self._accounts.items() if id in on]
 
     def search(self, video: VideoQuery, languages: frozenset[str], *, asker: Asker = "owner") -> Answers:
         """Raises Refused when no site can be asked, and ProviderFailure when none answered."""
@@ -160,7 +160,7 @@ class Sites:
 
     def _usable(self) -> list[Account]:
         with self._sessions() as db:
-            rows = {row.site: row for row in db.scalars(select(Provider))}
+            rows = {row.site: row for row in db.scalars(select(Provider).where(Provider.is_on))}
         return [
             account
             for id, account in self._accounts.items()

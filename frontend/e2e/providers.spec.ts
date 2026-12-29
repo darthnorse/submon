@@ -82,7 +82,13 @@ test("a wrong key, then a right one, and a subtitle from the second site that ou
   expect(spanish(submon, folder)).toHaveLength(1);
 
   await page.goto("/settings/providers");
-  await subdl.getByRole("button", { name: "Remove SubDL" }).click();
+  await subdl.getByRole("button", { name: "Turn off SubDL" }).click();
+  await expect(subdl.getByText("Its key is stored.")).toBeVisible();
+  await look(page, "103-site-off");
+  await page.reload();
+  await subdl.getByRole("button", { name: "Turn on SubDL" }).click();
+  await expect(subdl.getByText("SubDL is on.")).toBeVisible();
+  await subdl.getByRole("button", { name: "Remove key SubDL" }).click();
   await expect(subdl.getByText("The key was removed.")).toBeFocused();
   await openFilm(page);
   await page.getByRole("button", { name: "Undo" }).click();

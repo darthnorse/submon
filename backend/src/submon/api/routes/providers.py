@@ -81,7 +81,8 @@ def store_provider(body: ProviderBody, account: Asking, request: Request) -> Pro
     credentials = _credentials(body, account.site)
     service: Service = request.app.state.service
     with service.sessions() as db:
-        was_on = stored(db, account.site) is not None
+        row = stored(db, account.site)
+        was_on = row is not None and row.is_on
     with explained(_SENT[account.site.needs]):
         account.store(credentials)
     if service.has_downloads:
@@ -100,6 +101,29 @@ def get_allowance(account: Asking) -> AllowanceItem:
         limit=quota.limit if quota else None,
         resets_at=quota.resets_at if quota else None,
     )
+
+
+@router.post("/providers/{id}/on")
+def switch_provider_on(account: Known, request: Request) -> ProviderItem:
+    """With the account or key that is stored. The site is not asked."""
+    with explained():
+        account.switch_on()
+    service: Service = request.app.state.service
+    if service.has_downloads:
+        service.downloads.batches.go_on(has_new_site=True)
+    with service.sessions() as db:
+        return _item(db, account)
+
+
+@router.post("/providers/{id}/off")
+def switch_provider_off(account: Known, request: Request) -> ProviderItem:
+    """Keeps the account or key."""
+    account.switch_off()
+    service: Service = request.app.state.service
+    if service.has_downloads:
+        service.downloads.leave(account.site.id)
+    with service.sessions() as db:
+        return _item(db, account)
 
 
 @router.delete("/providers/{id}", status_code=204)
@@ -135,12 +159,14 @@ _SENT = {
 
 def _item(db: Session, account: Account) -> ProviderItem:
     site, row = account.site, stored(db, account.site)
-    problem = problem_of(row, site) if row else None
+    is_on = row is not None and row.is_on
+    problem = problem_of(row, site) if row and is_on else None
     return ProviderItem.model_validate(
         {
             **{name: getattr(site, name) for name in ("id", "name", "address", "needs", "limit")},
             "media": sorted(site.media, reverse=True),
-            "is_on": row is not None,
+            "is_on": is_on,
+            "is_stored": row is not None and site.needs != "nothing",
             "problem": "no_app_key" if account.lacks_app_key else problem,
             "user_name": row.user_name if row else None,
             "vip": bool(row and row.options.get("vip")),

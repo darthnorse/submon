@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Literal
 
-from sqlalchemy import delete, select
+from sqlalchemy import Delete, Update, delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -72,8 +72,9 @@ class Account:
         self._asking = threading.Lock()
         self._open: tuple[Credentials, ProviderAdapter] | None = None
         self._changing = threading.Lock()
-        """For `_open` and `_removals`, and never held for long."""
-        self._removals = 0
+        """For `_open` and `_ends`, and never held for long."""
+        self._ends = 0
+        """How often it was switched off or removed."""
         self._user: str | None = None
         """Who the pauses are for, as a digest."""
         self._pauses: dict[_Asked, float] = {}
@@ -91,29 +92,47 @@ class Account:
     def store(self, credentials: Credentials) -> None:
         """Switches the site on if it accepts these, and it was not switched off meanwhile."""
         self._require_app_key()
-        removals = self._removals
+        ends = self._ends
         with self._turn(SIGN_IN_LIMIT) as left:
             adapter = self.site.connect(credentials, self._app_key)
             adapter.prove(timeout=left())
             with self._sessions.begin() as db:
                 lock_writes(db)
-                if self._removals != removals:
-                    raise Refused("no_account", f"{self.site.name} was removed while SubMon signed in there.")
+                if self._ends != ends:
+                    raise Refused("no_account", f"{self.site.name} was switched off during the sign-in.")
                 row = stored(db, self.site) or Provider(site=self.site.id)
                 row.user_name, row.secret = credentials.user_name, credentials.secret
                 row.options, row.problem_code = dict(credentials.options), None
+                row.is_on = True
                 db.add(row)
-                self._keep((credentials, adapter), removals)
+                self._keep((credentials, adapter), ends)
             self._note_user(credentials)
 
+    def switch_on(self) -> None:
+        """With what is stored. Raises Refused when that is nothing."""
+        self._require_app_key()
+        with self._sessions.begin() as db:
+            lock_writes(db)
+            row = stored(db, self.site)
+            if row is None:
+                raise Refused("no_account", f"Nothing is stored for {self.site.name}.")
+            row.is_on = True
+
+    def switch_off(self) -> None:
+        """Keeps what is stored."""
+        self._end(update(Provider).values(is_on=False))
+
     def remove(self) -> None:
+        self._end(delete(Provider))
+
+    def _end(self, change: Update | Delete) -> None:
         """Does not wait for a request that is being made. What that one learns is not kept."""
         with self._sessions.begin() as db:
             lock_writes(db)
             with self._changing:
-                self._removals += 1
+                self._ends += 1
                 self._open = None
-            db.execute(delete(Provider).where(Provider.site == self.site.id))
+            db.execute(change.where(Provider.site == self.site.id))
 
     def search(
         self, video: VideoQuery, languages: frozenset[str], *, asker: Asker = "owner"
@@ -255,11 +274,11 @@ class Account:
 
     def _connection(self) -> tuple[Credentials, ProviderAdapter]:
         self._require_app_key()
-        name, removals = self.site.name, self._removals
+        name, ends = self.site.name, self._ends
         with self._sessions() as db:
             row = stored(db, self.site)
-        if row is None:
-            raise Refused("no_account", f"Set up {name} in the settings first.")
+        if row is None or not row.is_on:
+            raise Refused("no_account", f"Turn {name} on in the settings first.")
         problem = problem_of(row, self.site)
         if problem == "password_lost":
             message = f"SubMon can no longer read what it stored for {name}. Enter it again."
@@ -274,12 +293,12 @@ class Account:
         opened = self._open
         if opened is None or opened[0] != credentials:
             opened = credentials, self.site.connect(credentials, self._app_key)
-            self._keep(opened, removals)
+            self._keep(opened, ends)
         return opened
 
-    def _keep(self, opened: tuple[Credentials, ProviderAdapter], removals: int) -> None:
+    def _keep(self, opened: tuple[Credentials, ProviderAdapter], ends: int) -> None:
         with self._changing:
-            if self._removals == removals:
+            if self._ends == ends:
                 self._open = opened
 
     def _note_user(self, credentials: Credentials) -> None:

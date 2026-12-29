@@ -276,7 +276,7 @@ class MediaServer(Base):
 
 
 class Provider(Base):
-    """A subtitle site that is switched on."""
+    """A subtitle site that is switched on, or that was and keeps what it needs."""
 
     __tablename__ = "provider"
     __table_args__ = (UniqueConstraint("site"),)
@@ -289,6 +289,7 @@ class Provider(Base):
     options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     problem_code: Mapped[str | None]
     """`auth`: the site refused it, and is not asked with it again."""
+    is_on: Mapped[bool] = mapped_column(default=True, server_default=text("1"))
 
 
 class Root(_HasPath, Base):

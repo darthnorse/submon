@@ -735,7 +735,7 @@ test("a site that needs nothing is turned on and off with one tap", async () => 
   const sent = open("providers", {
     "GET /providers": () => page(subVault()),
     "PUT /providers/subvault": () => [200, subVault({ is_on: true })],
-    "DELETE /providers/subvault": () => [204, null],
+    "POST /providers/subvault/off": () => [200, subVault()],
   });
   (await screen.findByRole("button", { name: "Turn on SubVault" })).focus();
   await press("Turn on SubVault");
@@ -744,7 +744,7 @@ test("a site that needs nothing is turned on and off with one tap", async () => 
   await screen.findByText("SubVault is off.");
   expect(sent.map(({ method, body }) => [method, body])).toEqual([
     ["PUT", {}],
-    ["DELETE", {}],
+    ["POST", {}],
   ]);
 });
 
@@ -762,7 +762,7 @@ test("a key is stored once it works, is never shown again, and stays when it is 
   await press("Save");
   expect((await screen.findByRole("alert")).textContent).toContain("SubDL refused the key.");
   expect(key.value).toBe("k3y");
-  answer = [200, subDl({ is_on: true })];
+  answer = [200, subDl({ is_on: true, is_stored: true })];
   await press("Save");
   await screen.findByText("The key works, and is stored.");
   screen.getByText("SubDL does not say how many downloads are left, so nothing is kept back for you there.");
@@ -774,7 +774,7 @@ test("a key is stored once it works, is never shown again, and stays when it is 
 test("what is typed for one site does not touch another", async () => {
   open("providers", {
     "GET /providers": () => page(openSubtitles(), subDl()),
-    "PUT /providers/subdl": () => [200, subDl({ is_on: true })],
+    "PUT /providers/subdl": () => [200, subDl({ is_on: true, is_stored: true })],
   });
   await press("Turn on OpenSubtitles.com");
   type("User name", "ann");
@@ -819,7 +819,7 @@ test.each<[string, Provider, string, string | null]>([
   ],
   [
     "a refused key",
-    subDl({ is_on: true, problem: "auth" }),
+    subDl({ is_on: true, is_stored: true, problem: "auth" }),
     "SubDL refused your key. Enter it again.",
     "Key",
   ],
@@ -831,7 +831,7 @@ test.each<[string, Provider, string, string | null]>([
   ],
   [
     "a lost key",
-    subDl({ is_on: true, problem: "password_lost" }),
+    subDl({ is_on: true, is_stored: true, problem: "password_lost" }),
     "SubMon can no longer read the stored key for SubDL.",
     "Key",
   ],
@@ -847,7 +847,8 @@ test.each<[string, Provider, string, string | null]>([
   const site = await part(provider.name);
   expect(site.getByText(/SubMon|refused/, { selector: ".need" }).textContent).toContain(words);
   expect(site.queryByLabelText(/^(Password|Key)$/)).toBe(label && site.getByLabelText(label));
-  expect(site.queryByRole("button", { name: /^(Remove|Turn off)/ }) !== null).toBe(provider.is_on);
+  expect(site.queryByRole("button", { name: /^Turn off/ }) !== null).toBe(provider.is_on);
+  expect(site.queryByRole("button", { name: /^Remove/ }) !== null).toBe(provider.is_stored);
   expect(site.queryByRole("button", { name: /^Turn on/ })).toBeNull();
 });
 
@@ -860,11 +861,38 @@ test("a stored account is changed or removed", async () => {
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("ann");
   expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe("");
   await press("Cancel");
-  screen.getByRole("button", { name: "Remove OpenSubtitles.com" }).focus();
-  await press("Remove OpenSubtitles.com");
+  screen.getByRole("button", { name: "Remove account OpenSubtitles.com" }).focus();
+  await press("Remove account OpenSubtitles.com");
   expect(await screen.findByText("The account was removed.")).toBe(document.activeElement);
   await press("Turn on OpenSubtitles.com");
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("");
+});
+
+test.each<[string, Provider, string | null]>([
+  ["account", signedIn(), "ann"],
+  ["key", subDl({ is_on: true, is_stored: true }), null],
+])("a site is turned off and on again with the same %s", async (what, provider, user) => {
+  const sent = open("providers", {
+    "GET /providers": () => page(provider),
+    [`POST /providers/${provider.id}/off`]: () => [200, { ...provider, is_on: false }],
+    [`POST /providers/${provider.id}/on`]: () => [200, provider],
+  });
+  const site = await part(provider.name);
+  site.getByRole("button", { name: `Turn off ${provider.name}` }).focus();
+  await press(`Turn off ${provider.name}`);
+  await site.findByText(`${provider.name} is off.`);
+  expect(site.getByRole("heading").textContent).toBe(`${provider.name} Off`);
+  site.getByText(`Its ${what} is stored.`);
+  if (user) site.getByText(user);
+  expect(site.queryByText(/You can make one/)).toBeNull();
+  site.getByRole("button", { name: `Remove ${what} ${provider.name}` });
+  await press(`Turn on ${provider.name}`);
+  expect(await site.findByText(`${provider.name} is on.`)).toBe(document.activeElement);
+  expect(site.queryByLabelText(/^(Password|Key)$/)).toBeNull();
+  expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
+    `POST /providers/${provider.id}/off`,
+    `POST /providers/${provider.id}/on`,
+  ]);
 });
 
 test("an account that was read before a change does not come back", async () => {
@@ -874,10 +902,10 @@ test("an account that was read before a change does not come back", async () => 
     "GET /providers": () => (isLate ? answer : page(signedIn())),
     [`DELETE ${SITE}`]: () => [204, null],
   });
-  await screen.findByRole("button", { name: "Remove OpenSubtitles.com" });
+  await screen.findByRole("button", { name: "Remove account OpenSubtitles.com" });
   isLate = true;
   const reading = queryClient.refetchQueries({ queryKey: ["providers"] });
-  await press("Remove OpenSubtitles.com");
+  await press("Remove account OpenSubtitles.com");
   await screen.findByText("The account was removed.");
   await act(async () => {
     give(page(signedIn()));
@@ -896,10 +924,10 @@ test("an account is not removed while it is being stored, nor stored while it is
   await screen.findByLabelText("Password");
   type("Password", "s3cret");
   await press("Save");
-  await press("Remove OpenSubtitles.com");
+  await press("Remove account OpenSubtitles.com");
   expect(sent.map(({ method }) => method)).toEqual(["PUT"]);
   await act(async () => give(refusal(424, "auth", "No.")));
-  await press("Remove OpenSubtitles.com");
+  await press("Remove account OpenSubtitles.com");
   await screen.findByText("The account was removed.");
   await press("Turn on OpenSubtitles.com");
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("");

@@ -67,7 +67,7 @@ export const gaps = (values: Partial<Gaps> = {}): [number, Gaps] => [
   },
 ];
 
-const SITE = { is_on: false, problem: null, user_name: null, vip: false } as const;
+const SITE = { is_on: false, is_stored: false, problem: null, user_name: null, vip: false } as const;
 export const openSubtitles = (values: Partial<Provider> = {}): Provider => ({
   ...SITE,
   id: "opensubtitlescom",
@@ -100,7 +100,7 @@ export const subDl = (values: Partial<Provider> = {}): Provider => ({
 });
 /** OpenSubtitles.com with an account. */
 export const signedIn = (values: Partial<Provider> = {}) =>
-  openSubtitles({ is_on: true, user_name: "ann", ...values });
+  openSubtitles({ is_on: true, is_stored: true, user_name: "ann", ...values });
 
 const GOES_ON = ["waiting", "fetching", "checking", "asking", "saving"];
 export const download = (values: Partial<Download> = {}): Download => ({

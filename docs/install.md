@@ -235,7 +235,8 @@ On unRAID you can first [check how SubMon changes files](unraid-filesystem-check
 ### 3. Turn the sites on
 
 In SubMon, open *Settings*, then *Subtitle providers*, and turn on each site you want. SubMon tries the account or key
-once to see that it works, and stores the password or key encrypted. On the way from your browser to SubMon it crosses
+once to see that it works, and stores the password or key encrypted. *Turn off* keeps it for
+the next time, and *Remove* deletes it. On the way from your browser to SubMon it crosses
 your home network over plain HTTP, unless you open SubMon through [a proxy with HTTPS](#behind-a-reverse-proxy).
 
 ### 4. Allow each folder

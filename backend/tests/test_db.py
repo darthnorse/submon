@@ -863,7 +863,7 @@ def test_folders_from_before_may_not_be_written(
         migrations.MIGRATIONS,
         first,
         ignore=shutil.ignore_patterns(
-            "__pycache__", "0002_*", "0003_*", "0004_*", "0005_*", "0006_*", "0007_*"
+            "__pycache__", "0002_*", "0003_*", "0004_*", "0005_*", "0006_*", "0007_*", "0008_*"
         ),
     )
     with monkeypatch.context() as before:

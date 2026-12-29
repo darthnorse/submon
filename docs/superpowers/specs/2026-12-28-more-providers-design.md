@@ -66,7 +66,7 @@ SubVault                                                      Get
 | The same subtitle on two sites | One with the release name, language and form of one already tried goes behind the others. If the text turns out to be the same as one tried for this gap, that result stands: no second timing check, and it does not count towards the five. The download itself is spent. |
 | Reserve | The one setting holds for each site with a limit: 20, or a quarter when that is less, so 5 of 20. A site that does not say what is left has no reserve, as now; SubDL is one. |
 | A site is switched on | Gaps of the automation that wait for a later try become due, one after the other, as there is now somewhere new to look. |
-| A site is switched off | It is not asked again. Subtitles from it stay, with undo. What waits to be fetched there goes back to its gap. |
+| A site is switched off | It is not asked again, and its account or key is kept until the owner removes it. Subtitles from it stay, with undo. What waits to be fetched there goes back to its gap. |
 | No site is on | As today without an account: SubMon says what to do. |
 
 Language, timing, saving, history and undo are the same for every site.

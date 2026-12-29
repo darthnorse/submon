@@ -1000,9 +1000,12 @@ class ProviderItem(BaseModel):
     needs: Needs
     limit: Limit
     is_on: bool
+    is_stored: bool
+    """Its account or key, also while it is off."""
     problem: Literal["no_app_key"] | AccountProblem | None
     """`no_app_key`: this SubMon cannot use the provider, so there is nothing to fill in. `auth`: it refused
-    the account or key. `password_lost`: the stored one can no longer be read."""
+    the account or key. `password_lost`: the stored one can no longer be read. The last two only
+    while it is on."""
     user_name: str | None
     vip: bool
 

@@ -12,15 +12,10 @@ const STORED: Record<Needs, (name: string) => string> = {
   key: () => "The key works, and is stored.",
   nothing: (name) => `${name} is on.`,
 };
-const REMOVED: Record<Needs, (name: string) => string> = {
-  account: () => "The account was removed.",
-  key: () => "The key was removed.",
-  nothing: (name) => `${name} is off.`,
-};
 
 /** A subtitle site: what it has, whether it is on, and the form for what it needs. */
 export function ProviderSite({ provider }: { provider: Provider }) {
-  const { id, name, needs, is_on, problem, user_name, vip } = provider;
+  const { id, name, needs, is_on, is_stored, problem, user_name, vip } = provider;
   const [isOpen, setIsOpen] = useState(false);
   const [said, setSaid] = useState("");
   const status = useRef<HTMLParagraphElement>(null);
@@ -28,15 +23,32 @@ export function ProviderSite({ provider }: { provider: Provider }) {
   const removing = useAction(async () => {
     await ok(api.DELETE("/api/v1/providers/{id}", { params }));
     const left = problem === "no_app_key" ? problem : null;
-    await noteProvider({ ...provider, is_on: false, problem: left, user_name: null, vip: false });
+    await noteProvider({
+      ...provider,
+      is_on: false,
+      is_stored: false,
+      problem: left,
+      user_name: null,
+      vip: false,
+    });
     setIsOpen(false);
-    setSaid(REMOVED[needs](name));
+    setSaid(`The ${needs} was removed.`);
   });
   const storing = useAction(async (body: ProviderBody) => {
     await noteProvider(await ok(api.PUT("/api/v1/providers/{id}", { params, body })));
     setIsOpen(false);
     setSaid(STORED[needs](name));
   });
+  const switching = useAction(async (to: "on" | "off") => {
+    const change =
+      to === "on"
+        ? api.POST("/api/v1/providers/{id}/on", { params })
+        : api.POST("/api/v1/providers/{id}/off", { params });
+    await noteProvider(await ok(change));
+    setIsOpen(false);
+    setSaid(`${name} is ${to}.`);
+  });
+  const isBusy = storing.busy || switching.busy || removing.busy;
   const canStore = problem !== "no_app_key";
   const needsForm = canStore && needs !== "nothing" && (isOpen || (is_on && problem !== null));
   // The button or form that was used is gone, which can be a moment after the words are there.
@@ -48,7 +60,9 @@ export function ProviderSite({ provider }: { provider: Provider }) {
   const begin = () => {
     setSaid("");
     storing.forgive();
+    switching.forgive();
     if (needs === "nothing") storing.start({});
+    else if (is_stored && !is_on) switching.start("on");
     else setIsOpen(true);
   };
 
@@ -75,35 +89,51 @@ export function ProviderSite({ provider }: { provider: Provider }) {
         {needsForm && (
           <SiteForm
             // What was typed goes with the account that was removed.
-            key={`${is_on} ${user_name}`}
+            key={`${is_stored} ${user_name}`}
             provider={provider}
             storing={storing}
-            held={removing.busy}
+            held={removing.busy || switching.busy}
             {...(isOpen && { onCancel: () => setIsOpen(false) })}
           />
         )}
         {needs === "nothing" && storing.problem && <Failure problem={storing.problem} />}
+        {switching.problem && <Failure problem={switching.problem} />}
         {removing.problem && <Failure problem={removing.problem} />}
         {!isOpen && (
           <div className="buttons">
             {!is_on && canStore && (
-              <Button busy={storing.busy} waiting="One moment…" onClick={begin}>
+              <Button
+                busy={storing.busy || switching.busy}
+                held={removing.busy}
+                waiting="One moment…"
+                onClick={begin}
+              >
                 Turn on {its}
               </Button>
             )}
             {is_on && needs === "nothing" && problem !== null && (
-              <Button busy={storing.busy} held={removing.busy} waiting="One moment…" onClick={begin}>
+              <Button busy={storing.busy} held={isBusy} waiting="One moment…" onClick={begin}>
                 Try again {its}
               </Button>
             )}
             {is_on && needs !== "nothing" && problem === null && (
-              <Button held={removing.busy} onClick={begin}>
+              <Button held={isBusy} onClick={begin}>
                 Change {its}
               </Button>
             )}
             {is_on && (
-              <Button busy={removing.busy} held={storing.busy} waiting="One moment…" onClick={removing.start}>
-                {needs === "nothing" ? "Turn off" : "Remove"} {its}
+              <Button
+                busy={switching.busy}
+                held={isBusy}
+                waiting="One moment…"
+                onClick={() => switching.start("off")}
+              >
+                Turn off {its}
+              </Button>
+            )}
+            {is_stored && (
+              <Button busy={removing.busy} held={isBusy} waiting="One moment…" onClick={removing.start}>
+                Remove {needs} {its}
               </Button>
             )}
           </div>
@@ -113,8 +143,8 @@ export function ProviderSite({ provider }: { provider: Provider }) {
   );
 }
 
-function about({ name, address, media, needs, is_on, problem, limit }: Provider): ReactNode {
-  const isNew = !is_on && problem === null;
+function about({ name, address, media, needs, is_on, is_stored, problem, limit }: Provider): ReactNode {
+  const isNew = !is_stored && problem === null;
   const site = (
     <a href={address} target="_blank" rel="noopener noreferrer">
       {name}
@@ -129,6 +159,7 @@ function about({ name, address, media, needs, is_on, problem, limit }: Provider)
       {needs === "account" && isNew && (
         <>Needs your account, and a free one is enough. You can make one on {site}.</>
       )}
+      {!is_on && is_stored && `Its ${needs} is stored.`}
       {is_on &&
         limit === "untold" &&
         `${name} does not say how many downloads are left, so nothing is kept back for you there.`}

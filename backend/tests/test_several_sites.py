@@ -627,6 +627,39 @@ def test_a_removed_site_leaves_no_key_in_memory(shelf: Shelf, keyed: FakeSite) -
     assert not any(isinstance(value, Credentials) for value in kept.values())
 
 
+def test_a_site_that_is_switched_off_keeps_its_key(shelf: Shelf, keyed: FakeSite) -> None:
+    def shown() -> tuple[bool, bool]:
+        [its] = [each for each in shelf.get("/providers")["items"] if each["id"] == "keyed"]
+        return its["is_on"], its["is_stored"]
+
+    assert shown() == (False, False)
+    shelf.refused("POST", f"{KEYED}/on", None, 409, "no_account")
+    shelf.ask("PUT", KEYED, {"secret": "k3y"})
+    assert shown() == (True, True)
+    keyed.candidates = [of("keyed", "1")]
+    shelf.ask("POST", f"{KEYED}/off")
+    assert shown() == (False, True)
+    calls = keyed.calls
+    assert search(shelf)["items"] == []
+    shelf.refused("GET", f"{KEYED}/allowance", None, 409, "no_account")
+    assert keyed.calls == calls
+    shelf.ask("POST", f"{KEYED}/on")
+    assert len(search(shelf)["items"]) == 1
+    shelf.ask("DELETE", KEYED, status=204)
+    assert shown() == (False, False)
+    shelf.refused("POST", f"{KEYED}/on", None, 409, "no_account")
+
+
+def test_what_waits_for_a_site_that_is_switched_off_goes_elsewhere(shelf: Shelf, free: FakeSite) -> None:
+    both(shelf)
+    shelf.site.candidates = [candidate("1")]
+    shelf.site.failure = ProviderFailure(FailureKind.TRANSIENT, "answered 503")
+    start(shelf, languages=["sv"])
+    assert work(shelf) == {"sv": "waiting"}
+    shelf.ask("POST", "/providers/opensubtitlescom/off")
+    assert work(shelf) == {"sv": "nothing_found"}
+
+
 def test_an_answer_that_will_not_change_is_not_waited_for(shelf: Shelf, free: FakeSite) -> None:
     both(shelf)
     free.failure = ProviderFailure(FailureKind.PERMANENT, "answered 400")
