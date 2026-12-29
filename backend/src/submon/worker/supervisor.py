@@ -39,7 +39,7 @@ from submon.library.languages import (
     save_check,
 )
 from submon.library.newest import folders_to_scan
-from submon.library.roots import check_health
+from submon.library.roots import check_health, health_of, known_files
 from submon.library.scan import RootBusy, run_scan
 from submon.library.tracks import ProbeTask, Reading, count_probes, pending_probes, read_tracks, save_probe
 from submon.library.walk import NotAsSeen
@@ -64,6 +64,9 @@ _SERVER_EVERY = timedelta(minutes=10)
 _NEWEST_EVERY = timedelta(minutes=5)
 _LOOK_AGAIN = timedelta(hours=1)
 """For a video that the server lists and that a scan of its folder did not find like that."""
+_AWAY_EVERY = timedelta(minutes=1)
+_SCAN_AWAY_AGAIN = timedelta(hours=1)
+"""For a disk that comes and goes, so that it is not scanned without end."""
 _PICTURES_AT_LEAST = 10.0
 """Seconds for pictures after each reading, so that they are finished however often one is due."""
 _CHECKERS_STAY = timedelta(seconds=30)
@@ -148,6 +151,9 @@ class Worker:
         self._newest: _Job[None] | None = None
         self._newest_asked: datetime | None = None
         self._looked_for: dict[tuple[int, Newest], datetime] = {}
+        self._away: _Job[None] | None = None
+        self._away_asked: datetime | None = None
+        self._came_back: dict[int, datetime] = {}
         self._root_looks: dict[int, float] = {}
         self._saved = monotonic()
         self._checked = clock()
@@ -248,6 +254,7 @@ class Worker:
         self._follow_scan()
         self._follow_server()
         self._follow_newest()
+        self._follow_away()
         checking = bool(self._checks.running)
         for lane, workers in (
             (self._probes, settings.probe_workers),
@@ -455,6 +462,42 @@ class Worker:
                         continue
                     request_scan(db, root_id, Actor.SCHEDULE, folders=wanted)
                 self._looked_for |= dict.fromkeys((key for keys in new.values() for key in keys), now)
+
+    def _follow_away(self) -> None:
+        """Without this, new videos would wait for the next full scan, and there may never be one."""
+        if self._away and self._away.done:
+            error, self._away = self._away.error, None
+            if error:
+                _report("Looking whether a disk is back", error)
+        now = self._clock()
+        if self._away or self._paused or _is_within(_AWAY_EVERY, self._away_asked, now):
+            return
+        with self._sessions() as db:
+            is_away = Root.automatic_since.is_not(None), Root.health != Health.OK
+            roots = [
+                root
+                for root in db.scalars(select(Root).where(*is_away))
+                if not _is_within(_SCAN_AWAY_AGAIN, self._came_back.get(root.id), now)
+            ]
+        if roots:
+            self._away_asked = now
+            self._away = _Job(partial(self._look_for_disks, roots, now), self._wake)
+
+    def _look_for_disks(self, roots: Sequence[Root], now: datetime) -> None:
+        for root in roots:
+            with self._sessions() as db:
+                known = known_files(db, root)
+            # Outside the session, as a disk that is away can take minutes to say so.
+            health, _ = health_of(root.raw_path, partial(list, known))
+            if health is not Health.OK:
+                continue
+            with self._sessions.begin() as db:
+                lock_writes(db)
+                same = Root.id == root.id, Root.raw_path == root.raw_path, Root.health != Health.OK
+                if self._stopping.is_set() or db.scalar(select(Root.id).where(*same)) is None:
+                    continue
+                request_scan(db, root.id, Actor.SCHEDULE)
+            self._came_back[root.id] = now
 
     def _ask_server(self, *, ask_first: bool = False) -> None:
         """`ask_first`: reads the lists only when a short question shows that the server is back."""
