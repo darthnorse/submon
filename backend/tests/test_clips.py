@@ -182,7 +182,7 @@ def test_another_moment(shelf: Shelf, reel: Film) -> None:
 def test_the_one_with_most_speech_when_none_is_good(shelf: Shelf, reel: Film) -> None:
     reel.lines = [(400, 403.5), (620, 625)]
     assert make(shelf)["start"] == 619
-    assert reel.heard == [(360, 120), (480, 120), (600, 120)][:3]
+    assert reel.heard == [(360, 120), (480, 120), (600, 120)]
 
 
 def test_nothing_is_said_there(shelf: Shelf, reel: Film) -> None:
@@ -358,7 +358,7 @@ def test_above_200_mb_the_oldest_go(
 def test_emptied_at_the_start(shelf: Shelf, tmp_path: Path) -> None:
     folder = tmp_path / "old"
     folder.mkdir()
-    for name in ("1-1-363000.mp4", "1-1-5.part", "holiday.mp4"):
+    for name in ("1-1-363000-0.mp4", "1-1-5-silent.part", "holiday.mp4"):
         (folder / name).write_bytes(b"x")
     Clips(sessions_of(shelf.client), folder)
     assert [path.name for path in folder.iterdir()] == ["holiday.mp4"]
@@ -392,3 +392,50 @@ def test_a_video_that_went_missing(shelf: Shelf, reel: Film) -> None:
     with sessions_of(shelf.client).begin() as db:
         db.execute(update(MediaFile).values(missing_since=datetime.now(UTC)))
     assert make(shelf)["error"] in ("video_changed", "folder_away")
+
+
+def test_one_without_sound_is_not_taken_for_one_with(
+    shelf: Shelf, reel: Film, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hear = clips_module.hear_part
+
+    def fail(*_: Any, **__: Any) -> None:
+        raise SyncError("no")
+
+    monkeypatch.setattr(clips_module, "hear_part", fail)
+    assert make(shelf)["has_speech"] is None
+    monkeypatch.setattr(clips_module, "hear_part", hear)
+    # Its line begins where the silent clip does.
+    reel.talk(361, 460)
+    clips_of(shelf)._clips.clear()
+    clip = make(shelf)
+    assert (clip["start"], clip["has_speech"]) == (360.0, True)
+    assert reel.made == [360.0, 360.0]
+
+
+def test_the_oldest_go_while_others_wait(shelf: Shelf, reel: Film, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clips_module, "_MOST_BYTES", 1500)
+    reel.talk(361, 3500)
+    counts: list[int] = []
+    reel.during = lambda: counts.append(len(files(shelf)))
+    for place in ("start", "middle", "end"):
+        ask(shelf, place)
+    clips_of(shelf).work_off()
+    assert max(counts) <= 1
+
+
+def test_a_look_at_the_video_that_takes_too_long(
+    shelf: Shelf, reel: Film, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def slow(*_: Any, **__: Any) -> None:
+        clock.ahead += 61
+        raise MediaError("ffprobe timed out")
+
+    monkeypatch.setattr(clips_module, "probe", slow)
+    assert make(shelf)["error"] == "too_slow"
+
+
+def test_speech_without_a_pause_still_gives_a_clip(shelf: Shelf, reel: Film) -> None:
+    reel.lines = [(0, 3600)]
+    clip = make(shelf)
+    assert (clip["state"], clip["start"], clip["has_speech"]) == ("ready", 360.0, True)

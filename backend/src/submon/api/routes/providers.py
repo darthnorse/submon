@@ -126,13 +126,15 @@ def switch_provider_off(account: Known, request: Request) -> ProviderItem:
         return _item(db, account)
 
 
-@router.delete("/providers/{id}", status_code=204)
-def remove_provider(account: Known, request: Request) -> None:
+@router.delete("/providers/{id}")
+def remove_provider(account: Known, request: Request) -> ProviderItem:
     """Switches the site off, and forgets its account or key."""
     account.remove()
     service: Service = request.app.state.service
     if service.has_downloads:
         service.downloads.leave(account.site.id)
+    with service.sessions() as db:
+        return _item(db, account)
 
 
 def _credentials(body: ProviderBody, site: Site) -> Credentials:

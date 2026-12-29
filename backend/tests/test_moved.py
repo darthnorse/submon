@@ -11,11 +11,12 @@ import pytest
 from api import service_of, sessions_of
 from gen.subtitles import to_ass, to_srt
 from shelf import NAME, SWEDISH, UNSURE, Shelf
-from submon.db.models import Actor, CheckOfTiming, Event, EventKind, TimingCheck
+from submon.db.models import Actor, Event, EventKind
 from submon.downloads import checks as checks_module
 from submon.language import Line, shown_lines
-from submon.sync.cues import move, moved_by
+from submon.sync.cues import can_be_moved, move, moved_by
 from submon.sync.service import SyncResult
+from test_clips import replaced
 from test_timing_checks import (
     EARLY,
     FITS,
@@ -190,6 +191,7 @@ def moving(shelf: Shelf, id: int, shift: float, *, uses_check: bool = False) -> 
     body = {
         "shift": shift,
         "sha256": text["sha256"],
+        "video_version": text["video_version"],
         "check_id": text["check_id"] if uses_check else None,
     }
     return f"/files/{shelf.file}/subtitles/{id}/move", body
@@ -317,15 +319,89 @@ def test_a_crash_before_the_change_leaves_nothing(
     id = put(shelf)
     known = check(shelf, id)["id"]
     path, body = moving(shelf, id, 1.0)
-    with sessions_of(shelf.client).begin() as db:
-        before = db.get_one(TimingCheck, known)
-        db.add(
-            TimingCheck(
-                subtitle_file_id=id, subtitle_version=before.subtitle_version, media_file_id=shelf.file,
-                file_version=before.file_version, state=CheckOfTiming.DONE, sync={"moved": 1.0},
-                content=b"x", asked_at=before.asked_at,
-            )
-        )  # fmt: skip
+
+    class Crash(BaseException):
+        pass
+
+    def crash(*args: Any) -> None:
+        args[-1]("0" * 32)
+        raise Crash
+
+    replace = downloads._files.replace
+    monkeypatch.setattr(downloads._files, "replace", crash)
+    with pytest.raises(Crash):
+        downloads.checks.move(shelf.file, id, **body)
+    monkeypatch.setattr(downloads._files, "replace", replace)
+    assert [each["state"] for each in checks(shelf)] == ["correcting"]
     downloads.recover()
     assert [each["id"] for each in checks(shelf)] == [known]
     shelf.ask("POST", path, body)
+
+
+def test_no_check_is_told_while_a_disk_holds_the_move_up(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick(likely(FITS))
+    files = service_of(shelf.client).downloads._files
+    id = put(shelf)
+    known = check(shelf, id)["id"]
+    seen: list[Any] = []
+    replace = files.replace
+
+    def slow(*args: Any) -> Any:
+        seen.append(checks(shelf))
+        return replace(*args)
+
+    monkeypatch.setattr(files, "replace", slow)
+    shelf.ask("POST", *moving(shelf, id, 1.0))
+    assert [each["id"] for each in seen[0]] == [known]
+
+
+@pytest.mark.parametrize("uses_check", [True, False])
+def test_the_video_was_replaced_since_the_page_showed_it(shelf: Shelf, quick: Say, uses_check: bool) -> None:
+    quick(likely(FITS))
+    id = put(shelf)
+    check(shelf, id)
+    path, body = moving(shelf, id, 1.0, uses_check=uses_check)
+    replaced(shelf)
+    scan(shelf)
+    shelf.refused("POST", path, body, 409, "video_changed")
+    if body["check_id"]:
+        now = body | {"video_version": text_of(shelf, id)["video_version"]}
+        shelf.refused("POST", path, now, 409, "video_changed")
+    assert shelf.beside == {SRT: EARLY}
+
+
+def test_a_disk_that_is_away_is_not_a_changed_file(shelf: Shelf, quick: Say) -> None:
+    id = put(shelf)
+    path, body = moving(shelf, id, 1.0)
+    root = shelf.folder.parent
+    away = root.with_name("away")
+    root.rename(away)
+    try:
+        shelf.refused("POST", path, body, 409, "folder_away")
+        shelf.refused("GET", f"/files/{shelf.file}/subtitles/{id}/text", None, 409, "folder_away")
+    finally:
+        away.rename(root)
+
+
+FRAMES = b"{1}{1}25\n{25}{75}Hej\n{100}{150}Hallo\n"
+ARROWS = b"".join(
+    b"%d\n00:00:0%d,000 %s 00:00:0%d,500\nHej\n\n" % (n, n, arrow, n)
+    for n, arrow in enumerate((b"-->", b"-- >", b"->", b"-->"), 1)
+)
+HUGE = b"1\n" + b"9" * 400 + b":00:01,000 --> 00:00:03,000\nHej\n"
+
+
+@pytest.mark.parametrize("content", [FRAMES, ARROWS, HUGE, b"WEBVTT\n\n"])
+def test_times_that_cannot_be_changed(shelf: Shelf, quick: Say, content: bytes) -> None:
+    assert not can_be_moved(content)
+    id = put(shelf, content)
+    assert text_of(shelf, id)["can_move"] is False
+    shelf.refused("POST", *moving(shelf, id, 1.0), 409, "cannot_be_moved")
+    assert shelf.beside == {SRT: content}
+
+
+def test_a_character_by_a_number_without_end() -> None:
+    number = "&#" + "1" * 4400 + ";"
+    assert one(f"Hej {number}") == [f"Hej {number}"]

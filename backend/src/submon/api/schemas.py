@@ -1096,11 +1096,15 @@ class WatchedText(BaseModel):
 
     sha256: str
     """Of the subtitle as it is, which names it when it is to be changed."""
+    video_version: int | None
+    """Of the video it is beside, for the same reason. None for a download, which holds on to its own."""
     found: list[TextLine]
     corrected: list[TextLine] | None
     """With the correction that SubMon knows."""
     check_id: int | None
     """The check that this correction is from, for a subtitle beside a video."""
+    can_move: bool
+    """Whether SubMon can change its times."""
 
 
 class ClipBody(BaseModel):
@@ -1137,6 +1141,7 @@ class ClipItem(BaseModel):
 class MoveBody(BaseModel):
     shift: Shift
     sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    video_version: Id
     check_id: Id | None = None
     """To begin with the correction of this check."""
 

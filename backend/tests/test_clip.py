@@ -175,6 +175,13 @@ def test_behind_the_end_there_is_no_clip(tmp_path: Path, flash: Path) -> None:
         make_clip(flash, probe(flash), None, 500, 20, tmp_path / "clip.mp4", timeout=60)
 
 
+def test_pictures_that_no_film_has(tmp_path: Path) -> None:
+    video = tmp_path / "huge.mkv"
+    ffmpeg("-f", "lavfi", "-i", "color=s=8192x4352:r=1:d=1", "-c:v", "mjpeg", video)
+    with pytest.raises(MediaError):
+        make_clip(video, probe(video), None, 0, 1, tmp_path / "clip.mp4", timeout=60)
+
+
 def test_out_of_time(tmp_path: Path, flash: Path) -> None:
     info = probe(flash)
     with pytest.raises(ToolTimeout):

@@ -21,16 +21,7 @@ export function ProviderSite({ provider }: { provider: Provider }) {
   const status = useRef<HTMLParagraphElement>(null);
   const params = { path: { id } };
   const removing = useAction(async () => {
-    await ok(api.DELETE("/api/v1/providers/{id}", { params }));
-    const left = problem === "no_app_key" ? problem : null;
-    await noteProvider({
-      ...provider,
-      is_on: false,
-      is_stored: false,
-      problem: left,
-      user_name: null,
-      vip: false,
-    });
+    await noteProvider(await ok(api.DELETE("/api/v1/providers/{id}", { params })));
     setIsOpen(false);
     setSaid(`The ${needs} was removed.`);
   });

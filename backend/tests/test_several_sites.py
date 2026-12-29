@@ -114,7 +114,7 @@ def test_a_site_that_is_off_is_not_asked(shelf: Shelf, free: FakeSite) -> None:
 
 
 def test_no_site_is_on(shelf: Shelf) -> None:
-    shelf.ask("DELETE", "/providers/opensubtitlescom", status=204)
+    shelf.ask("DELETE", "/providers/opensubtitlescom")
     shelf.refused("POST", f"/files/{shelf.file}/searches", {"language": "sv"}, 409, "no_account")
 
 
@@ -352,14 +352,14 @@ def test_a_site_is_switched_off_while_a_download_waits(shelf: Shelf, free: FakeS
     both(shelf)
     shelf.site.candidates, free.candidates = [candidate("1")], [of("free", "2", matches=GOOD)]
     shelf.request("free:2", "sv")
-    shelf.ask("DELETE", FREE, status=204)
+    shelf.ask("DELETE", FREE)
     done = shelf.work()
     assert (done["state"], done["error"]) == ("failed", "no_account")
     both(shelf)
     start(shelf, languages=["sv"])
     assert service_of(shelf.client).downloads.batches.step()
     assert outcomes(shelf) == {"sv": "working"}
-    shelf.ask("DELETE", FREE, status=204)
+    shelf.ask("DELETE", FREE)
     assert work(shelf) == {"sv": "saved"}
     assert (shelf.site.fetched, free.fetched) == (["1"], [])
 
@@ -595,10 +595,10 @@ def test_a_site_is_removed_during_a_search(
     sites = service_of(shelf.client).sites
     on = sites.on()
     monkeypatch.setattr(sites, "on", lambda: on)
-    shelf.ask("DELETE", FREE, status=204)
+    shelf.ask("DELETE", FREE)
     found = search(shelf)
     assert [each["id"] for each in found["sites"]] == ["opensubtitlescom"]
-    shelf.ask("DELETE", "/providers/opensubtitlescom", status=204)
+    shelf.ask("DELETE", "/providers/opensubtitlescom")
     shelf.refused("POST", f"/files/{shelf.file}/searches", {"language": "sv"}, 409, "no_account")
 
 
@@ -621,7 +621,7 @@ def test_a_site_switched_on_during_a_search_is_first_asked_what_is_left(
 def test_a_removed_site_leaves_no_key_in_memory(shelf: Shelf, keyed: FakeSite) -> None:
     shelf.ask("PUT", KEYED, {"secret": "k3y"})
     search(shelf)
-    shelf.ask("DELETE", KEYED, status=204)
+    shelf.ask("DELETE", KEYED)
     kept = {name: value for name, value in vars(account_of(shelf, "keyed")).items() if name != "site"}
     assert "k3y" not in str(kept)
     assert not any(isinstance(value, Credentials) for value in kept.values())
@@ -645,7 +645,7 @@ def test_a_site_that_is_switched_off_keeps_its_key(shelf: Shelf, keyed: FakeSite
     assert keyed.calls == calls
     shelf.ask("POST", f"{KEYED}/on")
     assert len(search(shelf)["items"]) == 1
-    shelf.ask("DELETE", KEYED, status=204)
+    shelf.ask("DELETE", KEYED)
     assert shown() == (False, False)
     shelf.refused("POST", f"{KEYED}/on", None, 409, "no_account")
 

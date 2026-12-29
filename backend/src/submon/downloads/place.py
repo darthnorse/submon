@@ -76,6 +76,15 @@ def require_video(sessions: sessionmaker[Session], place: Place) -> None:
     raise Ended("video_changed" if health is Health.OK else "folder_away")
 
 
+def read_same[T](sessions: sessionmaker[Session], place: Place, read: Callable[[Path], T]) -> T:
+    """Raises Ended when the video is not the same all the while."""
+    try:
+        return place.seen.read(read)
+    except NotAsSeen:
+        require_video(sessions, place)
+        raise Ended("video_changed") from None
+
+
 def compare_timing(
     sessions: sessionmaker[Session],
     place: Place,
@@ -88,13 +97,11 @@ def compare_timing(
     """Raises Ended when the video is not the same all the while, and Cancelled."""
     # Two texts in the video and its sound are a pass over the file each.
     limit = 3 * time_limit(place.seen.size)
-    try:
-        return place.seen.read(
-            lambda video: run.check_timing(video, content, ending, cancel=cancel, limit=limit, heard=heard)
-        )
-    except NotAsSeen:
-        require_video(sessions, place)
-        raise Ended("video_changed") from None
+    return read_same(
+        sessions,
+        place,
+        lambda video: run.check_timing(video, content, ending, cancel=cancel, limit=limit, heard=heard),
+    )
 
 
 def write_surely[Answer](

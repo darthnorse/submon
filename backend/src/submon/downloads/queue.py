@@ -79,7 +79,7 @@ from submon.library.walk import Seen
 from submon.names.tags import form_of, normalize
 from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
-from submon.sync.cues import moved_by
+from submon.sync.cues import CueError, moved_by
 from submon.sync.service import SyncResult, Verdict
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import read_settings
@@ -105,6 +105,7 @@ type Impossible = (
     Literal[
         "unknown_download",
         "nothing_asked",
+        "cannot_be_moved",
         "nothing_suggested",
         "nothing_to_undo",
         "not_allowed",
@@ -263,7 +264,10 @@ class Downloads:
                 _end(row, DownloadState.REFUSED, "discarded")
             if answer != "discard":
                 if shift:
-                    row.content = moved_by(row.content or b"", shift)
+                    try:
+                        row.content = moved_by(row.content or b"", shift)
+                    except CueError:
+                        raise NotPossible("cannot_be_moved") from None
                     row.sync = (row.sync or {}) | {"moved": shift}
                 take_answered(db, row)
             db.commit()

@@ -17,9 +17,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import Health, MediaFile, Root
-from submon.downloads.place import log_error, place_to_read, require_video
+from submon.downloads.place import log_error, place_to_read, read_same, require_video
 from submon.downloads.run import Ended
-from submon.library.walk import NotAsSeen
 from submon.media import MediaError, MediaInfo, probe
 from submon.process import Cancelled, ToolTimeout
 from submon.sync.engine import SyncError, hear_part
@@ -34,6 +33,7 @@ from submon.watch.moments import (
     ClipPlace,
     Moment,
     moment_in,
+    most_spoken,
     places_of,
 )
 
@@ -49,7 +49,7 @@ _MOST_BYTES = 200_000_000
 _LEAST_FREE = 10**9
 """Bytes. The database is on the same disk."""
 _LOOKS_EVERY = 60.0
-_OURS = re.compile(r"\d+-\d+-\d+\.(mp4|part)")
+_OURS = re.compile(r"\d+-\d+-\d+-(\d+|silent)\.(mp4|part)")
 
 _log = logging.getLogger(__name__)
 
@@ -58,10 +58,8 @@ class UnknownClip(Exception):
     pass
 
 
-class _Failed(Exception):
-    def __init__(self, problem: ClipProblem) -> None:
-        super().__init__(problem)
-        self.problem = problem
+class _NoSpace(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -174,9 +172,14 @@ class Clips:
 
     def work_off(self) -> None:
         """Does all that waits. For tests, which have no thread."""
-        while self._step():
+        while self._work():
             pass
+
+    def _work(self) -> bool:
+        """Also makes room while more is waiting."""
+        has_more = self._step()
         self._tidy()
+        return has_more
 
     def _run(self) -> None:
         while not self._stopping.is_set():
@@ -184,9 +187,8 @@ class Clips:
             if self._stopping.is_set():
                 break
             try:
-                if self._step():
+                if self._work():
                     continue
-                self._tidy()
             except Exception as error:
                 log_error("The clips failed", error)
             self._wake.wait(_LOOKS_EVERY if self._clips else None)
@@ -208,8 +210,8 @@ class Clips:
             self._make(clip, begins)
         except Cancelled:
             return False
-        except _Failed as failed:
-            problem = failed.problem
+        except _NoSpace:
+            problem = "no_space"
         except Ended as ended:
             problem = "video_changed" if ended.code == "video_changed" else "folder_away"
         except ToolTimeout:
@@ -237,17 +239,22 @@ class Clips:
         with self._sessions() as db:
             file = db.get(MediaFile, clip.file_id)
             if file is None or file.version != clip.version:
-                raise _Failed("video_changed")
+                raise Ended("video_changed")
             root = db.get_one(Root, file.root_id)
         if root.health is not Health.OK:
-            raise _Failed("folder_away")
+            raise Ended("folder_away")
         place = place_to_read(root, file)
         require_video(self._sessions, place)
+
+        def make(video: Path) -> dict[str, Any]:
+            return self._make_of(clip, video, begins, deadline)
+
         try:
-            made = place.seen.read(lambda video: self._make_of(clip, video, begins, deadline))
-        except NotAsSeen:
-            require_video(self._sessions, place)
-            raise _Failed("video_changed") from None
+            made = read_same(self._sessions, place, make)
+        except MediaError:
+            # A look at the video that ran out of time says so by this error too.
+            _left(deadline)
+            raise
         # Only now it is known that all of it is of the same video.
         self._note(clip.id, **made)
 
@@ -272,7 +279,8 @@ class Clips:
         if track is not None and found is None:
             return {"state": "no_speech", "looked_until": until}
         start = round(found.start if found else at, 3)
-        name = f"{clip.file_id}-{clip.version}-{round(start * 1000)}.mp4"
+        sound = "silent" if track is None else track
+        name = f"{clip.file_id}-{clip.version}-{round(start * 1000)}-{sound}.mp4"
         self._note(clip.id, state="making")
         if not (self._folder / name).exists():
             self._write(video, info, track, start, seconds, name, deadline)
@@ -297,6 +305,7 @@ class Clips:
         """The best moment, by its time in the video, and where the listening ended."""
         at, end = within
         best: Moment | None = None
+        anywhere: Moment | None = None
         for _ in range(MOST_PIECES):
             piece = min(PIECE, end - at)
             if piece < seconds:
@@ -305,14 +314,16 @@ class Clips:
             if end <= CLIP:
                 # Shorter than any clip, so that there is nothing to choose.
                 return Moment(0.0, float(speech.sum()) / RATE, True), end
-            if found := moment_in(speech, seconds):
+            if found := moment_in(speech, seconds, is_beginning=at == 0):
                 found = replace(found, start=at + found.start)
                 if found.is_good:
                     return found, at + piece
                 if best is None or found.spoken > best.spoken:
                     best = found
+            elif (found := most_spoken(speech, seconds)) and (not anywhere or found.spoken > anywhere.spoken):
+                anywhere = replace(found, start=at + found.start)
             at += piece
-        return best, at
+        return best or anywhere, at
 
     def _write(
         self,
@@ -326,7 +337,7 @@ class Clips:
     ) -> None:
         self._folder.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(self._folder).free < _LEAST_FREE:
-            raise _Failed("no_space")
+            raise _NoSpace
         target = self._folder / name
         partial = target.with_suffix(".part")
         try:

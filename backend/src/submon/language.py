@@ -141,10 +141,18 @@ def shown_lines(content: bytes) -> list[Line]:
     except pysubs2.exceptions.UnknownFPSError:
         return []
     lines = (
-        Line(event.start / 1000, event.end / 1000, html.unescape(_TAG.sub("", event.plaintext)).strip())
+        Line(event.start / 1000, event.end / 1000, _unescaped(_TAG.sub("", event.plaintext)).strip())
         for event in spoken
     )
     return [line for line in lines if line.text]
+
+
+def _unescaped(text: str) -> str:
+    try:
+        return html.unescape(text)
+    except ValueError:
+        # A character by a number of thousands of digits.
+        return text
 
 
 def _spoken(content: bytes, *, fps: float | None) -> list[pysubs2.SSAEvent] | None:

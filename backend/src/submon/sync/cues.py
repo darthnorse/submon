@@ -4,9 +4,12 @@ from dataclasses import dataclass
 
 import pysubs2
 
-from submon.language import decode
+from submon.language import decode, shown_lines
 
 type Span = tuple[float, float]
+
+_ROUNDED = 0.02
+"""Seconds. Some formats count in hundredths."""
 
 
 @dataclass(frozen=True)
@@ -86,15 +89,39 @@ def move(span: Span, scale: float, offset: float) -> Span:
 
 
 def moved_by(content: bytes, seconds: float) -> bytes:
-    """All its times moved, and each other byte as it was, except in UTF-16. Raises CueError."""
+    """All its times moved, and each other byte as it was, except in UTF-16. Raises CueError, also when a line
+    that is shown would stay where it is."""
     if not seconds:
         return content
     text = decode(content)
     if text is None:
         raise CueError("is not a readable subtitle")
     timed = TimedText.parse(text)
-    moved = timed.with_spans([move(span, 1.0, seconds) for span in timed.spans()])
-    return with_times_of(moved.encode(), content)
+    try:
+        spans = timed.spans()
+    except ValueError, OverflowError:
+        raise CueError("has impossible times") from None
+    if not spans:
+        raise CueError("has no lines")
+    moved = with_times_of(timed.with_spans([move(span, 1.0, seconds) for span in spans]).encode(), content)
+    wanted = [move((line.start, line.end), 1.0, seconds) for line in shown_lines(content)]
+    now = [(line.start, line.end) for line in shown_lines(moved)]
+    if len(now) != len(wanted) or any(
+        abs(have - want) > _ROUNDED
+        for each, other in zip(now, wanted, strict=True)
+        for have, want in zip(each, other, strict=True)
+    ):
+        raise CueError("has lines whose times SubMon cannot change")
+    return moved
+
+
+def can_be_moved(content: bytes) -> bool:
+    try:
+        moved_by(content, 1.0)
+    except CueError:
+        return False
+    else:
+        return True
 
 
 def with_times_of(corrected: bytes, original: bytes) -> bytes:

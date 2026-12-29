@@ -44,9 +44,11 @@ def places_of(duration: float | None) -> dict[ClipPlace, tuple[float, float]]:
     return dict(zip(_AT, pairwise(ends), strict=True))
 
 
-def moment_in(speech: Mask, length: float) -> Moment | None:
+def moment_in(speech: Mask, length: float, *, is_beginning: bool = False) -> Moment | None:
     """The first good one, or else that with the most speech. It begins shortly before a line, and never
-    within one."""
+    within one.
+
+    `is_beginning`: nothing comes before it, so that a line at its very start is a whole one."""
     frames = round(length * RATE)
     best: Moment | None = None
     ended = 0
@@ -55,7 +57,7 @@ def moment_in(speech: Mask, length: float) -> Moment | None:
         ended = last
         if begin + frames > len(speech):
             break
-        if first == 0:
+        if first == 0 and not is_beginning:
             # It may have begun before this piece.
             continue
         spoken = float(speech[begin : begin + frames].sum()) / RATE
@@ -65,6 +67,18 @@ def moment_in(speech: Mask, length: float) -> Moment | None:
         if spoken >= FEWEST_SPOKEN and (best is None or spoken > best.spoken):
             best = found
     return best
+
+
+def most_spoken(speech: Mask, length: float) -> Moment | None:
+    """For a sound without a usable pause: where the most speech is, wherever that begins."""
+    frames = round(length * RATE)
+    if len(speech) < frames:
+        return None
+    until = np.concatenate([[0], np.cumsum(speech)])
+    spoken = until[frames:] - until[:-frames]
+    begin = int(np.argmax(spoken))
+    found = Moment(begin / RATE, float(spoken[begin]) / RATE, False)
+    return found if found.spoken >= FEWEST_SPOKEN else None
 
 
 def _lines(speech: Mask) -> list[tuple[int, int]]:

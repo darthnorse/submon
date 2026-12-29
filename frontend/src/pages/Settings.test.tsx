@@ -855,7 +855,7 @@ test.each<[string, Provider, string, string | null]>([
 test("a stored account is changed or removed", async () => {
   open("providers", {
     "GET /providers": () => page(signedIn()),
-    [`DELETE ${SITE}`]: () => [204, null],
+    [`DELETE ${SITE}`]: () => [200, openSubtitles()],
   });
   await press("Change OpenSubtitles.com");
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("ann");
@@ -900,7 +900,7 @@ test("an account that was read before a change does not come back", async () => 
   let isLate = false;
   open("providers", {
     "GET /providers": () => (isLate ? answer : page(signedIn())),
-    [`DELETE ${SITE}`]: () => [204, null],
+    [`DELETE ${SITE}`]: () => [200, openSubtitles()],
   });
   await screen.findByRole("button", { name: "Remove account OpenSubtitles.com" });
   isLate = true;
@@ -919,7 +919,7 @@ test("an account is not removed while it is being stored, nor stored while it is
   const sent = open("providers", {
     "GET /providers": () => page(signedIn({ problem: "auth" })),
     [`PUT ${SITE}`]: () => answer,
-    [`DELETE ${SITE}`]: () => [204, null],
+    [`DELETE ${SITE}`]: () => [200, openSubtitles()],
   });
   await screen.findByLabelText("Password");
   type("Password", "s3cret");

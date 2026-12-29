@@ -1001,6 +1001,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/files/{id}/subtitles/{subtitle_id}/text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Subtitle Text
+         * @description For a text beside the video, with the correction of the last check if that is of the file as it is.
+         */
+        get: operations["read_subtitle_text_api_v1_files__id__subtitles__subtitle_id__text_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/files/{id}/subtitles/{subtitle_id}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move Subtitle
+         * @description Changes the times in the subtitle file, unless it is another than the page showed. Its original is
+         *     kept.
+         */
+        post: operations["move_subtitle_api_v1_files__id__subtitles__subtitle_id__move_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/downloads": {
         parameters: {
             query?: never;
@@ -1040,6 +1081,26 @@ export interface paths {
          * @description `discard` is also possible while nothing is asked, as long as nothing is being fetched or saved.
          */
         post: operations["answer_download_api_v1_downloads__id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/{id}/text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Download Text
+         * @description While the owner is asked about it.
+         */
+        get: operations["read_download_text_api_v1_downloads__id__text_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1166,6 +1227,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/files/{id}/clips": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask For Clip
+         * @description Gives the one there is, and the one before while that is still being made.
+         */
+        post: operations["ask_for_clip_api_v1_files__id__clips_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clips/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Clip
+         * @description One that waits is given up when nobody asks for it any more.
+         */
+        get: operations["get_clip_api_v1_clips__id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clips/{id}/video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Clip Video */
+        get: operations["get_clip_video_api_v1_clips__id__video_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1218,6 +1336,11 @@ export interface components {
         /** AnswerBody */
         AnswerBody: {
             answer: components["schemas"]["Answer"];
+            /**
+             * Shift
+             * @default 0
+             */
+            shift?: number;
         };
         /** @enum {string} */
         Apart: "region_not_stated" | "other_region" | "forced_only";
@@ -1415,6 +1538,49 @@ export interface components {
          * @enum {string}
          */
         CheckState: "pending" | "done" | "not_text";
+        /**
+         * ClipBody
+         * @description Not a time in the video, as that would end in a command.
+         */
+        ClipBody: {
+            place: components["schemas"]["ClipPlace"];
+            /**
+             * Number
+             * @default 0
+             */
+            number?: number;
+        };
+        /**
+         * ClipItem
+         * @description A short part of a video, to judge a subtitle by.
+         */
+        ClipItem: {
+            /** Id */
+            id: string;
+            /** File Id */
+            file_id: number;
+            place: components["schemas"]["ClipPlace"];
+            /** Number */
+            number: number;
+            /** Places */
+            places: components["schemas"]["ClipPlace"][];
+            state: components["schemas"]["ClipState"];
+            /** Start */
+            start: number | null;
+            /** Seconds */
+            seconds: number | null;
+            /** Has Speech */
+            has_speech: boolean | null;
+            error: components["schemas"]["ClipProblem"] | null;
+            /** Is Active */
+            is_active: boolean;
+        };
+        /** @enum {string} */
+        ClipPlace: "start" | "middle" | "end";
+        /** @enum {string} */
+        ClipProblem: "folder_away" | "video_changed" | "unreadable" | "too_slow" | "no_space" | "unexpected";
+        /** @enum {string} */
+        ClipState: "waiting" | "listening" | "making" | "ready" | "no_speech" | "failed";
         /**
          * Counts
          * @description How many videos have a status. A movie or an episode is one video, whatever number of files it has.
@@ -1978,6 +2144,17 @@ export interface components {
             missing: number;
             /** Required */
             required: boolean;
+        };
+        /** MoveBody */
+        MoveBody: {
+            /** Shift */
+            shift: number;
+            /** Sha256 */
+            sha256: string;
+            /** Video Version */
+            video_version: number;
+            /** Check Id */
+            check_id?: number | null;
         };
         /** MovieSquare */
         MovieSquare: {
@@ -2925,6 +3102,15 @@ export interface components {
             /** Conflict */
             conflict: ("taken" | "twice") | null;
         };
+        /** TextLine */
+        TextLine: {
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
+            /** Text */
+            text: string;
+        };
         /** @enum {string} */
         TimingCheck: "always" | "unless_exact_file" | "never";
         /** TimingCheckBody */
@@ -2978,6 +3164,8 @@ export interface components {
             suggestion: components["schemas"]["SuggestedTiming"] | null;
             /** Too Few Lines */
             too_few_lines: boolean;
+            /** Moved */
+            moved?: number | null;
         };
         /** TitleChange */
         TitleChange: {
@@ -3165,6 +3353,24 @@ export interface components {
             language: string;
             /** Required */
             required: boolean;
+        };
+        /**
+         * WatchedText
+         * @description A subtitle to be shown with its video.
+         */
+        WatchedText: {
+            /** Sha256 */
+            sha256: string;
+            /** Video Version */
+            video_version: number | null;
+            /** Found */
+            found: components["schemas"]["TextLine"][];
+            /** Corrected */
+            corrected: components["schemas"]["TextLine"][] | null;
+            /** Check Id */
+            check_id: number | null;
+            /** Can Move */
+            can_move: boolean;
         };
         /** @enum {string} */
         WithUsers: "jellyfin" | "emby";
@@ -4929,11 +5135,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ProviderItem"];
+                };
             };
             /** @description Default Response */
             default: {
@@ -5233,6 +5441,74 @@ export interface operations {
             };
         };
     };
+    read_subtitle_text_api_v1_files__id__subtitles__subtitle_id__text_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                subtitle_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchedText"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    move_subtitle_api_v1_files__id__subtitles__subtitle_id__move_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                subtitle_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimingCheckItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_downloads_api_v1_downloads_get: {
         parameters: {
             query: {
@@ -5319,6 +5595,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DownloadItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    read_download_text_api_v1_downloads__id__text_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchedText"];
                 };
             };
             /** @description Default Response */
@@ -5547,6 +5854,101 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Part_BatchItemDetail_"];
                 };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    ask_for_clip_api_v1_files__id__clips_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClipBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClipItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_clip_api_v1_clips__id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClipItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_clip_video_api_v1_clips__id__video_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Default Response */
             default: {

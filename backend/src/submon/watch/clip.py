@@ -7,6 +7,10 @@ from submon.process import ToolError, ToolTimeout, run_tool
 
 _THREADS = "2"
 """The media server may be playing something on the same machine."""
+_MOST_PIXELS = 8192 * 4320
+_MEMORY = 2_000_000_000
+"""Bytes. Pictures of 8K with ten bits took 1.2 GB, and 4K 0.4 GB. FFmpeg goes on without the pictures it has
+no room for, so this must not be tight."""
 _LINES = r"min(480\,ih)"
 _PICTURE = f"scale=trunc({_LINES}*dar/2)*2:trunc({_LINES}/2)*2,setsar=1,format=yuv420p"
 
@@ -28,7 +32,8 @@ def make_clip(
     deadline = monotonic() + timeout
     part = Part.of(info, start)
     command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-filter_threads", _THREADS, "-threads", _THREADS]
-    command += [*part.options, "-format_whitelist", CONTAINERS, "-i", file_url(video)]
+    command += [*part.options, "-max_pixels", str(_MOST_PIXELS)]
+    command += ["-format_whitelist", CONTAINERS, "-i", file_url(video)]
     # The capital V leaves out covers.
     command += ["-map", "0:V:0", "-vf", f"{part.picture},{_PICTURE}"]
     command += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "3M", "-bufsize", "6M"]
@@ -40,7 +45,7 @@ def make_clip(
     command += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart"]
     command += ["-t", str(seconds), "-f", "mp4", file_url(target)]
     try:
-        run_tool(command, timeout=timeout, warnings_are_errors=False, cancel=cancel)
+        run_tool(command, timeout=timeout, warnings_are_errors=False, cancel=cancel, memory=_MEMORY)
     except ToolTimeout:
         raise
     except ToolError as error:

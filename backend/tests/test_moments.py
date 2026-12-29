@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from submon.sync.evidence import Mask
-from submon.watch.moments import CLIP, Moment, moment_in, places_of
+from submon.watch.moments import CLIP, Moment, moment_in, most_spoken, places_of
 
 
 def said(*lines: tuple[float, float], length: float = 120) -> Mask:
@@ -66,6 +66,19 @@ def test_a_line_at_the_edge_is_no_beginning() -> None:
     assert start_of(said((0.0, 8.0))) is None
     assert start_of(said((105.0, 118.0))) is None
     assert moment_in(said(length=0), CLIP) is None
+
+
+def test_a_video_that_begins_with_a_line() -> None:
+    short = said((0, 6), (7, 13), (15, 22), length=25)
+    assert moment_in(short, CLIP) is None
+    assert moment_in(short, CLIP, is_beginning=True) == Moment(0.0, 17.0, False)
+
+
+def test_where_the_most_speech_is() -> None:
+    assert most_spoken(said((0, 120)), CLIP) == Moment(0.0, 20.0, False)
+    assert most_spoken(said((0, 5), (90, 120)), CLIP) == Moment(90.0, 20.0, False)
+    assert most_spoken(said((50, 52.9)), CLIP) is None
+    assert most_spoken(said((0, 10), length=10), CLIP) is None
 
 
 def test_places() -> None:

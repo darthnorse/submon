@@ -49,14 +49,17 @@ from submon.downloads.search import Found, Results
 from submon.downloads.sites import Sites
 from submon.language import shown_lines
 from submon.names.tags import plain_name
+from submon.sync.cues import can_be_moved
 
 _MOST_SHOWN = 25
 _UNDO_LIMIT = 30.0
+_IMMOVABLE = "SubMon cannot change the times of this subtitle, because of how they are written in it."
 _IMPOSSIBLE: dict[Impossible, str] = {
     **dict(WRITE_PROBLEMS.items()),
     "unknown_download": "This download does not exist.",
     "nothing_asked": "SubMon does not wait for an answer about this download any more.",
     "nothing_suggested": "SubMon has no correction to suggest for this download.",
+    "cannot_be_moved": _IMMOVABLE,
     "nothing_to_undo": "This download has no saved file to remove.",
     "changed_since": "The file was changed or removed after SubMon saved it, so it stays as it is. "
     "If SubMon corrected its timing since, undo the correction first.",
@@ -66,6 +69,7 @@ _IMPOSSIBLE: dict[Impossible, str] = {
 _CHECK_REFUSALS: dict[CheckRefusal, str] = {
     **dict(WRITE_PROBLEMS.items()),
     "nothing_to_correct": "There is no correction for this subtitle. Check its timing again.",
+    "cannot_be_moved": _IMMOVABLE,
     "nothing_to_undo": "This correction was undone already.",
     "in_progress": "SubMon is changing this file at the moment.",
     "changed_since": "This file, or the original that SubMon kept, was changed or removed meanwhile. "
@@ -180,10 +184,12 @@ def read_subtitle_text(id: Id, subtitle_id: Id, downloads: Queue, looks: Looking
     """For a text beside the video, with the correction of the last check if that is of the file as it is."""
     with _checking():
         try:
-            content, check = look(looks, lambda: downloads.checks.text(id, subtitle_id))
+            text = look(looks, lambda: downloads.checks.text(id, subtitle_id))
         except Ended as ended:
-            raise ApiError(409, str(ended.code), "This subtitle cannot be read now.") from None
-    return _watched(content, check.content, check.id) if check else _watched(content, None)
+            why = {str(code): text for code, text in _CHECK_REFUSALS.items()}.get(ended.code)
+            raise ApiError(409, ended.code, why or "This subtitle cannot be read now.") from None
+    corrected, check_id = (text.check.content, text.check.id) if text.check else (None, None)
+    return _watched(text.content, corrected, video_version=text.video_version, check_id=check_id)
 
 
 @router.post("/files/{id}/subtitles/{subtitle_id}/move")
@@ -194,18 +200,22 @@ def move_subtitle(
     kept."""
 
     def move() -> TimingCheck:
-        return downloads.checks.move(id, subtitle_id, body.shift, sha256=body.sha256, check_id=body.check_id)
+        return downloads.checks.move(id, subtitle_id, **body.model_dump())
 
     with _checking():
         return tell(look(looks, move, within=_UNDO_LIMIT))
 
 
-def _watched(content: bytes, corrected: bytes | None, check_id: int | None = None) -> WatchedText:
+def _watched(
+    content: bytes, corrected: bytes | None, *, video_version: int | None = None, check_id: int | None = None
+) -> WatchedText:
     return WatchedText(
         sha256=hashlib.sha256(content).hexdigest(),
         found=_lines(content),
         corrected=None if corrected is None else _lines(corrected),
+        video_version=video_version,
         check_id=check_id,
+        can_move=can_be_moved(content),
     )
 
 
