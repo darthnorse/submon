@@ -12,6 +12,7 @@ import {
   makeExample,
   makeHousehold,
   makeLongSeason,
+  moreFor,
   openWinterLight,
   PASSWORD,
   PICTURES,
@@ -783,17 +784,15 @@ test.describe("the menu of a row", () => {
   test("from the bottom of the screen, and to a clip in two taps", async ({ page, submon }) => {
     await submon.let("put an early text beside Winter Light");
     await makeExample(page, submon);
-    const more = (name: string) =>
-      page.getByRole("button", { name: new RegExp(`^More for \\W*${name}\\W*$`) });
     const menu = page.getByRole("dialog");
     await page.goto("/library?kind=movie");
-    await expect(more("Winter Light")).toBeVisible();
+    await expect(moreFor(page, "Winter Light")).toBeVisible();
     const sizes = [320, 375, 390].map((width) => ({ width, height: 700 }));
     for (const size of sizes) {
       await page.setViewportSize(size);
       await expectTouchable(page);
       await expectNoSidewaysScrolling(page);
-      await tap(more("Winter Light"));
+      await tap(moreFor(page, "Winter Light"));
       await expect(page.getByRole("menuitem")).toHaveCount(4);
       await expectTouchable(page);
       await expectNoSidewaysScrolling(page);
@@ -807,8 +806,13 @@ test.describe("the menu of a row", () => {
       expect(new URL(page.url()).pathname).toBe("/library");
       await expect(page.locator(".titles input:checked")).toHaveCount(0);
     }
-    await tap(more("Winter Light"));
+    await tap(moreFor(page, "Winter Light"));
     await expectAccessible(page);
+    const frame = () =>
+      page.locator("[role=menuitem]:focus").evaluate((it) => getComputedStyle(it).outlineStyle);
+    expect(await frame()).toBe("none");
+    await page.keyboard.press("ArrowDown");
+    expect(await frame()).toBe("solid");
     await tap(page.getByRole("menuitem", { name: "Watch" }));
     const button = (name: string) => menu.getByRole("button", { name, exact: true });
     await expect(button("Pause").or(button("Play"))).toBeVisible({ timeout: 60_000 });

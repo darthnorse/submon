@@ -370,7 +370,7 @@ test.each<[Partial<ClipItem>, RegExp]>([
 });
 
 const watchable = (id: number, label: string, fileId = 5): Watchable => ({
-  ...{ key: `s${fileId}-${id}`, fileId, rootId: 1, language: "sv", label },
+  ...{ key: `s${fileId}-${id}`, fileId, rootId: 1, label },
   source: { kind: "beside", subtitle: { id, path: `A/${id}.srt` } },
 });
 const CHOICE: Subject = {

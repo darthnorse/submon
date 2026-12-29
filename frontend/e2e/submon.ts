@@ -456,6 +456,10 @@ export async function winterLight(page: Page): Promise<number> {
   const { items } = await (await page.request.get("/api/v1/titles?kind=movie&q=winter+light")).json();
   return items.find(({ name }: { name: string }) => name === "Winter Light").id;
 }
+/** The button of the menu of a row. Its name has characters around the title that keep the direction of it. */
+export const moreFor = (page: Page, name: string) =>
+  page.getByRole("button", { name: new RegExp(`^More for \\W*${name}\\W*$`) });
+
 export const openWinterLight = async (page: Page) => page.goto(`/library/${await winterLight(page)}`);
 
 /** Gets the Spanish subtitle of *Winter Light* with this in its name, about which SubMon has a question. */

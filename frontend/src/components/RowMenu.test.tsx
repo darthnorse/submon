@@ -171,6 +171,29 @@ test("a check that is refused is told beside the one that was begun", async () =
   screen.getByText("1 of 2 could not be compared. The subtitle is gone.");
 });
 
+test("a check whose answer was lost is not said to be refused", async () => {
+  open([FULL], {
+    "POST /files/5/timing-checks": ({ body }) =>
+      body.subtitle_id === 9
+        ? refusal(503, "busy", "SubMon is busy.")
+        : [202, { id: 1, file_id: 5, subtitle_id: 8, state: "waiting" }],
+  });
+  press();
+  await choose("Correct timing");
+  await screen.findByText(/comparing 1 subtitle with the video/);
+  screen.getByText("It is not certain that 1 of 2 was begun. SubMon is busy.");
+  expect(screen.queryByText(/could not be compared/)).toBeNull();
+});
+
+test("where every answer was lost there is still the way to what was found", async () => {
+  open([FULL], { "POST /files/5/timing-checks": () => refusal(503, "busy", "SubMon is busy.") });
+  press();
+  await choose("Correct timing");
+  await screen.findByText(/^It is not certain that 2 of 2 were begun\./);
+  expect(screen.queryByText(/is comparing/)).toBeNull();
+  screen.getByRole("link", { name: "See what it finds" });
+});
+
 test("when none is begun only the reason is told", async () => {
   open([FULL], { "POST /files/5/timing-checks": () => refusal(404, "not_found", "The subtitle is gone.") });
   press();

@@ -81,6 +81,13 @@ def compared(db: Session, media_file_id: int, subtitle_id: int) -> TimingCheck |
     return found[0].check if found else None
 
 
+def is_of_one_video() -> ColumnElement[bool]:
+    """Of a SubtitleFile. Changing one that several videos share could spoil it for the others."""
+    link = aliased(SubtitleVideo)
+    videos = select(func.count(link.id)).where(link.subtitle_file_id == SubtitleFile.id)
+    return videos.correlate(SubtitleFile).scalar_subquery() == 1
+
+
 def _of_the_pair() -> tuple[ColumnElement[bool], ...]:
     return (
         TimingCheck.subtitle_file_id == SubtitleFile.id,
@@ -92,13 +99,6 @@ def _of_the_pair() -> tuple[ColumnElement[bool], ...]:
 def _beside(db: Session, *where: ColumnElement[bool]) -> list[Beside]:
     """Each that alone gives a new video a language of its profile."""
     was_changed = exists().where(*_of_the_pair(), TimingCheck.operation_id.is_not(None))
-    link = aliased(SubtitleVideo)
-    videos = (
-        select(func.count(link.id))
-        .where(link.subtitle_file_id == SubtitleFile.id)
-        .correlate(SubtitleFile)
-        .scalar_subquery()
-    )
     newest = (
         select(func.max(TimingCheck.id))
         .where(
@@ -120,8 +120,7 @@ def _beside(db: Session, *where: ColumnElement[bool]) -> list[Beside]:
             *(*IS_ON, IS_TAKEN_UP, MediaFile.missing_since.is_(None)),
             *(~MediaFile.coverage_stale, Coverage.status == CoverageStatus.EXTERNAL),
             *(COUNTS, SubtitleFile.form != Form.FORCED, SubtitleFile.check_state == CheckState.DONE),
-            # Changing one that several videos share could spoil it for the others.
-            *(videos == 1, ~was_changed, *where),
+            *(is_of_one_video(), ~was_changed, *where),
         )
         .order_by(MediaFile.id, SubtitleFile.id)
     ).all()

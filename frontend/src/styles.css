@@ -2298,7 +2298,7 @@ button.run {
 }
 /* Safari frames what gets the focus by itself after a tap too, as if it were chosen already. */
 @media (hover: none) {
-  .row-menu [role="menuitem"]:focus-visible {
+  .row-menu [role="menu"]:not([data-keys]) > :focus-visible {
     outline: none;
   }
 }

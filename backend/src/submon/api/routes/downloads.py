@@ -1,6 +1,6 @@
 import hashlib
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from typing import Annotated
 
@@ -132,10 +132,11 @@ def _checking() -> Iterator[None]:
         raise ApiError(409, refused.code, _CHECK_REFUSALS[refused.code]) from None
 
 
-def _tell_check(sessions: FreeSessions) -> Callable[[TimingCheck], TimingCheckItem]:
+def _tell_check(sessions: FreeSessions, downloads: Queue) -> Callable[[TimingCheck], TimingCheckItem]:
     def tell(row: TimingCheck) -> TimingCheckItem:
+        owed = downloads.checks.owed()
         with sessions() as db:
-            return _timing_check(db, row)
+            return _timing_check(db, row, owed)
 
     return tell
 
@@ -145,17 +146,20 @@ Tell = Annotated[Callable[[TimingCheck], TimingCheckItem], Depends(_tell_check)]
 
 @router.post("/files/{id}/timing-checks", status_code=202)
 def add_timing_check(id: Id, body: TimingCheckBody, downloads: Queue, tell: Tell) -> TimingCheckItem:
-    """Gives the one there is while it goes on. Only reads, also where SubMon may not save."""
+    """Gives the one there is while it goes on. It only reads, also where SubMon may not save, unless
+    `correct` is set: then a correction follows if it is confirmed, no other video has the same subtitle, and
+    SubMon may save."""
     with _checking():
         return tell(downloads.checks.request(id, body.subtitle_id, correct=body.correct))
 
 
 @router.get("/timing-checks")
-def list_timing_checks(file: Id, db: Snapshot) -> Page[TimingCheckItem]:
+def list_timing_checks(file: Id, db: Snapshot, downloads: Queue) -> Page[TimingCheckItem]:
     """The last one for each subtitle of a video, and the last correction. The newest first."""
+    owed = downloads.checks.owed()
     if db.get(MediaFile, file) is None:
         raise not_found("file")
-    return Page.whole([_timing_check(db, row) for row in told_checks(db, file)])
+    return Page.whole([_timing_check(db, row, owed) for row in told_checks(db, file)])
 
 
 @router.post("/timing-checks/{id}/cancel")
@@ -222,7 +226,8 @@ def _lines(content: bytes) -> list[TextLine]:
     return [TextLine(start=line.start, end=line.end, text=line.text) for line in shown_lines(content)]
 
 
-def _timing_check(db: Session, row: TimingCheck) -> TimingCheckItem:
+def _timing_check(db: Session, row: TimingCheck, owed: Collection[int]) -> TimingCheckItem:
+    is_owed = row.state is CheckOfTiming.DONE and row.id in owed
     subtitle = db.get(SubtitleFile, row.subtitle_file_id)
     if subtitle is None:
         raise not_found("check")
@@ -237,8 +242,8 @@ def _timing_check(db: Session, row: TimingCheck) -> TimingCheckItem:
             "error": row.error_code,
             "asked_at": row.asked_at,
             "ended_at": row.ended_at,
-            "is_active": row.state in ACTIVE_CHECKS or row.undoing,
-            "can_correct": can_correct(row),
+            "is_active": row.state in ACTIVE_CHECKS or row.undoing or is_owed,
+            "can_correct": can_correct(row) and not is_owed,
             "can_undo": row.state is CheckOfTiming.CORRECTED and not row.undoing,
         }
     )

@@ -6,6 +6,7 @@ import {
   expectAccessible,
   expectNoSidewaysScrolling,
   makeExample,
+  moreFor,
   openWinterLight,
   PICTURES,
   photograph,
@@ -16,8 +17,6 @@ test.setTimeout(300_000);
 
 const FILM = "Winter Light (1980)";
 const spanish = (files: string) => `${files}/films/${FILM}/${FILM}.es.srt`;
-const more = (page: Page, name: string) =>
-  page.getByRole("button", { name: new RegExp(`^More for \\W*${name}\\W*$`) });
 const entry = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
 const dialog = (page: Page) => page.getByRole("dialog");
 
@@ -37,19 +36,19 @@ test.describe("with speech", () => {
     await submon.let("put an early text beside Winter Light");
     await makeExample(page, submon);
     await page.goto("/library?kind=movie");
-    await more(page, "Winter Light").click();
+    await moreFor(page, "Winter Light").click();
     await expect(entry(page, "Watch")).toBeFocused();
     await look(page, "60-menu");
     await page.keyboard.press("Escape");
     await expect(dialog(page)).toHaveCount(0);
-    await expect(more(page, "Winter Light")).toBeFocused();
+    await expect(moreFor(page, "Winter Light")).toBeFocused();
     await page.keyboard.press("Enter");
     await entry(page, "Watch").click();
     await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 60_000 });
     await expect(page).toHaveURL(/\/library\?kind=movie/);
     await look(page, "61-menu-watch");
     await page.getByRole("button", { name: "Close", exact: true }).click();
-    await expect(more(page, "Winter Light")).toBeFocused();
+    await expect(moreFor(page, "Winter Light")).toBeFocused();
   });
 
   test("the timing is corrected from the row, and can be undone on the page", async ({ page, submon }) => {
@@ -57,13 +56,13 @@ test.describe("with speech", () => {
     const original = readFileSync(spanish(submon.files));
     await makeExample(page, submon);
     await page.goto("/library?kind=movie");
-    await more(page, "Winter Light").click();
+    await moreFor(page, "Winter Light").click();
     await expect(entry(page, "Check timing")).toBeVisible();
     await page.mouse.click(5, 400);
     await expect(dialog(page)).toHaveCount(0);
     await allowDownloads(page, "movie");
     await page.reload();
-    await more(page, "Winter Light").click();
+    await moreFor(page, "Winter Light").click();
     await entry(page, "Correct timing").click();
     await expect(dialog(page)).toContainText("It corrects what is surely off and keeps the original.");
     await look(page, "62-menu-told");
@@ -127,7 +126,7 @@ test.describe("at a desk", () => {
   }) => {
     await makeExample(page, submon);
     await page.goto("/library?kind=movie");
-    await more(page, "Winter Light").click();
+    await moreFor(page, "Winter Light").click();
     await entry(page, "Scan now").click();
     await expect(dialog(page)).toContainText("Scanned. Nothing had changed.", { timeout: 30_000 });
     await dialog(page).getByRole("button", { name: "Close" }).click();

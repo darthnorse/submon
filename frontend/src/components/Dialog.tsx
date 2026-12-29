@@ -36,6 +36,36 @@ export function useModal(busy: boolean, onClose: () => void) {
   return { dialog, guard, leave };
 }
 
+interface SheetProps {
+  modal: ReturnType<typeof useModal>;
+  className: string;
+  title: ReactNode;
+  children: ReactNode;
+}
+
+/** What only shows something. A tap beside it closes it too. */
+export function Sheet({ modal: { dialog, guard, leave }, className, title, children }: SheetProps) {
+  const heading = useId();
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: This is a tap beside it. Escape and the button close it too.
+    <dialog
+      ref={dialog}
+      className={className}
+      aria-labelledby={heading}
+      {...guard}
+      onClick={({ target }) => target === dialog.current && leave()}
+    >
+      <div className="sheet-head">
+        <h2 id={heading}>{title}</h2>
+        <button type="button" onClick={leave}>
+          Close
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+
 /** A question that must be answered first. The browser keeps the focus inside and gives it back. */
 export function Dialog({ title, children, action, busy, onClose }: Props) {
   const { dialog, guard, leave } = useModal(busy, onClose);

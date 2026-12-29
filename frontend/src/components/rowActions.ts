@@ -1,4 +1,5 @@
 import type { Profile, Root, SubtitleFile, Title, VideoFile } from "../api";
+import { baseOf } from "./downloads";
 import { countedName, type Names } from "./LanguageTag";
 import { isAway } from "./reasons";
 import { isolated, parted } from "./text";
@@ -13,7 +14,6 @@ export interface Watchable {
   key: string;
   fileId: number;
   rootId: number;
-  language: string | null;
   label: string;
   source: { kind: "beside"; subtitle: Pick<SubtitleFile, "id" | "path"> } | { kind: "inside"; track: number };
 }
@@ -39,15 +39,16 @@ export function actionsOf(
   const files = filesOf(subject, title).filter((file) => !isAway(file));
   const texts = subject.kind === "show" ? [] : files.flatMap((file) => textsOf(file, names));
   const labels = labelled(texts);
+  const videos = files.length > 1 ? videoNames(files, roots) : null;
   const timing = texts.flatMap(({ file, source }) =>
     source.kind === "beside" ? [{ fileId: file.id, subtitleId: source.subtitle.id }] : [],
   );
   const timed = new Set(timing.map(({ fileId }) => fileId));
   return {
-    watch: texts.map(({ key, file, language, source }, index) => {
-      const label = labels[index] ?? "";
-      const video = files.length > 1 ? `, ${isolated(parted(file.path)[1])}` : "";
-      return { key, fileId: file.id, rootId: file.root_id, language, label: label + video, source };
+    watch: texts.map(({ key, file, source }, index) => {
+      const video = videos?.get(file.id);
+      const label = [labels[index], ...(video ? [isolated(video)] : [])].join(", ");
+      return { key, fileId: file.id, rootId: file.root_id, label, source };
     }),
     first: firstOf(texts, files, profiles),
     missing: searchable(subject, title, files).some(({ languages }) =>
@@ -61,8 +62,25 @@ export function actionsOf(
   };
 }
 
-function filesOf(subject: RowSubject, { files }: Title): VideoFile[] {
-  return subject.kind === "episode" ? files.filter(({ id }) => subject.fileIds.includes(id)) : files;
+/** An episode can have other files than when its row was drawn. */
+function filesOf(subject: RowSubject, { files, seasons }: Title): VideoFile[] {
+  if (subject.kind !== "episode") return files;
+  const { episodeId, fileIds } = subject;
+  const known = seasons.flatMap(({ episodes }) => episodes).find(({ id }) => id === episodeId);
+  const its = episodeId === null ? fileIds : (known?.file_ids ?? []);
+  return files.filter(({ id }) => its.includes(id));
+}
+
+/** With the whole path only where two have the same name. */
+function videoNames(files: readonly VideoFile[], roots: readonly Root[]): Map<number, string> {
+  const named = files.map((file) => ({ ...file, name: parted(file.path)[1] }));
+  return new Map(
+    named.map(({ id, root_id, path, name }) => {
+      const isShared = named.some((other) => other.id !== id && other.name === name);
+      const root = roots.find((root) => root.id === root_id);
+      return [id, isShared && root ? `${root.path}/${path}` : name];
+    }),
+  );
 }
 
 /** Those for which subtitles can be searched: of a show only what the server knows as an episode. */
@@ -73,7 +91,8 @@ function searchable(subject: RowSubject, { seasons }: Title, files: VideoFile[])
   return files.filter(({ id }) => known.has(id));
 }
 
-interface Text extends Pick<Watchable, "key" | "language" | "source"> {
+interface Text extends Pick<Watchable, "key" | "source"> {
+  language: string | null;
   file: VideoFile;
   name: string;
   form: SubtitleFile["form"] | null;
@@ -124,8 +143,6 @@ function labelled(texts: readonly Text[]): string[] {
     return same.length > 1 ? `${label}, ${same.indexOf(index) + 1}` : label;
   });
 }
-
-const baseOf = (language: string) => language.split("-")[0];
 
 function firstOf(texts: readonly Text[], files: readonly VideoFile[], profiles: readonly Profile[]): number {
   for (const file of files) {

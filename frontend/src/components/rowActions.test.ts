@@ -10,8 +10,8 @@ const names: Names = { of: nameOf, exact: (code) => (code === "es" ? "Spanish, s
 const rule = (language: string) => ({ language, choices: [language], required: true, unless_audio: false });
 const PROFILES = [{ id: 1, rules: [rule("sv"), rule("en")] }] as unknown as Profile[];
 const ROOTS = [
-  { id: 1, may_write: true },
-  { id: 2, may_write: false },
+  { id: 1, may_write: true, path: "/films" },
+  { id: 2, may_write: false, path: "/films4k" },
 ] as Root[];
 
 const beside = (id: number, language: string | null, values: Partial<SubtitleFile> = {}): SubtitleFile =>
@@ -60,7 +60,7 @@ test("a text beside the video can be watched and compared, and a picture cannot"
   const found = of(MOVIE, titleOf(file(1, [beside(8, "sv"), beside(9, "en", { is_text: false })])));
   expect(found.watch).toHaveLength(1);
   expect(found.watch[0]).toMatchObject({
-    ...{ fileId: 1, rootId: 1, language: "sv", label: "Swedish" },
+    ...{ fileId: 1, rootId: 1, label: "Swedish" },
     source: { kind: "beside", subtitle: { id: 8, path: "A/8.srt" } },
   });
   expect(found.timing).toEqual([{ fileId: 1, subtitleId: 8 }]);
@@ -122,8 +122,25 @@ test("with several files the video is named, and one subtitle of both is told ap
   expect(new Set(of(MOVIE, titleOf(...files)).watch.map(({ key }) => key)).size).toBe(2);
 });
 
+test("two videos of one name are told apart by their folders", () => {
+  const named = (id: number, root_id: number, path: string) => file(id, [beside(8, "sv")], { root_id, path });
+  expect(labels(named(1, 1, "A/x.mkv"), named(2, 2, "A/x.mkv"), named(3, 1, "A/y.mkv"))).toEqual([
+    "Swedish, /films/A/x.mkv",
+    "Swedish, /films4k/A/x.mkv",
+    "Swedish, y.mkv",
+  ]);
+});
+
+test("an episode has the files that it has now", () => {
+  const title = showOf(11, file(2, [beside(9, "en")]));
+  title.files.push(file(1, [beside(8, "sv")]));
+  expect(of(episode(11, 1), title).watch.map(({ fileId }) => fileId)).toEqual([2]);
+  expect(of(episode(12, 1), title).watch).toEqual([]);
+});
+
 test("an episode has only what is of its own files, and no scan", () => {
-  const title = titleOf(file(1, [beside(8, "sv")]), file(2, [beside(9, "en")]));
+  const title = showOf(11, file(2, [beside(9, "en")]));
+  title.files.push(file(1, [beside(8, "sv")]));
   const found = of(episode(11, 2), title);
   expect(found.watch.map(({ fileId }) => fileId)).toEqual([2]);
   expect(found.scan).toBe(false);

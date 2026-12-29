@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, event, select, update
+from sqlalchemy.exc import OperationalError
 
 from api import service_of, sessions_of
 from gen.files import later, snapshot
@@ -626,7 +627,8 @@ def test_a_confirmed_correction_is_made_when_that_was_asked_for(shelf: Shelf, qu
     assert shelf.beside == {SRT: EARLY}
 
 
-def share(shelf: Shelf, id: int) -> None:
+def share(shelf: Shelf, id: int) -> int:
+    """Gives the other video."""
     with sessions_of(shelf.client).begin() as db:
         film = db.get_one(MediaFile, shelf.file)
         its = "root_id", "size", "mtime_ns", "identity", "probe_state", "tracks_version", "version"
@@ -634,6 +636,7 @@ def share(shelf: Shelf, id: int) -> None:
         db.add(other)
         db.flush()
         db.add(SubtitleVideo(subtitle_file_id=id, media_file_id=other.id))
+        return other.id
 
 
 def test_only_a_confirmed_correction_is_made(shelf: Shelf, quick: Say) -> None:
@@ -653,6 +656,23 @@ def test_a_subtitle_of_two_videos_is_only_checked(shelf: Shelf, quick: Say) -> N
     ask_to_correct(shelf, id)
     done = work(shelf)
     assert (done["state"], done["can_correct"]) == ("done", True)
+    assert shelf.beside == {SRT: EARLY}
+
+
+def test_a_subtitle_that_goes_to_another_video_meanwhile_is_not_corrected(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    id = put(shelf)
+
+    def hand_over(*_: Any, **__: Any) -> SyncResult:
+        other = share(shelf, id)
+        with sessions_of(shelf.client).begin() as db:
+            db.execute(delete(SubtitleVideo).where(SubtitleVideo.media_file_id != other))
+        return corrected(FITS)
+
+    monkeypatch.setattr(run, "check_timing", hand_over)
+    ask_to_correct(shelf, id)
+    service_of(shelf.client).downloads.work_off()
     assert shelf.beside == {SRT: EARLY}
 
 
@@ -728,6 +748,67 @@ def test_an_error_while_it_corrects_leaves_the_offer(
     ask_to_correct(shelf, id)
     done = work(shelf)
     assert (done["state"], done["error"], done["can_correct"]) == ("done", None, True)
+
+
+def replacing(shelf: Shelf, monkeypatch: pytest.MonkeyPatch, first: Callable[[], None]) -> None:
+    files = service_of(shelf.client).downloads._files
+    replace = files.replace
+
+    def replaced(*args: Any, **more: Any) -> Any:
+        first()
+        return replace(*args, **more)
+
+    monkeypatch.setattr(files, "replace", replaced)
+
+
+def test_a_check_goes_on_until_its_correction_is_made(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    seen: list[Any] = []
+    replacing(shelf, monkeypatch, lambda: seen.extend(checks(shelf)))
+    ask_to_correct(shelf, id)
+    done = work(shelf)
+    told = [(each["state"], each["is_active"], each["can_correct"]) for each in (*seen, done)]
+    assert told == [("done", True, False), ("corrected", False, False)]
+
+
+def test_a_busy_database_only_delays_the_correction(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    problems = [OperationalError("x", {}, Exception("database is locked"))]
+
+    def fail_once() -> None:
+        if problems:
+            raise problems.pop()
+
+    replacing(shelf, monkeypatch, fail_once)
+    ask_to_correct(shelf, id)
+    with pytest.raises(OperationalError):
+        work(shelf)
+    assert work(shelf)["state"] == "corrected"
+
+
+def test_a_wish_that_could_not_be_stored_is_not_followed(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    ask(shelf, id)
+
+    def fail(_: Any) -> None:
+        raise OperationalError("x", {}, Exception("disk is full"))
+
+    sessions = sessions_of(shelf.client)
+    event.listen(sessions, "before_commit", fail)
+    try:
+        with pytest.raises(OperationalError):
+            service_of(shelf.client).downloads.checks.request(shelf.file, id, correct=True)
+    finally:
+        event.remove(sessions, "before_commit", fail)
+    assert work(shelf)["state"] == "done"
+    assert shelf.beside == {SRT: EARLY}
 
 
 @pytest.fixture

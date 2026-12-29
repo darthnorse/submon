@@ -1,5 +1,5 @@
-import { useEffect, useId, useState } from "react";
-import { useModal } from "./Dialog";
+import { useEffect, useState } from "react";
+import { Sheet, useModal } from "./Dialog";
 import type { Names } from "./LanguageTag";
 import { Mark } from "./Mark";
 import { SquareDetails } from "./SquareDetails";
@@ -29,25 +29,11 @@ interface Props {
 
 /** The videos of a season or decade as rows, from the bottom of a phone. */
 export function RunSheet({ title, run, language, names, onClose }: Props) {
-  const { dialog, guard, leave } = useModal(false, onClose);
-  const heading = useId();
+  const modal = useModal(false, onClose);
   const [open, setOpen] = useState<string | null>(null);
   const drawn = useGrowing(run.squares.length);
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: This is a tap beside it. Escape and the button close it too.
-    <dialog
-      ref={dialog}
-      className="sheet"
-      aria-labelledby={heading}
-      {...guard}
-      onClick={({ target }) => target === dialog.current && leave()}
-    >
-      <div className="sheet-head">
-        <h2 id={heading}>{title}</h2>
-        <button type="button" onClick={leave}>
-          Close
-        </button>
-      </div>
+    <Sheet modal={modal} className="sheet" title={title}>
       <ul className="sheet-rows">
         {run.squares.slice(0, drawn).map((square) => {
           const isOpen = square.key === open;
@@ -69,6 +55,6 @@ export function RunSheet({ title, run, language, names, onClose }: Props) {
           );
         })}
       </ul>
-    </dialog>
+    </Sheet>
   );
 }

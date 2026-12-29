@@ -2,12 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   useCallback,
   useContext,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -26,7 +24,7 @@ import {
   titleQuery,
   useAction,
 } from "../api";
-import { useModal } from "./Dialog";
+import { Sheet, useModal } from "./Dialog";
 import { Failure } from "./Failure";
 import { Begun, MissingQuestion } from "./GetMissing";
 import { useLanguageNames } from "./LanguageTag";
@@ -125,14 +123,14 @@ interface MenuProps extends Pick<Opened, "subject" | "button" | "begun"> {
 }
 
 function RowMenu({ subject, button, begun, onMissing, onClose }: MenuProps) {
-  const heading = useId();
   const isNarrow = useIsNarrow();
   const watch = useWatch();
   const next = useRef<(() => void) | null>(null);
-  const { dialog, guard, leave } = useModal(false, () => {
+  const modal = useModal(false, () => {
     button.focus();
     (next.current ?? onClose)();
   });
+  const { dialog, leave } = modal;
   /** Once it has closed, or the focus would go back to an entry of it. */
   function goOn(then: () => void) {
     next.current = then;
@@ -167,7 +165,8 @@ function RowMenu({ subject, button, begun, onMissing, onClose }: MenuProps) {
     if (scan.isBusy) return "Scanning…";
     if (scan.result) return scan.result;
     if (timing.busy) return "One moment…";
-    if (checked && title) return <CheckedSaid checked={checked} to={pageOf(subject, title)} />;
+    if (checked && title)
+      return <CheckedSaid checked={checked} to={pageOf(subject, title)} onFollow={leave} />;
     return null;
   }
   const said = told();
@@ -186,27 +185,12 @@ function RowMenu({ subject, button, begun, onMissing, onClose }: MenuProps) {
     (entry ?? close)?.focus();
   }, [isLoaded, hasAnswered]);
 
-  function onClick({ target }: MouseEvent) {
-    if (target === dialog.current || (target instanceof Element && target.closest("a"))) leave();
-  }
-
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: This is a tap beside it. Escape and the button close it too.
-    <dialog
-      ref={dialog}
+    <Sheet
+      modal={modal}
       className={isNarrow ? "row-menu sheet" : "row-menu"}
-      aria-labelledby={heading}
-      {...guard}
-      onClick={onClick}
+      title={<bdi>{subject.name}</bdi>}
     >
-      <div className="sheet-head">
-        <h2 id={heading}>
-          <bdi>{subject.name}</bdi>
-        </h2>
-        <button type="button" onClick={leave}>
-          Close
-        </button>
-      </div>
       {!said && !failed && problem && <Failure problem={problem} onRetry={retry} />}
       {!said && !failed && !problem && !actions && <p role="status">Loading…</p>}
       {!said && !failed && actions && (
@@ -228,7 +212,7 @@ function RowMenu({ subject, button, begun, onMissing, onClose }: MenuProps) {
       )}
       {said && <div role="status">{said}</div>}
       {failed && <Failure problem={failed} />}
-    </dialog>
+    </Sheet>
   );
 }
 
@@ -260,6 +244,8 @@ interface EntriesProps {
 
 function Entries({ actions, onWatch, onMissing, onTiming, onScan }: EntriesProps) {
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
+    // Tells the styles that it is no finger that moves the focus.
+    event.currentTarget.dataset.keys = "";
     const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button")];
     const at = items.indexOf(event.target as HTMLElement);
     const to = {
@@ -297,12 +283,15 @@ interface Checked {
   videos: number;
   corrects: boolean;
   refused: ApiProblem[];
+  /** Each can have begun, although no answer said so. */
+  uncertain: ApiProblem[];
 }
 
 async function checkAll(actions: RowActions | undefined): Promise<Checked> {
   const { timing = [], mayCorrect: correct = false } = actions ?? {};
   const files = new Set<number>();
   const refused: ApiProblem[] = [];
+  const uncertain: ApiProblem[] = [];
   for (const { fileId, subtitleId } of timing) {
     const params = { path: { id: fileId } };
     const body = { subtitle_id: subtitleId, correct };
@@ -311,26 +300,44 @@ async function checkAll(actions: RowActions | undefined): Promise<Checked> {
       files.add(fileId);
     } catch (error) {
       if (!(error instanceof ApiProblem)) throw error;
-      refused.push(error);
+      (error.isRefusal ? refused : uncertain).push(error);
     }
   }
-  return { begun: timing.length - refused.length, videos: files.size, corrects: correct, refused };
+  const begun = timing.length - refused.length - uncertain.length;
+  return { begun, videos: files.size, corrects: correct, refused, uncertain };
 }
 
-function CheckedSaid({ checked, to }: { checked: Checked; to: string }) {
-  const { begun, videos, corrects, refused } = checked;
+interface SaidProps {
+  checked: Checked;
+  to: string;
+  onFollow: () => void;
+}
+
+function CheckedSaid({ checked, to, onFollow }: SaidProps) {
+  const { begun, videos, corrects, refused, uncertain } = checked;
+  const all = count(begun + refused.length + uncertain.length);
+  const link = (
+    <Link to={to} onClick={onFollow}>
+      See what it finds
+    </Link>
+  );
   return (
     <>
       {begun > 0 && (
         <p>
           SubMon is comparing {plural(begun, "subtitle")} with {videos > 1 ? "their videos" : "the video"}.{" "}
-          {corrects ? "It corrects what is surely off and keeps the original." : "It changes nothing."}{" "}
-          <Link to={to}>See what it finds</Link>
+          {corrects ? "It corrects what is surely off and keeps the original." : "It changes nothing."} {link}
+        </p>
+      )}
+      {uncertain.length > 0 && (
+        <p className="need">
+          {`It is not certain that ${count(uncertain.length)} of ${all} ${uncertain.length === 1 ? "was" : "were"} begun. ${uncertain[0]?.message}`}{" "}
+          {begun === 0 && link}
         </p>
       )}
       {refused.length > 0 && (
         <p className="need">
-          {`${count(refused.length)} of ${count(begun + refused.length)} could not be compared. ${refused[0]?.message}`}
+          {`${count(refused.length)} of ${all} could not be compared. ${refused[0]?.message}`}
         </p>
       )}
     </>

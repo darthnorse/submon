@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
-from sqlalchemy import and_, delete, func, not_, select, update
+from sqlalchemy import and_, delete, not_, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker, undefer
 
@@ -31,7 +31,7 @@ from submon.db.models import (
     shown,
 )
 from submon.downloads import run
-from submon.downloads.beside import may_correct
+from submon.downloads.beside import is_of_one_video, may_correct
 from submon.downloads.place import (
     Place,
     begin_undo,
@@ -96,7 +96,8 @@ class Text:
 
 class Checks:
     """Compares subtitles with their videos in the thread of the downloads, as no two videos are to be read at
-    once. A correction and its undo are made by the request itself, so that they wait for no video."""
+    once. A correction that is asked for with the check follows it there. Any other, and each undo, is made by
+    the request itself, so that it waits for no video."""
 
     def __init__(
         self,
@@ -115,7 +116,7 @@ class Checks:
         self._cancels: dict[int, threading.Event] = {}
         """Of each check that this process was asked for and that has not ended."""
         self._to_correct: set[int] = set()
-        """Those whose correction the owner wants without a further question."""
+        """Those whose correction the owner wants without a further question, until it is made or refused."""
         self._changing: set[int] = set()
         self._turn = threading.Lock()
 
@@ -135,8 +136,7 @@ class Checks:
                 if correct and row.state in _UNANSWERED:
                     # The owner's go first.
                     row.is_automatic = False
-                    self._to_correct.add(row.id)
-                    db.commit()
+                    self._commit_wish(db, row.id)
                     self._wake()
                 return row
             db.execute(
@@ -155,10 +155,27 @@ class Checks:
             # Before the commit, or recovery could take it for one of an earlier run.
             self._cancels[row.id] = threading.Event()
             if correct:
-                self._to_correct.add(row.id)
-            db.commit()
+                self._commit_wish(db, row.id)
+            else:
+                db.commit()
         self._wake()
         return row
+
+    def _commit_wish(self, db: Session, id: int) -> None:
+        is_new = id not in self._to_correct
+        # Before the commit, or the check could end without it.
+        self._to_correct.add(id)
+        try:
+            db.commit()
+        except BaseException:
+            if is_new:
+                self._to_correct.discard(id)
+            raise
+
+    def owed(self) -> frozenset[int]:
+        """The checks that a correction still follows, if it is sure. Read it before their rows, or one that
+        was just corrected could look as if nothing came of it."""
+        return frozenset(self._to_correct)
 
     def cancel(self, id: int) -> TimingCheck:
         """Ends it at once. Does nothing to one that has ended."""
@@ -167,10 +184,11 @@ class Checks:
             row = _get(db, id)
             if row.state in _UNANSWERED:
                 _end(row, CheckOfTiming.CANCELLED)
-                self._to_correct.discard(id)
             db.commit()
-        if row.state is CheckOfTiming.CANCELLED and (cancel := self._cancels.pop(id, None)):
-            cancel.set()
+        if row.state is CheckOfTiming.CANCELLED:
+            self._to_correct.discard(id)
+            if cancel := self._cancels.pop(id, None):
+                cancel.set()
         return row
 
     def correct(self, id: int, *, actor: Actor = Actor.OWNER, only_if_sure: bool = False) -> TimingCheck:
@@ -362,10 +380,14 @@ class Checks:
 
     def step(self, *, automatic: bool = False) -> bool:
         """Makes one check that the owner asked for, or else one that nobody did. False when there is none."""
+        if self._stopping.is_set():
+            return False
+        if self._follow_up():
+            return True
         with self._sessions() as db:
             ready = TimingCheck.state.in_(_UNANSWERED), TimingCheck.is_automatic.is_(automatic)
             id = db.scalar(select(TimingCheck.id).where(*ready).order_by(TimingCheck.id).limit(1))
-        if id is None or self._stopping.is_set():
+        if id is None:
             return False
         try:
             self._check(id, self._cancels.setdefault(id, threading.Event()))
@@ -383,13 +405,19 @@ class Checks:
             log_error(f"Check {id} of a timing failed", error)
             self._fail(id, "unexpected")
         self._cancels.pop(id, None)
-        if id in self._to_correct:
-            self._to_correct.discard(id)
-            self._correct_if_sure(id)
+        self._follow_up()
         return True
 
-    def _correct_if_sure(self, id: int) -> None:
-        """What comes of it otherwise is an offer to the owner."""
+    def _follow_up(self) -> bool:
+        """Makes one correction that is owed, once its check has ended. If it is not sure, it stays an offer
+        to the owner. After a busy database it is tried again."""
+        if not (owed := self.owed()):
+            return False
+        with self._sessions() as db:
+            has_ended = TimingCheck.id.in_(owed), TimingCheck.state.not_in(_UNANSWERED)
+            id = db.scalar(select(TimingCheck.id).where(*has_ended).order_by(TimingCheck.id).limit(1))
+        if id is None:
+            return False
         try:
             self.correct(id, only_if_sure=True)
         except CheckRefused:
@@ -398,6 +426,8 @@ class Checks:
             raise
         except Exception as error:
             log_error(f"Check {id} of a timing could not be followed by its correction", error)
+        self._to_correct.discard(id)
+        return True
 
     def stop(self) -> None:
         """After `stopping` was set."""
@@ -604,9 +634,15 @@ def _pair(db: Session, file_id: int, subtitle_id: int) -> tuple[MediaFile, Subti
 
 
 def _is_sure(db: Session, row: TimingCheck) -> bool:
-    of_it = SubtitleVideo.subtitle_file_id == row.subtitle_file_id
-    videos = db.scalar(select(func.count(SubtitleVideo.id)).where(of_it))
-    return row.sync is not None and row.sync["verdict"] == "corrected" and videos == 1
+    if row.sync is None or row.sync["verdict"] != "corrected":
+        return False
+    its_only = (
+        select(SubtitleFile.id)
+        .join(SubtitleVideo, SubtitleVideo.subtitle_file_id == SubtitleFile.id)
+        .where(SubtitleFile.id == row.subtitle_file_id, SubtitleVideo.media_file_id == row.media_file_id)
+        .where(is_of_one_video())
+    )
+    return db.scalar(its_only) is not None
 
 
 def _get(db: Session, id: int) -> TimingCheck:
