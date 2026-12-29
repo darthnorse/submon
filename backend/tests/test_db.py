@@ -108,7 +108,7 @@ def test_migrate_creates_schema_matching_models(sessions: sessionmaker[Session])
         "root", "media_title", "title_key", "episode", "media_file", "media_file_title", "track",
         "subtitle_file", "subtitle_video", "language_result", "track_facts", "profile", "profile_rule",
         "profile_assignment", "media_server", "coverage", "coverage_day", "scan", "event",
-        "setting", "account", "session", "provider_account", "download",
+        "setting", "account", "session", "provider", "download",
         "timing_check", "batch", "batch_item", "server_subtitle",
     }  # fmt: skip
 
@@ -862,7 +862,9 @@ def test_folders_from_before_may_not_be_written(
     shutil.copytree(
         migrations.MIGRATIONS,
         first,
-        ignore=shutil.ignore_patterns("__pycache__", "0002_*", "0003_*", "0004_*", "0005_*", "0006_*"),
+        ignore=shutil.ignore_patterns(
+            "__pycache__", "0002_*", "0003_*", "0004_*", "0005_*", "0006_*", "0007_*"
+        ),
     )
     with monkeypatch.context() as before:
         before.setattr(migrations, "MIGRATIONS", first)
@@ -974,4 +976,31 @@ def test_nothing_is_automatic_after_an_update(
         assert db.scalars(select(models.Batch.root_id)).all() == [None]
         item = db.scalars(select(models.BatchItem)).one()
         assert (item.id, item.language, item.file_version, item.first_try) == (5, "sv", None, None)
+    factory.kw["bind"].dispose()
+
+
+@pytest.mark.parametrize("vip", [False, True])
+def test_the_account_from_before_there_were_several_sites(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vip: bool
+) -> None:
+    until(6, config, monkeypatch, tmp_path)
+    vault = Vault(read_key(config))
+    sealed = vault.seal("s3cret", "provider_account.password")
+    with closing(sqlite3.connect(config.database)) as database, database:
+        database.execute(
+            "INSERT INTO provider_account (provider, user_name, password, vip, problem_code)"
+            " VALUES ('opensubtitlescom', 'ann', ?, ?, 'auth')",
+            (sealed, vip),
+        )
+        database.execute(
+            "INSERT INTO batch (id, titles, asked_at, is_cancelled, held_by, retry_at)"
+            " VALUES (1, 1, '2026-12-28', 0, 'rate_limit', '2026-12-29')"
+        )
+    migrate(config)
+    factory = open_database(config.database, vault)
+    with factory() as db:
+        row = db.scalars(select(models.Provider)).one()
+        assert (row.site, row.user_name, row.secret) == ("opensubtitlescom", "ann", "s3cret")
+        assert (row.options.get("vip", False), row.problem_code) == (vip, "auth")
+        assert db.scalars(select(models.Batch.held_by)).one() == "rate_limit"
     factory.kw["bind"].dispose()

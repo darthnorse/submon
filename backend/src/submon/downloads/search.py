@@ -2,19 +2,21 @@ import logging
 import re
 import secrets
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePath
 from time import monotonic
+from types import MappingProxyType
 from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import MediaFile, MediaTitle, Profile, ProfileRule, Root
-from submon.downloads.accounts import Accounts, Refused
+from submon.downloads.accounts import Asker, Refused
 from submon.downloads.fingerprint import fingerprint
+from submon.downloads.sites import Answers, Sites
 from submon.kinds import HearingImpaired
 from submon.kinds import MediaKind as TitleKind
 from submon.library.folders import Looks, TooSlow
@@ -23,7 +25,7 @@ from submon.library.walk import NotAsSeen, open_seen
 from submon.names.fold import fold
 from submon.names.tags import VARIANTS, base_of, normalize, plain_name
 from submon.profiles.model import all_choices
-from submon.providers.base import Candidate, MediaKind, Quota, VideoQuery, Work, base_language
+from submon.providers.base import Candidate, MediaKind, VideoQuery, Work, base_language
 
 _log = logging.getLogger(__name__)
 
@@ -65,6 +67,11 @@ class Found:
     apart: Apart | None
 
     @property
+    def id(self) -> str:
+        """Two sites can use the same one."""
+        return f"{self.candidate.provider}:{self.candidate.id}"
+
+    @property
     def language_name(self) -> str:
         name = plain_name(self.language)
         return f"{name}, region not stated" if self.apart and self.language in VARIANTS else name
@@ -76,7 +83,7 @@ class Search:
     expires_at: datetime
     found: tuple[Found, ...]
     """The best first."""
-    quota: Quota | None
+    answers: Answers
 
 
 @dataclass(frozen=True)
@@ -98,37 +105,37 @@ class Results:
     """Searches, and what they found for as long as the owner may choose from it."""
 
     def __init__(
-        self, sessions: sessionmaker[Session], accounts: Accounts, clock: Callable[[], float] = monotonic
+        self, sessions: sessionmaker[Session], sites: Sites, clock: Callable[[], float] = monotonic
     ) -> None:
         self._sessions = sessions
-        self._accounts = accounts
+        self.sites = sites
         self._clock = clock
         self._changing = threading.Lock()
         self._looks = Looks(_FINGERPRINTS_AT_ONCE)
         self._kept: dict[str, tuple[float, dict[str, Found]]] = {}
 
     def search(self, media_file_id: int, language: str) -> Search:
-        """Raises Refused or ProviderFailure. An empty result means that the provider has nothing."""
-        found, _, quota = self._ask(media_file_id, language, with_quota=True, patience=_FINGERPRINT_LIMIT)
+        """Raises Refused or ProviderFailure. An empty result means that the sites that answered have
+        nothing."""
+        found, _, answers = self._ask(media_file_id, language, asker="owner", patience=_FINGERPRINT_LIMIT)
         id = secrets.token_urlsafe(16)
         now = self._clock()
         with self._changing:
             self._forget(now)
             while len(self._kept) >= _MOST_KEPT:
                 del self._kept[next(iter(self._kept))]
-            self._kept[id] = now + KEPT_FOR.total_seconds(), {each.candidate.id: each for each in found}
-        return Search(id, datetime.now(UTC) + KEPT_FOR, tuple(found), quota)
+            self._kept[id] = now + KEPT_FOR.total_seconds(), {each.id: each for each in found}
+        return Search(id, datetime.now(UTC) + KEPT_FOR, tuple(found), answers)
 
-    def find(self, media_file_id: int, language: str) -> tuple[list[Found], Wish]:
+    def find(
+        self, media_file_id: int, language: str, asker: Asker = "batch"
+    ) -> tuple[list[Found], Wish, Answers]:
         """Like `search`, for who takes one at once: nothing is kept."""
-        found, wish, _ = self._ask(
-            media_file_id, language, with_quota=False, patience=_FINGERPRINT_LIMIT_ALONE
-        )
-        return found, wish
+        return self._ask(media_file_id, language, asker=asker, patience=_FINGERPRINT_LIMIT_ALONE)
 
     def _ask(
-        self, media_file_id: int, language: str, *, with_quota: bool, patience: float
-    ) -> tuple[list[Found], Wish, Quota | None]:
+        self, media_file_id: int, language: str, *, asker: Asker, patience: float
+    ) -> tuple[list[Found], Wish, Answers]:
         with self._sessions() as db:
             query = query_for(db, media_file_id)
             file = db.get_one(MediaFile, media_file_id)
@@ -136,10 +143,11 @@ class Results:
             wish = wish_of(db, file, language)
             root = db.get_one(Root, file.root_id).raw_path
         query = replace(query, fingerprint=self._fingerprint(root, file, patience))
-        candidates, quota = self._accounts.search(query, frozenset(wish.choices), with_quota=with_quota)
+        answers = self.sites.search(query, frozenset(wish.choices), asker=asker)
+        candidates = answers.found
         if query.fingerprint is None:
             candidates = [replace(each, same_file=False) for each in candidates]
-        return rank(video, query, candidates, wish), wish, quota
+        return rank(video, query, candidates, wish, self.sites.room()), wish, answers
 
     def _fingerprint(self, root: bytes, file: MediaFile, patience: float) -> str | None:
         def read(_: Callable[[], bool]) -> str | None:
@@ -193,8 +201,15 @@ def query_for(db: Session, media_file_id: int) -> VideoQuery:
     )
 
 
-def rank(video: Video, query: VideoQuery, candidates: list[Candidate], wish: Wish) -> list[Found]:
-    """Without those that are for another film or episode. The most likely to be good come first."""
+def rank(
+    video: Video,
+    query: VideoQuery,
+    candidates: list[Candidate],
+    wish: Wish,
+    room: Mapping[str, float] = MappingProxyType({}),
+) -> list[Found]:
+    """Without those that are for another film or episode. The most likely to be good come first, and among
+    equals those of the site that can be used most freely."""
     found = []
     for candidate in candidates:
         same = _is_same(query, candidate.work)
@@ -213,7 +228,7 @@ def rank(video: Video, query: VideoQuery, candidates: list[Candidate], wish: Wis
                 apart=_apart(language, candidate, wish),
             )
         )
-    return sorted(found, key=lambda each: _place(each, wish))
+    return sorted(found, key=lambda each: _place(each, wish, room.get(each.candidate.provider, 0.0)))
 
 
 def why_unsure(found: Found, wish: Wish) -> Doubt | None:
@@ -230,7 +245,7 @@ def why_unsure(found: Found, wish: Wish) -> Doubt | None:
     return None
 
 
-def _place(found: Found, wish: Wish) -> tuple[int, ...]:
+def _place(found: Found, wish: Wish, room: float) -> tuple[float, ...]:
     """The provider's own order decides between equals."""
     choices, candidate = wish.choices, found.candidate
     return (
@@ -242,6 +257,7 @@ def _place(found: Found, wish: Wish) -> tuple[int, ...]:
         _against_wish(candidate.hearing_impaired, wish.hearing_impaired),
         choices.index(found.language) if found.language in choices else len(choices),
         not candidate.trusted,
+        -room,
         # Only ten times as many say something.
         -len(str(candidate.downloads or 0)),
     )

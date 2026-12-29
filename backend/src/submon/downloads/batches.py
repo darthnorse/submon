@@ -7,7 +7,7 @@ downloads. What is not is left for the owner.
 import logging
 import threading
 from collections import Counter
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import get_args
@@ -30,7 +30,7 @@ from submon.db.models import (
     Root,
     TimingCheck,
 )
-from submon.downloads.accounts import Accounts, RefusalCode, Refused, wait_after
+from submon.downloads.accounts import Asker, RefusalCode, Refused, growing_pause, wait_after
 from submon.downloads.beside import compared
 from submon.downloads.gaps import find_gaps, gap_of_video, is_gap, is_under_way
 from submon.downloads.place import (
@@ -44,6 +44,7 @@ from submon.downloads.place import (
 from submon.downloads.run import Ended, Unusable, could_be_compared, take_correction
 from submon.downloads.search import Found, Results, why_unsure, wish_of
 from submon.downloads.siblings import confirmed_by_another
+from submon.downloads.sites import Answers, Hold, Sites, soonest
 from submon.downloads.standing import (
     IS_ON,
     IS_TAKEN_UP,
@@ -55,6 +56,8 @@ from submon.downloads.standing import (
     take_back_questions,
     undone,
 )
+from submon.kinds import Form
+from submon.names.fold import fold
 from submon.providers.base import FailureKind, ProviderFailure
 from submon.worker.schedule import read_settings
 
@@ -70,8 +73,6 @@ MOST_SUBTITLES = 5
 _MOST_TRIES = 3
 _ACCOUNT_AGAIN = timedelta(minutes=1)
 """It costs no request: SubMon remembers that the account was refused."""
-_NO_ANSWER = timedelta(minutes=1)
-_LONGEST_NO_ANSWER = timedelta(hours=1)
 _WORKED_OUT_AGAIN = timedelta(seconds=3)
 _AWAY_AGAIN = timedelta(minutes=10)
 _LONGEST_AWAY = timedelta(days=1)
@@ -106,7 +107,7 @@ class Batches:
     def __init__(
         self,
         sessions: sessionmaker[Session],
-        accounts: Accounts,
+        sites: Sites,
         results: Results,
         begin: Callable[[Session, Found], Download],
         stopping: threading.Event,
@@ -115,15 +116,11 @@ class Batches:
     ) -> None:
         """`begin` adds a download to a session that holds the lock."""
         self._sessions = sessions
-        self._accounts = accounts
+        self._sites = sites
         self._results = results
         self._begin = begin
         self._stopping = stopping
         self._wake = wake
-        self._unanswered = 0
-        """How many searches in a row got no answer."""
-        self._unfetched = 0
-        """The same for downloads."""
 
     def start(
         self, titles: Collection[int], season: int | None, languages: Collection[str], most: int
@@ -172,12 +169,18 @@ class Batches:
         db.execute(delete(Download).where(Download.state == DownloadState.WAITING, exists().where(its)))
         self._put_back(db)
 
-    def go_on(self) -> None:
-        """The owner entered an account, so what the one before was refused may work now."""
+    def go_on(self, *, has_new_site: bool = False) -> None:
+        """The owner changed something about the sites, so what was held may work now. With a new one there is
+        also somewhere new to look for what was to be tried later."""
         with self._sessions.begin() as db:
             lock_writes(db)
             self._put_back(db)
             _let_go(db)
+            if has_new_site:
+                now = datetime.now(UTC)
+                standing = BatchItem.batch_id.in_(select(Batch.id).where(Batch.root_id.is_not(None)))
+                later = BatchItem.state == ItemState.WAITING, BatchItem.retry_at > now, standing
+                db.execute(update(BatchItem).where(*later).values(retry_at=now))
         self._wake()
 
     def change_reserve(self) -> None:
@@ -199,26 +202,30 @@ class Batches:
             waits = exists().where(BatchItem.batch_id == Batch.id, BatchItem.state == ItemState.WAITING)
             # What was held until now, or for another reason that is over, is held anew.
             free = update(Batch).where(waits, or_(Batch.held_by.is_(None), Batch.retry_at <= now))
-            if wait := self._accounts.wait_for_download():
-                db.execute(free.values(held_by="rate_limit", retry_at=now + timedelta(seconds=wait)))
+            if hold := self._sites.hold("batch"):
+                db.execute(free.values(held_by=hold.code, retry_at=now + timedelta(seconds=hold.seconds)))
                 return False
-            # The account is one for all of them, but only the standing ones leave a reserve.
+            # The sites are the same for all of them, but only the standing ones leave a reserve.
             is_held = (
                 *(Batch.retry_at > now, Batch.held_by != "reserve"),
                 # One gap that nobody waits for can fail each time, and must not hold up the owner's.
                 or_(Batch.held_by != "transient", Batch.root_id.is_(None)),
             )
             held = select(Batch.held_by, Batch.retry_at).where(waits, *is_held)
-            if hold := db.execute(held.limit(1)).first():
-                db.execute(free.values(held_by=hold.held_by, retry_at=hold.retry_at))
+            if other := db.execute(held.limit(1)).first():
+                db.execute(free.values(held_by=other.held_by, retry_at=other.retry_at))
                 return False
             row = db.execute(_ready(now, paused=read_settings(db).paused).limit(1)).first()
         if row is None:
             return False
         item = _Next(row.id, row.batch_id, row.media_file_id, row.language, row.root_id is not None)
         try:
-            if not (item.is_standing and self._is_reserved(item)):
-                self._work(item)
+            at_sites = self._waits(item)
+            hold = soonest(at_sites.values())
+            if hold and item.is_standing:
+                self._hold_standing(hold)
+            else:
+                self._work(item, at_sites)
         except Refused as refused:
             if refused.code in _OF_THE_ACCOUNT:
                 self._hold(item, refused.code, _ACCOUNT_AGAIN)
@@ -271,30 +278,19 @@ class Batches:
             held = db.scalar(select(func.min(Batch.retry_at)).where(Batch.retry_at > now))
         return min([most, *((at - now).total_seconds() for at in (put_off, held) if at)])
 
-    def note_fetched(self) -> None:
-        """The site gives files again."""
-        self._unfetched = 0
-
-    def note_unfetched(self, download_id: int) -> None:
-        """No answer came to a download. It may have been counted, so a gap that the owner asked for is not
-        tried again, but the others wait, later and later."""
-        until = datetime.now(UTC) + _growing_pause(self._unfetched)
-        self._unfetched += 1
-        its = select(BatchItem.batch_id).where(BatchItem.download_id == download_id)
-        hold = update(Batch).where(Batch.id.in_(its)).values(held_by="transient", retry_at=until)
-        write_surely(self._sessions, self._stopping, lambda db: db.execute(hold))
-
-    def _is_reserved(self, item: _Next) -> bool:
-        """Whether what is left of the account is for the owner."""
+    def _waits(self, item: _Next) -> dict[str, Hold | None]:
+        """What it has to wait for at each site. Only the automation leaves something for the owner."""
+        if not item.is_standing:
+            return self._sites.waits("batch")
         with self._sessions() as db:
             reserve = read_settings(db).reserve
-        wait = self._accounts.wait_for_reserve(reserve)
-        if wait:
-            until = datetime.now(UTC) + timedelta(seconds=wait)
-            hold = update(Batch).where(Batch.root_id.is_not(None))
-            hold = hold.values(held_by="reserve", retry_at=until)
-            write_surely(self._sessions, self._stopping, lambda db: db.execute(hold))
-        return bool(wait)
+        return self._sites.waits("automation", reserve)
+
+    def _hold_standing(self, hold: Hold) -> None:
+        until = datetime.now(UTC) + timedelta(seconds=hold.seconds)
+        standing = update(Batch).where(Batch.root_id.is_not(None))
+        held = standing.values(held_by=hold.code, retry_at=until)
+        write_surely(self._sessions, self._stopping, lambda db: db.execute(held))
 
     def _look_at(self, item: _Next) -> None:
         """Has a scan see what became of the video."""
@@ -302,7 +298,7 @@ class Batches:
             if file := db.get(MediaFile, item.media_file_id):
                 scan_beside(db, file)
 
-    def _work(self, item: _Next) -> None:
+    def _work(self, item: _Next, waits: Mapping[str, Hold | None]) -> None:
         with self._sessions.begin() as db:
             lock_writes(db)
             row = _still_open(db, item)
@@ -315,8 +311,8 @@ class Batches:
             place = place_of(root, file, open_place(root))
         # What is stored of a disk can be older than what became of it.
         require_video(self._sessions, place)
-        found, wish = self._results.find(item.media_file_id, item.language)
-        self._unanswered = 0
+        asker: Asker = "automation" if item.is_standing else "batch"
+        found, wish, answers = self._results.find(item.media_file_id, item.language, asker)
         with self._sessions.begin() as db:
             lock_writes(db)
             _let_go(db)
@@ -328,13 +324,27 @@ class Batches:
             if item.is_standing and row.first_try is None:
                 row.first_try = datetime.now(UTC)
             refused = _no_good(db, row)
-            left = [each for each in found if each.candidate.id not in refused]
-            # One whose file cannot be had must not keep the others from being tried.
+            left = [each for each in found if _key(each) not in refused]
+            tried = _tried(db, row)
             failed = Counter(
-                each.candidate_id for each in _tried(db, row) if each.state is DownloadState.FAILED
+                (each.provider, each.candidate_id) for each in tried if each.state is DownloadState.FAILED
             )
-            left.sort(key=lambda each: failed[each.candidate.id])
-            sure = next((each for each in left if why_unsure(each, wish) is None), None)
+            if not item.is_standing:
+                # Each may have used up a download.
+                left = [each for each in left if not failed[_key(each)]]
+            # One whose file cannot be had must not keep the others from being tried, nor one that is most
+            # likely the same as another from another site.
+            left.sort(key=lambda each: (failed[_key(each)], _is_like_tried(each, tried)))
+            surely = [each for each in left if why_unsure(each, wish) is None]
+            sure = next((each for each in surely if not waits.get(each.candidate.provider)), None)
+            if sure is None and surely:
+                hold = soonest(waits[each.candidate.provider] for each in surely)
+                if hold:
+                    row.retry_at = datetime.now(UTC) + timedelta(seconds=hold.seconds)
+                    row.error_code = "transient" if hold.code == "transient" else "rate_limit"
+                    return
+            if sure is None and not item.is_standing and _waits_for_answers(row, answers):
+                return
             if sure is None and item.is_standing:
                 _rest(db, row, why_unsure(left[0], wish) if left else "none_left" if found else None)
                 return
@@ -343,6 +353,8 @@ class Batches:
                     return
                 if left:
                     row.state, row.error_code = ItemState.UNSURE, why_unsure(left[0], wish)
+                elif answers.missing or failed:
+                    row.state, row.error_code = ItemState.FAILED, "transient"
                 else:
                     row.state, row.error_code = ItemState.NOTHING_FOUND, "none_left" if found else None
                 return
@@ -356,9 +368,7 @@ class Batches:
         elif failure.kind is FailureKind.AUTH:
             self._hold(item, "auth", _ACCOUNT_AGAIN)
         elif failure.kind is FailureKind.TRANSIENT:
-            wait = _growing_pause(self._unanswered)
-            self._unanswered += 1
-            self._hold(item, "transient", wait, is_a_try=True)
+            self._hold(item, "transient", timedelta(seconds=wait_after(failure)), is_a_try=True)
         else:
             self._fail(item, failure.kind.value)
 
@@ -413,14 +423,18 @@ class Batches:
                 Download.error_code.in_(_PUT_BACK),
             )
         )
+        waits = self._sites.waits("batch")
+        free = {site for site, hold in waits.items() if hold is None}
         for item, download in db.execute(failed).all():
-            its = update(Batch).where(Batch.id == item.batch_id)
-            again = download.retry_at or datetime.now(UTC) + _ACCOUNT_AGAIN
-            db.execute(its.values(held_by=download.error_code, retry_at=again))
+            if not free:
+                its = update(Batch).where(Batch.id == item.batch_id)
+                again = download.retry_at or datetime.now(UTC) + _ACCOUNT_AGAIN
+                db.execute(its.values(held_by=download.error_code, retry_at=again))
             item.state, item.download_id = ItemState.WAITING, None
             db.flush()
             db.delete(download)
         db.flush()
+        _go_on_elsewhere(db, free)
         lost = and_(BatchItem.state == ItemState.TAKEN, BatchItem.download_id.is_(None))
         db.execute(update(BatchItem).where(lost).values(state=ItemState.WAITING))
         cancelled = BatchItem.batch_id.in_(select(Batch.id).where(Batch.is_cancelled))
@@ -468,6 +482,22 @@ def try_another(db: Session, item: BatchItem) -> None:
     db.flush()
 
 
+def _go_on_elsewhere(db: Session, free: set[str]) -> None:
+    """The site gave no file, but another can be asked. What was tried is not fetched again."""
+    ended = (
+        select(BatchItem, Download.provider)
+        .join(Batch, Batch.id == BatchItem.batch_id)
+        .join(Download, Download.id == BatchItem.download_id)
+        .where(
+            *(Batch.root_id.is_(None), BatchItem.state == ItemState.TAKEN),
+            *(Download.state == DownloadState.FAILED, Download.error_code == "transient"),
+        )
+    )
+    for item, site in db.execute(ended).all():
+        if free - {site}:
+            item.state, item.download_id = ItemState.WAITING, None
+
+
 def _go_on_standing(db: Session) -> None:
     """Lets the gaps of the standing batches wait again whose download ended without a file."""
     ended = (
@@ -495,7 +525,7 @@ def _pause_after(db: Session, item: BatchItem, download: Download) -> timedelta:
     if download.error_code not in _MAY_COME_BACK:
         return _AWAY_AGAIN
     before = sum(each.error_code in _MAY_COME_BACK for each in _tried(db, item)) - 1
-    return _growing_pause(before, _AWAY_AGAIN, _LONGEST_AWAY)
+    return growing_pause(before, _AWAY_AGAIN, _LONGEST_AWAY)
 
 
 def _end_filled(db: Session) -> None:
@@ -527,9 +557,47 @@ def _rest(db: Session, item: BatchItem, code: str | None) -> None:
         db.flush()
 
 
+def _key(found: Found) -> tuple[str, str]:
+    return found.candidate.provider, found.candidate.id
+
+
+def _is_like_tried(found: Found, tried: Sequence[Download]) -> bool:
+    """Whether it has the name of one that was tried from another site."""
+    return found.release is not None and any(
+        each.provider != found.candidate.provider
+        and fold(each.candidate["release"] or "") == fold(found.release)
+        and each.language == found.language
+        and (each.form is Form.SDH) == bool(found.candidate.hearing_impaired)
+        for each in tried
+    )
+
+
+def _waits_for_answers(item: BatchItem, answers: Answers) -> bool:
+    """Lets the gap wait for the sites that did not answer, but not for ever."""
+    if not answers.missing:
+        return False
+    item.tries += 1
+    if item.tries >= _MOST_TRIES:
+        return False
+    item.retry_at = min(said.retry_at or datetime.now(UTC) for said in answers.missing)
+    is_limit = all(said.problem is FailureKind.RATE_LIMIT for said in answers.missing)
+    item.error_code = "rate_limit" if is_limit else "transient"
+    return True
+
+
+def was_tried(db: Session, item: BatchItem, row: Download) -> bool:
+    """Whether the same text was tried for this gap from another site."""
+    return any(
+        each.provider != row.provider and each.content is not None and each.content == row.content
+        for each in _tried(db, item)
+    )
+
+
 def _tried(db: Session, item: BatchItem) -> Sequence[Download]:
-    """What was fetched for this gap while it waits, none of which surely fitted."""
-    its = select(Download).where(Download.batch_item_id == item.id)
+    """What was fetched for this gap while it waits, none of which surely fitted. Each text once."""
+    its = select(Download).where(
+        Download.batch_item_id == item.id, Download.error_code.is_distinct_from("same_text")
+    )
     if item.file_version is not None:
         its = its.where(Download.file_version == item.file_version)
     return db.scalars(its.order_by(Download.id)).all()
@@ -620,12 +688,6 @@ def _forget_tried(db: Session) -> None:
     )
 
 
-def _growing_pause(
-    before: int, first: timedelta = _NO_ANSWER, longest: timedelta = _LONGEST_NO_ANSWER
-) -> timedelta:
-    return min(first * 2 ** min(before, 10), longest)
-
-
 def _still_open(db: Session, item: _Next) -> BatchItem | None:
     """Its row, if it is still to be fetched. If not, it is ended here, or put off."""
     row = db.get(BatchItem, item.id)
@@ -694,7 +756,7 @@ def _tries_so_far() -> ScalarSelect[int]:
     return tried.correlate(BatchItem).scalar_subquery()
 
 
-def _no_good(db: Session, item: BatchItem) -> set[str]:
+def _no_good(db: Session, item: BatchItem) -> set[tuple[str, str]]:
     """The results that were no subtitle for this video, or that the owner did not want to keep."""
     file, goes_on_trying = db.get_one(MediaFile, item.media_file_id), is_standing(db, item)
     # Nobody was asked about what a batch set aside before it was stopped, nor about all that SubMon tried
@@ -707,14 +769,15 @@ def _no_good(db: Session, item: BatchItem) -> set[str]:
         ),
     )
     refused = or_(
-        Download.error_code.in_(("discarded", *UNUSABLE)),
+        Download.error_code.in_(("discarded", "same_text", *UNUSABLE)),
         and_(Download.error_code == "another_tried", true() if goes_on_trying else ~left_open),
     )
     # It would be the first choice again at each later try.
     is_dead = and_(Download.state == DownloadState.FAILED, Download.error_code == "permanent")
-    return set(
-        db.scalars(
-            select(Download.candidate_id).where(
+    return {
+        (provider, id)
+        for provider, id in db.execute(
+            select(Download.provider, Download.candidate_id).where(
                 *(Download.media_file_id == file.id, Download.file_version == file.version),
                 or_(
                     Download.state == DownloadState.UNDONE,
@@ -724,7 +787,7 @@ def _no_good(db: Session, item: BatchItem) -> set[str]:
                 ),
             )
         )
-    )
+    }
 
 
 def others_tried(db: Session, items: Collection[int]) -> dict[int, int]:

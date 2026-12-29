@@ -275,17 +275,20 @@ class MediaServer(Base):
         return now if now and now.connection == self.connection else None
 
 
-class ProviderAccount(Base):
-    __tablename__ = "provider_account"
-    __table_args__ = (UniqueConstraint("provider"),)
+class Provider(Base):
+    """A subtitle site that is switched on."""
 
-    provider: Mapped[str]
-    user_name: Mapped[str]
-    password: Mapped[str | None] = mapped_column(Encrypted("provider_account.password"), nullable=False)
-    """None when the stored one cannot be decrypted. Kept because a sign-in lasts only a day."""
-    vip: Mapped[bool] = mapped_column(default=False)
+    __tablename__ = "provider"
+    __table_args__ = (UniqueConstraint("site"),)
+
+    site: Mapped[str]
+    user_name: Mapped[str | None]
+    secret: Mapped[str | None] = mapped_column(Encrypted("provider_account.password"))
+    """The password or key. None when the site needs none, or when it cannot be decrypted. Its purpose has the
+    name of the column it was first in, as what is stored could not be read with another."""
+    options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     problem_code: Mapped[str | None]
-    """`auth`: the provider refused it, and is not asked with it again."""
+    """`auth`: the site refused it, and is not asked with it again."""
 
 
 class Root(_HasPath, Base):

@@ -1,7 +1,7 @@
 import logging
 import re
 import threading
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Protocol
@@ -16,11 +16,12 @@ from submon.db.engine import one_moment, open_database
 from submon.db.migrate import MigrationFailed, migrate
 from submon.db.models import MediaServer, Root
 from submon.downloads import run
-from submon.downloads.accounts import Accounts, Connect
 from submon.downloads.queue import Downloads
 from submon.downloads.search import Results
+from submon.downloads.sites import Sites
 from submon.library.roots import WriteProblem
 from submon.profiles.assign import make_first_profile
+from submon.providers.sites import OPENSUBTITLES, SITES, Site
 from submon.secrets_store import KeyUnusable, Vault, read_key
 from submon.servers.base import lost_token
 from submon.worker.supervisor import Worker
@@ -64,14 +65,14 @@ class Service:
 
     sessions: sessionmaker[Session]
     worker: Worker
-    accounts: Accounts
+    sites: Sites
     results: Results
 
     def __init__(
-        self, config: Config, *, worker: bool, files: Files | None = None, connect: Connect | None = None
+        self, config: Config, *, worker: bool, files: Files | None = None, sites: Sequence[Site] = SITES
     ) -> None:
         self._config = config
-        self._connect = connect
+        self._sites = sites
         self._files = files
         self._downloads: Downloads | None = None
         self._with_worker = worker
@@ -127,12 +128,13 @@ class Service:
                 make_first_profile(db)
                 _note_lost_tokens(db)
                 roots = db.scalars(select(Root.id)).all()
-            self.accounts = Accounts(self.sessions, self._config.opensubtitles_key, self._connect)
-            self.results = Results(self.sessions, self.accounts)
+            app_keys = {OPENSUBTITLES.id: self._config.opensubtitles_key}
+            self.sites = Sites(self.sessions, app_keys, self._sites)
+            self.results = Results(self.sessions, self.sites)
             if self._files:
                 self._files.start(roots)
                 self._downloads = Downloads(
-                    *(self.sessions, self.accounts, self.results, self._files),
+                    *(self.sessions, self.sites, self.results, self._files),
                     on_change=lambda: self.worker.wake(),
                 )
                 self.worker = Worker(

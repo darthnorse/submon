@@ -1,6 +1,7 @@
 import os
+import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from submon.providers.base import (
     VideoQuery,
     base_language,
 )
+from submon.providers.sites import OPENSUBTITLES, Credentials, Site
 
 
 @dataclass
@@ -52,6 +54,9 @@ class FakeProvider:
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         return self.allowance
 
+    def prove(self, *, timeout: float) -> None:
+        self._call()
+
     def _call(self) -> None:
         self.calls += 1
         if self.failure:
@@ -83,6 +88,46 @@ def stopped_at(state: State, times: int = 1) -> Callable[[State], None]:
 
 
 @dataclass
+class FakeSite(FakeProvider):
+    """Another site. It needs nothing, or a key."""
+
+    id: str = "free"
+    capabilities: Capabilities = field(
+        default_factory=lambda: Capabilities(
+            media=frozenset(MediaKind),
+            languages=frozenset({"en", "es", "sv"}),
+            reports_region=False,
+            needs_credentials=False,
+        )
+    )
+    accepted: str | None = None
+    """The key, if it needs one."""
+    slow: float = 0.0
+
+    @property
+    def site(self) -> Site:
+        return Site(
+            id=self.id,
+            name=self.id.title(),
+            address=f"https://{self.id}.example",
+            media=self.capabilities.media,
+            needs="key" if self.accepted else "nothing",
+            connect=self.connect,
+            has_limit=self.accepted is not None,
+        )
+
+    def connect(self, credentials: Credentials, app_key: str | None) -> FakeSite:
+        assert app_key is None
+        if credentials.secret != self.accepted:
+            self.failure = ProviderFailure(FailureKind.AUTH, "answered 403")
+        return self
+
+    def search(self, video: VideoQuery, languages: frozenset[str], *, timeout: float) -> list[Candidate]:
+        time.sleep(self.slow)
+        return super().search(video, languages, timeout=timeout)
+
+
+@dataclass
 class FakeOpenSubtitles(FakeProvider):
     """Stands for the website: `connect` is what makes an adapter for an account."""
 
@@ -99,9 +144,15 @@ class FakeOpenSubtitles(FakeProvider):
     accounts: list[tuple[str, str, str, bool]] = field(default_factory=list)
     """All that were tried: app key, user name, password and VIP."""
     asked: list[tuple[VideoQuery, frozenset[str]]] = field(default_factory=list)
+    others: list[FakeSite] = field(default_factory=list)
 
-    def connect(self, *, api_key: str, username: str, password: str, vip: bool) -> FakeAccount:
-        self.accounts.append((api_key, username, password, vip))
+    @property
+    def sites(self) -> tuple[Site, ...]:
+        return (replace(OPENSUBTITLES, connect=self.connect), *(other.site for other in self.others))
+
+    def connect(self, credentials: Credentials, app_key: str | None) -> FakeAccount:
+        name, password = credentials.user_name or "", credentials.secret or ""
+        self.accounts.append((app_key or "", name, password, bool(credentials.options.get("vip"))))
         return FakeAccount(self, password)
 
 
@@ -127,6 +178,9 @@ class FakeAccount:
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         self._sign_in()
         return self.site.quota()
+
+    def prove(self, *, timeout: float) -> None:
+        self.quota()
 
     def _sign_in(self) -> None:
         if self.password != self.site.accepted:

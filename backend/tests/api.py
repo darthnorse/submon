@@ -1,7 +1,7 @@
 """The API in the test's own process, without a port and without the worker's thread."""
 
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from submon.api.app import create_app
 from submon.api.service import Service
 from submon.config import Config
-from submon.downloads.accounts import Connect
 from submon.downloads.permission import LibraryFiles
+from submon.providers.sites import SITES, Site
 from submon.servers.plex_account import PlexHosts
 
 ORIGIN = "http://submon.lan"
@@ -35,21 +35,19 @@ def browser(app: FastAPI, *, origin: str = ORIGIN, address: str = "192.0.2.1") -
 
 
 @contextmanager
-def running(
-    config: Config, plex: PlexHosts = NO_PLEX, connect: Connect | None = None
-) -> Iterator[TestClient]:
+def running(config: Config, plex: PlexHosts = NO_PLEX, sites: Sequence[Site] = SITES) -> Iterator[TestClient]:
     """Before a password is set."""
     files = LibraryFiles(config.journals)
-    with browser(create_app(config, files=files, worker=False, plex=plex, connect=connect)) as client:
+    with browser(create_app(config, files=files, worker=False, plex=plex, sites=sites)) as client:
         wait_until_ready(client)
         yield client
 
 
 @contextmanager
 def signed_in(
-    config: Config, plex: PlexHosts = NO_PLEX, connect: Connect | None = None
+    config: Config, plex: PlexHosts = NO_PLEX, sites: Sequence[Site] = SITES
 ) -> Iterator[TestClient]:
-    with running(config, plex, connect) as client:
+    with running(config, plex, sites) as client:
         assert client.post("/api/v1/setup", json={"password": PASSWORD}).status_code == 200
         yield client
 

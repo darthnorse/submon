@@ -27,6 +27,7 @@ from submon.db.models import (
     Root,
 )
 from submon.downloads import run
+from submon.downloads.accounts import Account
 from submon.kinds import MediaKind as TitleKind
 from submon.language import detect_language
 from submon.library.languages import pending_checks, save_check
@@ -77,7 +78,8 @@ class Shelf(Owner):
     def request(self, id: str = "11", language: str | None = None, *, status: int = 202) -> Any:
         language = language or self.site.candidates[0].language.partition("-")[0]
         search = self.ask("POST", f"/files/{self.file}/searches", {"language": language}, status=201)
-        return self.ask("POST", "/downloads", {"search_id": search["id"], "result_id": id}, status=status)
+        result = id if ":" in id else f"opensubtitlescom:{id}"
+        return self.ask("POST", "/downloads", {"search_id": search["id"], "result_id": result}, status=status)
 
     def work(self) -> Any:
         """What the thread does. Gives the newest download."""
@@ -110,6 +112,18 @@ class Shelf(Owner):
             return [(event.kind, event.detail["path"]) for event in db.scalars(select(Event))]
 
 
+def account_of(shelf: Shelf, site: str = "opensubtitlescom") -> Account:
+    return service_of(shelf.client).sites.account(site)
+
+
+def end_waits(shelf: Shelf) -> None:
+    """As if the time had come for all that a site wanted to wait for."""
+    for account in service_of(shelf.client).sites:
+        account._pauses.clear()
+        account._rests = {what: (times, 0.0) for what, (times, _) in account._rests.items()}
+        account._left = None
+
+
 @pytest.fixture(scope="module")
 def film(tmp_path_factory: pytest.TempPathFactory) -> Path:
     inside = SubSpec(to_srt(TRUTH), "srt", "eng", default=True)
@@ -130,7 +144,7 @@ def shelf(
     (films / NAME).mkdir(parents=True)
     shutil.copy2(film, films / NAME / f"{NAME}.mkv")
     config = replace(config_in(tmp_path), opensubtitles_key="key")
-    with signed_in(config, connect=site.connect) as client:
+    with signed_in(config, sites=site.sites) as client:
         sessions = sessions_of(client)
         root = add_root(sessions, films)
         with sessions.begin() as db:
@@ -153,7 +167,7 @@ def shelf(
             )
             id = file.id
         shelf = Shelf(client, site, films, id)
-        shelf.ask("PUT", "/providers/opensubtitles", {"user_name": "ann", "password": site.accepted})
+        shelf.ask("PUT", "/providers/opensubtitlescom", {"user_name": "ann", "secret": site.accepted})
         shelf.settle()
         yield shelf
         assert str(tmp_path) not in "".join(shelf.answers)

@@ -14,10 +14,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from fakes import FakeOpenSubtitles
 from library_db import opened
-from submon.db.models import MediaFile, ProviderAccount, Root
+from submon.db.models import MediaFile, Provider, Root
 from submon.downloads import search
-from submon.downloads.accounts import Accounts, Refused
+from submon.downloads.accounts import Refused
 from submon.downloads.search import Found, Results, query_for
+from submon.downloads.sites import Sites
 from submon.kinds import HearingImpaired
 from submon.kinds import MediaKind as TitleKind
 from submon.profiles.model import Policy, Rule
@@ -41,7 +42,7 @@ def world(sessions: sessionmaker[Session], tmp_path: Path) -> World:
     world.root()
     world.root(TitleKind.SERIES)
     with sessions.begin() as db:
-        db.add(ProviderAccount(provider="opensubtitlescom", user_name="ann", password="right password"))
+        db.add(Provider(site="opensubtitlescom", user_name="ann", secret="right password"))
     return world
 
 
@@ -52,7 +53,7 @@ def site() -> FakeOpenSubtitles:
 
 @pytest.fixture
 def results(world: World, site: FakeOpenSubtitles) -> Results:
-    return Results(world.sessions, Accounts(world.sessions, "app-key", site.connect))
+    return Results(world.sessions, Sites(world.sessions, {"opensubtitlescom": "app-key"}, site.sites))
 
 
 def result(id: str, language: str = "es-419", **values: Any) -> Candidate:
@@ -388,7 +389,9 @@ def test_an_uploaded_name_cannot_break_the_answer(
 
 def test_results_can_be_taken_for_half_an_hour(world: World, site: FakeOpenSubtitles) -> None:
     now = 1000.0
-    results = Results(world.sessions, Accounts(world.sessions, "app-key", site.connect), clock=lambda: now)
+    results = Results(
+        world.sessions, Sites(world.sessions, {"opensubtitlescom": "app-key"}, site.sites), clock=lambda: now
+    )
     site.candidates = [result("1")]
     film = matrix(world)
     kept = results.search(film.id, "es")
@@ -396,7 +399,7 @@ def test_results_can_be_taken_for_half_an_hour(world: World, site: FakeOpenSubti
         timedelta(minutes=30), abs=timedelta(seconds=5)
     )
     now += 1799
-    taken = results.take(kept.id, "1")
+    taken = results.take(kept.id, "opensubtitlescom:1")
     assert taken.candidate.handle == "link"
     assert (taken.video.id, taken.video.version, taken.wanted) == (film.id, 2, "es")
     for search_id, result_id in ((kept.id, "2"), ("unknown", "1")):
@@ -404,7 +407,7 @@ def test_results_can_be_taken_for_half_an_hour(world: World, site: FakeOpenSubti
             results.take(search_id, result_id)
     now += 1
     with pytest.raises(Refused) as caught:
-        results.take(kept.id, "1")
+        results.take(kept.id, "opensubtitlescom:1")
     assert caught.value.code == "search_again"
 
 
@@ -412,9 +415,9 @@ def test_only_some_searches_are_kept(world: World, results: Results, site: FakeO
     site.candidates = [result("1")]
     film = matrix(world)
     searches = [results.search(film.id, "es").id for _ in range(51)]
-    assert results.take(searches[1], "1")
+    assert results.take(searches[1], "opensubtitlescom:1")
     with pytest.raises(Refused):
-        results.take(searches[0], "1")
+        results.take(searches[0], "opensubtitlescom:1")
 
 
 def test_what_is_left_is_worth_no_failed_search(
@@ -422,13 +425,13 @@ def test_what_is_left_is_worth_no_failed_search(
 ) -> None:
     film = matrix(world)
     site.allowance = Quota(7, 100, None)
-    assert results.search(film.id, "es").quota == site.allowance
+    assert results.search(film.id, "es").answers.said["opensubtitlescom"].quota == site.allowance
 
     def fail() -> Quota:
         raise ProviderFailure(FailureKind.TRANSIENT, "answered 500")
 
     monkeypatch.setattr(site, "quota", fail)
-    assert results.search(film.id, "es").quota is None
+    assert results.search(film.id, "es").answers.said["opensubtitlescom"].quota is None
 
 
 def test_one_account_is_signed_in_once(world: World, results: Results, site: FakeOpenSubtitles) -> None:

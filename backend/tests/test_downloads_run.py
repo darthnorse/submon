@@ -22,7 +22,7 @@ from gen.speech import speak
 from gen.subtitles import Cue, make_cues, to_ass, to_srt, translate_cues
 from gen.timing import shift, start_errors
 from home import logged
-from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf, candidate
+from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf, account_of, candidate
 from submon.db.models import (
     Actor,
     Coverage,
@@ -874,7 +874,7 @@ def test_a_limit_of_the_provider_holds_for_all_downloads(
 
 @pytest.mark.usefixtures("quick")
 def test_a_busy_database_ends_only_this_download(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
-    accounts = service_of(shelf.client).accounts
+    accounts = account_of(shelf)
     shelf.request()
 
     def fail(*_: object) -> None:

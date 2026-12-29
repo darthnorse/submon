@@ -7,32 +7,46 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from submon.api.errors import ApiError
-from submon.api.schemas import AllowanceItem, ProviderBody, ProviderItem
+from submon.api.errors import ApiError, not_found
+from submon.api.schemas import AllowanceItem, ProviderBody, ProviderItem, ProviderList
 from submon.api.service import Database, Service
-from submon.downloads.accounts import Accounts, RefusalCode, Refused, problem_of, stored_account, wait_after
+from submon.downloads.accounts import Account, RefusalCode, Refused, problem_of, stored, wait_after
+from submon.downloads.sites import Sites
 from submon.providers.base import FailureKind, ProviderFailure
+from submon.providers.sites import Credentials, Site
 
 MOST_AT_ONCE = 2
 """Only one is served at a time, and the others should not hold a thread meanwhile."""
 _STATUS: dict[RefusalCode, int] = {"unknown_file": 404, "search_again": 410}
 _FAILURES = {
-    FailureKind.RATE_LIMIT: "OpenSubtitles.com allows no more requests for now.",
-    FailureKind.AUTH: "OpenSubtitles.com refused the user name, the password or the key of this SubMon.",
-    FailureKind.TRANSIENT: "OpenSubtitles.com did not answer as it should. Try again in a moment.",
-    FailureKind.PERMANENT: "OpenSubtitles.com gave an answer that SubMon cannot use.",
+    FailureKind.RATE_LIMIT: "{} allows no more requests for now.",
+    FailureKind.AUTH: "{} refused what SubMon signed in with.",
+    FailureKind.TRANSIENT: "{} did not answer as it should. Try again in a moment.",
+    FailureKind.PERMANENT: "{} gave an answer that SubMon cannot use.",
 }
 
 router = APIRouter()
 
 
-def _accounts(request: Request) -> Iterator[Accounts]:
+def _sites(request: Request) -> Iterator[Sites]:
     service: Service = request.app.state.service
-    yield service.accounts
+    yield service.sites
 
 
-Known = Annotated[Accounts, Depends(_accounts)]
-Asking = Annotated[Accounts, Depends(_accounts, scope="function", max_concurrency=MOST_AT_ONCE)]
+def _account(id: str, sites: Annotated[Sites, Depends(_sites)]) -> Account:
+    try:
+        return sites.account(id)
+    except KeyError:
+        raise not_found("provider") from None
+
+
+def _asked(account: Annotated[Account, Depends(_account)]) -> Iterator[Account]:
+    yield account
+
+
+All = Annotated[Sites, Depends(_sites)]
+Known = Annotated[Account, Depends(_account)]
+Asking = Annotated[Account, Depends(_asked, scope="function", max_concurrency=MOST_AT_ONCE)]
 
 
 @contextmanager
@@ -47,7 +61,7 @@ def explained() -> Iterator[None]:
 
 
 def _failed(failure: ProviderFailure) -> ApiError:
-    message = _FAILURES[failure.kind]
+    message = _FAILURES[failure.kind].format(failure.site or "The subtitle site")
     if failure.kind is not FailureKind.RATE_LIMIT:
         return ApiError(424, failure.kind, message, retryable=failure.kind is FailureKind.TRANSIENT)
     wait = math.ceil(wait_after(failure))
@@ -56,27 +70,31 @@ def _failed(failure: ProviderFailure) -> ApiError:
     return ApiError(424, failure.kind, message, retryable=True, headers=headers, retry_at=retry_at)
 
 
-@router.get("/providers/opensubtitles")
-def get_provider(db: Database, accounts: Known) -> ProviderItem:
-    return _item(db, accounts)
+@router.get("/providers")
+def list_providers(db: Database, sites: All) -> ProviderList:
+    return ProviderList(items=[_item(db, account) for account in sites])
 
 
-@router.put("/providers/opensubtitles")
-def store_account(body: ProviderBody, accounts: Asking, request: Request) -> ProviderItem:
-    with explained():
-        accounts.sign_in(body.user_name, body.password.get_secret_value(), vip=body.vip)
+@router.put("/providers/{id}")
+def store_provider(body: ProviderBody, account: Asking, request: Request) -> ProviderItem:
+    """Switches the site on, once it accepted what it needs."""
+    credentials = _credentials(body, account.site)
     service: Service = request.app.state.service
-    if service.has_downloads:
-        service.downloads.batches.go_on()
     with service.sessions() as db:
-        return _item(db, accounts)
+        was_on = stored(db, account.site) is not None
+    with explained():
+        account.store(credentials)
+    if service.has_downloads:
+        service.downloads.batches.go_on(has_new_site=not was_on)
+    with service.sessions() as db:
+        return _item(db, account)
 
 
-@router.get("/providers/opensubtitles/allowance")
-def get_allowance(accounts: Asking) -> AllowanceItem:
+@router.get("/providers/{id}/allowance")
+def get_allowance(account: Asking) -> AllowanceItem:
     """Asks the provider, unless it said so with the last download."""
     with explained():
-        quota = accounts.allowance()
+        quota = account.allowance()
     return AllowanceItem(
         left=quota.remaining if quota else None,
         limit=quota.limit if quota else None,
@@ -84,16 +102,42 @@ def get_allowance(accounts: Asking) -> AllowanceItem:
     )
 
 
-@router.delete("/providers/opensubtitles", status_code=204)
-def remove_account(accounts: Known) -> None:
-    accounts.remove()
+@router.delete("/providers/{id}", status_code=204)
+def remove_provider(account: Known, request: Request) -> None:
+    """Switches the site off, and forgets its account or key."""
+    account.remove()
+    service: Service = request.app.state.service
+    if service.has_downloads:
+        service.downloads.leave(account.site.id)
 
 
-def _item(db: Session, accounts: Accounts) -> ProviderItem:
-    account = stored_account(db)
-    problem = problem_of(account) if account else None
-    return ProviderItem(
-        problem=problem if accounts.has_app_key else "no_app_key",
-        user_name=account.user_name if account else None,
-        vip=account.vip if account else False,
+def _credentials(body: ProviderBody, site: Site) -> Credentials:
+    secret = body.secret.get_secret_value() if body.secret else None
+    if site.needs == "nothing":
+        return Credentials()
+    if site.needs == "key":
+        # A key is pasted, often with a space.
+        secret = (secret or "").strip()
+    if not secret or (site.needs == "account" and not body.user_name):
+        raise ApiError(422, "invalid_request", f"{site.name} needs {_NEEDS[site.needs]}.")
+    if site.needs == "key":
+        return Credentials(secret=secret)
+    return Credentials(body.user_name, secret, {"vip": True} if body.vip else {})
+
+
+_NEEDS = {"account": "a user name and a password", "key": "a key"}
+
+
+def _item(db: Session, account: Account) -> ProviderItem:
+    site, row = account.site, stored(db, account.site)
+    problem = problem_of(row, site) if row else None
+    return ProviderItem.model_validate(
+        {
+            **{name: getattr(site, name) for name in ("id", "name", "address", "needs", "has_limit")},
+            "media": sorted(site.media, reverse=True),
+            "is_on": row is not None,
+            "problem": "no_app_key" if account.lacks_app_key else problem,
+            "user_name": row.user_name if row else None,
+            "vip": bool(row and row.options.get("vip")),
+        }
     )

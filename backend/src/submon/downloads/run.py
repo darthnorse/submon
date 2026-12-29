@@ -34,12 +34,13 @@ type Problem = (
     | SaveProblem
     | RefusalCode
     | Literal["video_changed", "folder_away", "not_allowed", "name_too_long", "discarded", "not_wanted"]
-    | Literal["another_tried", "changed_since"]
+    | Literal["another_tried", "same_text", "changed_since"]
     | Literal["interrupted", "unexpected", "transient", "rate_limit", "permanent"]
 )
 """Why a download ended without a file. `auth` is one of `RefusalCode`. `not_wanted`: by the time a batch
 could save it, the profile did not ask for it any more or the video had one. `another_tried`: it was not
-surely right, and a batch went on to the next. The owner can still be asked about it."""
+surely right, and a batch went on to the next. The owner can still be asked about it.
+`same_text`: a batch had tried the same one from another site."""
 type CheckProblem = (
     Unusable
     | Literal["picture", "subtitle_changed", "subtitle_unreadable", "video_changed", "folder_away"]

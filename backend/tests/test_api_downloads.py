@@ -17,20 +17,22 @@ import requests
 import responses
 from sqlalchemy.exc import OperationalError
 
-from api import config_in, sessions_of, signed_in
+from api import config_in, service_of, sessions_of, signed_in
 from fakes import FakeOpenSubtitles
 from home import Owner, logged
 from submon.api.service import Service
-from submon.db.models import ProviderAccount
+from submon.db.models import Provider
 from submon.downloads import accounts as account_module
-from submon.downloads.accounts import Accounts, stored_account
+from submon.downloads.accounts import stored
+from submon.providers import sites as provider_sites
 from submon.providers.base import Candidate, FailureKind, MediaKind, ProviderFailure, Quota, Work
+from submon.providers.sites import SITES
 from test_subliminal_adapter import OPENSUBTITLES, os_item
 from world import World
 
 KEY, PASSWORD, TOKEN, LINK = "key-s3cret", "password-s3cret", "token-s3cret", "https://dl.example/s3cret"
-ACCOUNT = {"user_name": "ann", "password": PASSWORD}
-ADDRESS = "/providers/opensubtitles"
+ACCOUNT = {"user_name": "ann", "secret": PASSWORD}
+ADDRESS = "/providers/opensubtitlescom"
 NOTHING = {"problem": None, "user_name": None, "vip": False}
 
 
@@ -43,9 +45,15 @@ class Place(Owner):
     def search(self, *, status: int = 201) -> Any:
         return self.ask("POST", f"/files/{self.film}/searches", {"language": "es"}, status=status)
 
-    def stored(self) -> ProviderAccount | None:
+    def stored(self) -> Provider | None:
         with sessions_of(self.client)() as db:
-            return stored_account(db)
+            return stored(db, provider_sites.OPENSUBTITLES)
+
+
+def shown(place: Place) -> dict[str, Any]:
+    [item] = place.get("/providers")["items"]
+    assert item["is_on"] is (item["user_name"] is not None)
+    return {name: item[name] for name in NOTHING}
 
 
 def candidate() -> Candidate:
@@ -61,7 +69,7 @@ def site() -> FakeOpenSubtitles:
 
 def at(tmp_path: Path, site: FakeOpenSubtitles | None, key: str | None = KEY) -> Iterator[Place]:
     config = replace(config_in(tmp_path), opensubtitles_key=key)
-    with signed_in(config, connect=site.connect if site else None) as client:
+    with signed_in(config, sites=site.sites if site else SITES) as client:
         world = World(sessions_of(client), tmp_path)
         world.root()
         film = world.film(name="The Matrix", year=1999, imdb_id="tt0133093").id
@@ -78,28 +86,28 @@ def place(tmp_path: Path, site: FakeOpenSubtitles, caplog: pytest.LogCaptureFixt
 
 
 def test_an_account_is_stored_after_it_signed_in(place: Place, tmp_path: Path) -> None:
-    assert place.get(ADDRESS) == NOTHING
-    stored = {"problem": None, "user_name": "ann", "vip": True}
-    assert place.ask("PUT", ADDRESS, ACCOUNT | {"vip": True}) == stored
-    assert place.get(ADDRESS) == stored
+    assert shown(place) == NOTHING
+    kept = {"problem": None, "user_name": "ann", "vip": True}
+    assert place.ask("PUT", ADDRESS, ACCOUNT | {"vip": True})["is_on"]
+    assert shown(place) == kept
     assert place.site.accounts == [(KEY, "ann", PASSWORD, True)]
     with closing(sqlite3.connect(tmp_path / "config/submon.db")) as database:
-        [row] = database.execute("SELECT * FROM provider_account")
+        [row] = database.execute("SELECT * FROM provider")
     assert PASSWORD.encode() not in repr(row).encode()
     place.search()
     assert len(place.site.accounts) == 1
 
 
 def test_a_refused_account_is_not_stored(place: Place) -> None:
-    place.refused("PUT", ADDRESS, ACCOUNT | {"password": "wrong-s3cret"}, 424, "auth")
-    assert place.get(ADDRESS) == NOTHING
+    place.refused("PUT", ADDRESS, ACCOUNT | {"secret": "wrong-s3cret"}, 424, "auth")
+    assert shown(place) == NOTHING
     place.ask("PUT", ADDRESS, ACCOUNT)
-    place.refused("PUT", ADDRESS, {"user_name": "bob", "password": "wrong-s3cret"}, 424, "auth")
-    assert place.get(ADDRESS)["user_name"] == "ann"
+    place.refused("PUT", ADDRESS, {"user_name": "bob", "secret": "wrong-s3cret"}, 424, "auth")
+    assert shown(place)["user_name"] == "ann"
     place.search()
 
 
-@pytest.mark.parametrize("change", [{"password": ""}, {"user_name": " "}, {"password": "\ud800s3cret"}])
+@pytest.mark.parametrize("change", [{"secret": ""}, {"user_name": " "}, {"secret": "\ud800s3cret"}])
 def test_an_incomplete_account_is_not_tried(place: Place, change: dict[str, str]) -> None:
     body = json.dumps(ACCOUNT | change)
     answer = place.client.put(f"/api/v1{ADDRESS}", content=body, headers={"Content-Type": "application/json"})
@@ -112,26 +120,32 @@ def test_a_removed_account_is_gone(place: Place) -> None:
     place.ask("PUT", ADDRESS, ACCOUNT)
     for _ in range(2):
         place.ask("DELETE", ADDRESS, status=204)
-    assert place.get(ADDRESS) == NOTHING
+    assert shown(place) == NOTHING
     place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "no_account")
 
 
 def test_without_an_app_key_nothing_can_be_entered(tmp_path: Path, site: FakeOpenSubtitles) -> None:
     for place in at(tmp_path, site, key=None):
-        assert place.get(ADDRESS) == NOTHING | {"problem": "no_app_key"}
+        assert shown(place) == NOTHING | {"problem": "no_app_key"}
         place.refused("PUT", ADDRESS, ACCOUNT, 409, "no_app_key")
-        place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "no_app_key")
+        place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "no_account")
         assert site.accounts == []
 
 
 def test_a_search_answers_without_the_link(place: Place) -> None:
     place.ask("PUT", ADDRESS, ACCOUNT)
     found = place.search()
-    assert found.keys() == {"id", "expires_at", "downloads_left", "downloads_limit", "items"}
-    assert (found["downloads_left"], found["downloads_limit"]) == (98, 100)
+    assert found.keys() == {"id", "expires_at", "sites", "items"}
+    assert found["sites"] == [
+        {
+            **{"id": "opensubtitlescom", "name": "OpenSubtitles.com", "left": 98, "limit": 100},
+            **{"problem": None, "retry_at": None},
+        }
+    ]
     assert found["items"] == [
         {
-            "id": "11",
+            "id": "opensubtitlescom:11",
+            "site": "OpenSubtitles.com",
             "release": "A.Release",
             "fit": "other",
             "title_only": False,
@@ -192,12 +206,12 @@ def test_a_refused_account_is_marked_and_not_used_again(place: Place) -> None:
     place.ask("PUT", ADDRESS, ACCOUNT)
     fail(place, FailureKind.AUTH)
     assert place.search(status=424)["error"]["code"] == "auth"
-    assert place.get(ADDRESS) == NOTHING | {"user_name": "ann", "problem": "auth"}
+    assert shown(place) == NOTHING | {"user_name": "ann", "problem": "auth"}
     place.site.failure = None
     place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "auth")
     assert place.site.calls == 1
     place.ask("PUT", ADDRESS, ACCOUNT)
-    assert place.get(ADDRESS)["problem"] is None
+    assert shown(place)["problem"] is None
     place.search()
 
 
@@ -209,7 +223,7 @@ def test_a_failure_is_not_an_empty_result(place: Place, kind: FailureKind, retry
     fail(place, kind)
     error = place.search(status=424)["error"]
     assert (error["code"], error["retryable"], "retry_at" in error) == (kind, retryable, False)
-    assert place.get(ADDRESS)["problem"] is None
+    assert shown(place)["problem"] is None
     place.site.failure = None
     place.site.candidates = []
     assert place.search()["items"] == []
@@ -218,8 +232,8 @@ def test_a_failure_is_not_an_empty_result(place: Place, kind: FailureKind, retry
 def test_a_password_that_cannot_be_read_must_be_entered_again(place: Place, tmp_path: Path) -> None:
     place.ask("PUT", ADDRESS, ACCOUNT)
     with closing(sqlite3.connect(tmp_path / "config/submon.db")) as database, database:
-        database.execute("UPDATE provider_account SET password = x'00'")
-    assert place.get(ADDRESS)["problem"] == "password_lost"
+        database.execute("UPDATE provider SET secret = x'00'")
+    assert shown(place)["problem"] == "password_lost"
     place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "password_lost")
 
 
@@ -241,7 +255,7 @@ def test_one_sign_in_at_a_time_and_other_requests_go_on(
     with ThreadPoolExecutor(3) as pool:
         waiting = [pool.submit(place.client.put, f"/api/v1{ADDRESS}", json=ACCOUNT) for _ in range(3)]
         assert inside.acquire(timeout=10)
-        assert place.get(ADDRESS) == NOTHING
+        assert shown(place) == NOTHING
         go_on.set()
         assert [each.result().status_code for each in waiting] == [200] * 3
     assert most == [1, 1, 1]
@@ -249,8 +263,8 @@ def test_one_sign_in_at_a_time_and_other_requests_go_on(
 
 def test_waiting_for_a_turn_has_a_limit(place: Place, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(account_module, "SIGN_IN_LIMIT", 0.05)
-    accounts: Accounts = place.client.app.state.service.accounts  # type: ignore[attr-defined]
-    with accounts._asking:
+    account = service_of(place.client).sites.account("opensubtitlescom")
+    with account._asking:
         place.refused("PUT", ADDRESS, ACCOUNT, 424, "transient")
 
 
@@ -262,32 +276,32 @@ def test_an_account_removed_while_it_signs_in_stays_removed(
 
     monkeypatch.setattr(place.site, "quota", remove)
     place.refused("PUT", ADDRESS, ACCOUNT, 409, "no_account")
-    assert place.get(ADDRESS) == NOTHING
+    assert shown(place) == NOTHING
 
 
 def test_the_connection_of_an_account_removed_meanwhile_is_not_kept(
     place: Place, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     place.ask("PUT", ADDRESS, ACCOUNT)
-    accounts: Accounts = place.client.app.state.service.accounts  # type: ignore[attr-defined]
-    accounts._open = None
+    account = service_of(place.client).sites.account("opensubtitlescom")
+    account._open = None
     real = place.site.connect
 
-    def remove_and_connect(**values: Any) -> Any:
+    def remove_and_connect(*values: Any) -> Any:
         place.ask("DELETE", ADDRESS, status=204)
-        return real(**values)
+        return real(*values)
 
-    monkeypatch.setattr(accounts, "_connect", remove_and_connect)
+    monkeypatch.setattr(account, "site", replace(account.site, connect=remove_and_connect))
     place.search()
-    assert accounts._open is None
+    assert account._open is None
 
 
 def test_removing_does_not_wait_for_a_request(place: Place) -> None:
     place.ask("PUT", ADDRESS, ACCOUNT)
-    accounts: Accounts = place.client.app.state.service.accounts  # type: ignore[attr-defined]
-    with accounts._asking:
+    account = service_of(place.client).sites.account("opensubtitlescom")
+    with account._asking:
         place.ask("DELETE", ADDRESS, status=204)
-    assert place.get(ADDRESS) == NOTHING
+    assert shown(place) == NOTHING
 
 
 @pytest.mark.parametrize(
@@ -363,7 +377,7 @@ def test_nothing_secret_is_shown_by_the_real_adapter(
     answers(web)
     for place in at(tmp_path, None):
         place.ask("PUT", ADDRESS, ACCOUNT, status=status)
-        place.get(ADDRESS)
+        shown(place)
         if status == 200:
             [item] = place.search()["items"]
             assert (item["language"], item["title_only"], item["fit"]) == ("es-419", False, "other")

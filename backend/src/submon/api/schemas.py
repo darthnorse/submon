@@ -40,6 +40,7 @@ from submon.library.titles import LaneProblem, Place, Show
 from submon.names.tags import known_languages
 from submon.profiles.coverage import Tally
 from submon.profiles.model import CoverageReason
+from submon.providers.sites import Needs
 from submon.servers.base import ErrorCode
 from submon.servers.user_sign_in import WithUsers
 from submon.worker.schedule import Schedule, TimingCheck
@@ -978,19 +979,32 @@ class ReviewPage(Part[ReviewItem]):
 
 
 class ProviderBody(BaseModel):
-    user_name: Name
-    password: Annotated[Secret, Field(min_length=1, max_length=1000)]
+    """What the site `needs`: an account, only a key as `secret`, or nothing."""
+
+    user_name: Name | None = None
+    secret: Annotated[Secret, Field(min_length=1, max_length=1000)] | None = None
     vip: bool = False
     """VIP accounts have an address of their own."""
 
 
 class ProviderItem(BaseModel):
+    id: str
+    name: str
+    address: str
+    media: list[Literal["movie", "episode"]]
+    needs: Needs
+    has_limit: bool
+    """It allows only so many downloads a day."""
+    is_on: bool
     problem: Literal["no_app_key"] | AccountProblem | None
     """`no_app_key`: this SubMon cannot use the provider, so there is nothing to fill in. `auth`: it refused
-    the account. `password_lost`: the stored password can no longer be read."""
+    the account or key. `password_lost`: the stored one can no longer be read."""
     user_name: str | None
-    """None without a stored account."""
     vip: bool
+
+
+class ProviderList(BaseModel):
+    items: list[ProviderItem]
 
 
 class SearchBody(BaseModel):
@@ -1003,6 +1017,8 @@ class FoundItem(BaseModel):
     fit: Fit
     """Why it stands where it does. `hash`: the provider knows it for a file with the same fingerprint.
     `file`: it only has the same name. Then the same release, the same source, or nothing of that."""
+    site: str
+    """The name of the one that has it."""
     title_only: bool
     """The provider gives no id for it, so only the title says that it is the right film or show."""
     language: str
@@ -1018,20 +1034,30 @@ class FoundItem(BaseModel):
     downloads: int | None
 
 
+class SiteAnswer(BaseModel):
+    id: str
+    name: str
+    left: int | None
+    """Downloads, as the site counts them, also for other apps."""
+    limit: int | None
+    problem: Literal["transient", "rate_limit", "auth", "permanent", "no_app_key", "password_lost"] | None
+    """Why its results are not here."""
+    retry_at: datetime | None
+
+
 class SearchItem(BaseModel):
     id: str
     expires_at: datetime
     """From then on a result can no longer be used."""
-    downloads_left: int | None
-    """As the provider counts them, also for other apps."""
-    downloads_limit: int | None
+    sites: list[SiteAnswer]
+    """Those that were asked."""
     items: list[FoundItem]
     """The best first."""
 
 
 class DownloadBody(BaseModel):
     search_id: Annotated[Text, StringConstraints(max_length=100)]
-    result_id: Annotated[Text, StringConstraints(max_length=100)]
+    result_id: Annotated[Text, StringConstraints(max_length=200)]
 
 
 class AnswerBody(BaseModel):

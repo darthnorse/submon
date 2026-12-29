@@ -1,5 +1,5 @@
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from uuid import uuid4
@@ -35,8 +35,8 @@ from submon.api.routes import (
 from submon.api.schemas import ErrorBody
 from submon.api.service import API, Files, Service
 from submon.config import Config, ConfigError
-from submon.downloads.accounts import Connect
 from submon.library.folders import Looks
+from submon.providers.sites import SITES, Site
 from submon.servers.plex_account import PlexHosts
 
 _OPEN = {
@@ -65,14 +65,14 @@ def create_app(
     files: Files | None = None,
     worker: bool = True,
     plex: PlexHosts = _PLEX,
-    connect: Connect | None = None,
+    sites: Sequence[Site] = SITES,
 ) -> FastAPI:
     """Without `files`, no folder can be opened for writing.
 
     `worker=False` is for tests: the worker is there, but does nothing by itself. So are another `plex`
-    and `connect`, which stands for OpenSubtitles.com.
+    and other `sites`, which stand for the real ones.
     """
-    service = Service(config, worker=worker, files=files, connect=connect)
+    service = Service(config, worker=worker, files=files, sites=sites)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

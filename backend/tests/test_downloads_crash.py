@@ -32,10 +32,10 @@ from submon.db.models import (
     TimingCheck,
 )
 from submon.downloads import run
-from submon.downloads.accounts import Accounts
 from submon.downloads.permission import LibraryFiles
 from submon.downloads.queue import Downloads
 from submon.downloads.search import Found, Results, Video
+from submon.downloads.sites import Sites
 from submon.files import primitives
 from submon.files.journal import Journal
 from submon.language import detect_language
@@ -110,8 +110,17 @@ class Place:
             def take(self, *_: str) -> Found:
                 return found
 
-            def wait_for_download(self) -> float:
+            def wait_for_download(self, _: str) -> float:
                 return 0.0
+
+            def busy(self) -> list[str]:
+                return []
+
+            def waits(self, *_: object) -> dict[str, None]:
+                return {"site": None}
+
+            def hold(self, _: str) -> None:
+                return None
 
             def fetch(self, *_: object, **__: object) -> bytes:
                 burn()
@@ -124,7 +133,7 @@ class Place:
             files = LibraryFiles(self.folder / "config" / "journals")
             files.recover(1)
             site = Site()
-            yield Downloads(sessions, cast(Accounts, site), cast(Results, site), files)
+            yield Downloads(sessions, cast(Sites, site), cast(Results, site), files)
 
     def rows(self) -> tuple[Download | None, list[str], bool]:
         """The download, its events, and whether the library lists its file."""

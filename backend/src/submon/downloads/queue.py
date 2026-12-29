@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 from time import monotonic
 from typing import Any, Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -28,7 +28,7 @@ from submon.db.models import (
     shown,
 )
 from submon.downloads import run
-from submon.downloads.accounts import Accounts, Refused, wait_after
+from submon.downloads.accounts import Asker, Refused, wait_after
 from submon.downloads.automatic import Automatic
 from submon.downloads.batches import (
     UNUSABLE,
@@ -40,6 +40,7 @@ from submon.downloads.batches import (
     still_wanted,
     take_answered,
     try_another,
+    was_tried,
 )
 from submon.downloads.checks import Checks, read_beside
 from submon.downloads.place import (
@@ -68,6 +69,7 @@ from submon.downloads.run import (
 from submon.downloads.search import Found, Results
 from submon.downloads.server_subtitles import ServerSubtitles
 from submon.downloads.siblings import confirmed_by_another, confirmed_by_this
+from submon.downloads.sites import Sites
 from submon.downloads.standing import is_standing, scan_beside
 from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
@@ -134,7 +136,7 @@ class Downloads:
     def __init__(
         self,
         sessions: sessionmaker[Session],
-        accounts: Accounts,
+        sites: Sites,
         results: Results,
         files: Files,
         *,
@@ -142,7 +144,7 @@ class Downloads:
     ) -> None:
         """`on_change` is called after a file was saved or removed."""
         self._sessions = sessions
-        self._accounts = accounts
+        self._sites = sites
         self._results = results
         self._files = files
         self._on_change = on_change
@@ -152,7 +154,7 @@ class Downloads:
         self.checks = Checks(sessions, files, self._stopping, wake=self._wake.set, on_change=on_change)
         """Of subtitles that are there already. They wait for the downloads."""
         self.batches = Batches(
-            *(sessions, accounts, results, self._add, self._stopping),
+            *(sessions, sites, results, self._add, self._stopping),
             wake=self._wake.set,
         )
         """They wait for all that the owner asked for one by one."""
@@ -233,7 +235,7 @@ class Downloads:
                 "same_file": candidate.same_file,
             },
             asked_at=datetime.now(UTC),
-            retry_at=_in(wait) if (wait := self._accounts.wait_for_download()) else None,
+            retry_at=_in(wait) if (wait := self._sites.wait_for_download(candidate.provider)) else None,
         )
         db.add(row)
         db.flush()
@@ -385,11 +387,12 @@ class Downloads:
         """Takes one download as far as it goes. False when there is none."""
         now = monotonic()
         held = [id for id, until in self._not_before.items() if until > now]
-        ready = [DownloadState.SAVING, DownloadState.CHECKING]
-        if not self._accounts.wait_for_download():
-            ready.append(DownloadState.WAITING)
+        may_fetch = and_(
+            Download.state == DownloadState.WAITING, Download.provider.not_in(self._sites.busy())
+        )
+        goes_on = Download.state.in_((DownloadState.SAVING, DownloadState.CHECKING))
         with self._sessions() as db:
-            waiting = select(Download.id).where(Download.state.in_(ready), Download.id.not_in(held))
+            waiting = select(Download.id).where(or_(goes_on, may_fetch), Download.id.not_in(held))
             id = db.scalar(waiting.order_by(Download.id).limit(1))
         if id is None or self._stopping.is_set():
             return False
@@ -446,19 +449,19 @@ class Downloads:
         if not self._store(id, when=DownloadState.WAITING, state=DownloadState.FETCHING, retry_at=None):
             return
         try:
-            content = self._accounts.fetch(found.candidate, within=_FETCH_LIMIT)
+            content = self._sites.fetch(found.candidate, within=_FETCH_LIMIT, asker=self._asker_of(id))
         except Refused as refused:
             raise Ended(refused.code, failed=True) from None
         except ProviderFailure as failure:
             retry_at = None
             if failure.kind is FailureKind.RATE_LIMIT:
                 retry_at = _in(wait_after(failure))
-                others = update(Download).where(Download.state == DownloadState.WAITING)
+                others = update(Download).where(
+                    Download.state == DownloadState.WAITING, Download.provider == row.provider
+                )
                 write_surely(
                     self._sessions, self._stopping, lambda db: db.execute(others.values(retry_at=retry_at))
                 )
-            if failure.kind is FailureKind.TRANSIENT:
-                self.batches.note_unfetched(id)
             raise Ended(failure.kind.value, failed=True, retry_at=retry_at) from None
         except OperationalError as error:
             # The provider's handle is used up, so this one cannot be tried again.
@@ -467,13 +470,14 @@ class Downloads:
         if len(content) > MAX_BYTES:
             raise Ended("too_large")
         self._store(id, state=DownloadState.CHECKING, content=content)
-        self.batches.note_fetched()
 
     def _check(self, id: int) -> None:
         row, place = self._read(id)
         with self._sessions() as db:
             is_automatic = batch_of(db, id) is not None
         content = row.content or b""
+        if is_automatic and self._go_on_after_same(id):
+            return
         ending = run.read_subtitle(content).kind
         require_video(self._sessions, place)
         detected = self._checkers.detect(content)
@@ -521,6 +525,45 @@ class Downloads:
         write_surely(self._sessions, self._stopping, store)
         if timing and timing.verdict is Verdict.CORRECTED:
             self._settle_others(id)
+
+    def _asker_of(self, id: int) -> Asker:
+        with self._sessions() as db:
+            gap = gap_of(db, id)
+            if gap is None:
+                return "owner"
+            return "automation" if is_standing(db, gap) else "batch"
+
+    def _go_on_after_same(self, id: int) -> bool:
+        """Whether its gap tried the same text already, from another site. That answer stands."""
+        same = False
+
+        def end(db: Session) -> None:
+            nonlocal same
+            lock_writes(db)
+            row, gap = _get(db, id), gap_of(db, id)
+            same = row.state is DownloadState.CHECKING and gap is not None and was_tried(db, gap, row)
+            if same and gap:
+                _end(row, DownloadState.REFUSED, "same_text")
+                db.flush()
+                try_another(db, gap)
+
+        write_surely(self._sessions, self._stopping, end)
+        return same
+
+    def leave(self, site: str) -> None:
+        """The owner switched the site off. What was to be fetched there goes back to its gap, or ends."""
+        with self._sessions.begin() as db:
+            lock_writes(db)
+            waiting = select(Download).where(
+                Download.state == DownloadState.WAITING, Download.provider == site
+            )
+            for row in db.scalars(waiting).all():
+                self._found.pop(row.id, None)
+                if gap_of(db, row.id):
+                    db.delete(row)
+                else:
+                    _end(row, DownloadState.FAILED, "no_account")
+        self.batches.go_on()
 
     def _heard_of(self, place: Place) -> Heard:
         heard = self._heard.setdefault(place.seen, {})

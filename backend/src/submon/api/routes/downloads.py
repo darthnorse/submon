@@ -21,6 +21,7 @@ from submon.api.schemas import (
     Page,
     SearchBody,
     SearchItem,
+    SiteAnswer,
     TimingCheckBody,
     TimingCheckItem,
     TimingItem,
@@ -85,9 +86,18 @@ def search_for_file(id: Id, body: SearchBody, results: Searching) -> SearchItem:
     return SearchItem(
         id=search.id,
         expires_at=search.expires_at,
-        downloads_left=search.quota.remaining if search.quota else None,
-        downloads_limit=search.quota.limit if search.quota else None,
-        items=[_item(found) for found in search.found],
+        sites=[
+            SiteAnswer.model_validate(
+                {
+                    **{"id": id, "name": results.sites.name_of(id)},
+                    "left": said.quota.remaining if said.quota else None,
+                    "limit": said.quota.limit if said.quota else None,
+                    **{"problem": said.problem, "retry_at": said.retry_at},
+                }
+            )
+            for id, said in search.answers.said.items()
+        ],
+        items=[_item(found, results.sites.name_of(found.candidate.provider)) for found in search.found],
     )
 
 
@@ -254,10 +264,11 @@ def download_item(row: Download) -> DownloadItem:
     )
 
 
-def _item(found: Found) -> FoundItem:
+def _item(found: Found, site: str) -> FoundItem:
     candidate = found.candidate
     return FoundItem(
-        id=candidate.id,
+        id=found.id,
+        site=site,
         release=found.release,
         fit=found.fit,
         title_only=found.title_only,

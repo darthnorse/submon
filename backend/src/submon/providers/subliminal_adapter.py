@@ -417,6 +417,9 @@ class _SubliminalAdapter:
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         return None
 
+    def prove(self, *, timeout: float) -> None:
+        pass
+
     def _candidate(self, subtitle: Any, video: Video, end: float) -> Candidate:
         """After `end` its name is no longer read, so nothing is known of what it matches."""
         hearing_impaired, forced = self._flags(subtitle)
@@ -526,6 +529,9 @@ class _OpenSubtitles(_SubliminalAdapter):
             return Quota(
                 data["remaining_downloads"], data["allowed_downloads"], _moment(reset) if reset else None
             )
+
+    def prove(self, *, timeout: float) -> None:
+        self.quota(timeout=timeout)
 
     def _find(self, video: Video, languages: set[Any]) -> list[Any]:
         """The VIP address refuses searches without a login."""

@@ -208,7 +208,7 @@ def main() -> None:
 
         def new_submon() -> uvicorn.Server:
             files = LibraryFiles(config.journals)
-            app = create_app(config, files=files, plex=plex_tv.hosts, connect=site.connect)
+            app = create_app(config, files=files, plex=plex_tv.hosts, sites=site.sites)
             return uvicorn.Server(uvicorn.Config(app, ws="none", log_level="warning", access_log=False))
 
         def service_of(server: uvicorn.Server) -> Service:

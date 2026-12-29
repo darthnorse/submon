@@ -9,7 +9,7 @@ from sqlalchemy import insert, select, update
 
 from api import service_of, sessions_of
 from gen.subtitles import to_srt, translate_cues
-from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf, candidate
+from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf, candidate, end_waits
 from submon.db.models import (
     Actor,
     Batch,
@@ -85,9 +85,7 @@ def later(shelf: Shelf, hours: float) -> None:
             item.first_try = item.first_try and item.first_try - by
         for batch in db.scalars(select(Batch)):
             batch.retry_at = batch.retry_at and batch.retry_at - by
-    accounts = service_of(shelf.client).accounts
-    accounts._pauses.clear()
-    accounts._left = None
+    end_waits(shelf)
     work(shelf)
 
 
@@ -348,7 +346,7 @@ def test_a_site_that_is_away_uses_up_no_try(shelf: Shelf, kind: FailureKind) -> 
         later(shelf, 48)
     assert (item(shelf).state, item(shelf).tries) == (ItemState.WAITING, 0)
     shelf.site.failure = None
-    shelf.ask("PUT", "/providers/opensubtitles", {"user_name": "ann", "password": shelf.site.accepted})
+    shelf.ask("PUT", "/providers/opensubtitlescom", {"user_name": "ann", "secret": shelf.site.accepted})
     later(shelf, 1.1)
     assert set(shelf.beside) == {SAVED}
 

@@ -89,6 +89,8 @@ class ProviderFailure(Exception):
         super().__init__(message)
         self.kind = kind
         self.retry_after = retry_after
+        self.site: str | None = None
+        """The name of the site, for telling the owner."""
 
 
 class ProviderAdapter(Protocol):
@@ -102,6 +104,9 @@ class ProviderAdapter(Protocol):
     def fetch(self, candidate: Candidate, *, timeout: float) -> bytes: ...
 
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None: ...
+
+    def prove(self, *, timeout: float) -> None:
+        """Raises ProviderFailure when the site does not accept what it was connected with."""
 
 
 def base_language(tag: str) -> str:

@@ -3,7 +3,7 @@
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePath
 
 from gen.dialogue import LINES
@@ -21,6 +21,7 @@ from submon.providers.base import (
     Work,
     base_language,
 )
+from submon.providers.sites import OPENSUBTITLES, Credentials, Site
 
 PROVIDER = "opensubtitlescom"
 REFUSED_PASSWORD = "wrong"  # noqa: S105
@@ -80,8 +81,12 @@ class FakeSubtitleSite:
     is_empty: bool = False
     """It has nothing yet for any video."""
 
-    def connect(self, *, api_key: str, username: str, password: str, vip: bool) -> _Account:
-        return _Account(self, password)
+    @property
+    def sites(self) -> tuple[Site, ...]:
+        return (replace(OPENSUBTITLES, connect=self.connect),)
+
+    def connect(self, credentials: Credentials, app_key: str | None) -> _Account:
+        return _Account(self, credentials.secret or "")
 
 
 @dataclass
@@ -170,6 +175,9 @@ class _Account:
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
         self._sign_in()
         return Quota(max(0, ALLOWANCE - self.site.used), ALLOWANCE, None)
+
+    def prove(self, *, timeout: float) -> None:
+        self._sign_in()
 
     def _sign_in(self) -> None:
         if self.password == REFUSED_PASSWORD:

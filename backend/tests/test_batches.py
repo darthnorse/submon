@@ -13,7 +13,7 @@ from sqlalchemy.exc import OperationalError
 
 from api import service_of, sessions_of
 from gen.subtitles import make_cues, to_srt, translate_cues
-from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf, candidate
+from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf, account_of, candidate, end_waits
 from submon.api.routes import batches as batch_routes
 from submon.db.models import (
     Actor,
@@ -98,7 +98,7 @@ def again(shelf: Shelf) -> None:
     with sessions_of(shelf.client).begin() as db:
         db.execute(update(BatchItem).values(retry_at=None))
         db.execute(update(Batch).values(retry_at=None))
-    service_of(shelf.client).accounts._pauses.clear()
+    end_waits(shelf)
 
 
 def work(shelf: Shelf) -> dict[str, Any]:
@@ -553,7 +553,7 @@ def test_the_allowance_ends_in_the_middle(shelf: Shelf) -> None:
     assert shelf.get("/progress")["subtitles"] == 0
     asked = len(shelf.site.asked)
     # After a restart nothing but the database knows of it.
-    service_of(shelf.client).accounts._pauses.clear()
+    end_waits(shelf)
     work(shelf)
     assert (len(shelf.site.asked), fetched) == (asked, ["sv1", "es1"])
     assert all(each["error"] != "rate_limit" for each in shelf.get("/downloads", file=shelf.file)["items"])
@@ -566,8 +566,7 @@ def test_the_allowance_ends_in_the_middle(shelf: Shelf) -> None:
 
 
 def test_an_allowance_that_a_download_by_hand_used_up(shelf: Shelf) -> None:
-    accounts = service_of(shelf.client).accounts
-    accounts._pauses["download"] = account_module.monotonic() + 3600
+    account_of(shelf)._pauses["download"] = account_module.monotonic() + 3600
     start(shelf)
     work(shelf)
     assert (newest(shelf)["held_by"], shelf.site.asked) == ("rate_limit", [])
@@ -714,7 +713,7 @@ def test_an_account_that_is_refused(shelf: Shelf) -> None:
     work(shelf)
     assert newest(shelf)["held_by"] == "auth"
     shelf.site.accepted = right
-    shelf.ask("PUT", "/providers/opensubtitles", {"user_name": "ann", "password": right})
+    shelf.ask("PUT", "/providers/opensubtitlescom", {"user_name": "ann", "secret": right})
     assert {each["outcome"] for each in work(shelf).values()} == {"saved"}
 
 
@@ -812,7 +811,11 @@ def test_a_season_has_only_its_own_episodes(shelf: Shelf) -> None:
 
 def test_what_is_left_of_the_allowance(shelf: Shelf) -> None:
     shelf.site.allowance = Quota(12, 1000, None)
-    assert shelf.get("/providers/opensubtitles/allowance") == {"left": 12, "limit": 1000, "resets_at": None}
+    assert shelf.get("/providers/opensubtitlescom/allowance") == {
+        "left": 12,
+        "limit": 1000,
+        "resets_at": None,
+    }
 
 
 def test_the_thread_wakes_up_when_something_was_put_off(shelf: Shelf) -> None:
@@ -880,7 +883,8 @@ def test_one_by_hand_during_the_search_is_not_fetched_twice(shelf: Shelf) -> Non
     start(shelf, languages=["sv"])
 
     def meanwhile(*args: Any, **kwargs: Any) -> Any:
-        shelf.ask("POST", "/downloads", {"search_id": by_hand["id"], "result_id": "sv2"}, status=202)
+        body = {"search_id": by_hand["id"], "result_id": "opensubtitlescom:sv2"}
+        shelf.ask("POST", "/downloads", body, status=202)
         return search(*args, **kwargs)
 
     shelf.site.search = meanwhile  # type: ignore[method-assign]
