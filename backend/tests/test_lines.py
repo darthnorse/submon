@@ -135,7 +135,7 @@ def test_the_reading_of_the_lines_can_end_too(
         return []
 
     monkeypatch.setattr(lines_module, "shown_lines", slowly)
-    monkeypatch.setattr(lines_module, "monotonic", lambda: clock[0], raising=False)
+    monkeypatch.setattr(lines_module, "monotonic", lambda: clock[0])
     with pytest.raises(Cancelled if ending == "stop" else MediaError):
         lines_near(video, info, AT, SECONDS, timeout=30, cancel=cancel)
     assert len(read) == 1

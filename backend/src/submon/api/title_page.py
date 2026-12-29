@@ -55,7 +55,7 @@ from submon.kinds import CoverageStatus, Form, Match, MediaKind, OnServer
 from submon.library.connection import the_server
 from submon.library.languages import as_found, is_picture, resolve_language
 from submon.library.titles import common_folders
-from submon.media import EXTRACT_AS
+from submon.media import is_extractable
 from submon.names.tags import base_of
 from submon.profiles.assign import picked_profile
 from submon.profiles.coverage import (
@@ -355,7 +355,7 @@ def _track_item(track: Track) -> TrackItem:
         title=track.title,
         form=track.form,
         is_text=track.is_text,
-        is_readable=track.codec in EXTRACT_AS,
+        is_readable=is_extractable(track.codec),
         is_default=track.is_default,
         commentary=is_commentary(track.title),
     )

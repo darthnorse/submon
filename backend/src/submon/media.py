@@ -24,6 +24,10 @@ _LONGEST_TAG = 500
 _IMAGE_CODECS = frozenset({"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"})
 
 
+def is_extractable(codec: str) -> bool:
+    return codec in EXTRACT_AS
+
+
 @dataclass(frozen=True)
 class AudioTrack:
     index: int
@@ -52,7 +56,7 @@ class SubtitleTrack:
 
     @property
     def is_extractable(self) -> bool:
-        return self.codec in EXTRACT_AS
+        return is_extractable(self.codec)
 
 
 @dataclass(frozen=True)
