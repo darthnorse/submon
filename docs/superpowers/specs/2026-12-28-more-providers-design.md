@@ -1,6 +1,6 @@
 # More subtitle sites
 
-Status: proposed, waiting for the owner.
+Status: approved by the owner, 2026-12-28, with the four proposals at the end as they stand.
 
 ## Intent
 
