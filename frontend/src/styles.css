@@ -2423,6 +2423,105 @@ dialog > * + * {
   margin-top: 14px;
 }
 
+.watch {
+  width: min(760px, calc(100vw - 32px));
+  overscroll-behavior: contain;
+}
+.watch .choice legend {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.watch h2 {
+  overflow-wrap: anywhere;
+}
+.picture {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  max-height: 50dvh;
+  margin-inline: auto;
+  overflow: hidden;
+  background: #000000;
+  container-type: size;
+}
+.picture > video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.picture > * + * {
+  position: absolute;
+  inset: 0;
+}
+.shown {
+  display: flex;
+  flex-direction: column;
+  justify-content: end;
+  gap: 2px;
+  padding: 0 4% 3%;
+  color: #ffffff;
+  font-size: max(0.9375rem, 6cqh);
+  line-height: 1.3;
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.shown span {
+  padding: 1px 6px;
+  background: rgb(0 0 0 / 0.72);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.picture > .play {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: #ffffff;
+}
+.picture > .play:focus-visible {
+  outline-offset: -4px;
+  outline-color: #ffffff;
+}
+.play svg {
+  box-sizing: content-box;
+  padding: 10px;
+  background: rgb(0 0 0 / 0.6);
+}
+.no-picture {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  padding: 16px;
+  background: var(--raised);
+  text-align: center;
+  overflow-y: auto;
+}
+.watch > .time {
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.places-of,
+.moving,
+.moved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.watch > .note:empty {
+  display: none;
+}
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.moved {
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 73.75rem) {
   .split {
     grid-template-columns: minmax(0, 1fr) 310px;

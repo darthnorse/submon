@@ -17,6 +17,7 @@ import { Heading } from "./components/Heading";
 import "./components/signOut";
 import { isolated, plural } from "./components/text";
 import { useTheme } from "./components/theme";
+import { WatchProvider } from "./components/Watch";
 
 interface Page {
   path: string;
@@ -79,15 +80,17 @@ function Shell() {
     // The address stays, so that signing in leads back to the page.
     if (session.state === "signed_out") return <SignIn />;
     return (
-      <Routes>
-        <Route path="/" element={<Start />} />
-        <Route path="/setup/:step?" element={<Setup />} />
-        <Route path="/review" element={<Review />} />
-        {PAGES.map(({ path, Content }) => (
-          <Route key={path} path={`${path}/*`} element={<Content />} />
-        ))}
-        <Route path="*" element={<NotFound />} />
-      </Routes>
+      <WatchProvider>
+        <Routes>
+          <Route path="/" element={<Start />} />
+          <Route path="/setup/:step?" element={<Setup />} />
+          <Route path="/review" element={<Review />} />
+          {PAGES.map(({ path, Content }) => (
+            <Route key={path} path={`${path}/*`} element={<Content />} />
+          ))}
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </WatchProvider>
     );
   }
 

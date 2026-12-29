@@ -94,8 +94,22 @@ export function isOff({ offset, scale, reference }: Pick<Timing, "offset" | "sca
     : `The timing does not match ${against}.`;
 }
 
+/** Empty when they left it where it was. */
+export const movedByHand = (moved: Timing["moved"]) => {
+  const by = Math.abs(moved ?? 0);
+  return by < LEAST_SHIFT
+    ? ""
+    : `You moved the text ${by.toFixed(1)} seconds ${(moved ?? 0) > 0 ? "later" : "earlier"}.`;
+};
+
 /** What was done to the timing, and what it was compared with. */
-export function timingSaid({ verdict, reference, suggestion, too_few_lines, ...shift }: Timing): string {
+export function timingSaid(timing: Timing): string {
+  const byHand = movedByHand(timing.moved);
+  if (byHand && timing.verdict === "not_checked") return byHand;
+  return `${checkSaid(timing)}${byHand && ` ${byHand}`}`;
+}
+
+function checkSaid({ verdict, reference, suggestion, too_few_lines, ...shift }: Timing): string {
   if (verdict === "not_checked") return "Timing not checked when it was saved.";
   const against = reference && REFERENCES[reference];
   if (verdict === "already_synced") return `Timing checked: it matches ${against}.`;

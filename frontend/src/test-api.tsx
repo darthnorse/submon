@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { vi } from "vitest";
 import { type Batch, type Download, type Gaps, type Progress, type Provider, queryClient } from "./api";
+import { WatchProvider } from "./components/Watch";
 
 /** `query` is only for the one who answers. */
 export type Asked = Sent & { query: Record<string, string> };
@@ -167,7 +168,9 @@ export const address = {
 };
 
 export const show = (content: ReactNode, at = "/") => {
-  router = createMemoryRouter([{ path: "*", element: content }], { initialEntries: [at] });
+  router = createMemoryRouter([{ path: "*", element: <WatchProvider>{content}</WatchProvider> }], {
+    initialEntries: [at],
+  });
   return render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />

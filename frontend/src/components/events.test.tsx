@@ -210,6 +210,12 @@ test("something of a kind that the page does not know well still has its file", 
   expect(text).not.toContain("something_new");
 });
 
+test("a text that the owner moved is told as such", () => {
+  const kind = "subtitle_retimed";
+  const detail = { type: "subtitle", path: "a.srt", timing: "not_checked", moved: 1.3 };
+  expect(opened({ kind, actor: "owner", detail })).toContain("You moved the text 1.3 seconds later.");
+});
+
 test("a saved subtitle says what was done to its timing, and against what", () => {
   const detail = { type: "subtitle", path: "a.sv.srt", language: "sv", timing: "corrected" };
   const compared = { compared_with: "audio", offset: -2.5, scale: 1 };

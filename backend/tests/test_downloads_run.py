@@ -268,6 +268,7 @@ NOT_CHECKED = {
     "scale": None,
     "suggestion": None,
     "too_few_lines": False,
+    "moved": None,
 }
 
 

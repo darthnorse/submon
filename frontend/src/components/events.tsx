@@ -175,6 +175,7 @@ interface Saved {
   scale?: number;
   suggestion?: Timing["suggestion"];
   too_few_lines?: boolean;
+  moved?: number;
   confirmed?: NonNullable<Download["question"]>;
   replaced?: boolean;
 }
@@ -188,8 +189,8 @@ const CONFIRMED: Record<NonNullable<Saved["confirmed"]>, string> = {
 
 function savedRows(saved: Saved, names: Names): Row[] {
   const { language, timing: verdict, compared_with: reference = null, confirmed, replaced } = saved;
-  const { offset = null, scale = null, suggestion = null, too_few_lines = false } = saved;
-  const timing = verdict && { verdict, reference, offset, scale, suggestion, too_few_lines };
+  const { offset = null, scale = null, suggestion = null, too_few_lines = false, moved = null } = saved;
+  const timing = verdict && { verdict, reference, offset, scale, suggestion, too_few_lines, moved };
   return [
     ...(language ? [["Language", <bdi key="language">{countedName(names, language)}</bdi>] as Row] : []),
     // An older one has the verdict alone.

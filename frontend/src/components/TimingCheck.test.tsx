@@ -137,6 +137,52 @@ test("each text beside the video has a button that names its file, and nothing e
   ).toEqual(["Check timing of Alien (1979).sv.srt", "Check timing of Alien (1979).en.srt"]);
 });
 
+test("each text beside the video can be watched, and is told as moved after that", async () => {
+  const subtitles = [beside(8, "Alien (1979).sv.srt"), beside(10, "Alien (1979).sv.sup", { is_text: false })];
+  const moved = { ...TIMING, verdict: "not_checked", reference: null, offset: null, moved: 1.3 } as const;
+  const answers: Answers = {
+    "GET /files/5/subtitles/8/text": () => [
+      200,
+      { sha256: "a", found: [], corrected: null, check_id: null, video_version: 1, can_move: true },
+    ],
+    "POST /files/5/clips": () => refusal(404, "not_found", "No."),
+  };
+  const { now, onAsked } = open(
+    [],
+    {
+      ...answers,
+      "POST /files/5/subtitles/8/move": () => {
+        now.items = [check("corrected", { timing: moved })];
+        return [200, now.items[0]];
+      },
+    },
+    { subtitles },
+  );
+  await button(/^Watch/);
+  expect(screen.getAllByRole("button", { name: /^Watch/ })).toHaveLength(1);
+  fireEvent.click(await button(/^Watch/));
+  fireEvent.click(await button(/^1 s later/));
+  fireEvent.click(await button(/^Correct the timing/));
+  await waitFor(() =>
+    expect(said()).toMatch(/^Corrected\. You moved the text 1\.3 seconds later\. The original is kept\./),
+  );
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(document.querySelector(".timing [role=status]"));
+  await waitFor(() => expect(onAsked).toHaveBeenCalled());
+});
+
+test.each<[Timing, RegExp]>([
+  [
+    { ...TIMING, moved: -0.4 },
+    /the text was moved 3.0 seconds later. You moved the text 0.4 seconds earlier./,
+  ],
+  [{ ...LIKELY, moved: 0 }, /the text was moved 2.0 seconds earlier. The original is kept/],
+])("a correction that the owner watched: %o", async (timing, words) => {
+  open([check("corrected", { timing })]);
+  await waitFor(() => expect(said()).toMatch(words));
+  expect(said()).not.toContain("not certain");
+});
+
 test("a subtitle that is older than its video says so until its timing was checked", async () => {
   const older = { subtitles: [beside(8, "Alien (1979).sv.srt", { older_than_video: true })] };
   const { now } = open([], { "POST /files/5/timing-checks": () => [202, check("waiting")] }, older);
@@ -305,7 +351,7 @@ test("a check that waits or runs can be cancelled", async () => {
   fireEvent.click(await button(/^Cancel/));
   await button(/Check timing/);
   expect(sent.map(({ path }) => path)).toEqual(["/timing-checks/3/cancel"]);
-  expect(said()).toBe("Check timing of Alien (1979).sv.srt");
+  expect(said()).toBe("Check timing of Alien (1979).sv.srtWatch Alien (1979).sv.srt");
 });
 
 test("a refusal is said, and what is known is asked for again", async () => {

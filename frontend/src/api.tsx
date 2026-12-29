@@ -80,6 +80,9 @@ export type Search = Schemas["SearchItem"];
 export type FoundSubtitle = Schemas["FoundItem"];
 export type Download = Schemas["DownloadItem"];
 export type TimingCheck = Schemas["TimingCheckItem"];
+export type WatchedText = Schemas["WatchedText"];
+export type WatchedLine = Schemas["TextLine"];
+export type ClipItem = Schemas["ClipItem"];
 export type Gaps = Schemas["GapsItem"];
 export type Batch = Schemas["BatchDetail"];
 export type BatchItem = Schemas["BatchItemDetail"];
@@ -275,6 +278,47 @@ export async function noteTimingCheck(check: TimingCheck) {
   const { queryKey } = timingChecksQuery(check.file_id);
   await noteRow(queryKey, check);
   forget({ queryKey });
+}
+
+/** The text of a subtitle as it is when the window opens. It stays the same there, as its shift is judged by it. */
+export const watchedTextQuery = (of: { download: number } | { file: number; subtitle: number }) =>
+  queryOptions({
+    queryKey: ["watched text", of],
+    queryFn: ({ signal }): Promise<WatchedText> =>
+      "download" in of
+        ? ok(api.GET("/api/v1/downloads/{id}/text", { params: { path: { id: of.download } }, signal }))
+        : ok(
+            api.GET("/api/v1/files/{id}/subtitles/{subtitle_id}/text", {
+              params: { path: { id: of.file, subtitle_id: of.subtitle } },
+              signal,
+            }),
+          ),
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+  });
+
+/** One clip, until it is ready. The server forgets it after a while, and then makes it again. `time` tells one
+ * wish for a clip from the next, as each is asked for anew. */
+export function clipQuery(file: number, place: ClipItem["place"], number: number, time: number) {
+  const queryKey = ["clip", file, place, number, time];
+  return queryOptions({
+    queryKey,
+    queryFn: async ({ signal }): Promise<ClipItem> => {
+      const known = queryClient.getQueryData<ClipItem>(queryKey);
+      if (known) {
+        const params = { path: { id: known.id } };
+        try {
+          return await ok(api.GET("/api/v1/clips/{id}", { params, signal }));
+        } catch (error) {
+          if (!(error instanceof ApiProblem && error.code === "not_found")) throw error;
+        }
+      }
+      const params = { path: { id: file } };
+      return ok(api.POST("/api/v1/files/{id}/clips", { params, body: { place, number } }));
+    },
+    refetchInterval: ({ state }) => (state.data?.is_active ? 500 : false),
+    gcTime: 0,
+  });
 }
 
 /** The default one first. */

@@ -463,7 +463,10 @@ test.each<[string, Partial<Download>, string[]]>([
   [
     "the timing",
     { question: "timing_unconfirmed", timing: unsure },
-    ["could not confirm that the timing matches the speech in the video", "play a part of the video"],
+    [
+      "could not confirm that the timing matches the speech in the video",
+      "Watch shows whether the text comes at the right moment. If you save it, you can undo it.",
+    ],
   ],
 ])("a question about %s is asked in words, with an answer for each button", async (_, values, words) => {
   const now = { items: [download({ state: "asking", ...values })] };
@@ -480,6 +483,7 @@ test.each<[string, Partial<Download>, string[]]>([
     },
     now,
   );
+  await button("Watch");
   fireEvent.click(await button("Discard"));
   for (const each of words) expect(state()).toContain(each);
   expect(state()).not.toMatch(/in sync|synced/i);
@@ -519,6 +523,7 @@ test("a likely correction is a choice of its own, which is told as a guess", asy
   );
   const save = await button("Save with this correction");
   expect([...document.querySelectorAll(".download button")].map((each) => plain(each.textContent))).toEqual([
+    "Watch",
     "Save with this correction",
     "Save it as it is",
     "Discard",
@@ -816,6 +821,12 @@ test("the timing is told with what it was compared with", () => {
   );
   expect(timingSaid({ ...TIMING, reference: null, verdict: "not_checked" })).toBe(
     "Timing not checked when it was saved.",
+  );
+  expect(timingSaid({ ...TIMING, reference: null, verdict: "not_checked", moved: 1.3 })).toBe(
+    "You moved the text 1.3 seconds later.",
+  );
+  expect(timingSaid({ ...TIMING, moved: -0.4 })).toMatch(
+    /could not confirm .* You moved the text 0\.4 seconds earlier\.$/,
   );
   expect(timingSaid({ ...TIMING, reference: null })).toBe(
     "SubMon found nothing in the video to compare the timing with.",

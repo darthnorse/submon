@@ -17,6 +17,7 @@ import { Path } from "./Path";
 import { Repair } from "./Repair";
 import { whyNotSaved } from "./reasons";
 import { isolated, parted, when } from "./text";
+import { useWatch } from "./Watch";
 
 type Answer = "save" | "save_corrected" | "discard";
 
@@ -66,7 +67,9 @@ export function DownloadState({ download, names, isOwn, onTouched, onChanged }: 
       <p role="status" ref={said} tabIndex={-1}>
         <Said download={download} />
       </p>
-      {state === "asking" && <Question download={download} names={names} change={change} />}
+      {state === "asking" && (
+        <Question download={download} names={names} change={change} onTouched={onTouched} />
+      )}
       {state === "saved" && (
         <>
           {download.timing && <p>{timingSaid(download.timing)}</p>}
@@ -157,6 +160,7 @@ interface QuestionProps {
   download: Download;
   names: Names;
   change: { busy: boolean; start: (answer: Answer) => void };
+  onTouched: () => void;
 }
 
 type Choices = readonly (readonly [Answer, string])[];
@@ -170,7 +174,8 @@ const WITH_CORRECTION: Choices = [
   ["discard", "Discard"],
 ];
 
-function Question({ download, names, change }: QuestionProps) {
+function Question({ download, names, change, onTouched }: QuestionProps) {
+  const watch = useWatch();
   const { question, timing } = download;
   const isUnsure = timing?.verdict === "unconfirmed";
   const suggestion = timing?.suggestion;
@@ -182,11 +187,19 @@ function Question({ download, names, change }: QuestionProps) {
       )}
       {suggestion && <p>{likelySaid(suggestion)}</p>}
       <p>
-        {isUnsure
-          ? "If you save it, play a part of the video to see whether the text comes at the right moment. You can undo it."
-          : "If you save it, you can undo it."}
+        {isUnsure && "Watch shows whether the text comes at the right moment. "}If you save it, you can undo
+        it.
       </p>
       <div className="buttons">
+        <Button
+          held={change.busy}
+          onClick={() => {
+            onTouched();
+            watch({ kind: "download", download });
+          }}
+        >
+          Watch
+        </Button>
         {(suggestion ? WITH_CORRECTION : CHOICES).map(([answer, text]) => (
           <Button key={answer} held={change.busy} onClick={() => change.start(answer)}>
             {text}

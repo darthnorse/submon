@@ -628,7 +628,7 @@ test.each([
   now = having({ state: "pending", read_before: true, tracks: [] });
   await act(async () => asked.give([200, { state, reason }]));
   expect(await screen.findByRole("button", { name: words })).toBeTruthy();
-  expect(screen.getAllByRole("button", { name: /^(?!Check timing|Scan now)/ })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: /^(?!Check timing|Watch|Scan now)/ })).toHaveLength(1);
 });
 
 const begun: Scan = {

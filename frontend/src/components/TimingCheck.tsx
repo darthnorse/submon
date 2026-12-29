@@ -16,11 +16,21 @@ import {
   type VideoFile,
 } from "../api";
 import { Button } from "./Button";
-import { correctionSaid, isOff, LIKELY_USED, likelySaid, timingSaid, wasMoved } from "./downloads";
+import {
+  correctionSaid,
+  isOff,
+  LIKELY_USED,
+  likelySaid,
+  movedByHand,
+  type Timing,
+  timingSaid,
+  wasMoved,
+} from "./downloads";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
 import { CHECK_PROBLEMS } from "./reasons";
 import { isolated, parted, when } from "./text";
+import { useWatch } from "./Watch";
 
 export const isCheckable = ({ is_text }: SubtitleFile) => is_text;
 
@@ -49,7 +59,7 @@ export function useTimingChecks(file: VideoFile, onChanged: () => void) {
     const known = before.current;
     before.current = new Map(data.map(({ id, state }) => [id, state]));
     const isNew = ({ id, state }: Check) =>
-      known?.has(id) && known.get(id) !== state && (state === "corrected" || state === "undone");
+      known !== null && known.get(id) !== state && (state === "corrected" || state === "undone");
     if (!data.some(isNew)) return;
     forgetCoverage();
     forget({ queryKey: ["lanes"] });
@@ -58,6 +68,7 @@ export function useTimingChecks(file: VideoFile, onChanged: () => void) {
 
   return {
     fileId: file.id,
+    rootId: file.root_id,
     checks: data ?? NONE,
     isKnown: data !== undefined,
     unread: error && { problem: error, retry: () => refetch() },
@@ -112,7 +123,8 @@ interface Props {
 
 /** For one subtitle file: the button, what a check found, and its correction. */
 export function TimingCheck({ timing, subtitle, isUnlisted = false }: Props) {
-  const { fileId, checks, isKnown, mayWrite, rootsUnread } = timing;
+  const { fileId, rootId, checks, isKnown, mayWrite, rootsUnread } = timing;
+  const watch = useWatch();
   const its = checks.filter((check) => check.subtitle_id === subtitle.id && (!isUnlisted || outlasts(check)));
   const [last] = its;
   // A check after a correction does not take its undo away.
@@ -177,6 +189,17 @@ export function TimingCheck({ timing, subtitle, isUnlisted = false }: Props) {
             Check timing <span className="hidden">of {name}</span>
           </Button>
         )}
+        {!last?.is_active && !isUnlisted && (
+          <Button
+            held={act.busy}
+            onClick={() => {
+              isOwn.current = true;
+              watch({ kind: "beside", fileId, rootId, subtitle });
+            }}
+          >
+            Watch <span className="hidden">{name}</span>
+          </Button>
+        )}
       </div>
       {cutOff && (
         <p>
@@ -229,9 +252,7 @@ function Said({ check: { state, timing, error, ended_at, is_active } }: { check:
     case "corrected":
       if (is_active)
         return "Putting the original back. If the folder does not answer now, SubMon goes on by itself once it does.";
-      return `Corrected${ended_at ? ` ${when(ended_at)}` : ""}: the text was ${wasMoved(
-        timing?.suggestion ?? timing ?? { offset: null, scale: null },
-      )}. ${timing?.suggestion ? `${LIKELY_USED} ` : ""}The original is kept.`;
+      return `Corrected${ended_at ? ` ${when(ended_at)}` : ""}${timing ? correctedBy(timing) : "."} The original is kept.`;
     case "undone":
       return `Undone${ended_at ? ` ${when(ended_at)}` : ""}. The original subtitle is back.`;
     case "failed":
@@ -240,6 +261,14 @@ function Said({ check: { state, timing, error, ended_at, is_active } }: { check:
       if (!timing) return null;
       return timing.verdict === "corrected" ? isOff(timing) : timingSaid(timing);
   }
+}
+
+/** What a check knew of it, and what the owner did by hand. */
+function correctedBy({ suggestion, moved, ...timing }: Timing): string {
+  const byHand = movedByHand(moved);
+  if (byHand && !suggestion && timing.verdict !== "corrected") return `. ${byHand}`;
+  const likely = suggestion && moved == null ? ` ${LIKELY_USED}` : "";
+  return `: the text was ${wasMoved(suggestion ?? timing)}.${likely}${byHand && ` ${byHand}`}`;
 }
 
 interface OfferProps {
@@ -256,7 +285,7 @@ function Offer({ check: { timing }, mayWrite, unread }: OfferProps) {
     <>
       <p>
         {suggestion
-          ? `${likelySaid(suggestion)} Play a part of the video afterwards.`
+          ? `${likelySaid(suggestion)} Watch shows whether the text comes at the right moment.`
           : correctionSaid(timing)}{" "}
         The text stays as it is. SubMon keeps the original, so you can undo it.
       </p>
