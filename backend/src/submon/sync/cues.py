@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import pysubs2
 
+from submon.language import decode
+
 type Span = tuple[float, float]
 
 
@@ -77,6 +79,22 @@ class TimedText:
                 body = words + body[own:]
             pieces.append(body)
         return "".join(pieces)
+
+
+def move(span: Span, scale: float, offset: float) -> Span:
+    return max(0.0, span[0] * scale + offset), max(0.0, span[1] * scale + offset)
+
+
+def moved_by(content: bytes, seconds: float) -> bytes:
+    """All its times moved, and each other byte as it was, except in UTF-16. Raises CueError."""
+    if not seconds:
+        return content
+    text = decode(content)
+    if text is None:
+        raise CueError("is not a readable subtitle")
+    timed = TimedText.parse(text)
+    moved = timed.with_spans([move(span, 1.0, seconds) for span in timed.spans()])
+    return with_times_of(moved.encode(), content)
 
 
 def with_times_of(corrected: bytes, original: bytes) -> bytes:

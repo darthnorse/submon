@@ -5,9 +5,9 @@ from enum import StrEnum
 from pathlib import Path
 
 from submon.language import MAX_BYTES, decode
-from submon.media import MediaError, probe
+from submon.media import MediaError, MediaInfo, probe
 from submon.process import Cancelled
-from submon.sync.cues import CueError, Span, TimedText
+from submon.sync.cues import CueError, Span, TimedText, move
 from submon.sync.engine import SyncError, hear
 from submon.sync.evidence import (
     RATE,
@@ -119,7 +119,7 @@ def check_sync(
     except SyncError as error:
         return SyncResult(Verdict.REFUSED, kind, str(error))
 
-    after = [_moved(span, found.scale, found.offset) for span in before]
+    after = [move(span, found.scale, found.offset) for span in before]
     moves = max(abs(new[0] - old[0]) for new, old in zip(after, before, strict=True)) > LEFT_ALONE[kind]
     content = original.with_spans(after).encode() if moves and (found.confirmed or found.likely) else None
     if not found.confirmed:
@@ -131,10 +131,6 @@ def check_sync(
     return SyncResult(
         Verdict.CORRECTED, kind, "corrected", found.share, found.offset, found.scale, content=content
     )
-
-
-def _moved(span: Span, scale: float, offset: float) -> Span:
-    return max(0.0, span[0] * scale + offset), max(0.0, span[1] * scale + offset)
 
 
 def _read(path: Path, *, exact: bool = False) -> TimedText:
@@ -167,6 +163,13 @@ def _usable_spans(timed: TimedText, name: str) -> list[Span]:
     return spans
 
 
+def sound_of(info: MediaInfo) -> int | None:
+    """The track to listen to, by its number among those with sound."""
+    if not info.audio:
+        return None
+    return next((n for n, track in enumerate(info.audio) if track.default), 0)
+
+
 def _listen(video: Path, deadline: float, cancel: threading.Event | None) -> Mask:
     try:
         info = probe(video, timeout=_left(deadline), cancel=cancel)
@@ -174,11 +177,10 @@ def _listen(video: Path, deadline: float, cancel: threading.Event | None) -> Mas
         raise SyncError(f"{video.name} cannot be read as a video") from None
     if info.problems:
         raise SyncError(f"{video.name} could not be read fully")
-    tracks = info.audio
-    if not tracks:
+    chosen = sound_of(info)
+    if chosen is None:
         raise SyncError(f"{video.name} has no audio")
-    chosen = next((n for n, track in enumerate(tracks) if track.default), 0)
-    delay = tracks[chosen].delay
+    delay = info.audio[chosen].delay
     if not abs(delay) <= MAX_SECONDS:
         raise SyncError(f"{video.name} has impossible timestamps")
     speech = delayed(hear(video, chosen, timeout=_left(deadline), cancel=cancel), delay)

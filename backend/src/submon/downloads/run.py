@@ -249,5 +249,5 @@ def event_detail(timing: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "timing": timing.get("verdict"),
         "compared_with": timing.get("reference"),
-        **{name: timing.get(name) for name in ("offset", "scale", "suggestion", "too_few_lines")},
+        **{name: timing.get(name) for name in ("offset", "scale", "suggestion", "too_few_lines", "moved")},
     }

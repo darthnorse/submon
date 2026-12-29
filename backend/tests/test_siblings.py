@@ -154,3 +154,11 @@ def test_only_another_episode_that_is_still_there_confirms(
                 MediaFileTitle(media_file_id=second.id, title_id=link.title_id, episode_id=link.episode_id)
             )
     assert is_confirmed(shelf, done) is (change == "nothing")
+
+
+def test_what_the_owner_moved_confirms_nothing(season: Callable[..., dict[int, Any]], shelf: Shelf) -> None:
+    done = season({1: replace(LIKELY, suggestion=None), 2: CONFIRMED}, {}, {})
+    with sessions_of(shelf.client).begin() as db:
+        row = db.get_one(Download, done[2]["download"]["id"])
+        row.sync = (row.sync or {}) | {"moved": 1.3}
+    assert not is_confirmed(shelf, done)

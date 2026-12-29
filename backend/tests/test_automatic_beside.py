@@ -29,8 +29,10 @@ from submon.db.models import (
 from submon.downloads import batches, queue, run
 from submon.library.sidecars import mark_changed
 from submon.profiles.coverage import refresh
+from submon.sync.cues import moved_by
 from submon.sync.service import ReferenceKind, Suggestion, SyncResult, Verdict
 from test_automatic import NOTHING_TO_COMPARE, arrived, item, later, on, say, states, wants, work
+from test_moved import moving
 from test_timing_checks import EARLY, FITS, corrected, likely, put, scan, visible
 
 __all__ = ["on", "say"]
@@ -380,3 +382,22 @@ def copy_of(db: Session, row: Any, **values: Any) -> int:
     db.add(new)
     db.flush()
     return int(new.id)
+
+
+@pytest.mark.parametrize("is_undone", [False, True])
+@pytest.mark.parametrize("verdict", [corrected(FITS), UNSURE], ids=["corrected", "unsure"])
+def test_one_that_the_owner_moved_is_left_alone(
+    shelf: Shelf, judge: Any, verdict: SyncResult, is_undone: bool
+) -> None:
+    id = put(shelf)
+    moved = shelf.ask("POST", *moving(shelf, id, 1.0))
+    if is_undone:
+        shelf.ask("POST", f"/timing-checks/{moved['id']}/undo")
+    now = EARLY if is_undone else moved_by(EARLY, 1.0)
+    judge[now] = verdict
+    scan(shelf)
+    arrived(shelf, 16)
+    work(shelf)
+    later(shelf, 48)
+    assert visible(shelf) == {SRT: now}
+    assert shelf.site.asked == []

@@ -1,3 +1,4 @@
+import hashlib
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -18,13 +19,16 @@ from submon.api.schemas import (
     DownloadItem,
     FoundItem,
     Id,
+    MoveBody,
     Page,
     SearchBody,
     SearchItem,
     SiteAnswer,
+    TextLine,
     TimingCheckBody,
     TimingCheckItem,
     TimingItem,
+    WatchedText,
 )
 from submon.api.service import Queue, Service, Snapshot
 from submon.db.models import (
@@ -40,8 +44,10 @@ from submon.db.models import (
 )
 from submon.downloads.checks import CheckRefusal, CheckRefused, can_correct, told_checks
 from submon.downloads.queue import Impossible, NotPossible, can_discard
+from submon.downloads.run import Ended
 from submon.downloads.search import Found, Results
 from submon.downloads.sites import Sites
+from submon.language import shown_lines
 from submon.names.tags import plain_name
 
 _MOST_SHOWN = 25
@@ -169,6 +175,44 @@ def undo_correction(id: Id, downloads: Queue, looks: Looking, tell: Tell) -> Tim
         return tell(look(looks, lambda: downloads.checks.undo(id), within=_UNDO_LIMIT))
 
 
+@router.get("/files/{id}/subtitles/{subtitle_id}/text")
+def read_subtitle_text(id: Id, subtitle_id: Id, downloads: Queue, looks: Looking) -> WatchedText:
+    """For a text beside the video, with the correction of the last check if that is of the file as it is."""
+    with _checking():
+        try:
+            content, check = look(looks, lambda: downloads.checks.text(id, subtitle_id))
+        except Ended as ended:
+            raise ApiError(409, str(ended.code), "This subtitle cannot be read now.") from None
+    return _watched(content, check.content, check.id) if check else _watched(content, None)
+
+
+@router.post("/files/{id}/subtitles/{subtitle_id}/move")
+def move_subtitle(
+    id: Id, subtitle_id: Id, body: MoveBody, downloads: Queue, looks: Looking, tell: Tell
+) -> TimingCheckItem:
+    """Changes the times in the subtitle file, unless it is another than the page showed. Its original is
+    kept."""
+
+    def move() -> TimingCheck:
+        return downloads.checks.move(id, subtitle_id, body.shift, sha256=body.sha256, check_id=body.check_id)
+
+    with _checking():
+        return tell(look(looks, move, within=_UNDO_LIMIT))
+
+
+def _watched(content: bytes, corrected: bytes | None, check_id: int | None = None) -> WatchedText:
+    return WatchedText(
+        sha256=hashlib.sha256(content).hexdigest(),
+        found=_lines(content),
+        corrected=None if corrected is None else _lines(corrected),
+        check_id=check_id,
+    )
+
+
+def _lines(content: bytes) -> list[TextLine]:
+    return [TextLine(start=line.start, end=line.end, text=line.text) for line in shown_lines(content)]
+
+
 def _timing_check(db: Session, row: TimingCheck) -> TimingCheckItem:
     subtitle = db.get(SubtitleFile, row.subtitle_file_id)
     if subtitle is None:
@@ -226,7 +270,14 @@ def list_downloads(file: Id, db: Snapshot, sites: All) -> Page[DownloadItem]:
 def answer_download(id: Id, body: AnswerBody, downloads: Queue, sites: All) -> DownloadItem:
     """`discard` is also possible while nothing is asked, as long as nothing is being fetched or saved."""
     with _possible():
-        return download_item(downloads.answer(id, body.answer), sites)
+        return download_item(downloads.answer(id, body.answer, body.shift), sites)
+
+
+@router.get("/downloads/{id}/text")
+def read_download_text(id: Id, downloads: Queue) -> WatchedText:
+    """While the owner is asked about it."""
+    with _possible():
+        return _watched(*downloads.text(id))
 
 
 @router.post("/downloads/{id}/undo")

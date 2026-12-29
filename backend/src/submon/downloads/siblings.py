@@ -42,6 +42,9 @@ def _agree(likely: dict[str, object] | None, confirmed: dict[str, object] | None
     suggestion = (likely or {}).get("suggestion")
     if not isinstance(suggestion, dict) or not confirmed or confirmed.get("verdict") != "corrected":
         return False
+    if confirmed.get("moved"):
+        # The owner found that the correction does not fit.
+        return False
     offset = confirmed.get("offset")
     return (
         isinstance(offset, float)

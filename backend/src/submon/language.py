@@ -1,4 +1,5 @@
 import codecs
+import html
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
@@ -124,6 +125,26 @@ def cue_times(content: bytes) -> list[tuple[float, float]] | Literal["unreadable
     if spoken is None:
         return "unreadable"
     return [(event.start / 1000, event.end / 1000) for event in spoken if event.end > event.start]
+
+
+@dataclass(frozen=True)
+class Line:
+    start: float
+    end: float
+    text: str
+
+
+def shown_lines(content: bytes) -> list[Line]:
+    """What a player shows, as plain text. Nothing when SubMon cannot read it or it has no times."""
+    try:
+        spoken = _spoken(content, fps=None) or []
+    except pysubs2.exceptions.UnknownFPSError:
+        return []
+    lines = (
+        Line(event.start / 1000, event.end / 1000, html.unescape(_TAG.sub("", event.plaintext)).strip())
+        for event in spoken
+    )
+    return [line for line in lines if line.text]
 
 
 def _spoken(content: bytes, *, fps: float | None) -> list[pysubs2.SSAEvent] | None:

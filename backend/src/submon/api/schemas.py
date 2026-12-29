@@ -1067,8 +1067,45 @@ class DownloadBody(BaseModel):
     result_id: Annotated[Text, StringConstraints(max_length=200)]
 
 
+Shift = Annotated[float, Field(ge=-600, le=600, allow_inf_nan=False)]
+"""Seconds by which the owner moved a text, later when above 0."""
+
+
 class AnswerBody(BaseModel):
     answer: Answer
+    shift: Shift = 0
+
+    @model_validator(mode="after")
+    def _is_for_a_text(self) -> Self:
+        if self.answer == "discard" and self.shift:
+            raise ValueError("nothing is saved that could be moved")
+        return self
+
+
+class TextLine(BaseModel):
+    start: float
+    end: float
+    text: str
+    """Without its markup. It comes from strangers."""
+
+
+class WatchedText(BaseModel):
+    """A subtitle to be shown with its video."""
+
+    sha256: str
+    """Of the subtitle as it is, which names it when it is to be changed."""
+    found: list[TextLine]
+    corrected: list[TextLine] | None
+    """With the correction that SubMon knows."""
+    check_id: int | None
+    """The check that this correction is from, for a subtitle beside a video."""
+
+
+class MoveBody(BaseModel):
+    shift: Shift
+    sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    check_id: Id | None = None
+    """To begin with the correction of this check."""
 
 
 class SuggestedTiming(BaseModel):
@@ -1095,6 +1132,8 @@ class TimingItem(BaseModel):
     suggestion: SuggestedTiming | None
     too_few_lines: bool
     """It has fewer lines than SubMon needs to confirm a timing."""
+    moved: float | None = None
+    """Seconds by which the owner moved the text by hand, after anything else."""
 
 
 class TimingCheckBody(BaseModel):

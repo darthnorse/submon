@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from sqlalchemy import and_, delete, not_, select, update
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, sessionmaker, undefer
 
 from submon.db.engine import lock_writes
 from submon.db.models import (
@@ -51,7 +51,7 @@ from submon.library.languages import is_picture
 from submon.library.scan import look_into, store_subtitles
 from submon.library.walk import NotAsSeen, open_seen
 from submon.process import Cancelled
-from submon.sync.cues import with_times_of
+from submon.sync.cues import CueError, moved_by, with_times_of
 from submon.sync.service import SyncResult
 
 type CheckRefusal = (
@@ -72,6 +72,9 @@ _UNANSWERED = (CheckOfTiming.WAITING, CheckOfTiming.CHECKING)
 _CUT_OFF = and_(TimingCheck.state == CheckOfTiming.FAILED, TimingCheck.error_code == "unfinished_changes")
 """Corrections that were given up halfway. Only they say where the original is, so they stay until the
 subtitle is changed anew."""
+
+
+_IS_MOVE = TimingCheck.sync["moved"].as_float().is_not(None)
 
 
 class CheckRefused(Exception):
@@ -102,6 +105,8 @@ class Checks:
         self._on_change = on_change
         self._cancels: dict[int, threading.Event] = {}
         """Of each check that this process was asked for and that has not ended."""
+        self._moving: set[int] = set()
+        """Checks that `move` made, which are only a step on the way to a correction."""
         self._changing: set[int] = set()
         self._turn = threading.Lock()
 
@@ -109,10 +114,7 @@ class Checks:
         """Gives the one there is while it goes on. Raises CheckRefused."""
         with self._sessions(expire_on_commit=False) as db:
             lock_writes(db)
-            file, subtitle = db.get(MediaFile, file_id), db.get(SubtitleFile, subtitle_id)
-            pair = SubtitleVideo.subtitle_file_id == subtitle_id, SubtitleVideo.media_file_id == file_id
-            if file is None or subtitle is None or db.scalar(select(SubtitleVideo.id).where(*pair)) is None:
-                raise CheckRefused("unknown_subtitle")
+            file, subtitle = _pair(db, file_id, subtitle_id)
             same = TimingCheck.subtitle_file_id == subtitle_id, TimingCheck.media_file_id == file_id
             if row := db.scalars(
                 select(TimingCheck).where(*same, TimingCheck.state.in_(ACTIVE_CHECKS))
@@ -187,6 +189,96 @@ class Checks:
             )
             return self._settled(id, CheckOfTiming.CORRECTED, problem)
 
+    def text(self, file_id: int, subtitle_id: int) -> tuple[bytes, TimingCheck | None]:
+        """A subtitle as it is now, and the check with a correction for just that. Raises CheckRefused, and
+        Ended when it cannot be read."""
+        with self._sessions(expire_on_commit=False) as db:
+            file, subtitle = _pair(db, file_id, subtitle_id)
+            root = db.get_one(Root, file.root_id)
+            if root.health is not Health.OK:
+                raise Ended("folder_away")
+            newest = (
+                select(TimingCheck)
+                .where(
+                    *(TimingCheck.subtitle_file_id == subtitle_id, TimingCheck.media_file_id == file_id),
+                    *(
+                        TimingCheck.subtitle_version == subtitle.version,
+                        TimingCheck.file_version == file.version,
+                    ),
+                    *(TimingCheck.state == CheckOfTiming.DONE, ~_IS_MOVE),
+                )
+                .order_by(TimingCheck.id.desc())
+                .options(undefer(TimingCheck.content))
+            )
+            row = db.scalars(newest).first()
+        content = read_beside(root, subtitle)
+        is_of_this = row and row.content is not None and row.sha256 == hashlib.sha256(content).hexdigest()
+        return content, row if is_of_this else None
+
+    def move(
+        self, file_id: int, subtitle_id: int, shift: float, *, sha256: str, check_id: int | None
+    ) -> TimingCheck:
+        """Moves the times of a subtitle that is still the one with this SHA-256, or of its correction by a
+        check. Its original is kept as by `correct`. Raises CheckRefused. It may wait for a disk."""
+        with self._sessions(expire_on_commit=False) as db:
+            file, subtitle = _pair(db, file_id, subtitle_id)
+            root = db.get_one(Root, file.root_id)
+            if problem := folder_problem(root):
+                raise CheckRefused(problem)
+            begin, sync = None, told_of(None)
+            if check_id is not None:
+                known = _get(db, check_id)
+                if (known.subtitle_file_id, known.media_file_id) != (subtitle_id, file_id):
+                    raise CheckRefused("unknown_check")
+                if known.state is not CheckOfTiming.DONE or known.content is None:
+                    raise CheckRefused("nothing_to_correct")
+                if known.sha256 != sha256:
+                    raise CheckRefused("changed_since")
+                begin, sync = known.content, known.sync or sync
+        try:
+            original = read_beside(root, subtitle)
+            if hashlib.sha256(original).hexdigest() != sha256:
+                raise CheckRefused("changed_since")
+            content = moved_by(begin or original, shift)
+        except Ended, CueError:
+            raise CheckRefused("changed_since") from None
+        if content == original:
+            raise CheckRefused("nothing_to_correct")
+        now = datetime.now(UTC)
+        row = TimingCheck(
+            subtitle_file_id=subtitle_id,
+            subtitle_version=subtitle.version,
+            media_file_id=file_id,
+            file_version=file.version,
+            state=CheckOfTiming.DONE,
+            sync=sync | {"moved": shift},
+            content=content,
+            size=len(original),
+            sha256=sha256,
+            asked_at=now,
+            ended_at=now,
+        )
+        with self._sessions() as db:
+            lock_writes(db)
+            db.add(row)
+            db.flush()
+            id = row.id
+            # Before the commit, or recovery could take it for one of an earlier run.
+            self._moving.add(id)
+            db.commit()
+        try:
+            return self.correct(id)
+        finally:
+            self._forget_move(id)
+            self._moving.discard(id)
+
+    def _forget_move(self, id: int) -> None:
+        """If nothing came of it, so that the check that was there before is told again."""
+        unused = TimingCheck.id == id, TimingCheck.state == CheckOfTiming.DONE
+        write_surely(
+            self._sessions, self._stopping, lambda db: db.execute(delete(TimingCheck).where(*unused))
+        )
+
     def _require_video(self, place: Place) -> None:
         try:
             require_video(self._sessions, place)
@@ -245,6 +337,8 @@ class Checks:
             for row in db.scalars(select(TimingCheck).where(lost)):
                 if row.id not in self._cancels:
                     _end(row, CheckOfTiming.FAILED, "interrupted")
+            unused = TimingCheck.state == CheckOfTiming.DONE, _IS_MOVE
+            db.execute(delete(TimingCheck).where(*unused, TimingCheck.id.not_in(self._moving)))
         self.settle()
 
     def settle(self) -> None:
@@ -311,8 +405,8 @@ class Checks:
     def _settled(self, id: int, wanted: CheckOfTiming, problem: ChangeProblem | None) -> TimingCheck:
         self._settle(id)
         with self._sessions() as db:
-            row = _get(db, id)
-        if row.state is not wanted:
+            row = db.get(TimingCheck, id)
+        if row is None or row.state is not wanted:
             raise CheckRefused(told(problem or "folder_not_writable"))
         return row
 
@@ -335,6 +429,9 @@ class Checks:
                 self._note(id, CheckOfTiming.CORRECTED)
             elif outcome == "given_up":
                 self._fail(id, "unfinished_changes")
+            elif "moved" in (row.sync or {}):
+                self._store(id, state=CheckOfTiming.DONE, operation_id=None)
+                self._forget_move(id)
             else:
                 now = datetime.now(UTC)
                 self._store(id, state=CheckOfTiming.DONE, operation_id=None, ended_at=now)
@@ -422,6 +519,14 @@ def can_correct(row: TimingCheck) -> bool:
     if row.state is not CheckOfTiming.DONE or row.sync is None:
         return False
     return row.sync["verdict"] == "corrected" or row.sync["suggestion"] is not None
+
+
+def _pair(db: Session, file_id: int, subtitle_id: int) -> tuple[MediaFile, SubtitleFile]:
+    file, subtitle = db.get(MediaFile, file_id), db.get(SubtitleFile, subtitle_id)
+    pair = SubtitleVideo.subtitle_file_id == subtitle_id, SubtitleVideo.media_file_id == file_id
+    if file is None or subtitle is None or db.scalar(select(SubtitleVideo.id).where(*pair)) is None:
+        raise CheckRefused("unknown_subtitle")
+    return file, subtitle
 
 
 def _get(db: Session, id: int) -> TimingCheck:

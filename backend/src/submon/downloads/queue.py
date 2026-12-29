@@ -79,6 +79,7 @@ from submon.library.walk import Seen
 from submon.names.tags import form_of, normalize
 from submon.process import Cancelled
 from submon.providers.base import FailureKind, ProviderFailure
+from submon.sync.cues import moved_by
 from submon.sync.service import SyncResult, Verdict
 from submon.worker.checkers import CheckerFailed, Checkers
 from submon.worker.schedule import read_settings
@@ -243,8 +244,10 @@ class Downloads:
         self._found[row.id] = found
         return row
 
-    def answer(self, id: int, answer: Answer) -> Download:
-        """Raises NotPossible. What waits for the provider or for a folder can be discarded too."""
+    def answer(self, id: int, answer: Answer, shift: float = 0.0) -> Download:
+        """Raises NotPossible. What waits for the provider or for a folder can be discarded too.
+
+        `shift`: seconds by which the owner moved the text that is saved."""
         with self._sessions(expire_on_commit=False) as db:
             lock_writes(db)
             row = _get(db, id)
@@ -259,12 +262,23 @@ class Downloads:
             else:
                 _end(row, DownloadState.REFUSED, "discarded")
             if answer != "discard":
+                if shift:
+                    row.content = moved_by(row.content or b"", shift)
+                    row.sync = (row.sync or {}) | {"moved": shift}
                 take_answered(db, row)
             db.commit()
         if answer == "discard" and (cancel := self._cancels.get(id)):
             cancel.set()
         self._wake.set()
         return row
+
+    def text(self, id: int) -> tuple[bytes, bytes | None]:
+        """What the owner is asked about, and the same with its likely correction. Raises NotPossible."""
+        with self._sessions() as db:
+            row = _get(db, id)
+            if row.state is not DownloadState.ASKING or row.content is None:
+                raise NotPossible("nothing_asked")
+            return row.content, row.corrected
 
     def undo(self, id: int) -> Download:
         """Removes the file that was saved. Raises NotPossible. It may wait for a disk."""
