@@ -2284,6 +2284,7 @@ button.run {
   padding: 8px var(--right) 8px var(--left);
   background: none;
   border: 0;
+  border-radius: 0;
   text-align: left;
 }
 .row-menu [role="menuitem"] + [role="menuitem"] {
@@ -2294,6 +2295,12 @@ button.run {
 }
 .row-menu [role="menuitem"]:focus-visible {
   outline-offset: -2px;
+}
+/* Safari frames what gets the focus by itself after a tap too, as if it were chosen already. */
+@media (hover: none) {
+  .row-menu [role="menuitem"]:focus-visible {
+    outline: none;
+  }
 }
 .sheet-rows {
   padding: 0 var(--right) calc(8px + var(--below)) var(--left);
@@ -3031,6 +3038,9 @@ dialog > * + * {
   }
   .titles tbody :is(th, .tick-box) {
     padding-block: 12px;
+  }
+  td.more-of > .more {
+    min-height: 44px;
   }
   .titles tbody .tick-box,
   .tick-box > label {

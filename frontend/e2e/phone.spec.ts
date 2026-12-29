@@ -37,6 +37,8 @@ async function expectTouchable(page: Page) {
       const place = (element: Element) =>
         element.closest("tbody .tick-box") ||
         (element.matches("input[type=checkbox], input[type=radio]") && element.closest("label")) ||
+        // This one does something else than its row.
+        (element.matches(".more") && element) ||
         element.closest("table tbody tr") ||
         element;
       const small = [
@@ -772,6 +774,61 @@ test.describe("as at home", () => {
     await see("09-history", "/activity?tab=history", "li.event");
     await see("10-review", "/review", ".review > li");
     await see("11-libraries", "/settings/libraries", ".root");
+  });
+});
+
+test.describe("the menu of a row", () => {
+  test.use({ options: { hasExample: true, has_speech: true } });
+
+  test("from the bottom of the screen, and to a clip in two taps", async ({ page, submon }) => {
+    await submon.let("put an early text beside Winter Light");
+    await makeExample(page, submon);
+    const more = (name: string) =>
+      page.getByRole("button", { name: new RegExp(`^More for \\W*${name}\\W*$`) });
+    const menu = page.getByRole("dialog");
+    await page.goto("/library?kind=movie");
+    await expect(more("Winter Light")).toBeVisible();
+    const sizes = [320, 375, 390].map((width) => ({ width, height: 700 }));
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      await expectTouchable(page);
+      await expectNoSidewaysScrolling(page);
+      await tap(more("Winter Light"));
+      await expect(page.getByRole("menuitem")).toHaveCount(4);
+      await expectTouchable(page);
+      await expectNoSidewaysScrolling(page);
+      const box = await menu.boundingBox();
+      expect(box?.width).toBe(size.width);
+      expect((box?.y ?? 0) + (box?.height ?? 0)).toBeCloseTo(size.height, 0);
+      if (PICTURES) await photograph(page, `${PICTURES}/phone-60-menu-${size.width}.png`, false);
+      // Beside it, where a row of the list is.
+      await page.touchscreen.tap(size.width / 2, 250);
+      await expect(menu).toHaveCount(0);
+      expect(new URL(page.url()).pathname).toBe("/library");
+      await expect(page.locator(".titles input:checked")).toHaveCount(0);
+    }
+    await tap(more("Winter Light"));
+    await expectAccessible(page);
+    await tap(page.getByRole("menuitem", { name: "Watch" }));
+    const button = (name: string) => menu.getByRole("button", { name, exact: true });
+    await expect(button("Pause").or(button("Play"))).toBeVisible({ timeout: 60_000 });
+    await expectTouchable(page);
+    if (PICTURES) await photograph(page, `${PICTURES}/phone-61-menu-watch.png`, false);
+    await tap(button("Close"));
+
+    await page.goto("/library?kind=series");
+    await tap(page.getByRole("link", { name: "Łódź" }).first());
+    const episode = page.getByRole("button", { name: /^More for \W*Episode/ }).first();
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      await expect(episode).toBeVisible();
+      await expectTouchable(page);
+      await expectNoSidewaysScrolling(page);
+      if (PICTURES) await photograph(page, `${PICTURES}/phone-62-menu-episodes-${size.width}.png`, false);
+    }
+    await tap(episode);
+    await expect(menu).toBeVisible();
+    await expect(page.locator("tr.details")).toHaveCount(0);
   });
 });
 
