@@ -121,12 +121,16 @@ test("a title is found from every page, with the keyboard", async ({ page, submo
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
   for (const width of [1440, 1030, 1020, 900, 840, 710, 700, 640, 320]) {
     await page.setViewportSize({ width, height: 800 });
-    const [brand, settings] = await Promise.all(
-      [page.locator(".brand"), page.locator('.bar nav[aria-label="Settings"]')].map((each) =>
-        each.boundingBox(),
-      ),
-    );
-    expect(Math.abs(middleOf(brand) - middleOf(settings)), `at ${width}`).toBeLessThan(2);
+    const apart = async () => {
+      const [brand, settings] = await Promise.all(
+        [page.locator(".brand"), page.locator('.bar nav[aria-label="Settings"]')].map((each) =>
+          each.boundingBox(),
+        ),
+      );
+      return Math.abs(middleOf(brand) - middleOf(settings));
+    };
+    // The field to search becomes a button a moment after the window is narrower.
+    await expect.poll(apart, `at ${width}`).toBeLessThan(2);
     await expectNoSidewaysScrolling(page);
     if (PICTURES) await photograph(page, `${PICTURES}/51-bar-${width}.png`, false);
   }
