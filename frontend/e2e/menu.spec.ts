@@ -51,6 +51,32 @@ test.describe("with speech", () => {
     await expect(moreFor(page, "Winter Light")).toBeFocused();
   });
 
+  test("two texts are compared, one of them inside the video", async ({ page, submon }) => {
+    await submon.let("put an early text beside Winter Light");
+    await makeExample(page, submon);
+    await page.goto("/library?kind=movie");
+    await moreFor(page, "Winter Light").click();
+    await entry(page, "Watch").click();
+    const choice = dialog(page).getByRole("combobox", { name: "Subtitle" });
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(choice.locator("option:checked")).toHaveText("English");
+    await expect(dialog(page)).toContainText("inside the video, which SubMon does not change");
+    await expect(dialog(page).locator(".shown p").first()).toBeVisible({ timeout: 20_000 });
+    const clip = await dialog(page).locator("video").getAttribute("src");
+    await look(page, "64-watch-inside");
+    await choice.selectOption({ label: "Spanish" });
+    await expect(page.getByRole("button", { name: "1 s later", exact: true })).toBeVisible();
+    await expect(dialog(page).locator("video")).toHaveAttribute("src", clip ?? "");
+    await look(page, "65-watch-beside");
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+
+    await openWinterLight(page);
+    await page.getByRole("button", { name: /^Watch \W*English\W* inside the video$/ }).click();
+    await expect(dialog(page).locator(".shown p").first()).toBeVisible({ timeout: 60_000 });
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await look(page, "66-details");
+  });
+
   test("the timing is corrected from the row, and can be undone on the page", async ({ page, submon }) => {
     await submon.let("put an early text beside Winter Light");
     const original = readFileSync(spanish(submon.files));

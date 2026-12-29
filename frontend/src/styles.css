@@ -2496,6 +2496,9 @@ dialog > * + * {
   position: absolute;
   clip-path: inset(50%);
 }
+.watch select {
+  min-width: 0;
+}
 .watch h2 {
   overflow-wrap: anywhere;
 }

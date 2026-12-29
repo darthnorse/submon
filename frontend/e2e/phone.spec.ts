@@ -821,6 +821,25 @@ test.describe("the menu of a row", () => {
     await expect(button("Pause").or(button("Play"))).toBeVisible({ timeout: 60_000 });
     await expectTouchable(page);
     if (PICTURES) await photograph(page, `${PICTURES}/phone-61-menu-watch.png`, false);
+    const choice = menu.getByRole("combobox", { name: "Subtitle" });
+    for (const [label, words] of [
+      ["Spanish", "Text as it was timed"],
+      ["English", "This subtitle is inside the video, which SubMon does not change."],
+    ] as const) {
+      await choice.selectOption({ label });
+      await expect(menu.getByText(words)).toBeVisible();
+      for (const size of sizes) {
+        await page.setViewportSize(size);
+        await expectTouchable(page);
+        await expectNoSidewaysScrolling(page);
+        if (PICTURES) await photograph(page, `${PICTURES}/phone-64-watch-${label}-${size.width}.png`, false);
+      }
+    }
+    await page.setViewportSize({ width: 320, height: 700 });
+    await choice.evaluate((select: HTMLSelectElement) => {
+      for (const option of select.options) option.text = "A name of a video that is long. ".repeat(4);
+    });
+    expect(await menu.evaluate((it) => it.scrollWidth - it.clientWidth)).toBe(0);
     await tap(button("Close"));
 
     await page.goto("/library?kind=series");

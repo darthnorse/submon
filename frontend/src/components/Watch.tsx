@@ -34,6 +34,7 @@ import { type Chosen, hasLine, inSeconds, movedSaid, savingSaid } from "./watchi
 export type Subject =
   | { kind: "download"; download: Download }
   | Beside
+  | { kind: "inside"; fileId: number; track: number; language: string }
   /** Those of a movie or an episode. `first` is the place of the one to begin with. */
   | { kind: "choice"; name: string; watchable: Watchable[]; first: number };
 type Beside = {
@@ -81,31 +82,44 @@ type Shown = { key: string; label: string; of: Exclude<Subject, { kind: "choice"
 
 function shownOf(subject: Subject): Shown[] {
   if (subject.kind !== "choice") return [{ key: "", label: "", of: subject }];
-  return subject.watchable.flatMap(({ key, label, fileId, rootId, source }) =>
-    source.kind === "beside"
-      ? [{ key, label, of: { kind: "beside", fileId, rootId, subtitle: source.subtitle } }]
-      : [],
-  );
+  return subject.watchable.map(({ key, label, fileId, rootId, source }) => ({
+    key,
+    label,
+    of:
+      source.kind === "beside"
+        ? { kind: "beside", fileId, rootId, subtitle: source.subtitle }
+        : { kind: "inside", fileId, track: source.track, language: label },
+  }));
 }
 
-const askedFor = ({ of }: Shown) =>
-  of.kind === "download" ? { download: of.download.id } : { file: of.fileId, subtitle: of.subtitle.id };
+/** Null for one inside the video, which comes with the clips. */
+function askedFor({ of }: Shown) {
+  if (of.kind === "inside") return null;
+  return of.kind === "download"
+    ? { download: of.download.id }
+    : { file: of.fileId, subtitle: of.subtitle.id };
+}
 
 function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) {
   const heading = useId();
   const all = shownOf(subject);
   const [at, setAt] = useState(subject.kind === "choice" ? subject.first : 0);
-  const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set([at]));
   const { key, of } = all[at] as Shown;
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set([key]));
   const download = of.kind === "download" ? of.download : null;
   const beside = of.kind === "beside" ? of : null;
+  const inside = of.kind === "inside" ? of : null;
   const fileId = of.kind === "download" ? of.download.file_id : of.fileId;
 
   // Each stays as it was when it was first shown, as its shift is judged by it.
-  const texts = useQueries({
-    queries: all.map((each, place) => ({ ...watchedTextQuery(askedFor(each)), enabled: opened.has(place) })),
+  const files = all.flatMap((each) => {
+    const asked = askedFor(each);
+    return asked ? [{ key: each.key, asked }] : [];
   });
-  const text = texts[at] as (typeof texts)[number];
+  const texts = useQueries({
+    queries: files.map((each) => ({ ...watchedTextQuery(each.asked), enabled: opened.has(each.key) })),
+  });
+  const text = texts[files.findIndex((each) => each.key === key)];
   const downloads = useQuery({
     ...downloadsQuery(fileId),
     enabled: download !== null,
@@ -117,8 +131,8 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
 
   const [picks, setPicks] = useState<Record<string, Chosen>>({});
   const [shifts, setShifts] = useState<Record<string, number>>({});
-  const chosen = text.data?.corrected ? (picks[key] ?? "corrected") : "found";
-  const canMove = text.data?.can_move !== false;
+  const chosen = text?.data?.corrected ? (picks[key] ?? "corrected") : "found";
+  const canMove = !inside && text?.data?.can_move !== false;
   const tenths = canMove ? (shifts[key] ?? 0) : 0;
   const move = (by: number) => setShifts((now) => ({ ...now, [key]: (now[key] ?? 0) + by }));
 
@@ -138,7 +152,7 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
         if (isAnswered(error)) forgetBatches();
         throw error;
       }
-    } else if (text.data) {
+    } else if (of.kind === "beside" && text?.data) {
       const { sha256, video_version, check_id } = text.data;
       const params = { path: { id: of.fileId, subtitle_id: of.subtitle.id } };
       const body = {
@@ -159,17 +173,19 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
   const row = downloads.data?.find(({ id }) => id === download?.id);
   const isOver =
     isAnswered(act.problem) ||
-    isAnswered(text.error) ||
+    isAnswered(text?.error) ||
     (download !== null && downloads.isFetchedAfterMount && row && row.state !== "asking");
   const isChanged = tenths !== 0 || chosen === "corrected";
 
   return (
     <dialog ref={dialog} className="watch" aria-labelledby={heading} {...guard}>
       <h2 id={heading}>
-        {subject.kind === "choice" && all.length > 1 ? (
+        {subject.kind === "choice" && (all.length > 1 || inside) ? (
           `Watch ${isolated(subject.name)}`
         ) : of.kind === "download" ? (
           `Watch the ${isolated(of.download.language_name)} subtitle`
+        ) : of.kind === "inside" ? (
+          `Watch the ${isolated(of.language)} subtitle inside the video`
         ) : (
           <>
             Watch <Path>{parted(of.subtitle.path)[1]}</Path>
@@ -186,13 +202,19 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
             const place = all.findIndex((each) => each.key === next);
             act.forgive();
             setAt(place);
-            setOpened((now) => new Set(now).add(place));
+            setOpened((now) => new Set(now).add(next));
           }}
         />
       )}
-      <Clips key={fileId} fileId={fileId} lines={text.data?.[chosen] ?? undefined} tenths={tenths} />
-      {text.error && !isAnswered(text.error) && <Failure problem={text.error} onRetry={text.refetch} />}
-      {text.data?.corrected && (
+      <Clips
+        key={fileId}
+        fileId={fileId}
+        lines={text?.data?.[chosen] ?? undefined}
+        track={inside?.track}
+        tenths={tenths}
+      />
+      {text?.error && !isAnswered(text?.error) && <Failure problem={text.error} onRetry={text.refetch} />}
+      {text?.data?.corrected && (
         <Choice
           label="Times of the text"
           value={chosen}
@@ -222,7 +244,11 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
           </div>
         </fieldset>
       ) : (
-        <p>SubMon cannot move this text, because of how its times are written.</p>
+        <p>
+          {inside
+            ? "This subtitle is inside the video, which SubMon does not change."
+            : "SubMon cannot move this text, because of how its times are written."}
+        </p>
       )}
       {act.problem && !isAnswered(act.problem) && <Failure problem={explained(act.problem)} />}
       {isOver && <p className="need">This was answered already, here or on another device.</p>}
@@ -236,7 +262,7 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
       <div className="buttons">
         {download && !isOver && (
           <>
-            {text.data && (
+            {text?.data && (
               <Button busy={act.busy} onClick={() => act.start("save")}>
                 {savingSaid(chosen, tenths)}
               </Button>
@@ -246,7 +272,7 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
             </Button>
           </>
         )}
-        {beside && text.data && mayWrite && isChanged && (
+        {beside && text?.data && mayWrite && isChanged && (
           <Button busy={act.busy} waiting="One moment…" onClick={() => act.start("save")}>
             Correct the timing
           </Button>
@@ -270,10 +296,12 @@ interface ClipsProps {
   fileId: number;
   /** Undefined until they were read. */
   lines: readonly WatchedLine[] | undefined;
+  /** Of the text inside the video, whose lines come with each clip. */
+  track: number | undefined;
   tenths: number;
 }
 
-function Clips({ fileId, lines, tenths }: ClipsProps) {
+function Clips({ fileId, lines: ofFile, track, tenths }: ClipsProps) {
   const [wishes, setWishes] = useState<Record<Place, Wish>>({ start: FIRST, middle: FIRST, end: FIRST });
   const [places, setPlaces] = useState<Place[]>([]);
   const [place, setPlace] = useState<Place>("start");
@@ -292,6 +320,8 @@ function Clips({ fileId, lines, tenths }: ClipsProps) {
   const { data: clip, error, refetch } = clips[place];
   const isBroken = lost[place] === "again";
   const ready = clip?.state === "ready" && !isBroken ? clip : undefined;
+  const isInside = track !== undefined;
+  const lines = isInside ? ready?.texts?.find((text) => text.track === track)?.lines : ofFile;
 
   function wish(number: number) {
     setWishes((now) => ({ ...now, [place]: { number, time: now[place].time + 1 } }));
@@ -346,7 +376,10 @@ function Clips({ fileId, lines, tenths }: ClipsProps) {
         </Button>
       </div>
       <p className="note" role="status">
-        {ready && noteOn(ready, lines, tenths)}
+        {ready &&
+          (isInside && !lines
+            ? "SubMon could not read the text inside this video."
+            : noteOn(ready, lines, tenths))}
       </p>
     </>
   );

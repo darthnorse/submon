@@ -99,6 +99,13 @@ test("a video that is no known episode has nothing to search for", async () => {
   expect(await entries()).toEqual(["Watch", "Correct timing"]);
 });
 
+test("a row whose only text is inside the video can be watched", async () => {
+  const track = { index: 2, kind: "subtitle", language: "en", title: null, form: "full", is_text: true };
+  open([file([], [], { tracks: [track] as VideoFile["tracks"] })], {}, { subject: EPISODE });
+  press();
+  expect(await entries()).toEqual(["Watch"]);
+});
+
 test("where nothing can be done the menu says so", async () => {
   open([file([])], {}, { subject: EPISODE });
   press();

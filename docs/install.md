@@ -304,8 +304,9 @@ an original. You can delete it yourself when you are happy with the correction, 
 
 ### Watch a subtitle on its video
 
-*Watch* shows 20 seconds of the video with the subtitle on it. It is there for every text subtitle beside a video, and
-when SubMon asks you about a download. The clip comes from the start, the middle or the end of the video, at a moment
+*Watch* shows 20 seconds of the video with the subtitle on it. It is there for every text subtitle beside a video or
+inside it, and when SubMon asks you about a download. One inside the video can only be watched: SubMon never changes
+your videos. The clip comes from the start, the middle or the end of the video, at a moment
 where somebody speaks. If the text comes too early or too late, move it with *Earlier* and *Later* until it fits, and
 save it that way. Look at the middle and the end too: when the text fits at the start only, moving it does not help.
 

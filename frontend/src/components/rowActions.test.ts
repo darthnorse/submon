@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { Profile, Root, SubtitleFile, Title, VideoFile } from "../api";
+import type { Profile, Root, SubtitleFile, Title, Track, VideoFile } from "../api";
 import type { Names } from "./LanguageTag";
 import { actionsOf, type RowSubject } from "./rowActions";
 
@@ -25,6 +25,11 @@ const file = (id: number, subtitles: SubtitleFile[] = [], values: Partial<VideoF
     ...{ profile: { id: 1, name: "Mine" }, languages: [], tracks: [], subtitles },
     ...values,
   }) as unknown as VideoFile;
+const inside = (index: number, language: string | null, values: Partial<Track> = {}): Track =>
+  ({
+    ...{ index, language, kind: "subtitle", codec: "subrip", form: "full", is_text: true, title: null },
+    ...values,
+  }) as Track;
 const lacks = (id: number) =>
   file(id, [], { languages: [{ language: "sv", status: "missing" }] as VideoFile["languages"] });
 
@@ -64,6 +69,31 @@ test("a text beside the video can be watched and compared, and a picture cannot"
     source: { kind: "beside", subtitle: { id: 8, path: "A/8.srt" } },
   });
   expect(found.timing).toEqual([{ fileId: 1, subtitleId: 8 }]);
+});
+
+test("a text inside the video can be watched, and not compared", () => {
+  const audio = inside(1, "en", { kind: "audio", is_text: null });
+  const tracks = [audio, inside(2, "en"), inside(3, "sv", { is_text: false })];
+  const found = of(MOVIE, titleOf(file(1, [], { tracks })));
+  expect(found.watch).toEqual([
+    { key: "t1-2", fileId: 1, rootId: 1, label: "English", source: { kind: "inside", track: 2 } },
+  ]);
+  expect(found.timing).toEqual([]);
+});
+
+test("texts inside the video come after those beside it, and are told apart from them", () => {
+  const tracks = [inside(2, "sv"), inside(3, "en"), inside(4, "en", { title: "Director" }), inside(5, null)];
+  const both = file(1, [beside(8, "sv"), beside(9, "es")], { tracks });
+  expect(labels(both)).toEqual([
+    ...["Swedish", "Spanish", "Swedish, inside the video"],
+    ...["English", "English, Director", "Unknown language"],
+  ]);
+  expect(of(MOVIE, titleOf(both)).first).toBe(0);
+  expect(of(MOVIE, titleOf(file(1, [beside(9, "es")], { tracks }))).first).toBe(1);
+  expect(labels(file(1, [], { tracks: [inside(2, "en"), inside(3, "en")] }))).toEqual([
+    "English, 1",
+    "English, 2",
+  ]);
 });
 
 test("files that are away are left out everywhere", () => {

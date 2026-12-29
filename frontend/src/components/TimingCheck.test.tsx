@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { TimingCheck as Check, SubtitleFile, VideoFile } from "../api";
+import type { TimingCheck as Check, SubtitleFile, Track, VideoFile } from "../api";
 import { type Answers, page, pass, refusal, serve, show, signedIn } from "../test-api";
 import type { Timing } from "./downloads";
 import { isOff } from "./downloads";
@@ -135,6 +135,25 @@ test("each text beside the video has a button that names its file, and nothing e
   expect(
     screen.getAllByRole("button", { name: /Check timing/ }).map((each) => plain(each.textContent)),
   ).toEqual(["Check timing of Alien (1979).sv.srt", "Check timing of Alien (1979).en.srt"]);
+});
+
+test("a text inside the video can be watched, and pictures cannot", async () => {
+  const track = (index: number, language: string, is_text: boolean) =>
+    ({
+      index,
+      kind: "subtitle",
+      codec: "x",
+      language,
+      tag: null,
+      title: null,
+      form: "full",
+      is_text,
+    }) as Track;
+  open([], {}, { subtitles: [], tracks: [track(2, "sv", true), track(3, "en", false)] });
+  fireEvent.click(await button(/^Watch \W*Swedish\W* inside the video$/));
+  await screen.findByRole("heading", { name: /^Watch the \W*Swedish\W* subtitle inside the video$/ });
+  expect(screen.queryByRole("button", { name: /^Check timing/ })).toBeNull();
+  expect(screen.getAllByRole("button", { name: /^Watch/ })).toHaveLength(1);
 });
 
 test("each text beside the video can be watched, and is told as moved after that", async () => {

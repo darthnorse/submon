@@ -498,7 +498,7 @@ test("a region that only the title of a track gives is said to come from it", as
   ];
   open(() => having({ tracks: beside, subtitles: [] }));
   await screen.findByRole("table");
-  const from = screen.getAllByRole("row").slice(1);
+  const from = screen.getAllByRole("rowheader").map((each) => each.closest("tr") as HTMLElement);
   expect(from.map((each) => within(each).getAllByRole("cell")[3]?.textContent)).toEqual([
     "Track label and title",
     "Track label",

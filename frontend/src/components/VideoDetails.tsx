@@ -8,6 +8,7 @@ import {
   type Track,
   type VideoFile,
 } from "../api";
+import { Button } from "./Button";
 import { FileState } from "./FileState";
 import { useSubtitleFinder } from "./FindSubtitle";
 import { DownloadsUnderWay, type LaneAnswer, Lanes } from "./Lanes";
@@ -24,7 +25,8 @@ import {
   UnlistedChecks,
   useTimingChecks,
 } from "./TimingCheck";
-import { count, parted, runningTime, size } from "./text";
+import { count, isolated, parted, runningTime, size } from "./text";
+import { useWatch } from "./Watch";
 
 interface Props {
   file: VideoFile;
@@ -153,6 +155,8 @@ interface Subtitle {
   mayBeOfAnother: boolean;
   /** Its file, when its times can be compared with the video. */
   checkable: SubtitleFile | undefined;
+  /** Of one inside the video, when its text can be watched. */
+  track: number | undefined;
   /** What was found out about one that only the media server has. */
   news: string | null;
 }
@@ -190,6 +194,7 @@ function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
     countsFor,
     mayBeOfAnother: false,
     checkable: undefined,
+    track: is_text ? index : undefined,
     news: null,
   };
 }
@@ -212,6 +217,7 @@ function ofFile(subtitle: SubtitleFile, file: VideoFile, names: Names, lanes: La
     countsFor,
     mayBeOfAnother: match !== "exact",
     checkable: isCheckable(subtitle) ? subtitle : undefined,
+    track: undefined,
     news: null,
   };
 }
@@ -233,6 +239,7 @@ function ofServer(subtitle: ServerSubtitle, file: VideoFile, names: Names): Subt
     countsFor,
     mayBeOfAnother: false,
     checkable: undefined,
+    track: undefined,
     news: onServer(subtitle),
   };
 }
@@ -248,6 +255,7 @@ interface SubtitlesProps {
 
 function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: SubtitlesProps) {
   const isNarrow = useIsNarrow();
+  const watch = useWatch();
   const found = [
     ...file.tracks.filter(({ kind }) => kind === "subtitle").map((track) => ofTrack(track, file, names)),
     ...file.subtitles.map((subtitle) => ofFile(subtitle, file, names, lanes)),
@@ -278,6 +286,7 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: Subti
       </thead>
       <tbody>
         {found.map((each) => {
+          const { track } = each;
           const form = each.form && FORMS[each.form];
           return (
             <Fragment key={each.key}>
@@ -321,6 +330,21 @@ function Subtitles({ file, names, lanes, hasCounts, isWorkedOut, timing }: Subti
                 <tr className="below">
                   <td colSpan={columns}>
                     <TimingCheck timing={timing} subtitle={each.checkable} />
+                  </td>
+                </tr>
+              )}
+              {track !== undefined && hasCounts && (
+                <tr className="below">
+                  <td colSpan={columns}>
+                    <div className="buttons">
+                      <Button
+                        onClick={() =>
+                          watch({ kind: "inside", fileId: file.id, track, language: each.language })
+                        }
+                      >
+                        Watch <span className="hidden">{isolated(each.language)} inside the video</span>
+                      </Button>
+                    </div>
                   </td>
                 </tr>
               )}

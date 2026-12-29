@@ -446,6 +446,85 @@ test("a text of another video has clips of its own", async () => {
   await waitFor(() => expect(video().getAttribute("src")).toBe("/api/v1/clips/other-start/video"));
 });
 
+const INSIDE = (track: number, label: string, fileId = 5): Watchable => ({
+  ...{ key: `t${fileId}-${track}`, fileId, rootId: 1, label },
+  source: { kind: "inside", track },
+});
+const BOTH: Subject = {
+  ...{ kind: "choice", name: "Film", first: 0 },
+  watchable: [watchable(8, "Swedish"), INSIDE(2, "English"), INSIDE(3, "Danish")],
+};
+const spoken = (track: number, text: string, start = 101) => ({
+  track,
+  lines: [{ start, end: start + 2, text }],
+});
+const WITH_TEXTS: Answers = {
+  "POST /files/5/clips": (asked) => [
+    202,
+    clip({
+      ...wanted(asked),
+      texts:
+        asked.body.place === "start"
+          ? [spoken(2, "Hello"), spoken(3, "Hej, Danmark")]
+          : [spoken(2, "Later", 100), spoken(3, "Senere", 100)],
+    }),
+  ],
+};
+const UNCHANGED = "This subtitle is inside the video, which SubMon does not change.";
+
+test("a text inside the video comes with each clip, and is not moved", async () => {
+  const { sent } = open(WITH_TEXTS, BOTH);
+  await press("Pause");
+  await press("1 s later");
+  goTo(1.5);
+  const asked = sent.length;
+  change("t5-2");
+  expect(shown()).toEqual(["Hello"]);
+  screen.getByText(UNCHANGED);
+  expect(screen.queryByRole("button", { name: "Later" })).toBeNull();
+  expect(buttons()).toEqual(["Close"]);
+  change("t5-3");
+  expect(shown()).toEqual(["Hej, Danmark"]);
+  fireEvent.click(screen.getByLabelText("Middle"));
+  await waitFor(() => expect(shown()).toEqual(["Senere"]));
+  expect(sent).toHaveLength(asked);
+  change("s5-8");
+  screen.getByText("Text 1.0 s later");
+  expect(screen.queryByText(UNCHANGED)).toBeNull();
+});
+
+test("a text inside the video that could not be read is told, and the clip plays", async () => {
+  open({ "POST /files/5/clips": (asked) => [202, clip({ ...wanted(asked), has_speech: null })] }, BOTH);
+  await screen.findByRole("button", { name: "Pause" });
+  change("t5-2");
+  screen.getByText("SubMon could not read the text inside this video.");
+  change("s5-8");
+  await screen.findByText(/could not listen to this video/);
+});
+
+test("a text inside the video that says nothing there is not said to be unread", async () => {
+  open(
+    { "POST /files/5/clips": (asked) => [202, clip({ ...wanted(asked), texts: [{ track: 2, lines: [] }] })] },
+    BOTH,
+  );
+  await screen.findByRole("button", { name: "Pause" });
+  change("t5-2");
+  screen.getByText("There is speech here, but this subtitle has no text for it.");
+});
+
+test("one text inside the video asks for no text of a file", async () => {
+  const texts = vi.fn(() => text());
+  open(
+    { ...WITH_TEXTS, "GET /files/5/subtitles/8/text": texts },
+    { kind: "inside", fileId: 5, track: 2, language: "English" },
+  );
+  await press("Pause");
+  goTo(1.5);
+  expect(shown()).toEqual(["Hello"]);
+  screen.getByRole("heading", { name: /^Watch the \W*English\W* subtitle inside the video$/ });
+  expect(texts).not.toHaveBeenCalled();
+});
+
 test("where there is only one there is nothing to choose", async () => {
   open(TEXTS, { ...CHOICE, first: 0, watchable: [watchable(8, "Swedish")] });
   await screen.findByRole("button", { name: "Pause" });

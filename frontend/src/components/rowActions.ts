@@ -99,7 +99,28 @@ interface Text extends Pick<Watchable, "key" | "source"> {
   title: string | null;
 }
 
-const textsOf = (file: VideoFile, names: Names): Text[] =>
+const nameOf = (language: string | null, names: Names) =>
+  language === null ? names.of(null) : countedName(names, language);
+
+const textsOf = (file: VideoFile, names: Names): Text[] => [
+  ...besideOf(file, names),
+  ...insideOf(file, names),
+];
+
+const insideOf = (file: VideoFile, names: Names): Text[] =>
+  file.tracks
+    .filter(({ is_text }) => is_text)
+    .map(({ index, language, form, title }) => ({
+      key: `t${file.id}-${index}`,
+      file,
+      language,
+      name: nameOf(language, names),
+      form,
+      title,
+      source: { kind: "inside", track: index },
+    }));
+
+const besideOf = (file: VideoFile, names: Names): Text[] =>
   file.subtitles
     .filter(({ is_text }) => is_text)
     .map(({ id, path, form, language, language_before }) => {
@@ -109,7 +130,7 @@ const textsOf = (file: VideoFile, names: Names): Text[] =>
         key: `s${file.id}-${id}`,
         file,
         language: known,
-        name: known === null ? names.of(null) : countedName(names, known),
+        name: nameOf(known, names),
         form,
         title: parted(path)[1],
         source: { kind: "beside", subtitle: { id, path } },
