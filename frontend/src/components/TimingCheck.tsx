@@ -3,11 +3,10 @@ import { useEffect, useRef } from "react";
 import { Link } from "react-router";
 import {
   api,
-  askAgain,
   type TimingCheck as Check,
+  changeTiming,
   forget,
   forgetCoverage,
-  noteTimingCheck,
   ok,
   rootsQuery,
   type SubtitleFile,
@@ -136,13 +135,7 @@ export function TimingCheck({ timing, subtitle, isUnlisted = false }: Props) {
   const isOwn = useRef(false);
   const act = useAction(async (send: () => Sending) => {
     isOwn.current = true;
-    try {
-      await noteTimingCheck(await ok(send()));
-    } catch (error) {
-      // It can have gone on meanwhile, here or from another device, also when no answer came.
-      await askAgain(timingChecksQuery(fileId)).catch(() => {});
-      throw error;
-    }
+    await changeTiming(fileId, () => ok(send()));
   });
   const state = last && `${last.id} ${last.state} ${last.is_active}`;
   // The button that was pressed goes with the state before.

@@ -4,18 +4,16 @@ import { Link, useLocation } from "react-router";
 import {
   ApiProblem,
   api,
-  askAgain,
   type ClipItem,
+  changeTiming,
   clipQuery,
   type Download,
   downloadsQuery,
   forgetBatches,
   noteDownload,
-  noteTimingCheck,
   ok,
   rootsQuery,
   type SubtitleFile,
-  timingChecksQuery,
   useAction,
   type WatchedLine,
   watchedTextQuery,
@@ -98,17 +96,22 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
   const canMove = text.data?.can_move !== false;
   const tenths = canMove ? wanted : 0;
 
-  async function send(what: "save" | "discard") {
+  const act = useAction(async (what: "save" | "discard") => {
     const shift = inSeconds(tenths);
+    // The window goes before the page behind tells what came of it, so that the focus is there by then.
     if (subject.kind === "download") {
       const answer = what === "save" && chosen === "corrected" ? ("save_corrected" as const) : what;
       const params = { path: { id: subject.download.id } };
       const body = { answer, shift: what === "save" ? shift : 0 };
-      const answered = await ok(api.POST("/api/v1/downloads/{id}/answer", { params, body }));
-      // Before the page behind tells what came of it, so that the focus is there by then.
-      leave();
-      await noteDownload(answered);
-      forgetBatches();
+      try {
+        const answered = await ok(api.POST("/api/v1/downloads/{id}/answer", { params, body }));
+        leave();
+        await noteDownload(answered);
+        forgetBatches();
+      } catch (error) {
+        if (isAnswered(error)) forgetBatches();
+        throw error;
+      }
     } else if (text.data) {
       const { sha256, video_version, check_id } = text.data;
       const params = { path: { id: subject.fileId, subtitle_id: subject.subtitle.id } };
@@ -118,19 +121,11 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
         video_version: video_version ?? 0,
         check_id: chosen === "corrected" ? check_id : null,
       };
-      const moved = await ok(api.POST("/api/v1/files/{id}/subtitles/{subtitle_id}/move", { params, body }));
-      leave();
-      await noteTimingCheck(moved);
-    }
-  }
-  const act = useAction(async (what: "save" | "discard") => {
-    try {
-      await send(what);
-    } catch (error) {
-      // It can have gone on meanwhile, here or from another device, also when no answer came.
-      if (beside) await askAgain(timingChecksQuery(fileId)).catch(() => {});
-      else if (isAnswered(error)) forgetBatches();
-      throw error;
+      await changeTiming(subject.fileId, async () => {
+        const moved = await ok(api.POST("/api/v1/files/{id}/subtitles/{subtitle_id}/move", { params, body }));
+        leave();
+        return moved;
+      });
     }
   });
   const { dialog, guard, leave } = useModal(act.busy, onClose);

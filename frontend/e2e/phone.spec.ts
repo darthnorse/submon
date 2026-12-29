@@ -289,9 +289,7 @@ test.describe("with the example library", () => {
 
   test("getting a subtitle with a finger", async ({ page, submon }) => {
     await makeExample(page, submon);
-    const { items } = await (await page.request.get("/api/v1/titles?kind=movie&q=winter+light")).json();
-    const film = items.find(({ name }: { name: string }) => name === "Winter Light");
-    await page.goto(`/library/${film.id}`);
+    await openWinterLight(page);
     await look(page, "28-no-account");
     await tap(page.getByRole("link", { name: "Turn one on" }));
     await look(page, "28-sites");
@@ -303,7 +301,7 @@ test.describe("with the example library", () => {
     await expect(page.getByText("The account works, and is stored.")).toBeVisible();
     await look(page, "28-account-stored");
     await allowDownloads(page, "movie");
-    await page.goto(`/library/${film.id}`);
+    await openWinterLight(page);
     await tap(page.getByRole("button", { name: "Search for Spanish" }));
     await expect(page.getByText("17 subtitles found.")).toBeVisible();
     await look(page, "28-found");
@@ -349,8 +347,7 @@ test.describe("with the example library", () => {
       const items = [{ ...nothing, ...can, ...about, ...now, release: "A.Very.Long.Name".repeat(12) }];
       await route.fulfill({ json: { items, total: 1, skip: 0 } });
     });
-    const { items } = await (await page.request.get("/api/v1/titles?kind=movie&q=winter+light")).json();
-    await page.goto(`/library/${items[0].id}`);
+    await openWinterLight(page);
     await expect(page.getByText("goes on by itself once the disk or share is back")).toBeVisible();
     await look(page, "29-folder-away");
   });

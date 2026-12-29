@@ -273,11 +273,18 @@ export const timingChecksQuery = (file: number) =>
       (await ok(api.GET("/api/v1/timing-checks", { params: { query: { file } }, signal }))).items,
   });
 
-/** The next look says what else the change ended. */
-export async function noteTimingCheck(check: TimingCheck) {
-  const { queryKey } = timingChecksQuery(check.file_id);
-  await noteRow(queryKey, check);
-  forget({ queryKey });
+/** Has a subtitle beside this video checked, corrected or put back, and notes what came of it. */
+export async function changeTiming(file: number, send: () => Promise<TimingCheck>) {
+  const query = timingChecksQuery(file);
+  try {
+    await noteRow(query.queryKey, await send());
+  } catch (error) {
+    // It can have gone on meanwhile, here or from another device, also when no answer came.
+    await askAgain(query).catch(() => {});
+    throw error;
+  }
+  // The next look says what else the change ended.
+  forget(query);
 }
 
 /** The text of a subtitle as it is when the window opens. It stays the same there, as its shift is judged by it. */
