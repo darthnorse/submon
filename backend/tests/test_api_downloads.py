@@ -121,7 +121,7 @@ def test_an_incomplete_account_is_not_tried(place: Place, change: dict[str, str]
 def test_a_removed_account_is_gone(place: Place) -> None:
     place.ask("PUT", ADDRESS, ACCOUNT)
     for _ in range(2):
-        place.ask("DELETE", ADDRESS, status=204)
+        place.ask("DELETE", ADDRESS)
     assert shown(place) == NOTHING
     place.refused("POST", f"/files/{place.film}/searches", {"language": "es"}, 409, "no_account")
 
@@ -274,7 +274,7 @@ def test_an_account_removed_while_it_signs_in_stays_removed(
     place: Place, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def remove() -> None:
-        place.ask("DELETE", ADDRESS, status=204)
+        place.ask("DELETE", ADDRESS)
 
     monkeypatch.setattr(place.site, "quota", remove)
     place.refused("PUT", ADDRESS, ACCOUNT, 409, "no_account")
@@ -290,7 +290,7 @@ def test_the_connection_of_an_account_removed_meanwhile_is_not_kept(
     real = place.site.connect
 
     def remove_and_connect(*values: Any) -> Any:
-        place.ask("DELETE", ADDRESS, status=204)
+        place.ask("DELETE", ADDRESS)
         return real(*values)
 
     monkeypatch.setattr(account, "site", replace(account.site, connect=remove_and_connect))
@@ -302,7 +302,7 @@ def test_removing_does_not_wait_for_a_request(place: Place) -> None:
     place.ask("PUT", ADDRESS, ACCOUNT)
     account = service_of(place.client).sites.account("opensubtitlescom")
     with account._asking:
-        place.ask("DELETE", ADDRESS, status=204)
+        place.ask("DELETE", ADDRESS)
     assert shown(place) == NOTHING
 
 
@@ -315,7 +315,7 @@ def test_a_limit_is_that_of_one_account(place: Place, change: dict[str, object],
     fail(place, FailureKind.RATE_LIMIT, 7200)
     place.search(status=424)
     place.site.failure = None
-    place.ask("DELETE", ADDRESS, status=204)
+    place.ask("DELETE", ADDRESS)
     place.ask("PUT", ADDRESS, ACCOUNT | change)
     place.search(status=status)
 
