@@ -1,6 +1,6 @@
 # Watch a subtitle with its video
 
-Status: draft, 2026-12-29. The owner chose short clips and the buttons *Earlier* and *Later*, and asked for clips with speech in them. What is marked "my call" was not discussed.
+Status: approved by the owner, 2026-12-29. They chose short clips and the buttons *Earlier* and *Later*, and asked for clips with speech in them. What is marked "my call" was not discussed.
 
 ## Intent
 
