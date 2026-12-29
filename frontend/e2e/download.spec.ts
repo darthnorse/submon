@@ -405,7 +405,7 @@ test.describe("without a key", () => {
   test("the settings say what is missing", async ({ page, submon }) => {
     await makeExample(page, submon);
     await open(page);
-    await page.getByRole("link", { name: "What it needs" }).click();
+    await page.getByRole("link", { name: "Turn one on" }).click();
     await expect(page.getByText("SUBMON_OPENSUBTITLES_KEY")).toBeVisible();
     await look(page, "60-no-key");
   });

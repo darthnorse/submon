@@ -1,9 +1,11 @@
-"""Stands for OpenSubtitles.com on a page: it has something for every video, of every kind that can come."""
+"""Stands for a subtitle site on a page: it has something for every video of its kinds.
+
+OpenSubtitles.com has every kind of file that can come, and the others have a few."""
 
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import PurePath
 
 from gen.dialogue import LINES
@@ -14,17 +16,16 @@ from submon.providers.base import (
     Candidate,
     Capabilities,
     FailureKind,
-    MediaKind,
     ProviderFailure,
     Quota,
     VideoQuery,
     Work,
     base_language,
 )
-from submon.providers.sites import OPENSUBTITLES, Credentials, Site
+from submon.providers.sites import OPENSUBTITLES, SUBDL, SUBVAULT, Credentials, Site
 
-PROVIDER = "opensubtitlescom"
-REFUSED_PASSWORD = "wrong"  # noqa: S105
+REFUSED = "wrong"
+"""As a password or a key."""
 ALLOWANCE = 20
 _OF_ANOTHER_CUT = 20
 """Lines."""
@@ -67,6 +68,7 @@ _OFFERS = (
     _Offer("FROM-SPAIN", region="ES"),
     _Offer("FORCED", forced=True),
 )
+_FEW = tuple(offer for offer in _OFFERS if offer.group in ("FITS", "OTHER-DIALOGUE", "WEB-PAGE"))
 _REGIONS = {"es"}
 """Languages for which it states one."""
 
@@ -75,42 +77,50 @@ _REGIONS = {"es"}
 class FakeSubtitleSite:
     lines_of: Callable[[str], list[Cue]]
     """The English text of a video, by the name of its file."""
+    stands_for: Site = OPENSUBTITLES
     slow: float = 15
     """Seconds that one of the files takes."""
     used: int = 0
     is_empty: bool = False
     """It has nothing yet for any video."""
+    is_down: bool = False
 
     @property
-    def sites(self) -> tuple[Site, ...]:
-        return (replace(OPENSUBTITLES, connect=self.connect),)
+    def site(self) -> Site:
+        return replace(self.stands_for, connect=self.connect)
 
     def connect(self, credentials: Credentials, app_key: str | None) -> _Account:
         return _Account(self, credentials.secret or "")
 
 
-@dataclass
+def three_sites(lines_of: Callable[[str], list[Cue]], *, slow: float) -> dict[str, FakeSubtitleSite]:
+    """By name."""
+    return {
+        site.name: FakeSubtitleSite(lines_of, site, slow=slow) for site in (OPENSUBTITLES, SUBVAULT, SUBDL)
+    }
+
+
 class _Account:
-    site: FakeSubtitleSite
-    password: str
-    id: str = PROVIDER
-    capabilities: Capabilities = field(
-        default_factory=lambda: Capabilities(
-            media=frozenset(MediaKind),
+    def __init__(self, site: FakeSubtitleSite, secret: str) -> None:
+        self.site = site
+        self.secret = secret
+        self.id = site.stands_for.id
+        self.has_all = site.stands_for is OPENSUBTITLES
+        self.capabilities = Capabilities(
+            media=site.stands_for.media,
             languages=frozenset({"en", "es", "es-419", "es-ES", "sv", "da"}),
-            reports_region=True,
+            reports_region=self.has_all,
         )
-    )
 
     def search(self, video: VideoQuery, languages: frozenset[str], *, timeout: float) -> list[Candidate]:
-        self._sign_in()
+        self._answer()
         [language] = {base_language(tag) for tag in languages}
         # Danish, for which there is nothing, is the way to see that.
         if language not in LINES or self.site.is_empty:
             return []
         return [
             self._candidate(video, language, offer)
-            for offer in _OFFERS
+            for offer in (_OFFERS if self.has_all else _FEW)
             if not offer.region or language in _REGIONS
         ]
 
@@ -119,7 +129,7 @@ class _Account:
         stem = PurePath(video.file_name).stem
         named = re.sub(r"\W+", ".", stem).strip(".")
         return Candidate(
-            provider=PROVIDER,
+            provider=self.id,
             id=f"{stem} {language} {offer.group}",
             language=f"{language}-{offer.region}" if offer.region else language,
             release=stem if offer.group == "FITS" else f"{named}.1080p.BluRay.x264-{offer.group}",
@@ -139,7 +149,7 @@ class _Account:
         )
 
     def fetch(self, candidate: Candidate, *, timeout: float) -> bytes:
-        self._sign_in()
+        self._answer()
         handle = candidate.handle
         assert isinstance(handle, tuple)
         file_name, language, group = handle
@@ -172,12 +182,16 @@ class _Account:
         return content.get(group, to_srt(fitting)).encode()
 
     def quota(self, *, timeout: float = QUOTA_TIMEOUT) -> Quota | None:
-        self._sign_in()
+        self._answer()
+        if self.site.stands_for.limit != "told":
+            return None
         return Quota(max(0, ALLOWANCE - self.site.used), ALLOWANCE, None)
 
     def prove(self, *, timeout: float) -> None:
-        self._sign_in()
+        self._answer()
 
-    def _sign_in(self) -> None:
-        if self.password == REFUSED_PASSWORD:
+    def _answer(self) -> None:
+        if self.site.is_down:
+            raise ProviderFailure(FailureKind.TRANSIENT, "answered 502")
+        if self.secret == REFUSED:
             raise ProviderFailure(FailureKind.AUTH, "answered 401")

@@ -49,7 +49,7 @@ test("what is not sure is not fetched, and is listed for the owner", async ({ pa
   await makeExample(page, submon);
   await open(page, "Winter Light");
   await ask(page, FILM);
-  await expect(page.getByRole("dialog").getByRole("link", { name: "Add your account" })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("link", { name: "Turn one on" })).toBeVisible();
   await expect(start(page)).toHaveCount(0);
   await allowDownloads(page, "movie");
 

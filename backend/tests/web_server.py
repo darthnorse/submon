@@ -32,7 +32,7 @@ from fake_media_server import (
     serving,
 )
 from fake_plex_tv import FakePlexTv, connection, resource
-from fake_subtitle_site import ALLOWANCE, FakeSubtitleSite
+from fake_subtitle_site import ALLOWANCE, three_sites
 from gen.example import Example, example, lines_of_example, make_example
 from gen.household import MOVIES, SERIES, household, lines_of_household, make_household
 from gen.library import die_hard, make_library
@@ -202,13 +202,16 @@ def main() -> None:
             media=seen,
             opensubtitles_key="key" if options.has_app_key else None,
         )
-        site = FakeSubtitleSite(lines_of_household if options.is_household else lines_of_example, slow=3)
+        sites = three_sites(lines_of_household if options.is_household else lines_of_example, slow=3)
+        first = sites["OpenSubtitles.com"]
         if options.is_quick:
             hurry()
 
         def new_submon() -> uvicorn.Server:
             files = LibraryFiles(config.journals)
-            app = create_app(config, files=files, plex=plex_tv.hosts, sites=site.sites)
+            app = create_app(
+                config, files=files, plex=plex_tv.hosts, sites=[site.site for site in sites.values()]
+            )
             return uvicorn.Server(uvicorn.Config(app, ws="none", log_level="warning", access_log=False))
 
         def service_of(server: uvicorn.Server) -> Service:
@@ -249,6 +252,10 @@ def main() -> None:
                     with service_of(servers[-1]).sessions.begin() as db:
                         write(db)
 
+                def each(name: str, value: object) -> None:
+                    for site in sites.values():
+                        setattr(site, name, value)
+
                 def away(is_away: bool) -> None:
                     here, gone = media / "tv", media / "tv-away"
                     here.rename(gone) if is_away else gone.rename(here)
@@ -269,14 +276,17 @@ def main() -> None:
                     "add episode 6": lambda: add_episode(found[1].titles[0], media, 6),
                     "add an early one": lambda: add_episode(found[1].titles[0], media, 7, early=True),
                     "ask about each new video": lambda: setattr(automatic, "MOST_AT_ONCE", 0),
-                    "have no subtitles": lambda: setattr(site, "is_empty", True),
-                    "have subtitles": lambda: setattr(site, "is_empty", False),
-                    "begin a new day": lambda: setattr(site, "used", 0),
+                    "have no subtitles": lambda: each("is_empty", True),
+                    "have subtitles": lambda: each("is_empty", False),
+                    "begin a new day": lambda: each("used", 0),
                     "write thirty days": lambda: store(write_past),
                     "write many events": lambda: store(write_many_events),
                     "write many titles": lambda: store(write_many_titles),
                     "keep a subtitle in Jellyfin": lambda: jellyfin.subtitles.update({SPANISH_FILM: [kept]}),
-                    "leave two downloads": lambda: setattr(site, "used", ALLOWANCE - 2),
+                    "leave two downloads": lambda: setattr(first, "used", ALLOWANCE - 2),
+                    "use up OpenSubtitles.com": lambda: setattr(first, "used", ALLOWANCE),
+                    "switch SubVault off": lambda: setattr(sites["SubVault"], "is_down", True),
+                    "switch SubVault on": lambda: setattr(sites["SubVault"], "is_down", False),
                     "make the first library anew": lambda: setattr(found[0], "id", "7"),
                 }
                 for line in sys.stdin:

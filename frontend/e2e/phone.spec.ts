@@ -258,13 +258,42 @@ test.describe("with the example library", () => {
     await look(page, "25-review-videos");
   });
 
+  test("a second site is turned on and off with a finger", async ({ page, submon }) => {
+    await makeExample(page, submon);
+    await allowDownloads(page, "series");
+    await page.goto("/settings/providers");
+    await tap(page.getByRole("button", { name: "Turn on SubVault" }));
+    await expect(page.getByText("SubVault is on.")).toBeVisible();
+    await tap(page.getByRole("button", { name: "Turn on SubDL" }));
+    await page.getByLabel("Key").fill("wrong");
+    await tap(page.getByRole("button", { name: "Save" }));
+    await expect(page.getByRole("alert")).toContainText("SubDL refused");
+    await look(page, "29-key-refused");
+    await page.getByLabel("Key").fill("r1ght");
+    await tap(page.getByRole("button", { name: "Save" }));
+    await expect(page.getByText("The key works, and is stored.")).toBeVisible();
+    await look(page, "29-three-sites");
+    await submon.let("switch SubVault off");
+    const { items } = await (await page.request.get("/api/v1/titles?kind=series")).json();
+    await page.goto(`/library/${items[0].id}?open=1`);
+    await tap(page.getByRole("button", { name: "Episode 1", exact: true }));
+    await tap(page.getByRole("button", { name: "Search for Spanish" }));
+    await expect(page.getByText("SubVault did not answer. These are from the others.")).toBeVisible();
+    await look(page, "29-found-at-others");
+    await page.goto("/settings/providers");
+    await tap(page.getByRole("button", { name: "Turn off SubVault" }));
+    await expect(page.getByText("SubVault is off.")).toBeVisible();
+  });
+
   test("getting a subtitle with a finger", async ({ page, submon }) => {
     await makeExample(page, submon);
     const { items } = await (await page.request.get("/api/v1/titles?kind=movie&q=winter+light")).json();
     const film = items.find(({ name }: { name: string }) => name === "Winter Light");
     await page.goto(`/library/${film.id}`);
     await look(page, "28-no-account");
-    await tap(page.getByRole("link", { name: "Add your account" }));
+    await tap(page.getByRole("link", { name: "Turn one on" }));
+    await look(page, "28-sites");
+    await tap(page.getByRole("button", { name: "Turn on OpenSubtitles.com" }));
     await page.getByLabel("User name").fill("pat-example");
     await page.getByLabel("Password").fill("r1ght");
     await look(page, "28-account");

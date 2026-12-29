@@ -47,7 +47,10 @@ type Event =
   | "restart SubMon"
   | "switch Jellyfin off"
   | "switch Jellyfin on"
-  | "take the shows away";
+  | "switch SubVault off"
+  | "switch SubVault on"
+  | "take the shows away"
+  | "use up OpenSubtitles.com";
 
 export interface SubMon extends Addresses {
   let: (event: Event) => Promise<unknown>;
