@@ -2296,12 +2296,6 @@ button.run {
 .row-menu [role="menuitem"]:focus-visible {
   outline-offset: -2px;
 }
-/* Safari frames what gets the focus by itself after a tap too, as if it were chosen already. */
-@media (hover: none) {
-  .row-menu [role="menu"]:not([data-keys]) > :focus-visible {
-    outline: none;
-  }
-}
 .sheet-rows {
   padding: 0 var(--right) calc(8px + var(--below)) var(--left);
 }

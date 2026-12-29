@@ -813,6 +813,9 @@ test.describe("the menu of a row", () => {
     expect(await frame()).toBe("none");
     await page.keyboard.press("ArrowDown");
     expect(await frame()).toBe("solid");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Enter");
+    await expect.poll(frame).toBe("solid");
     await tap(page.getByRole("menuitem", { name: "Watch" }));
     const button = (name: string) => menu.getByRole("button", { name, exact: true });
     await expect(button("Pause").or(button("Play"))).toBeVisible({ timeout: 60_000 });

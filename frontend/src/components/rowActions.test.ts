@@ -10,8 +10,8 @@ const names: Names = { of: nameOf, exact: (code) => (code === "es" ? "Spanish, s
 const rule = (language: string) => ({ language, choices: [language], required: true, unless_audio: false });
 const PROFILES = [{ id: 1, rules: [rule("sv"), rule("en")] }] as unknown as Profile[];
 const ROOTS = [
-  { id: 1, may_write: true, path: "/films" },
-  { id: 2, may_write: false, path: "/films4k" },
+  { id: 1, may_write: true },
+  { id: 2, may_write: false },
 ] as Root[];
 
 const beside = (id: number, language: string | null, values: Partial<SubtitleFile> = {}): SubtitleFile =>
@@ -123,8 +123,14 @@ test("with several files the video is named, and one subtitle of both is told ap
 });
 
 test("two videos of one name are told apart by their folders", () => {
-  const named = (id: number, root_id: number, path: string) => file(id, [beside(8, "sv")], { root_id, path });
-  expect(labels(named(1, 1, "A/x.mkv"), named(2, 2, "A/x.mkv"), named(3, 1, "A/y.mkv"))).toEqual([
+  const named = (id: number, root_path: string, path: string) =>
+    file(id, [beside(8, "sv")], { root_path, path });
+  const files = [
+    named(1, "/films", "A/x.mkv"),
+    named(2, "/films4k", "A/x.mkv"),
+    named(3, "/films", "A/y.mkv"),
+  ];
+  expect(labels(...files)).toEqual([
     "Swedish, /films/A/x.mkv",
     "Swedish, /films4k/A/x.mkv",
     "Swedish, y.mkv",

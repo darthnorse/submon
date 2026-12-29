@@ -39,7 +39,7 @@ export function actionsOf(
   const files = filesOf(subject, title).filter((file) => !isAway(file));
   const texts = subject.kind === "show" ? [] : files.flatMap((file) => textsOf(file, names));
   const labels = labelled(texts);
-  const videos = files.length > 1 ? videoNames(files, roots) : null;
+  const videos = texts.length > 0 && files.length > 1 ? videoNames(files) : null;
   const timing = texts.flatMap(({ file, source }) =>
     source.kind === "beside" ? [{ fileId: file.id, subtitleId: source.subtitle.id }] : [],
   );
@@ -72,13 +72,12 @@ function filesOf(subject: RowSubject, { files, seasons }: Title): VideoFile[] {
 }
 
 /** With the whole path only where two have the same name. */
-function videoNames(files: readonly VideoFile[], roots: readonly Root[]): Map<number, string> {
+function videoNames(files: readonly VideoFile[]): Map<number, string> {
   const named = files.map((file) => ({ ...file, name: parted(file.path)[1] }));
   return new Map(
-    named.map(({ id, root_id, path, name }) => {
+    named.map(({ id, root_path, path, name }) => {
       const isShared = named.some((other) => other.id !== id && other.name === name);
-      const root = roots.find((root) => root.id === root_id);
-      return [id, isShared && root ? `${root.path}/${path}` : name];
+      return [id, isShared ? `${root_path}/${path}` : name];
     }),
   );
 }

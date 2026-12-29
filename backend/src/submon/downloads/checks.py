@@ -130,9 +130,9 @@ class Checks:
             lock_writes(db)
             file, subtitle = _pair(db, file_id, subtitle_id)
             same = TimingCheck.subtitle_file_id == subtitle_id, TimingCheck.media_file_id == file_id
-            if row := db.scalars(
-                select(TimingCheck).where(*same, TimingCheck.state.in_(ACTIVE_CHECKS))
-            ).first():
+            is_owed = and_(TimingCheck.state == CheckOfTiming.DONE, TimingCheck.id.in_(self.owed()))
+            goes_on = TimingCheck.state.in_(ACTIVE_CHECKS) | is_owed
+            if row := db.scalars(select(TimingCheck).where(*same, goes_on)).first():
                 if correct and row.state in _UNANSWERED:
                     # The owner's go first.
                     row.is_automatic = False

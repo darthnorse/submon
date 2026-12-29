@@ -787,8 +787,11 @@ def test_a_busy_database_only_delays_the_correction(
 
     replacing(shelf, monkeypatch, fail_once)
     ask_to_correct(shelf, id)
+    asked = checks(shelf)[0]["id"]
     with pytest.raises(OperationalError):
         work(shelf)
+    # It still goes on, so it is not asked for anew.
+    assert ask(shelf, id)["id"] == asked
     assert work(shelf)["state"] == "corrected"
 
 

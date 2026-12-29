@@ -35,12 +35,13 @@ import { useTitleScan } from "./ScanTitle";
 import { count, isolated, plural } from "./text";
 import { useWatch } from "./Watch";
 
-type Open = (subject: RowSubject, button: HTMLElement) => void;
+type Open = (opened: Pick<Opened, "subject" | "button" | "isByKey">) => void;
 const Opening = createContext<Open>(() => {});
 
 interface Opened {
   subject: RowSubject;
   button: HTMLElement;
+  isByKey: boolean;
   on: string;
   step: "menu" | "missing";
   begun: Batch | null;
@@ -53,7 +54,7 @@ export function RowMenuProvider({ children }: { children: ReactNode }) {
   if (opened && opened.on !== pathname) setOpened(null);
   // The same one for as long as the page is, so that no row is drawn again when the menu opens.
   const open = useCallback<Open>(
-    (subject, button) => setOpened({ subject, button, on: pathname, step: "menu", begun: null }),
+    (by) => setOpened({ ...by, on: pathname, step: "menu", begun: null }),
     [pathname],
   );
   const close = () => setOpened(null);
@@ -91,16 +92,19 @@ export function MenuButton({ subject, tabIndex }: ButtonProps) {
       aria-label={`More for ${isolated(subject.name)}`}
       aria-haspopup="menu"
       tabIndex={tabIndex}
-      onClick={({ currentTarget }) => {
+      onClick={({ currentTarget, detail }) => {
         // Safari gives a button that is clicked no focus, and the menu gives it back to what had it.
         currentTarget.focus();
-        open(subject, currentTarget);
+        open({ subject, button: currentTarget, isByKey: detail === 0 });
       }}
     >
       …
     </button>
   );
 }
+
+// TypeScript does not know this option yet.
+const UNFRAMED: FocusOptions & { focusVisible: boolean } = { focusVisible: false };
 
 /** The least room below the button, so that the menu does not change sides once it is loaded. */
 const ROOM = 240;
@@ -117,12 +121,12 @@ function placeBy(button: HTMLElement, menu: HTMLElement) {
   style.left = `${Math.max(EDGE, Math.min(right, innerWidth - EDGE) - width)}px`;
 }
 
-interface MenuProps extends Pick<Opened, "subject" | "button" | "begun"> {
+interface MenuProps extends Pick<Opened, "subject" | "button" | "isByKey" | "begun"> {
   onMissing: () => void;
   onClose: () => void;
 }
 
-function RowMenu({ subject, button, begun, onMissing, onClose }: MenuProps) {
+function RowMenu({ subject, button, isByKey, begun, onMissing, onClose }: MenuProps) {
   const isNarrow = useIsNarrow();
   const watch = useWatch();
   const next = useRef<(() => void) | null>(null);
@@ -182,7 +186,9 @@ function RowMenu({ subject, button, begun, onMissing, onClose }: MenuProps) {
     const [close, entry] = [".sheet-head button", '[role="menuitem"]'].map((each) =>
       dialog.current?.querySelector<HTMLElement>(each),
     );
-    (entry ?? close)?.focus();
+    // Safari would frame the first entry after a tap too, as if it were chosen already.
+    if (entry) entry.focus(isByKey ? {} : UNFRAMED);
+    else close?.focus();
   }, [isLoaded, hasAnswered]);
 
   return (
@@ -244,8 +250,6 @@ interface EntriesProps {
 
 function Entries({ actions, onWatch, onMissing, onTiming, onScan }: EntriesProps) {
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    // Tells the styles that it is no finger that moves the focus.
-    event.currentTarget.dataset.keys = "";
     const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button")];
     const at = items.indexOf(event.target as HTMLElement);
     const to = {
