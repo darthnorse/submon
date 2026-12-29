@@ -12,9 +12,12 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from datetime import timedelta
 from pathlib import Path
+from types import ModuleType
 
 import uvicorn
+from fastapi import FastAPI
 from sqlalchemy.orm import Session
 
 from fake_media_server import (
@@ -35,11 +38,14 @@ from gen.household import MOVIES, SERIES, household, lines_of_household, make_ho
 from gen.library import die_hard, make_library
 from gen.past import write_many_events, write_many_titles, write_past
 from gen.subtitles import to_srt, translate_cues
+from gen.timing import shift
 from submon.api.app import create_app
 from submon.api.errors import ApiError
 from submon.api.service import Service
 from submon.config import Config
+from submon.downloads import accounts, automatic, batches, queue, standing
 from submon.downloads.permission import LibraryFiles
+from submon.worker import supervisor
 from submon.worker.schedule import change_settings
 
 OFF = {path: Reply(502) for path in ("/System/Info/Public", "/System/Info", "/Library/VirtualFolders")}
@@ -64,6 +70,8 @@ class Options:
     """`example` is for the files of `gen.household` instead."""
     has_app_key: bool = True
     """Without it, SubMon cannot use OpenSubtitles.com."""
+    is_quick: bool = False
+    """What SubMon does by itself for new videos takes seconds and not hours."""
     mounted_at: str | None = None
     """Where SubMon sees `folder/media`, when that was mounted somewhere for it."""
 
@@ -122,6 +130,38 @@ def copy_example(folder: Path, media: Path, *, is_household: bool) -> Example:
     return household(folder) if is_household else example()
 
 
+def hurry() -> None:
+    """Long enough still for a test to do something in between."""
+    seconds: list[tuple[ModuleType, dict[str, float]]] = [
+        (supervisor, {"_IDLE_WAIT": 0.5, "_ROOT_LOOK_EVERY": 1}),
+        (queue, {"_TRY_AGAIN": 0.5}),
+        (accounts, {"_LOOK_AT_RESERVE_EVERY": 2, "_ASK_WHAT_IS_LEFT_EVERY": 1, "_USUAL_WAIT": 1}),
+        (automatic, {"_LOOK_AGAIN": 1, "_AWAY_AGAIN": 2}),
+    ]
+    for module, values in seconds:
+        for name, value in values.items():
+            assert hasattr(module, name)
+            setattr(module, name, value)
+    supervisor._NEWEST_EVERY = supervisor._LOOK_AGAIN = timedelta(seconds=1)
+    supervisor._AWAY_EVERY = supervisor._SCAN_AWAY_AGAIN = timedelta(seconds=1)
+    automatic.SETTLES = timedelta(seconds=8)
+    batches._AWAY_AGAIN = timedelta(seconds=2)
+    standing._AT_FIRST = (timedelta(seconds=6),) * 20
+
+
+def add_episode(show: FakeTitle, media: Path, number: int, *, early: bool = False) -> None:
+    """On the disk, and the newest that the servers list. `early`: another program put a Spanish subtitle
+    beside it that comes three seconds too early."""
+    season = media / "tv" / "Łódź" / "Season 1"
+    name = f"Łódź S01E{number:02}"
+    if early:
+        cues = shift(translate_cues(lines_of_example(name), "es", seed=2), -3)
+        season.joinpath(f"{name}.es.srt").write_text(to_srt([cue for cue in cues if cue.start > 0]))
+    shutil.copyfile(season / "Łódź S01E01.mkv", season / f"{name}.mkv")
+    file = f"/data/shows/Łódź/Season 1/{name}.mkv"
+    show.episodes = [*show.episodes, FakeEpisode(f"n{number}", 1, number, (f"Part {number}",), (file,))]
+
+
 def is_ready(service: Service) -> bool:
     try:
         service.check_ready()
@@ -163,12 +203,24 @@ def main() -> None:
             opensubtitles_key="key" if options.has_app_key else None,
         )
         site = FakeSubtitleSite(lines_of_household if options.is_household else lines_of_example, slow=3)
-        files = LibraryFiles(config.journals)
-        app = create_app(config, files=files, plex=plex_tv.hosts, connect=site.connect)
+        if options.is_quick:
+            hurry()
+
+        def new_submon() -> uvicorn.Server:
+            files = LibraryFiles(config.journals)
+            app = create_app(config, files=files, plex=plex_tv.hosts, connect=site.connect)
+            return uvicorn.Server(uvicorn.Config(app, ws="none", log_level="warning", access_log=False))
+
+        def service_of(server: uvicorn.Server) -> Service:
+            app = server.config.app
+            assert isinstance(app, FastAPI)
+            service: Service = app.state.service
+            return service
+
+        # The one that runs is the last.
+        servers = [new_submon()]
         with socket.create_server(("127.0.0.1", 0)) as listener:
             port = listener.getsockname()[1]
-            settings = uvicorn.Config(app, ws="none", log_level="warning", access_log=False)
-            server = uvicorn.Server(settings)
             addresses = Addresses(
                 f"http://127.0.0.1:{port}",
                 str(seen),
@@ -178,26 +230,48 @@ def main() -> None:
                 emby.address,
             )
 
-            def follow() -> None:
-                service: Service = app.state.service
-                while not is_ready(service):
+            def wait_until_ready() -> None:
+                while not is_ready(service_of(servers[-1])):
                     time.sleep(0.02)
-                with service.sessions.begin() as db:
+
+            def restart() -> None:
+                servers.append(new_submon())
+                servers[-2].should_exit = True
+                wait_until_ready()
+
+            def follow() -> None:
+                wait_until_ready()
+                with service_of(servers[-1]).sessions.begin() as db:
                     # The machine that tests may be small.
                     change_settings(db, {"probe_workers": 1, "language_workers": 1})
 
                 def store(write: Callable[[Session], None]) -> None:
-                    with service.sessions.begin() as db:
+                    with service_of(servers[-1]).sessions.begin() as db:
                         write(db)
+
+                def away(is_away: bool) -> None:
+                    here, gone = media / "tv", media / "tv-away"
+                    here.rename(gone) if is_away else gone.rename(here)
 
                 print(json.dumps(asdict(addresses)), flush=True)
                 kept = FakeSubtitle(
                     77, to_srt(translate_cues(lines_of_example(SPANISH_FILM), "es", seed=2)).encode(), "es"
                 )
-                does: dict[str, Callable[[], None]] = {
+                does: dict[str, Callable[[], object]] = {
                     "allow at Plex": plex_tv.allow,
                     "end the sign-ins at Jellyfin": jellyfin.issued.clear,
                     "switch Jellyfin off": lambda: jellyfin.replies.update(OFF),
+                    "switch Jellyfin on": lambda: [jellyfin.replies.pop(path) for path in OFF],
+                    "take the shows away": lambda: away(True),
+                    "bring the shows back": lambda: away(False),
+                    "restart SubMon": restart,
+                    "add episode 5": lambda: add_episode(found[1].titles[0], media, 5),
+                    "add episode 6": lambda: add_episode(found[1].titles[0], media, 6),
+                    "add an early one": lambda: add_episode(found[1].titles[0], media, 7, early=True),
+                    "ask about each new video": lambda: setattr(automatic, "MOST_AT_ONCE", 0),
+                    "have no subtitles": lambda: setattr(site, "is_empty", True),
+                    "have subtitles": lambda: setattr(site, "is_empty", False),
+                    "begin a new day": lambda: setattr(site, "used", 0),
                     "write thirty days": lambda: store(write_past),
                     "write many events": lambda: store(write_many_events),
                     "write many titles": lambda: store(write_many_titles),
@@ -208,10 +282,14 @@ def main() -> None:
                 for line in sys.stdin:
                     does[line.strip()]()
                     print("{}", flush=True)
-                server.should_exit = True
+                servers[-1].should_exit = True
 
             threading.Thread(target=follow, daemon=True).start()
-            server.run(sockets=[listener])
+            ran = 0
+            while ran < len(servers):
+                # Uvicorn closes what it was given.
+                servers[ran].run(sockets=[listener.dup()])
+                ran += 1
 
 
 if __name__ == "__main__":

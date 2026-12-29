@@ -680,6 +680,41 @@ test.describe("with the example library", () => {
   });
 });
 
+test.describe("subtitles for new videos", () => {
+  test.use({ options: { hasExample: true, is_quick: true } });
+
+  test("switched on, answered and followed with a finger", async ({ page, submon }) => {
+    await submon.let("ask about each new video");
+    await submon.let("have no subtitles");
+    await makeExample(page, submon, ["en", "es"]);
+    await allowDownloads(page, "series");
+    await page.goto("/settings/libraries");
+    const itself = page.getByLabel("Get subtitles for new videos by itself").last();
+    await tap(itself);
+    await expect(itself).toBeChecked();
+    await look(page, "40-libraries");
+    await page.goto("/settings/providers");
+    await page.getByLabel("Downloads to keep for yourself each day").selectOption("None");
+    await expect(page.getByText("Saved")).toBeVisible();
+    await look(page, "41-provider");
+    await submon.let("add episode 5");
+    await expect(async () => {
+      await page.goto("/overview");
+      await expect(page.getByText(/^1 new video in/)).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 90_000 });
+    await look(page, "42-question");
+    await page.goto("/activity?tab=downloads");
+    await look(page, "43-question-activity");
+    await tap(page.getByRole("button", { name: /^Get subtitles in/ }));
+    const list = page.locator(".batches > li").first();
+    await expect(list).toContainText("1 not found yet", { timeout: 90_000 });
+    await look(page, "44-list");
+    await tap(list.getByRole("link", { name: /New videos in/ }));
+    await expect(page.getByText(/^Tries again/)).toBeVisible();
+    await look(page, "45-items");
+  });
+});
+
 test.describe("as at home", () => {
   test.skip(!PICTURES, "Only for its pictures.");
   test.use({ options: { hasHousehold: true } });

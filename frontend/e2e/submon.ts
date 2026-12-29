@@ -27,13 +27,30 @@ interface Options {
   plex_expires_in?: number;
   plex_listed?: boolean;
   has_app_key?: boolean;
+  /** What SubMon does by itself for new videos takes seconds and not hours. */
+  is_quick?: boolean;
   /** With the library of backend/tests/gen/example.py. It is made once for a run, and copied for each test. */
   hasExample?: boolean;
   /** The same with that of backend/tests/gen/household.py, which looks like the one of a home. */
   hasHousehold?: boolean;
 }
 
+/** What the server for the tests does when it is told in these words. */
+type Event =
+  | `add episode ${5 | 6}`
+  | "add an early one"
+  | "ask about each new video"
+  | "begin a new day"
+  | "bring the shows back"
+  | "have no subtitles"
+  | "have subtitles"
+  | "restart SubMon"
+  | "switch Jellyfin off"
+  | "switch Jellyfin on"
+  | "take the shows away";
+
 export interface SubMon extends Addresses {
+  let: (event: Event) => Promise<unknown>;
   allowAtPlex: () => Promise<unknown>;
   /** Every token that a user got by signing in stops working. */
   endSignIns: () => Promise<unknown>;
@@ -131,6 +148,7 @@ export const test = base.extend<Fixtures>({
     const addresses: Addresses = await server.answer();
     await use({
       ...addresses,
+      let: (event) => server.ask(event),
       allowAtPlex: () => server.ask("allow at Plex"),
       endSignIns: () => server.ask("end the sign-ins at Jellyfin"),
       makeLibraryAnew: () => server.ask("make the first library anew"),

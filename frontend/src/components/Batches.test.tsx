@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { BatchItem, Download } from "../api";
 import Activity from "../pages/Activity";
 import {
@@ -10,6 +10,7 @@ import {
   download,
   idle,
   page,
+  pass,
   refusal,
   serve,
   show,
@@ -231,7 +232,7 @@ test("a list that was switched off promises nothing", async () => {
   });
   const [first] = await texts();
   expect(first).toContain("1 saved, 5 not found");
-  expect(first).toContain("switched off");
+  expect(first).toContain("SubMon looks for no more");
   expect(first).not.toContain("to go");
   expect(screen.getByRole("link", { name: "Libraries" }).getAttribute("href")).toBe("/settings/libraries");
 });
@@ -338,4 +339,15 @@ test("one that took the place of another says so, also when that is undone", asy
   await screen.findByText(/took the place of one whose timing could not be confirmed/);
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   await screen.findByText(/is again as it was/);
+});
+
+test("the first list that SubMon begins by itself appears on the open page", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let now = page();
+  open("?tab=downloads", { "GET /batches": () => now });
+  await screen.findByText("No missing subtitles were asked for yet.");
+  now = page(batch(ofFolder, { saved: 1 }));
+  await pass(31);
+  expect((await texts())[0]).toContain("New videos in Films");
+  vi.useRealTimers();
 });

@@ -55,7 +55,8 @@ export function useForOwner(): number {
 export function Batches() {
   const { data, error, refetch } = useQuery({
     ...batchesQuery,
-    refetchInterval: ({ state }) => paceOf(state.data),
+    // SubMon can begin one by itself.
+    refetchInterval: ({ state }) => paceOf(state.data) || SELDOM,
   });
   if (error && !data) return <Failure problem={error} onRetry={refetch} />;
   if (!data) return null;
@@ -65,8 +66,8 @@ export function Batches() {
       {data.length === 0 ? (
         <Empty title="No missing subtitles were asked for yet.">
           <p>
-            Open a movie or a show, or select some in the <Link to="/library">library</Link>, and get all that
-            they lack with one press. For new videos SubMon can do it by itself, when you allow that under{" "}
+            Open a movie or a show, or select some in the library, and get all that they lack with one press.
+            For new videos SubMon can do it by itself, when you allow that under{" "}
             <Link to="/settings/libraries">Libraries</Link>.
           </p>
         </Empty>
@@ -128,18 +129,18 @@ function State({ batch }: { batch: Batch }) {
       <p>
         {told.join(", ")}
         <span className="quiet block">
-          {root_id === null
-            ? `Asked for ${when(asked_at)}`
-            : goes_on
-              ? "SubMon gets these by itself, as set for this folder."
-              : "This was switched off for this folder, so SubMon looks for no more."}
+          {root_id === null ? (
+            `Asked for ${when(asked_at)}`
+          ) : (
+            <>
+              {goes_on
+                ? "SubMon gets these by itself, as set under "
+                : "SubMon looks for no more, as set under "}
+              <Link to="/settings/libraries">Libraries</Link>.
+            </>
+          )}
         </span>
       </p>
-      {root_id !== null && (
-        <p>
-          <Link to="/settings/libraries">Libraries</Link>
-        </p>
-      )}
       {held && (
         <div>
           <p>{held}</p>

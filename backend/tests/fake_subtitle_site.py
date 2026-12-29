@@ -77,6 +77,8 @@ class FakeSubtitleSite:
     slow: float = 15
     """Seconds that one of the files takes."""
     used: int = 0
+    is_empty: bool = False
+    """It has nothing yet for any video."""
 
     def connect(self, *, api_key: str, username: str, password: str, vip: bool) -> _Account:
         return _Account(self, password)
@@ -100,7 +102,7 @@ class _Account:
         self._sign_in()
         [language] = {base_language(tag) for tag in languages}
         # Danish, for which there is nothing, is the way to see that.
-        if language not in LINES:
+        if language not in LINES or self.site.is_empty:
             return []
         return [
             self._candidate(video, language, offer)
