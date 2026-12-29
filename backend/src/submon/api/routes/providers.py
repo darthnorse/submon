@@ -20,7 +20,7 @@ MOST_AT_ONCE = 2
 _STATUS: dict[RefusalCode, int] = {"unknown_file": 404, "search_again": 410}
 _FAILURES = {
     FailureKind.RATE_LIMIT: "{} allows no more requests for now.",
-    FailureKind.AUTH: "{} refused what SubMon signed in with.",
+    FailureKind.AUTH: "{} refused {sent}.",
     FailureKind.TRANSIENT: "{} did not answer as it should. Try again in a moment.",
     FailureKind.PERMANENT: "{} gave an answer that SubMon cannot use.",
 }
@@ -50,18 +50,18 @@ Asking = Annotated[Account, Depends(_asked, scope="function", max_concurrency=MO
 
 
 @contextmanager
-def explained() -> Iterator[None]:
+def explained(sent: str = "what SubMon signed in with") -> Iterator[None]:
     """What SubMon refused and what the provider did not do, for the owner."""
     try:
         yield
     except Refused as refused:
         raise ApiError(_STATUS.get(refused.code, 409), refused.code, str(refused)) from None
     except ProviderFailure as failure:
-        raise _failed(failure) from None
+        raise _failed(failure, sent) from None
 
 
-def _failed(failure: ProviderFailure) -> ApiError:
-    message = _FAILURES[failure.kind].format(failure.site or "The subtitle site")
+def _failed(failure: ProviderFailure, sent: str) -> ApiError:
+    message = _FAILURES[failure.kind].format(failure.site or "The subtitle site", sent=sent)
     if failure.kind is not FailureKind.RATE_LIMIT:
         return ApiError(424, failure.kind, message, retryable=failure.kind is FailureKind.TRANSIENT)
     wait = math.ceil(wait_after(failure))
@@ -82,7 +82,7 @@ def store_provider(body: ProviderBody, account: Asking, request: Request) -> Pro
     service: Service = request.app.state.service
     with service.sessions() as db:
         was_on = stored(db, account.site) is not None
-    with explained():
+    with explained(_SENT[account.site.needs]):
         account.store(credentials)
     if service.has_downloads:
         service.downloads.batches.go_on(has_new_site=not was_on)
@@ -126,6 +126,11 @@ def _credentials(body: ProviderBody, site: Site) -> Credentials:
 
 
 _NEEDS = {"account": "a user name and a password", "key": "a key"}
+_SENT = {
+    "account": "the user name, the password or the key of this SubMon",
+    "key": "the key",
+    "nothing": "what SubMon asked",
+}
 
 
 def _item(db: Session, account: Account) -> ProviderItem:

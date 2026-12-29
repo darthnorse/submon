@@ -194,7 +194,7 @@ test("each way to fail says what to do", async ({ page, submon }) => {
   for (const [group, words] of [
     ["WEB-PAGE", "sent a web page"],
     ["EMPTY", "This file is empty."],
-    ["DOES-NOT-ANSWER", "did not answer as it should"],
+    ["DOES-NOT-ANSWER", "OpenSubtitles.com did not answer properly."],
   ] as const) {
     await get(page, group);
     await expect(said(page)).toContainText(words, { timeout: 60_000 });

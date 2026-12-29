@@ -714,7 +714,7 @@ test("signing out forgets what was not saved", async () => {
 });
 
 const SITE = "/providers/opensubtitlescom";
-const REFUSED = "OpenSubtitles.com refused the user name or the password.";
+const REFUSED = "OpenSubtitles.com refused the user name, the password or the key of this SubMon.";
 const part = async (name: string) => within(await screen.findByRole("region", { name }));
 
 test("each site says what it has and what it needs", async () => {

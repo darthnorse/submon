@@ -100,7 +100,8 @@ def test_an_account_is_stored_after_it_signed_in(place: Place, tmp_path: Path) -
 
 
 def test_a_refused_account_is_not_stored(place: Place) -> None:
-    place.refused("PUT", ADDRESS, ACCOUNT | {"secret": "wrong-s3cret"}, 424, "auth")
+    said = place.refused("PUT", ADDRESS, ACCOUNT | {"secret": "wrong-s3cret"}, 424, "auth")
+    assert "refused the user name, the password or the key" in said
     assert shown(place) == NOTHING
     place.ask("PUT", ADDRESS, ACCOUNT)
     place.refused("PUT", ADDRESS, {"user_name": "bob", "secret": "wrong-s3cret"}, 424, "auth")
