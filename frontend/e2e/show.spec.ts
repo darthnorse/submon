@@ -242,7 +242,7 @@ test("a reload comes back to the same episode below another long season", async 
 
     await page.goto("/library/1?open=2,1&episodes=300#300");
     await isDrawn(page);
-    await expect(row.getByRole("button")).toBeFocused();
+    await expect(row.getByRole("button", { name: "Episode 300", exact: true })).toBeFocused();
     await expect(row).toBeInViewport();
   }
   // Who scrolls on from there while the rows above are still to come is left alone. They wait for that here.

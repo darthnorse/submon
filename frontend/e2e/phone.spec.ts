@@ -457,7 +457,7 @@ test.describe("with the example library", () => {
     }
     await rows
       .nth(1)
-      .locator("td")
+      .locator(".tick-box")
       .tap({ position: { x: 2, y: 2 } });
     await tap(rows.nth(2).getByRole("checkbox"));
     await expect(number).toHaveText("2 selected");

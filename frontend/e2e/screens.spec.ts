@@ -360,7 +360,7 @@ test.describe("with the example library", () => {
     await page.unrouteAll();
     await takeAway(page, submon, "series");
     await open(page, "/library?kind=series", "Łódź");
-    await page.getByRole("button", { name: "Episode 1" }).click();
+    await page.getByRole("button", { name: "Episode 1", exact: true }).click();
     await expect(page.locator(".video")).toBeVisible();
     await look(page, "92-show-folder-away", ALL);
   });
