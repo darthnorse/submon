@@ -1,6 +1,6 @@
 # A menu on each row, and Watch for every text subtitle
 
-Status: waits for the owner's approval. They asked for *Watch* on every movie and episode and suggested a "…" menu; the order (menu first, then subtitles inside the video) was proposed to them. What is marked "my call" was not discussed.
+Status: approved by the owner on 2026-12-29. *Correct timing* was their wish after that; how it works here is a proposal that they see with the plan. They asked for *Watch* on every movie and episode and suggested a "…" menu; the order (menu first, then subtitles inside the video) was proposed to them. What is marked "my call" was not discussed.
 
 ## Intent
 
@@ -29,13 +29,16 @@ It has failed, even if it runs, when a tap on "…" also opens or ticks the row,
 | --- | --- | --- | --- |
 | Watch | yes | | yes |
 | Get missing subtitles | yes | yes | yes |
-| Check timing | yes | | yes |
+| Correct timing | yes | | yes |
 | Scan now | yes | yes | |
 
-- What cannot be done is left out: *Watch* without a text subtitle, *Get missing subtitles* with nothing missing, *Check timing* without a text subtitle beside the video. Where nothing is left, the menu says so.
+- What cannot be done is left out: *Watch* without a text subtitle, *Get missing subtitles* with nothing missing, *Correct timing* without a text subtitle beside the video. Where nothing is left, the menu says so.
 - No *Scan now* for an episode: a scan is of the folders of the whole show, whose page has the button. (my call)
 - *Get missing subtitles* opens the question that is there now. For an episode it is about that one only. The server knows only titles and seasons so far, so this is new there.
-- *Check timing* checks every text subtitle beside the video. The page then says so, with a link to where the answers are. (my call)
+- *Correct timing* compares every text subtitle beside the video with it anew, also one that was corrected before, and corrects those where the answer is sure. The original is kept, and *Undo* is where it is now. (the owner's wish)
+- What is only likely is not changed: it waits on the page of the title with *Use this correction*, as now. Nor is a subtitle that several videos share, as that could spoil it for the others. (my call)
+- Where SubMon may not save, the entry is *Check timing* and only checks. (my call)
+- What came of an entry is told in the place of the menu, with a link to where the answers are, and stays until it is closed. (my call)
 - The Library does not know the subtitles of a movie. The menu opens at once and loads them then, so the list stays as fast as it is.
 - At a desk it opens below the button, and upwards near the end of the window. On a phone it comes from the bottom of the screen, as the list in Coverage does, with rows of at least 44 px. The button is 44 px there too.
 - Keyboard: in both lists, the right arrow key goes to the button. In the menu the arrow keys move, Escape closes it and gives the focus back.
@@ -62,5 +65,5 @@ Each is finished, tested and usable by itself. No migration is expected.
 
 ## Risks
 
-- FFmpeg can place lines wrongly when it begins in the middle of a file. To be settled by trial before part 2 is planned, as was done for the picture and the sound: lines at known times, in Matroska and MP4, against the full text.
+- FFmpeg can place lines wrongly when it begins in the middle of a file, or read on to the end. Settled by trial on 2026-12-29; the form that does neither is in the plan.
 - One more column on a phone of 320 px. The name of the title gets less room and wraps.
