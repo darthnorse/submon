@@ -33,7 +33,7 @@ Within 1, burning the text into the picture was rejected: every move would need 
 
 ## What the owner sees
 
-It opens in the page below the subtitle, without a window over it. (my call)
+It opens in a window over the page, somewhat smaller than the screen, so that the page stays visible around it, on a phone too. (owner) It holds everything: the picture at the top, the controls below it, then *Save* and *Discard*, or *Correct the timing*. On a phone in portrait all of that fits without scrolling. Closing it without a choice changes nothing, the question stays, and the page is where it was. The list behind it can change meanwhile without moving the window.
 
 - The picture, with the lines of the subtitle on it as they come. Below it *Start*, *Middle* and *End*, the time in the video, and *Another moment*.
 - *Earlier* and *Later* move the text by 0.1 s, and two more buttons by 1 s. Beside them stands how far it was moved, with *Reset*. The move is the same for all three clips.
@@ -83,7 +83,7 @@ Clips lie in a folder below `/config`, not in `/tmp`, which can be memory. They 
 | --- | --- |
 | The disk or share is away | It says so, and *Watch* can be tapped again. The question stays. |
 | The video was replaced meanwhile | Its clips are thrown away. A question about the old one ends as it does today. |
-| The question was answered on another device | The page shows the answer, and the clips close. |
+| The question was answered on another device | The window says so, and its buttons for saving go. |
 | FFmpeg cannot read the video | It says so. *Save it anyway* and *Discard* stay. |
 | Restart | Clips are gone and are made again when asked for. |
 
