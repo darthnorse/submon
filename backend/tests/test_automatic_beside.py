@@ -5,6 +5,8 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.event import listen
+from sqlalchemy.orm import Session
 
 from api import service_of, sessions_of
 from gen.subtitles import to_ass, to_srt
@@ -12,19 +14,24 @@ from gen.timing import shift
 from shelf import IN_SYNC, NAME, SWEDISH, UNSURE, Shelf, candidate
 from submon.db.models import (
     Actor,
+    Coverage,
     DownloadState,
     Event,
+    MediaFile,
+    Scan,
+    ScanState,
     SubtitleFile,
+    SubtitleVideo,
     TimingCheck,
     Track,
     TrackKind,
 )
-from submon.downloads import run
+from submon.downloads import batches, queue, run
 from submon.library.sidecars import mark_changed
 from submon.profiles.coverage import refresh
 from submon.sync.service import ReferenceKind, Suggestion, SyncResult, Verdict
 from test_automatic import NOTHING_TO_COMPARE, arrived, item, later, on, say, states, wants, work
-from test_timing_checks import EARLY, FITS, corrected, put, scan, visible
+from test_timing_checks import EARLY, FITS, corrected, likely, put, scan, visible
 
 __all__ = ["on", "say"]
 
@@ -254,3 +261,122 @@ def test_the_profile_that_wants_it_no_more(shelf: Shelf, judge: Any) -> None:
     arrived(shelf, 16)
     work(shelf)
     assert visible(shelf) == {SRT: EARLY}
+
+
+@pytest.mark.parametrize("change", ["off", "profile"])
+def test_a_correction_that_is_no_longer_wanted(
+    shelf: Shelf, judge: Any, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    judge[EARLY] = corrected(FITS)
+    checks = service_of(shelf.client).downloads.checks
+    correct = checks.correct
+
+    def meanwhile(id: int, **how: Any) -> TimingCheck:
+        if change == "off":
+            shelf.change_root(automatic_since=None)
+        else:
+            wants(shelf, "es")
+        return correct(id, **how)
+
+    monkeypatch.setattr(checks, "correct", meanwhile)
+    shelf.site.candidates = []
+    begin(shelf)
+    assert visible(shelf) == {SRT: EARLY}
+
+
+def test_who_took_a_correction(shelf: Shelf, judge: Any) -> None:
+    judge[EARLY] = likely(FITS)
+    shelf.site.candidates = []
+    begin(shelf)
+    with sessions_of(shelf.client)() as db:
+        check = db.scalars(select(TimingCheck)).one()
+        assert check.is_automatic
+    shelf.ask("POST", f"/timing-checks/{check.id}/correct")
+    with sessions_of(shelf.client)() as db:
+        event = db.scalars(select(Event).where(Event.kind == "subtitle_retimed")).one()
+        assert event.actor is Actor.OWNER
+
+
+def test_another_episode_cannot_vouch_for_a_replacement(
+    shelf: Shelf, judge: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judge[EARLY], judge[GOOD] = UNSURE, likely(FITS)
+    for module in (batches, queue):
+        monkeypatch.setattr(module, "confirmed_by_another", lambda *_: True)
+    begin(shelf)
+    later(shelf, 2)
+    assert visible(shelf) == {SRT: EARLY}
+
+
+def test_the_one_to_be_replaced_goes_away(shelf: Shelf, judge: Any) -> None:
+    judge[EARLY] = judge[GOOD] = UNSURE
+    begin(shelf)
+    (shelf.folder / SRT).unlink()
+    scan(shelf)
+    later(shelf, 25)
+    assert item(shelf).replaces_id is None
+    assert states(shelf) == [DownloadState.ASKING]
+
+
+def test_one_that_changed_unseen_costs_no_download(shelf: Shelf, judge: Any) -> None:
+    judge[EARLY] = UNSURE
+    shelf.site.candidates = []
+    begin(shelf)
+    (shelf.folder / SRT).write_bytes(FITS + b"\nnew")
+    shelf.site.candidates = [candidate("11")]
+    later(shelf, 2)
+    assert shelf.site.fetched == []
+    with sessions_of(shelf.client)() as db:
+        queued = db.scalars(select(Scan).where(Scan.state == ScanState.QUEUED)).one()
+        assert queued.folders == [NAME]
+
+
+def test_a_confirmed_one_waits_until_the_video_is_worked_out(
+    shelf: Shelf, judge: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judge[EARLY] = UNSURE
+
+    def check(_: Any, content: bytes, *__: Any, **___: Any) -> SyncResult:
+        if content == GOOD:
+            with sessions_of(shelf.client).begin() as db:
+                mark_changed(db, {shelf.file})
+        return judge.get(content, IN_SYNC)
+
+    monkeypatch.setattr(run, "check_timing", check)
+    put(shelf)
+    arrived(shelf, 16)
+    downloads = service_of(shelf.client).downloads
+    downloads.work_off()
+    assert (visible(shelf), states(shelf)) == ({SRT: EARLY}, [DownloadState.SAVING])
+    shelf.settle()
+    downloads._not_before.clear()
+    downloads.work_off()
+    assert (visible(shelf), shelf.site.fetched) == ({SRT: GOOD}, ["11"])
+
+
+def test_an_idle_look_does_not_grow_with_what_is_right(shelf: Shelf, judge: Any) -> None:
+    begin(shelf, FITS)
+    with sessions_of(shelf.client).begin() as db:
+        rows = db.get_one(MediaFile, shelf.file), db.scalars(select(SubtitleFile)).one()
+        others = db.scalars(select(Coverage)).one(), db.scalars(select(TimingCheck)).one()
+        for n in range(30):
+            file, text = (
+                copy_of(db, row, raw_path=f"{n}{row.path}".encode(), path=f"{n}{row.path}") for row in rows
+            )
+            db.add(SubtitleVideo(subtitle_file_id=text, media_file_id=file))
+            copy_of(db, others[0], media_file_id=file)
+            copy_of(db, others[1], media_file_id=file, subtitle_file_id=text)
+    asked: list[str] = []
+    engine = sessions_of(shelf.client).kw["bind"]
+    listen(engine, "before_cursor_execute", lambda *args: asked.append(args[2]))
+    assert not service_of(shelf.client).downloads.automatic.step()
+    assert len(asked) < 30
+
+
+def copy_of(db: Session, row: Any, **values: Any) -> int:
+    names = {column.name for column in row.__table__.columns} - {"id"}
+    same = {name: getattr(row, name) for name in names}
+    new = type(row)(**(same | values))
+    db.add(new)
+    db.flush()
+    return int(new.id)

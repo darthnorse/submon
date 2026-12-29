@@ -222,6 +222,11 @@ def told_of(timing: SyncResult | None) -> dict[str, Any]:
     }
 
 
+def could_be_compared(timing: dict[str, Any]) -> bool:
+    """Whether the video had something to compare with, so that another subtitle may be confirmed."""
+    return timing.get("confidence") is not None or bool(timing.get("too_few_lines"))
+
+
 def used(timing: dict[str, Any], *, like_another: bool = False) -> dict[str, Any]:
     """What is kept once the owner took the suggestion, or another episode confirmed it."""
     return timing | {"suggestion": timing["suggestion"] | {"is_used": True, "like_another": like_another}}

@@ -620,6 +620,8 @@ class TimingCheck(Base):
     asked_at: Mapped[datetime]
     ended_at: Mapped[datetime | None]
     is_automatic: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
+    corrected_by: Mapped[Actor | None] = mapped_column(_one_of(Actor, constraint=False))
+    """Also of a check that nobody asked for, the owner can take the correction."""
 
 
 class LanguageResult(Base):

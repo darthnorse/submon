@@ -297,7 +297,7 @@ class _Update:
             rules = Rules(root.exclusions)
             is_movies = root.media_type is MediaKind.MOVIE
             left_out = extras_beside_films(paths, files) if is_movies else set()
-            below_a_root |= {paths[path] for path in paths.keys() - left_out if _is_looked_for(path, rules)}
+            below_a_root |= {paths[path] for path in paths.keys() - left_out if is_looked_for(path, rules)}
         self.not_on_disk += len(below_a_root - found)
         for entry in listed.entries:
             if (offer := offers.get(entry.title_ref)) and (spot := _spot(entry)):
@@ -476,11 +476,16 @@ def _match(listed: Iterable[bytes], files: Iterable[bytes]) -> dict[bytes, bytes
 def _by_form(paths: Iterable[bytes]) -> dict[str, list[bytes]]:
     found: defaultdict[str, list[bytes]] = defaultdict(list)
     for path in paths:
-        found[unicodedata.normalize("NFC", os.fsdecode(path))].append(path)
+        found[form_of_path(path)].append(path)
     return found
 
 
-def _is_looked_for(raw_path: bytes, rules: Rules) -> bool:
+def form_of_path(raw_path: bytes) -> str:
+    """The same for a name in each of its Unicode forms."""
+    return unicodedata.normalize("NFC", os.fsdecode(raw_path))
+
+
+def is_looked_for(raw_path: bytes, rules: Rules) -> bool:
     extension = os.fsdecode(raw_path).rpartition(".")[2].lower()
     return extension in VIDEOS and not rules.skip_file(tuple(raw_path.split(b"/")))
 

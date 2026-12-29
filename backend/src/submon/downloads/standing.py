@@ -4,19 +4,34 @@ Its gaps stay `waiting` with a later `retry_at`. The owner is asked beside that,
 still take the question back.
 """
 
+import os
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
+from submon.db.engine import among
 from submon.db.models import (
+    Actor,
     Batch,
     BatchItem,
+    CheckOfTiming,
     Download,
     DownloadState,
+    Health,
     ItemState,
     MediaFile,
+    Root,
+    SubtitleFile,
+    TimingCheck,
 )
+from submon.names.tags import base_of
+from submon.worker.schedule import request_scan
+
+IS_ON = Root.automatic_since.is_not(None), Root.allowed_place.is_not(None), Root.health == Health.OK
+IS_TAKEN_UP = MediaFile.automatic_version == MediaFile.version
 
 ASKS_AFTER = timedelta(days=1)
 """Until then up to MOST_SUBTITLES are fetched for a gap, and after that one for each try."""
@@ -37,6 +52,42 @@ def next_try(first: datetime, tries: int, now: datetime) -> datetime | None:
 
 def is_standing(db: Session, item: BatchItem) -> bool:
     return db.get_one(Batch, item.batch_id).root_id is not None
+
+
+def goes_on(db: Session, media_file_id: int) -> bool:
+    """Whether SubMon may still act on this video by itself."""
+    video = select(MediaFile.id).join(Root, Root.id == MediaFile.root_id)
+    return db.scalar(video.where(MediaFile.id == media_file_id, *IS_ON, IS_TAKEN_UP)) is not None
+
+
+def undone(db: Session, files: Collection[int]) -> set[tuple[int, str]]:
+    """Of these videos as they are now, the languages in which the owner took something back. SubMon leaves
+    them alone from then on."""
+    downloads = (
+        select(Download.media_file_id, Download.language)
+        .join(MediaFile, MediaFile.id == Download.media_file_id)
+        .where(
+            among(Download.media_file_id, files),
+            *(Download.state == DownloadState.UNDONE, Download.file_version == MediaFile.version),
+        )
+    )
+    corrections = (
+        select(TimingCheck.media_file_id, SubtitleFile.language)
+        .join(SubtitleFile, SubtitleFile.id == TimingCheck.subtitle_file_id)
+        .join(MediaFile, MediaFile.id == TimingCheck.media_file_id)
+        .where(
+            among(TimingCheck.media_file_id, files),
+            *(TimingCheck.state == CheckOfTiming.UNDONE, TimingCheck.file_version == MediaFile.version),
+        )
+    )
+    rows = [*db.execute(downloads).all(), *db.execute(corrections).all()]
+    return {(file, base_of(language)) for file, language in rows if language is not None}
+
+
+def scan_beside(db: Session, file: MediaFile) -> None:
+    """Its folder is not as the last scan saw it."""
+    folder = PurePosixPath(os.fsdecode(file.raw_path)).parent
+    request_scan(db, file.root_id, Actor.SCHEDULE, folders=[str(folder)])
 
 
 def is_past_first_day(item: BatchItem, now: datetime) -> bool:

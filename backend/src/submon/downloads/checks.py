@@ -30,6 +30,7 @@ from submon.db.models import (
     shown,
 )
 from submon.downloads import run
+from submon.downloads.beside import may_correct
 from submon.downloads.place import (
     Place,
     begin_undo,
@@ -148,7 +149,7 @@ class Checks:
             cancel.set()
         return row
 
-    def correct(self, id: int) -> TimingCheck:
+    def correct(self, id: int, *, actor: Actor = Actor.OWNER) -> TimingCheck:
         """Replaces the subtitle, when it is still what was compared. It may wait for a disk."""
         with self._claimed(id):
             with self._sessions() as db:
@@ -176,7 +177,10 @@ class Checks:
                         raise CheckRefused("video_changed")
                     if _seen(subtitle) != seen[1]:
                         raise CheckRefused("changed_since")
+                    if actor is not Actor.OWNER and not may_correct(db, id):
+                        raise CheckRefused("nothing_to_correct")
                     row.state, row.operation_id, row.ended_at = CheckOfTiming.CORRECTING, operation, None
+                    row.corrected_by = actor
 
             problem = self._files.replace(
                 place.root_id, place.folder, place.allowed, target, content, before, note
@@ -355,12 +359,12 @@ class Checks:
                 kind, about = EventKind.SUBTITLE_RETIMED, event_detail(row.sync)
             else:
                 kind, about = EventKind.SUBTITLE_RESTORED, {}
-            is_own = row.is_automatic and state is CheckOfTiming.CORRECTED
+            actor = row.corrected_by if state is CheckOfTiming.CORRECTED else None
             db.add(
                 Event(
                     at=datetime.now(UTC),
                     kind=kind,
-                    actor=Actor.SCHEDULE if is_own else Actor.OWNER,
+                    actor=actor or Actor.OWNER,
                     media_file_id=row.media_file_id,
                     detail={"type": "subtitle", "path": shown(path)}
                     | {name: value for name, value in about.items() if value},

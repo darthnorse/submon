@@ -2,7 +2,6 @@ import os
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -43,6 +42,7 @@ from submon.api.schemas import (
 from submon.api.service import Background, Database, Files, Snapshot
 from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Batch, Health, MediaFile, MediaServer, Root, Scan, ScanState
+from submon.downloads.automatic import switch_on
 from submon.library.folders import Looks, TooSlow
 from submon.library.roots import FolderProblem, WriteProblem, health_of, known_files, without_dots
 from submon.servers.base import Library
@@ -295,7 +295,7 @@ def _change(db: Session, id: int, body: RootChange, move: _Move | None, tried: _
     if body.automatic is False or root.allowed_place is None:
         root.automatic_since = root.automatic_accepted = None
     elif body.automatic and root.automatic_since is None:
-        root.automatic_since = datetime.now(UTC)
+        switch_on(db, root)
     db.flush()
     [item] = _items(db, [root])
     db.commit()

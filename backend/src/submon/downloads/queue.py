@@ -1,10 +1,11 @@
+import hashlib
 import logging
 import os
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from time import monotonic
 from typing import Any, Literal
 
@@ -33,8 +34,8 @@ from submon.downloads.batches import (
     UNUSABLE,
     Batches,
     batch_of,
-    has_gap,
-    is_for_standing,
+    gap_of,
+    is_replacement,
     replaced_by,
     still_wanted,
     try_another,
@@ -66,6 +67,7 @@ from submon.downloads.run import (
 from submon.downloads.search import Found, Results
 from submon.downloads.server_subtitles import ServerSubtitles
 from submon.downloads.siblings import confirmed_by_another, confirmed_by_this
+from submon.downloads.standing import is_standing, scan_beside
 from submon.language import MAX_BYTES, DetectionReason, LanguageResult
 from submon.library.folders import exists
 from submon.library.languages import resolve_language
@@ -429,7 +431,9 @@ class Downloads:
         row, place = self._read(id)
         require_video(self._sessions, place)
         # The ending is known only later, but it is nearly always this one.
-        target, _ = self._target(place, row, "srt")
+        target, before = self._target(place, row, "srt")
+        if before and not _is_as_compared(place.allowed / target, before):
+            raise Ended("changed_since")
         if problem := self._files.why_not_savable(place.root_id, place.folder, place.allowed, target):
             raise Ended(told(problem))
         self._found.pop(id, None)
@@ -498,16 +502,15 @@ class Downloads:
             change = update(Download).where(Download.id == id, Download.state == DownloadState.CHECKING)
             if db.scalar(change.values(**values).returning(Download.id)) is None or not is_automatic:
                 return
-            now = _get(db, id)
-            if likely and question == "timing_unconfirmed" and confirmed_by_another(db, now):
+            now, gap = _get(db, id), gap_of(db, id)
+            can_vouch = question == "timing_unconfirmed" and not is_replacement(db, now)
+            if likely and can_vouch and confirmed_by_another(db, now):
                 take_correction(now, like_another=True)
-            elif has_gap(db, id) and (
-                _another_may_be_better(question, timing) or (question and is_for_standing(db, id))
-            ):
+            elif gap and (_another_may_be_better(question, timing) or (question and is_standing(db, gap))):
                 now.state, now.error_code = DownloadState.REFUSED, "another_tried"
                 now.ended_at = datetime.now(UTC)
                 db.flush()
-                try_another(db, id)
+                try_another(db, gap)
 
         write_surely(self._sessions, self._stopping, store)
         if timing and timing.verdict is Verdict.CORRECTED:
@@ -563,11 +566,7 @@ class Downloads:
                     raise Ended("not_allowed")
                 # An answer of the owner is a choice, as for a download by hand.
                 if now.question is None and batch_of(db, id) is not None:
-                    is_wanted = still_wanted(db, now, file)
-                    if is_wanted is None:
-                        raise _Later
-                    if not is_wanted:
-                        raise Ended("not_wanted")
+                    _require_wanted(db, now, file)
                 now.operation_id, now.saved_path = operation, str(target)
 
             write_surely(self._sessions, self._stopping, note)
@@ -620,7 +619,8 @@ class Downloads:
             if row.state is not DownloadState.SAVING:
                 return
             about = {"language": row.language, **event_detail(row.sync), "confirmed": row.question}
-            is_own = row.question is None and is_for_standing(db, id)
+            gap = gap_of(db, id)
+            is_own = row.question is None and gap is not None and is_standing(db, gap)
             actor = Actor.SCHEDULE if is_own else Actor.OWNER
             db.add(_event(row, EventKind.SUBTITLE_SAVED, about | {"batch": batch_of(db, id)}, actor))
             _end(row, DownloadState.SAVED)
@@ -660,6 +660,8 @@ class Downloads:
     ) -> tuple[PurePosixPath, tuple[int, str] | None]:
         """Where it goes, with the size and the SHA-256 of what it takes the place of."""
         with self._sessions() as db:
+            if is_replacement(db, row):
+                _require_wanted(db, row, db.get_one(MediaFile, row.media_file_id))
             check = replaced_by(db, row)
             if check and check.size is not None and check.sha256 is not None:
                 old = PurePosixPath(os.fsdecode(db.get_one(SubtitleFile, check.subtitle_file_id).raw_path))
@@ -700,14 +702,32 @@ class Downloads:
             if row and row.state in ACTIVE_DOWNLOADS:
                 state = DownloadState.FAILED if ended.failed else DownloadState.REFUSED
                 _end(row, state, ended.code, ended.retry_at)
-                if ended.code in UNUSABLE:
-                    try_another(db, id)
+                if ended.code in UNUSABLE and (gap := gap_of(db, id)):
+                    try_another(db, gap)
+                if ended.code == "changed_since":
+                    scan_beside(db, db.get_one(MediaFile, row.media_file_id))
 
         write_surely(self._sessions, self._stopping, end)
 
 
 def _size_of(heard: Heard) -> int:
     return sum(each.speech.nbytes for each in heard.values() if each.speech is not None)
+
+
+def _require_wanted(db: Session, row: Download, file: MediaFile) -> None:
+    is_wanted = still_wanted(db, row, file)
+    if is_wanted is None:
+        raise _Later
+    if not is_wanted:
+        raise Ended("not_wanted")
+
+
+def _is_as_compared(path: Path, before: tuple[int, str]) -> bool:
+    size, sha256 = before
+    try:
+        return path.stat().st_size == size and hashlib.sha256(path.read_bytes()).hexdigest() == sha256
+    except OSError:
+        return False
 
 
 def _another_may_be_better(question: Question | None, timing: SyncResult | None) -> bool:

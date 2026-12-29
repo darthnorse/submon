@@ -120,7 +120,8 @@ def request_scan(
     if folders is not None:
         for scan in active:
             if scan.state is ScanState.QUEUED:
-                scan.started_by = actor
+                if actor is Actor.OWNER:
+                    scan.started_by = actor
                 if scan.folders is not None:
                     scan.folders = sorted({*scan.folders, *folders})
                 return scan

@@ -5,12 +5,11 @@ downloads. What is not is left for the owner.
 """
 
 import logging
-import os
 import threading
+from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
 from typing import get_args
 
 from sqlalchemy import ScalarSelect, Select, and_, delete, exists, func, or_, select, true, update
@@ -20,9 +19,9 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 from submon.db.engine import among, lock_writes
 from submon.db.models import (
     ACTIVE_DOWNLOADS,
-    Actor,
     Batch,
     BatchItem,
+    Coverage,
     Download,
     DownloadState,
     Health,
@@ -34,7 +33,7 @@ from submon.db.models import (
 )
 from submon.downloads.accounts import Accounts, RefusalCode, Refused, wait_after
 from submon.downloads.beside import compared
-from submon.downloads.gaps import find_gaps, is_gap, is_under_way
+from submon.downloads.gaps import IS_GAP, find_gaps, is_gap, is_under_way, with_profile
 from submon.downloads.place import (
     folder_problem,
     log_error,
@@ -43,12 +42,23 @@ from submon.downloads.place import (
     require_video,
     write_surely,
 )
-from submon.downloads.run import Ended, Unusable, take_correction
+from submon.downloads.run import Ended, Unusable, could_be_compared, take_correction
 from submon.downloads.search import Found, Results, why_unsure, wish_of
 from submon.downloads.siblings import confirmed_by_another
-from submon.downloads.standing import is_past_first_day, is_standing, rest, take_back_questions
+from submon.downloads.standing import (
+    IS_ON,
+    IS_TAKEN_UP,
+    goes_on,
+    is_past_first_day,
+    is_standing,
+    rest,
+    scan_beside,
+    take_back_questions,
+    undone,
+)
+from submon.profiles.model import CoverageReason
 from submon.providers.base import FailureKind, ProviderFailure
-from submon.worker.schedule import read_settings, request_scan
+from submon.worker.schedule import read_settings
 
 _log = logging.getLogger(__name__)
 
@@ -66,7 +76,10 @@ _NO_ANSWER = timedelta(minutes=1)
 _LONGEST_NO_ANSWER = timedelta(hours=1)
 _WORKED_OUT_AGAIN = timedelta(seconds=3)
 _AWAY_AGAIN = timedelta(minutes=10)
-_NO_TRY = ("folder_away", "transient", "video_changed", "not_wanted", "interrupted")
+_LONGEST_AWAY = timedelta(days=1)
+_MAY_COME_BACK = ("transient", "changed_since")
+"""The same can happen again each time, and may use up a download, so the gap waits longer and longer."""
+_NO_TRY = ("folder_away", "video_changed", "not_wanted", "interrupted", *_MAY_COME_BACK)
 """Ends of a download that say nothing about the subtitles that there are."""
 _AT_ONCE = 1000
 """Rows of one INSERT."""
@@ -184,7 +197,11 @@ class Batches:
                 db.execute(free.values(held_by="rate_limit", retry_at=now + timedelta(seconds=wait)))
                 return False
             # The account is one for all of them, but only the standing ones leave a reserve.
-            is_held = Batch.retry_at > now, Batch.held_by != "reserve"
+            is_held = (
+                *(Batch.retry_at > now, Batch.held_by != "reserve"),
+                # One gap that nobody waits for can fail each time, and must not hold up the owner's.
+                or_(Batch.held_by != "transient", Batch.root_id.is_(None)),
+            )
             held = select(Batch.held_by, Batch.retry_at).where(waits, *is_held)
             if hold := db.execute(held.limit(1)).first():
                 db.execute(free.values(held_by=hold.held_by, retry_at=hold.retry_at))
@@ -253,8 +270,8 @@ class Batches:
         self._unfetched = 0
 
     def note_unfetched(self, download_id: int) -> None:
-        """No answer came to a download. It may have been counted, so its gap is not tried again, but the
-        others wait, later and later."""
+        """No answer came to a download. It may have been counted, so a gap that the owner asked for is not
+        tried again, but the others wait, later and later."""
         until = datetime.now(UTC) + _growing_pause(self._unfetched)
         self._unfetched += 1
         its = select(BatchItem.batch_id).where(BatchItem.download_id == download_id)
@@ -276,10 +293,8 @@ class Batches:
     def _look_at(self, item: _Next) -> None:
         """Has a scan see what became of the video."""
         with self._sessions.begin() as db:
-            lock_writes(db)
             if file := db.get(MediaFile, item.media_file_id):
-                folder = PurePosixPath(os.fsdecode(file.raw_path)).parent
-                request_scan(db, file.root_id, Actor.SCHEDULE, folders=[str(folder)])
+                scan_beside(db, file)
 
     def _work(self, item: _Next) -> None:
         with self._sessions.begin() as db:
@@ -308,6 +323,11 @@ class Batches:
                 row.first_try = datetime.now(UTC)
             refused = _no_good(db, row)
             left = [each for each in found if each.candidate.id not in refused]
+            # One whose file cannot be had must not keep the others from being tried.
+            failed = Counter(
+                each.candidate_id for each in _tried(db, row) if each.state is DownloadState.FAILED
+            )
+            left.sort(key=lambda each: failed[each.candidate.id])
             sure = next((each for each in left if why_unsure(each, wish) is None), None)
             if sure is None and item.is_standing:
                 _rest(db, row, why_unsure(left[0], wish) if left else "none_left" if found else None)
@@ -340,7 +360,11 @@ class Batches:
         def hold(db: Session) -> None:
             lock_writes(db)
             row = db.get(BatchItem, item.id)
-            if row and is_a_try and not item.is_standing:
+            if row and is_a_try and item.is_standing:
+                # Longer than the batch, or it would always be the first again.
+                row.retry_at = datetime.now(UTC) + max(2 * wait, _AWAY_AGAIN)
+                row.error_code = code
+            elif row and is_a_try:
                 row.tries += 1
                 if (
                     row.tries >= _MOST_TRIES
@@ -412,35 +436,22 @@ class Batches:
         _forget_tried(db)
 
 
-def try_another(db: Session, download_id: int) -> bool:
-    """Lets the gap of a download wait for the next subtitle. False when it has none, or that was
-    cancelled."""
-    item = db.scalar(
+def gap_of(db: Session, download_id: int) -> BatchItem | None:
+    """None when it has none, or that was cancelled."""
+    return db.scalar(
         select(BatchItem)
         .join(Batch, Batch.id == BatchItem.batch_id)
         .where(BatchItem.download_id == download_id, ~Batch.is_cancelled)
     )
-    if item is None:
-        return False
+
+
+def try_another(db: Session, item: BatchItem) -> None:
+    """Lets a gap wait for the next subtitle."""
     if is_standing(db, item) and is_past_first_day(item, datetime.now(UTC)):
         _rest(db, item, "none_left")
-        return True
+        return
     item.state, item.download_id = ItemState.WAITING, None
     db.flush()
-    return True
-
-
-def has_gap(db: Session, download_id: int) -> bool:
-    """Whether `try_another` would do something."""
-    its = BatchItem.download_id == download_id, ~Batch.is_cancelled
-    gap = select(BatchItem.id).join(Batch, Batch.id == BatchItem.batch_id).where(*its)
-    return db.scalar(gap) is not None
-
-
-def is_for_standing(db: Session, download_id: int) -> bool:
-    its = BatchItem.download_id == download_id, Batch.root_id.is_not(None)
-    gap = select(BatchItem.id).join(Batch, Batch.id == BatchItem.batch_id).where(*its)
-    return db.scalar(gap) is not None
 
 
 def _go_on_standing(db: Session) -> None:
@@ -457,12 +468,39 @@ def _go_on_standing(db: Session) -> None:
     for item, download in db.execute(ended).all():
         if download.error_code in _NO_TRY:
             item.state, item.download_id = ItemState.WAITING, None
-            item.retry_at = datetime.now(UTC) + _AWAY_AGAIN
+            item.retry_at = datetime.now(UTC) + _pause_after(db, item, download)
             item.error_code = download.error_code
         else:
             _rest(db, item, download.error_code)
     db.flush()
+    _end_filled(db)
     take_back_questions(db)
+
+
+def _pause_after(db: Session, item: BatchItem, download: Download) -> timedelta:
+    if download.error_code not in _MAY_COME_BACK:
+        return _AWAY_AGAIN
+    before = sum(each.error_code in _MAY_COME_BACK for each in _tried(db, item)) - 1
+    return min(_AWAY_AGAIN * 2 ** min(before, 10), _LONGEST_AWAY)
+
+
+def _end_filled(db: Session) -> None:
+    """Gaps of the standing batches that something else filled, however long they were to wait."""
+    its = Coverage.media_file_id == BatchItem.media_file_id, Coverage.language == BatchItem.language
+    gap = with_profile(select(Coverage.id)).where(*its, *IS_GAP).correlate(BatchItem)
+    is_worked_out = ~exists().where(*its, Coverage.reason == CoverageReason.SERVER_WAITING)
+    filled = (
+        select(BatchItem.id)
+        .join(Batch, Batch.id == BatchItem.batch_id)
+        .join(MediaFile, MediaFile.id == BatchItem.media_file_id)
+        .where(
+            *(Batch.root_id.is_not(None), BatchItem.state == ItemState.WAITING),
+            *(BatchItem.replaces_id.is_(None), BatchItem.file_version == MediaFile.version),
+            *(MediaFile.missing_since.is_(None), ~MediaFile.coverage_stale, is_worked_out, ~gap.exists()),
+        )
+    )
+    ended = update(BatchItem).where(BatchItem.id.in_(filled))
+    db.execute(ended.values(state=ItemState.SKIPPED, error_code="not_missing", retry_at=None))
 
 
 def _rest(db: Session, item: BatchItem, code: str | None) -> None:
@@ -470,13 +508,11 @@ def _rest(db: Session, item: BatchItem, code: str | None) -> None:
     if item.replaces_id is not None:
         # There is nothing to ask: what is there is no worse than another that is not confirmed.
         return
-    if is_past_first_day(item, datetime.now(UTC)) or item.state is not ItemState.WAITING:
-        tried = _tried(db, item)
-        usable = [each for each in tried if each.content is not None]
-        if usable and not any(each.state is DownloadState.ASKING for each in tried):
-            best = max(usable, key=_promise)
-            best.state, best.error_code, best.ended_at = DownloadState.ASKING, None, None
-            db.flush()
+    is_asking = any(each.state is DownloadState.ASKING for each in _tried(db, item))
+    is_time = is_past_first_day(item, datetime.now(UTC)) or item.state is not ItemState.WAITING
+    if is_time and not is_asking:
+        _ask(db, item)
+        db.flush()
 
 
 def _tried(db: Session, item: BatchItem) -> Sequence[Download]:
@@ -495,14 +531,16 @@ def _is_settled(db: Session, item: BatchItem) -> bool:
     for each in tried:
         is_likely = each.question == "timing_unconfirmed" and each.corrected is not None
         fits = each.file_version == file.version and each.wish == wish
-        if is_likely and fits and confirmed_by_another(db, each):
+        # What takes the place of another has to be confirmed by the video itself.
+        if is_likely and fits and item.replaces_id is None and confirmed_by_another(db, each):
             take_correction(each, like_another=True)
             item.state, item.download_id = ItemState.TAKEN, each.id
             item.error_code = item.retry_at = None
             return True
     if is_standing(db, item):
         now = datetime.now(UTC)
-        too_many = len(tried) >= MOST_SUBTITLES and not is_past_first_day(item, now)
+        fetched = [each for each in tried if each.error_code not in _NO_TRY]
+        too_many = len(fetched) >= MOST_SUBTITLES and not is_past_first_day(item, now)
         if too_many or any(map(_was_nothing_to_compare_with, tried)):
             _rest(db, item, "none_left")
             return True
@@ -515,25 +553,33 @@ def _is_settled(db: Session, item: BatchItem) -> bool:
 
 
 def _ask_about_best(db: Session, item: BatchItem) -> bool:
-    """Asks the owner about the most promising of those that were tried. False when none can be used."""
+    """The gap waits for the answer. False when none can be used."""
+    best = _ask(db, item)
+    if best is None:
+        return False
+    item.state, item.download_id = ItemState.TAKEN, best.id
+    item.error_code = item.retry_at = None
+    return True
+
+
+def _ask(db: Session, item: BatchItem) -> Download | None:
+    """Asks the owner about the most promising of those that were tried."""
     file = db.get_one(MediaFile, item.media_file_id)
     usable = [
         each for each in _tried(db, item) if each.content is not None and each.file_version == file.version
     ]
     if not usable:
-        return False
+        return None
     best = max(usable, key=_promise)
     best.state, best.error_code, best.ended_at = DownloadState.ASKING, None, None
-    item.state, item.download_id = ItemState.TAKEN, best.id
-    item.error_code = item.retry_at = None
-    return True
+    return best
 
 
 def _was_nothing_to_compare_with(download: Download) -> bool:
     """Then no other subtitle would be confirmed either."""
     timing = download.sync or {}
     is_open = download.question == "timing_unconfirmed" and timing.get("verdict") == "unconfirmed"
-    return is_open and timing.get("confidence") is None and not timing.get("too_few_lines")
+    return is_open and not could_be_compared(timing)
 
 
 def _promise(download: Download) -> tuple[bool, bool, float]:
@@ -577,8 +623,13 @@ def _still_open(db: Session, item: _Next) -> BatchItem | None:
     elif not is_missing:
         row.state, row.error_code, row.retry_at = ItemState.SKIPPED, "not_missing", None
     elif is_under_way(db, item.media_file_id, item.language, besides=item.id):
+        if item.is_standing:
+            row.retry_at = datetime.now(UTC) + _AWAY_AGAIN
+            return None
         row.state, row.error_code, row.retry_at = ItemState.SKIPPED, "under_way", None
     else:
+        if row.replaces_id is not None and is_gap(db, item.media_file_id, item.language):
+            row.replaces_id = None
         return row
     return None
 
@@ -586,6 +637,8 @@ def _still_open(db: Session, item: _Next) -> BatchItem | None:
 def _is_open(db: Session, item: BatchItem) -> bool | None:
     """Whether the video lacks the language, or has nothing better than the subtitle to be replaced. None
     while that is being worked out."""
+    if is_standing(db, item) and (item.media_file_id, item.language) in undone(db, [item.media_file_id]):
+        return False
     is_missing = is_gap(db, item.media_file_id, item.language)
     if is_missing is False and item.replaces_id is not None:
         return compared(db, item.media_file_id, item.replaces_id) is not None
@@ -600,9 +653,9 @@ def _ready(now: datetime, *, paused: bool) -> Select[int, int, int, str, int | N
     is_standing = Batch.root_id.is_not(None)
     may_go_on = and_(
         # The reserve is for the owner.
-        *(Root.automatic_since.is_not(None), or_(Batch.held_by.is_(None), Batch.retry_at <= now)),
+        *(*IS_ON, or_(Batch.held_by.is_(None), Batch.retry_at <= now)),
         # A new one has to be left alone for a while first.
-        BatchItem.file_version == MediaFile.version,
+        *(IS_TAKEN_UP, BatchItem.file_version == MediaFile.version),
     )
     return (
         select(
@@ -629,16 +682,22 @@ def _tries_so_far() -> ScalarSelect[int]:
 
 def _no_good(db: Session, item: BatchItem) -> set[str]:
     """The results that were no subtitle for this video, or that the owner did not want to keep."""
-    file = db.get_one(MediaFile, item.media_file_id)
-    # Nobody was asked about what a batch set aside before it was stopped.
+    file, goes_on_trying = db.get_one(MediaFile, item.media_file_id), is_standing(db, item)
+    # Nobody was asked about what a batch set aside before it was stopped, nor about all that SubMon tried
+    # by itself.
     left_open = exists().where(
         *(BatchItem.id == Download.batch_item_id, BatchItem.id != item.id),
-        BatchItem.state.in_((ItemState.CANCELLED, ItemState.SKIPPED, ItemState.FAILED)),
+        or_(
+            BatchItem.state.in_((ItemState.CANCELLED, ItemState.SKIPPED, ItemState.FAILED)),
+            BatchItem.batch_id.in_(select(Batch.id).where(Batch.root_id.is_not(None))),
+        ),
     )
     refused = or_(
         Download.error_code.in_(("discarded", *UNUSABLE)),
-        and_(Download.error_code == "another_tried", true() if is_standing(db, item) else ~left_open),
+        and_(Download.error_code == "another_tried", true() if goes_on_trying else ~left_open),
     )
+    # It would be the first choice again at each later try.
+    is_dead = and_(Download.state == DownloadState.FAILED, Download.error_code == "permanent")
     return set(
         db.scalars(
             select(Download.candidate_id).where(
@@ -647,6 +706,7 @@ def _no_good(db: Session, item: BatchItem) -> set[str]:
                     Download.state == DownloadState.UNDONE,
                     and_(Download.batch_item_id == item.id, Download.state == DownloadState.ASKING),
                     and_(Download.state == DownloadState.REFUSED, refused),
+                    *([is_dead] if goes_on_trying else []),
                 ),
             )
         )
@@ -673,7 +733,14 @@ def still_wanted(db: Session, row: Download, file: MediaFile) -> bool | None:
     item = db.get_one(BatchItem, row.batch_item_id)
     if wish_of(db, file, item.language).stored != row.wish:
         return False
+    if is_standing(db, item) and not goes_on(db, item.media_file_id):
+        return False
     return _is_open(db, item)
+
+
+def is_replacement(db: Session, row: Download) -> bool:
+    item = db.get(BatchItem, row.batch_item_id) if row.batch_item_id is not None else None
+    return item is not None and item.replaces_id is not None
 
 
 def replaced_by(db: Session, row: Download) -> TimingCheck | None:

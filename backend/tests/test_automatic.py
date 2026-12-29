@@ -1,15 +1,15 @@
 """Subtitles for new videos without a click: when SubMon begins, tries again, asks and stops."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
 from sqlalchemy import insert, select, update
 
 from api import service_of, sessions_of
-from gen.subtitles import to_srt
-from shelf import IN_SYNC, NAME, SWEDISH, UNSURE, Shelf, candidate
+from gen.subtitles import to_srt, translate_cues
+from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf, candidate
 from submon.db.models import (
     Actor,
     Batch,
@@ -28,8 +28,8 @@ from submon.db.models import (
     Scan,
     ScanState,
 )
-from submon.downloads import automatic
-from submon.downloads.standing import next_try
+from submon.downloads import automatic, run
+from submon.downloads.standing import next_try, scan_beside
 from submon.library.scan import run_scan
 from submon.profiles.coverage import refresh, save_policy
 from submon.profiles.model import Policy, Rule
@@ -262,7 +262,7 @@ def test_a_replaced_video_begins_anew(shelf: Shelf, say: Any) -> None:
     later(shelf, 25)
     replace_video(shelf)
     with sessions_of(shelf.client).begin() as db:
-        automatic.scan_beside(db, 1, Path(f"{NAME}/{NAME}.mkv"))  # type: ignore[arg-type]
+        scan_beside(db, db.scalars(select(MediaFile)).one())
     scan(shelf)
     work(shelf)
     assert states(shelf) == [DownloadState.REFUSED]
@@ -301,7 +301,7 @@ def test_somebody_else_saved_one_meanwhile(shelf: Shelf) -> None:
     work(shelf)
     (shelf.folder / SAVED).write_bytes(to_srt(SWEDISH).encode())
     with sessions_of(shelf.client).begin() as db:
-        automatic.scan_beside(db, 1, Path(f"{NAME}/{NAME}.mkv"))  # type: ignore[arg-type]
+        scan_beside(db, db.scalars(select(MediaFile)).one())
     scan(shelf)
     offer(shelf, "a")
     later(shelf, 2)
@@ -375,6 +375,183 @@ def test_it_goes_on_after_a_restart(shelf: Shelf) -> None:
     work(shelf)
     assert set(shelf.beside) == {SAVED}
     assert states(shelf) == [DownloadState.SAVED]
+
+
+def ask_by_hand(shelf: Shelf, say: Any) -> None:
+    """A download by hand that waits for an answer."""
+    say(UNSURE)
+    shelf.request("11")
+    service_of(shelf.client).downloads._step()
+    assert states(shelf) == [DownloadState.ASKING]
+    say(IN_SYNC)
+
+
+def test_it_rests_while_a_download_by_hand_asks(shelf: Shelf, say: Any) -> None:
+    ask_by_hand(shelf, say)
+    downloads = service_of(shelf.client).downloads
+    steps = sum(downloads.batches.step() or downloads.automatic.step() for _ in range(20))
+    assert steps < 10
+    assert (item(shelf).state, item(shelf).tries) == (ItemState.WAITING, 0)
+    shelf.answer(1, "discard")
+    offer(shelf, "b")
+    later(shelf, 1)
+    assert set(shelf.beside) == {SAVED}
+
+
+def during_the_check(shelf: Shelf, monkeypatch: pytest.MonkeyPatch, act: Callable[[], None]) -> None:
+    def check(*_: Any, **__: Any) -> SyncResult:
+        act()
+        return IN_SYNC
+
+    monkeypatch.setattr(run, "check_timing", check)
+
+
+def test_switched_off_while_one_is_being_checked(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    during_the_check(shelf, monkeypatch, lambda: shelf.change_root(automatic_since=None))
+    work(shelf)
+    assert (shelf.beside, states(shelf)) == ({}, [DownloadState.REFUSED])
+
+
+def test_switched_on_again_it_leaves_what_was_there(shelf: Shelf, say: Any) -> None:
+    say(UNSURE)
+    offer(shelf, "a")
+    work(shelf)
+    later(shelf, 25)
+    with sessions_of(shelf.client)() as db:
+        root = db.scalars(select(Root.id)).one()
+    shelf.change_root(automatic_since=None)
+    with sessions_of(shelf.client).begin() as db:
+        automatic.switch_on(db, db.get_one(Root, root))
+    say(IN_SYNC)
+    offer(shelf, "a", "b")
+    later(shelf, 48)
+    assert (shelf.site.fetched, states(shelf)) == (["a"], [DownloadState.REFUSED])
+    arrived(shelf, -1)
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(Root).values(automatic_since=datetime.now(UTC) - timedelta(hours=1)))
+    arrived(shelf, 16)
+    work(shelf)
+    assert set(shelf.beside) == {SAVED}
+
+
+def test_an_answer_that_was_undone_before_the_next_try(shelf: Shelf, say: Any) -> None:
+    say(UNSURE)
+    offer(shelf, "a")
+    work(shelf)
+    later(shelf, 25)
+    shelf.ask("POST", "/downloads/1/answer", {"answer": "save"})
+    service_of(shelf.client).downloads._step()
+    shelf.ask("POST", "/downloads/1/undo")
+    shelf.settle()
+    say(IN_SYNC)
+    offer(shelf, "a", "b")
+    later(shelf, 48)
+    assert (shelf.beside, shelf.site.fetched) == ({}, ["a"])
+
+
+def failing(shelf: Shelf, monkeypatch: pytest.MonkeyPatch, kinds: dict[str, FailureKind]) -> list[str]:
+    """Gives all that were asked for, with those whose file cannot be had."""
+    asked: list[str] = []
+    fetch = shelf.site.fetch
+
+    def fail(found: Any, *, timeout: float) -> bytes:
+        asked.append(found.id)
+        if kind := kinds.get(found.id):
+            raise ProviderFailure(kind, "no")
+        return fetch(found, timeout=timeout)
+
+    monkeypatch.setattr(shelf.site, "fetch", fail)
+    return asked
+
+
+@pytest.mark.parametrize("kind", [FailureKind.TRANSIENT, FailureKind.PERMANENT])
+def test_a_file_that_cannot_be_had_makes_room_for_the_next(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, kind: FailureKind
+) -> None:
+    asked = failing(shelf, monkeypatch, {"a": kind})
+    offer(shelf, "a", "b")
+    work(shelf)
+    later(shelf, 1.1)
+    assert (asked, set(shelf.beside)) == (["a", "b"], {SAVED})
+
+
+def test_the_only_file_fails_each_time(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = failing(shelf, monkeypatch, {"a": FailureKind.TRANSIENT})
+    offer(shelf, "a")
+    work(shelf)
+    for _ in range(24 * 6):
+        later(shelf, 1 / 6)
+    assert 5 < len(asked) < 10
+    assert item(shelf).tries == 0
+    monkeypatch.undo()
+    monkeypatch.setattr(run, "check_timing", lambda *_, **__: IN_SYNC)
+
+
+def test_a_site_that_gave_no_files_uses_up_none_of_the_five(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failures = dict.fromkeys("abcde", FailureKind.TRANSIENT)
+    failing(shelf, monkeypatch, failures)
+    offer(shelf, *"abcde")
+    work(shelf)
+    for _ in range(4):
+        later(shelf, 3)
+    failures.clear()
+    later(shelf, 6)
+    assert set(shelf.beside) == {SAVED}
+
+
+def test_a_search_that_always_fails_holds_up_no_other(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    wants(shelf, "sv", "es")
+    shelf.site.candidates = [candidate("a", "es")]
+    shelf.site.content = to_srt(translate_cues(TRUTH, "es", seed=3)).encode()
+    search = shelf.site.search
+
+    def fail(video: Any, languages: frozenset[str], *, timeout: float) -> Any:
+        if "sv" in languages:
+            raise ProviderFailure(FailureKind.TRANSIENT, "no")
+        return search(video, languages, timeout=timeout)
+
+    monkeypatch.setattr(shelf.site, "search", fail)
+    work(shelf)
+    later(shelf, 0.02)
+    assert set(shelf.beside) == {f"{NAME}.es.srt"}
+
+
+def test_a_failure_of_its_own_does_not_hold_the_owners(shelf: Shelf) -> None:
+    shelf.site.failure = ProviderFailure(FailureKind.TRANSIENT, "no")
+    work(shelf)
+    shelf.site.failure = None
+    start_by_hand(shelf)
+    work(shelf)
+    assert set(shelf.beside) == {SAVED}
+
+
+def test_a_question_ends_when_something_else_filled_the_gap(shelf: Shelf, say: Any) -> None:
+    say(UNSURE)
+    offer(shelf, "a")
+    work(shelf)
+    later(shelf, 25)
+    assert states(shelf) == [DownloadState.ASKING]
+    say(IN_SYNC)
+    (shelf.folder / SAVED).write_bytes(to_srt(SWEDISH).encode())
+    with sessions_of(shelf.client).begin() as db:
+        scan_beside(db, db.scalars(select(MediaFile)).one())
+    scan(shelf)
+    work(shelf)
+    assert (item(shelf).state, states(shelf)) == (ItemState.SKIPPED, [DownloadState.REFUSED])
+
+
+def test_the_owner_is_asked_about_what_it_tried(shelf: Shelf, say: Any) -> None:
+    say(UNSURE)
+    offer(shelf, "a")
+    work(shelf)
+    start_by_hand(shelf)
+    work(shelf)
+    with sessions_of(shelf.client)() as db:
+        by_hand = select(BatchItem.id).join(Batch).where(Batch.root_id.is_(None))
+        asks = db.scalars(select(Download.state).where(Download.batch_item_id.in_(by_hand))).all()
+    assert asks == [DownloadState.ASKING]
 
 
 def more_videos(shelf: Shelf, count: int, minutes: float = 16) -> None:

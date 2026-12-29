@@ -1600,6 +1600,14 @@ def test_requests_for_single_folders(films: Path, sessions: Sessions) -> None:
         assert second.folders is None
 
 
+def test_a_folder_that_the_schedule_adds_leaves_a_scan_the_owners(films: Path, sessions: Sessions) -> None:
+    root_id = add_root(sessions, films)
+    with sessions.begin() as db:
+        first = request_scan(db, root_id, Actor.OWNER, folders=["B"])
+        assert request_scan(db, root_id, Actor.SCHEDULE, folders=["A"]) is first
+        assert (first.started_by, first.folders) == (Actor.OWNER, ["A", "B"])
+
+
 def test_a_scan_of_one_folder_does_not_stand_for_the_nightly_one(films: Path, sessions: Sessions) -> None:
     root_id = add_root(sessions, films)
     with sessions.begin() as db:
