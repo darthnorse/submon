@@ -34,7 +34,6 @@ export type Subject =
   | { kind: "beside"; fileId: number; rootId: number; subtitle: Pick<SubtitleFile, "id" | "path"> };
 
 const Watching = createContext<(subject: Subject) => void>(() => {});
-/** Opens the window about one subtitle. */
 export const useWatch = () => useContext(Watching);
 
 /** Holds the window for all pages, as the row that opened it can leave its list meanwhile. */

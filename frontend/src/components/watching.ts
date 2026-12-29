@@ -24,7 +24,6 @@ export const movedSaid = (tenths: number) =>
 
 export type Chosen = "found" | "corrected";
 
-/** What saving a download does, on its button. */
 export function savingSaid(chosen: Chosen, tenths: number): string {
   if (chosen === "corrected")
     return `Save with this correction${tenths === 0 ? "" : `, ${movedSaid(tenths)}`}`;

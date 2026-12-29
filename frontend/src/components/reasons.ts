@@ -354,7 +354,6 @@ export const CHECK_PROBLEMS: Record<NonNullable<TimingCheck["error"]>, string> =
   unfinished_changes:
     "The correction was not finished, and its library folder no longer waits for that. If the subtitle is missing, its original is beside the video, in a file with a hidden name that starts with .submon-",
 };
-/** Why there is no clip to watch. */
 export const CLIP_PROBLEMS: Record<NonNullable<ClipItem["error"]>, string> = {
   folder_away: CHECK_PROBLEMS.folder_away,
   video_changed: CHECK_PROBLEMS.video_changed,
