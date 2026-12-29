@@ -14,6 +14,7 @@ from submon.servers.base import (
     Entry,
     LeftOut,
     Library,
+    Newest,
     ServerError,
     ServerInfo,
     ServerSubtitle,
@@ -143,6 +144,16 @@ class Jellyfin:
             if key not in given:
                 given.add(key)
                 yield entry
+
+    def newest(self, library: Library, most: int = 100) -> list[Newest]:
+        query = self._entry_query(library) | {"SortBy": "DateCreated", "SortOrder": "Descending"}
+        page, _ = self._pages("/Items", query)(0, most)
+        return [
+            Newest(file, whole(source.get("Size")))
+            for item in page
+            for source in rows(item, "MediaSources")
+            if (file := _file_of(source))
+        ]
 
     def sample_files(self, library: Library) -> Iterator[list[str]]:
         for page in read_spread(self._pages("/Items", self._entry_query(library))):
@@ -282,11 +293,11 @@ def _kind(folder: Mapping[str, Any]) -> MediaKind | None:
 
 
 def _source_files(item: Mapping[str, Any]) -> list[str]:
-    return [
-        file
-        for source in rows(item, "MediaSources")
-        if source.get("Protocol", "File") == "File" and (file := path(source.get("Path")))
-    ]
+    return [file for source in rows(item, "MediaSources") if (file := _file_of(source))]
+
+
+def _file_of(source: Mapping[str, Any]) -> str | None:
+    return path(source.get("Path")) if source.get("Protocol", "File") == "File" else None
 
 
 def _subtitles(item: Mapping[str, Any], library: Library) -> dict[str, tuple[ServerSubtitle, ...]]:

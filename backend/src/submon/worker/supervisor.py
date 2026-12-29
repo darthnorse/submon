@@ -1,6 +1,6 @@
 import logging
 import threading
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -38,6 +38,7 @@ from submon.library.languages import (
     pending_checks,
     save_check,
 )
+from submon.library.newest import folders_to_scan
 from submon.library.roots import check_health
 from submon.library.scan import RootBusy, run_scan
 from submon.library.tracks import ProbeTask, Reading, count_probes, pending_probes, read_tracks, save_probe
@@ -46,10 +47,10 @@ from submon.media import MediaError, probe
 from submon.process import Cancelled
 from submon.profiles.coverage import forget_unused_facts, record_day, refresh
 from submon.profiles.model import CoverageReason
+from submon.servers.base import Library, Newest, ServerError, must_be
 from submon.servers.base import MediaServer as MediaServerClient
-from submon.servers.base import ServerError, must_be
 from submon.worker.checkers import CheckerFailed, Checkers
-from submon.worker.schedule import end_scan, next_scan, queue_due, read_settings
+from submon.worker.schedule import end_scan, next_scan, queue_due, read_settings, request_scan
 
 _log = logging.getLogger(__name__)
 
@@ -60,6 +61,9 @@ _AFTER_ERROR = 10.0
 """Seconds before anything is tried again that failed for a reason other than its file."""
 _ROOT_LOOK_EVERY = 60.0
 _SERVER_EVERY = timedelta(minutes=10)
+_NEWEST_EVERY = timedelta(minutes=5)
+_LOOK_AGAIN = timedelta(hours=1)
+"""For a video that the server lists and that a scan of its folder did not find like that."""
 _PICTURES_AT_LEAST = 10.0
 """Seconds for pictures after each reading, so that they are finished however often one is due."""
 _CHECKERS_STAY = timedelta(seconds=30)
@@ -141,6 +145,9 @@ class Worker:
         self._server_asked: datetime | None = None
         self._in_pictures = False
         """The media server was read, and what is left of `_server` can be interrupted."""
+        self._newest: _Job[None] | None = None
+        self._newest_asked: datetime | None = None
+        self._looked_for: dict[tuple[int, Newest], datetime] = {}
         self._root_looks: dict[int, float] = {}
         self._saved = monotonic()
         self._checked = clock()
@@ -240,6 +247,7 @@ class Worker:
             queue_due(db, settings, self._clock())
         self._follow_scan()
         self._follow_server()
+        self._follow_newest()
         checking = bool(self._checks.running)
         for lane, workers in (
             (self._probes, settings.probe_workers),
@@ -398,6 +406,55 @@ class Worker:
         self._question_due = self._in_pictures = False
         self._server_asked = now
         self._server = _Job(partial(self._ask_server, ask_first=ask_first), self._wake)
+
+    def _follow_newest(self) -> None:
+        if self._newest and self._newest.done:
+            error, self._newest = self._newest.error, None
+            if error:
+                _report("Looking for new videos", error)
+        now = self._clock()
+        if self._newest or self._paused or _is_within(_NEWEST_EVERY, self._newest_asked, now):
+            return
+        with self._sessions() as db:
+            row = the_server(db)
+            is_wanted = Root.automatic_since.is_not(None), Root.last_complete_scan.is_not(None)
+            roots = db.scalars(select(Root).where(*is_wanted, Root.health == Health.OK)).all()
+        if row and roots:
+            self._newest_asked = now
+            self._newest = _Job(partial(self._look_for_new, row, roots, now), self._wake)
+
+    def _look_for_new(self, row: MediaServer, roots: Sequence[Root], now: datetime) -> None:
+        listed: dict[str, list[Newest]] = {}
+        try:
+            server = open_stored(self._sessions, row)
+            for root in roots:
+                if root.library_id and root.library_id not in listed:
+                    library = Library(root.library_id, root.name, root.media_type, (root.server_folder,))
+                    listed[root.library_id] = server.newest(library)
+        except ServerError as error:
+            # Whether the server is away is told by the reading of its lists.
+            _log.info("The media server did not say what is new: %s", error)
+        self._looked_for = {
+            key: at for key, at in self._looked_for.items() if _is_within(_LOOK_AGAIN, at, now)
+        }
+        with self._sessions() as db:
+            found = {
+                root.id: folders_to_scan(db, root, listed[root.library_id])
+                for root in roots
+                if root.library_id in listed
+            }
+        for root_id, folders in found.items():
+            new = {
+                folder: [(root_id, each) for each in videos if (root_id, each) not in self._looked_for]
+                for folder, videos in folders.items()
+            }
+            if wanted := [folder for folder, videos in new.items() if videos]:
+                with self._sessions.begin() as db:
+                    lock_writes(db)
+                    if self._stopping.is_set() or db.get(Root, root_id) is None:
+                        continue
+                    request_scan(db, root_id, Actor.SCHEDULE, folders=wanted)
+                self._looked_for |= dict.fromkeys((key for keys in new.values() for key in keys), now)
 
     def _ask_server(self, *, ask_first: bool = False) -> None:
         """`ask_first`: reads the lists only when a short question shows that the server is back."""

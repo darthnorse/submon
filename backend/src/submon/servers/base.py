@@ -99,6 +99,14 @@ class Entry:
 
 
 @dataclass(frozen=True)
+class Newest:
+    """A video that was added not long ago."""
+
+    file: str
+    size: int | None
+
+
+@dataclass(frozen=True)
 class LeftOut:
     """A library SubMon does not read."""
 
@@ -181,6 +189,10 @@ class MediaServer(Protocol):
 
     def entries(self, library: Library) -> Iterator[Entry]:
         """One for each file and movie or episode."""
+        ...
+
+    def newest(self, library: Library, most: int = 100) -> list[Newest]:
+        """The files of the movies or episodes that were added last, in one request."""
         ...
 
     def sample_files(self, library: Library) -> Iterator[list[str]]:

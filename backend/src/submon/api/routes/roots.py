@@ -2,6 +2,7 @@ import os
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -41,7 +42,7 @@ from submon.api.schemas import (
 )
 from submon.api.service import Background, Database, Files, Snapshot
 from submon.db.engine import lock_writes
-from submon.db.models import ACTIVE_SCANS, Actor, Health, MediaFile, MediaServer, Root, Scan, ScanState
+from submon.db.models import ACTIVE_SCANS, Actor, Batch, Health, MediaFile, MediaServer, Root, Scan, ScanState
 from submon.library.folders import Looks, TooSlow
 from submon.library.roots import FolderProblem, WriteProblem, health_of, known_files, without_dots
 from submon.servers.base import Library
@@ -289,6 +290,12 @@ def _change(db: Session, id: int, body: RootChange, move: _Move | None, tried: _
         root.exclusions = patterns
         db.flush()
         request_scan(db, id, Actor.OWNER)
+    if body.automatic and root.allowed_place is None:
+        raise ApiError(409, "not_allowed", "Allow SubMon to save subtitles in this folder first.")
+    if body.automatic is False or root.allowed_place is None:
+        root.automatic_since = root.automatic_accepted = None
+    elif body.automatic and root.automatic_since is None:
+        root.automatic_since = datetime.now(UTC)
     db.flush()
     [item] = _items(db, [root])
     db.commit()
@@ -317,6 +324,7 @@ def remove_root(
     with _giving_up(files, id, leave_unfinished):
         lock_writes(db)
         _get(db, id)
+        db.execute(delete(Batch).where(Batch.root_id == id))
         db.execute(delete(Root).where(Root.id == id))
         db.commit()
     worker.record_again()
@@ -457,6 +465,7 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
             path=root.path,
             exclusions=root.exclusions,
             may_write=root.allowed_place is not None,
+            automatic=root.automatic_since is not None,
             health=root.health,
             health_message=root.health_detail,
             last_complete_scan=root.last_complete_scan,

@@ -862,7 +862,7 @@ def test_folders_from_before_may_not_be_written(
     shutil.copytree(
         migrations.MIGRATIONS,
         first,
-        ignore=shutil.ignore_patterns("__pycache__", "0002_*", "0003_*", "0004_*", "0005_*"),
+        ignore=shutil.ignore_patterns("__pycache__", "0002_*", "0003_*", "0004_*", "0005_*", "0006_*"),
     )
     with monkeypatch.context() as before:
         before.setattr(migrations, "MIGRATIONS", first)
@@ -894,10 +894,21 @@ def until(version: int, config: Config, monkeypatch: pytest.MonkeyPatch, tmp_pat
     with monkeypatch.context() as patched:
         patched.setattr(migrations, "MIGRATIONS", before)
         migrate(config)
-    factory = open_database(config.database, Vault(read_key(config)))
-    with factory.begin() as db:
-        add_file(db, add_root(db))
-    factory.kw["bind"].dispose()
+    # Not with the models, which have columns that came later.
+    with closing(sqlite3.connect(config.database)) as database, database:
+        database.execute(
+            "INSERT INTO media_server (id, kind, address, token, name, server_id)"
+            " VALUES (1, 'plex', 'http://nas', x'00', 'Home', '1')"
+        )
+        database.execute(
+            "INSERT INTO root (id, raw_path, path, server_id, name, media_type, library_id, library_gone,"
+            " server_folder, exclusions, health)"
+            " VALUES (1, x'2f6d', '/m', 1, 'Films', 'movie', '1', 0, '/data', '[]', 'ok')"
+        )
+        database.execute(
+            "INSERT INTO media_file (id, root_id, raw_path, path, size, mtime_ns, version, probe_state,"
+            " identity, coverage_stale) VALUES (1, 1, x'61', 'a', 1, 1, 1, 'pending', 'pending', 1)"
+        )
 
 
 OLD_DOWNLOAD = (
@@ -940,4 +951,27 @@ def test_a_download_of_a_batch_from_before_knows_its_gap(
     with factory() as db:
         rows = db.execute(select(models.Download.id, models.Download.batch_item_id, models.Download.wish))
         assert [tuple(row) for row in rows] == [(1, None, None), (2, 5, {"a": 1})]
+    factory.kw["bind"].dispose()
+
+
+def test_nothing_is_automatic_after_an_update(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    until(5, config, monkeypatch, tmp_path)
+    with closing(sqlite3.connect(config.database)) as database, database:
+        database.execute(
+            "INSERT INTO batch (id, titles, asked_at, is_cancelled) VALUES (1, 1, '2026-12-27', 0)"
+        )
+        database.execute(
+            "INSERT INTO batch_item (id, batch_id, media_file_id, language, state, tries)"
+            " VALUES (5, 1, 1, 'sv', 'waiting', 0)"
+        )
+    migrate(config)
+    factory = open_database(config.database, Vault(read_key(config)))
+    with factory() as db:
+        assert db.scalars(select(models.Root.automatic_since)).all() == [None]
+        assert db.scalars(select(models.MediaFile.automatic_version)).all() == [None]
+        assert db.scalars(select(models.Batch.root_id)).all() == [None]
+        item = db.scalars(select(models.BatchItem)).one()
+        assert (item.id, item.language, item.file_version, item.first_try) == (5, "sv", None, None)
     factory.kw["bind"].dispose()

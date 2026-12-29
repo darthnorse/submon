@@ -21,7 +21,17 @@ from fake_media_server import (
     serving,
 )
 from submon.servers import http
-from submon.servers.base import Entry, LeftOut, Library, MediaServer, ServerError, ServerInfo, Size, connect
+from submon.servers.base import (
+    Entry,
+    LeftOut,
+    Library,
+    MediaServer,
+    Newest,
+    ServerError,
+    ServerInfo,
+    Size,
+    connect,
+)
 
 KINDS = ["plex", "jellyfin", "emby"]
 MOVIES = Library("1", "Movies", "movie", ("/data/movies", "D:\\Movies"))
@@ -1041,3 +1051,17 @@ def test_impossible_last_episode_is_ignored(last: object) -> None:
     change = emby_change(IndexNumber=1, IndexNumberEnd=last)
     with serving(FakeMediaServer("jellyfin", many_episodes(1), change=change)) as fake:
         assert [entry.episode for entry in client(fake).entries(SHOWS)] == [1]
+
+
+def test_newest_first(fake: FakeMediaServer) -> None:
+    fake.sizes = {"/data/movies/home.mkv": 70, "/data/movies/Amelie/a.mkv": 5}
+    server = client(fake)
+    before = len(fake.asked)
+    assert server.newest(MOVIES) == [
+        Newest("/data/movies/home.mkv", 70),
+        Newest("/data/movies/Amelie/a.mkv", 5),
+        Newest("D:\\Movies\\Amelie\\b.mkv", None),
+    ]
+    assert len(fake.asked) == before + 1
+    files = [each.file for each in server.newest(SHOWS, 2)]
+    assert files[0] == "/data/shows/H/stray.mkv"

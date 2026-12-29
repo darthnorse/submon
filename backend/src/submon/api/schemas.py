@@ -295,6 +295,8 @@ class RootChange(BaseModel):
     exclusions: Annotated[list[Text], Field(max_length=200)] | None = None
     may_write: StrictBool | None = None
     """Allowing it tries it first. A new path takes the permission back, so it is given apart from that."""
+    automatic: StrictBool | None = None
+    """Whether SubMon gets subtitles for new videos by itself, for which it must be allowed to save them."""
     shown_path: Text | None = None
     """The path for which the owner gives that permission. It must be the one the folder has."""
     leave_unfinished: StrictBool = False
@@ -346,6 +348,8 @@ class RootItem(BaseModel):
     exclusions: list[str]
     may_write: bool
     """SubMon may save subtitles in it."""
+    automatic: bool
+    """It gets them for new videos by itself."""
     health: Health
     health_message: str | None
     last_complete_scan: datetime | None

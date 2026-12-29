@@ -119,6 +119,8 @@ class FakeMediaServer:
     images: dict[str, bytes] = field(default_factory=dict)
     subtitles: dict[str, list[FakeSubtitle]] = field(default_factory=dict)
     """By video."""
+    sizes: dict[str, int] = field(default_factory=dict)
+    """By video, as the server says. What was added last is last in its library."""
     old_emby: bool = False
     total_in_header: bool = False
     """Plex may give the length of a list there only."""
@@ -184,6 +186,11 @@ class FakeMediaServer:
                     part for item in items for media in item.get("Media", ()) for part in media["Part"]
                 ):
                     part["Stream"] = _plex_streams(self.subtitles.get(part["file"], ()))
+            for part in (part for item in items for media in item.get("Media", ()) for part in media["Part"]):
+                if part["file"] in self.sizes:
+                    part["size"] = self.sizes[part["file"]]
+            if asked.query.get("sort") == "addedAt:desc":
+                items.reverse()
             start = int(asked.query["X-Plex-Container-Start"])
             page = self._page(items, start, int(asked.query["X-Plex-Container-Size"]))
             container = {"size": len(page), "totalSize": len(items), "offset": start}
@@ -218,6 +225,8 @@ class FakeMediaServer:
                 items = self._videos(library)
             else:
                 items = _emby_titles(library) if library.kind != "movie" else []
+            if (asked.query.get("SortBy"), asked.query.get("SortOrder")) == ("DateCreated", "Descending"):
+                items.reverse()
             if self.kind == "emby":
                 for name in {"SeriesId", "ProductionYear"} - set(asked.query.get("Fields", "").split(",")):
                     for item in items:
@@ -239,6 +248,8 @@ class FakeMediaServer:
         items = _emby_titles(library) if library.kind == "movie" else _emby_episodes(library)
         for source in (source for item in items for source in item["MediaSources"]):
             source["MediaStreams"] = _emby_streams(self.subtitles.get(source["Path"], ()))
+            if source["Path"] in self.sizes:
+                source["Size"] = self.sizes[source["Path"]]
         return items
 
     def _text(self, id: str, source: str, index: str, ending: str) -> bytes | int:

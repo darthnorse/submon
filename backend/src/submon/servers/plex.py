@@ -13,6 +13,7 @@ from submon.servers.base import (
     ErrorCode,
     LeftOut,
     Library,
+    Newest,
     ServerError,
     ServerInfo,
     ServerSubtitle,
@@ -128,6 +129,12 @@ class Plex:
         pages = self._pages(library, type, {"includeElements": "Stream"})
         found, self._entries_left_out[library.id] = read_list(pages, "ratingKey", convert)
         yield from with_a_title(found)
+
+    def newest(self, library: Library, most: int = 100) -> list[Newest]:
+        type = _MOVIE if library.kind == MediaKind.MOVIE else _EPISODE
+        page, _ = self._pages(library, type, {"sort": "addedAt:desc"})(0, most)
+        found = [(file, part) for item in page for file, part in _parts(item)]
+        return [Newest(file, whole(part.get("size"))) for file, part in found]
 
     def sample_files(self, library: Library) -> Iterator[list[str]]:
         type = _MOVIE if library.kind == MediaKind.MOVIE else _EPISODE

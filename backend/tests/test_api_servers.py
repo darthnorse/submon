@@ -726,6 +726,7 @@ def test_adding_a_root_queues_a_scan(home: Home) -> None:
         "path": str(home.media / "films"),
         "exclusions": ["*.tmp"],
         "may_write": False,
+        "automatic": False,
         "health": "ok",
         "health_message": None,
         "last_complete_scan": None,
@@ -1886,3 +1887,24 @@ def test_the_scan_that_runs_is_shown_before_the_one_that_waits(home: Home) -> No
 def running_id(home: Home) -> int:
     with sessions_of(home.client)() as db:
         return db.scalars(select(Scan.id).where(Scan.state == ScanState.RUNNING)).one()
+
+
+def test_subtitles_for_new_videos_need_the_permission_to_save(home: Home) -> None:
+    home.connect()
+    root = home.add()
+    home.scan()
+
+    def since() -> object:
+        with sessions_of(home.client)() as db:
+            return db.get_one(Root, root).automatic_since
+
+    assert home.ask("GET", "/roots")["items"][0]["automatic"] is False
+    home.refused("PATCH", f"/roots/{root}", {"automatic": True}, 409, "not_allowed")
+    assert home.ask("PATCH", f"/roots/{root}", allowing(home, automatic=True))["automatic"] is True
+    first = since()
+    home.ask("PATCH", f"/roots/{root}", {"automatic": True})
+    assert since() == first
+    home.ask("PATCH", f"/roots/{root}", {"automatic": False})
+    assert since() is None
+    home.ask("PATCH", f"/roots/{root}", {"automatic": True})
+    assert home.ask("PATCH", f"/roots/{root}", {"may_write": False})["automatic"] is False

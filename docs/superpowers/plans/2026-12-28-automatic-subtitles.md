@@ -53,7 +53,7 @@
   - `test_the_server_is_not_asked_without_the_switch`; `test_it_is_asked_every_five_minutes`; not while paused; an unreachable server changes nothing.
   - `test_the_switch_needs_the_permission`; taking the permission back or a new path clears it; turning it on twice keeps the first time.
   - Migration: rows of 0005 stay, all new columns are empty.
-- [ ] **Step 2: See them fail. Step 3: Implement. Step 4: See them pass:** `uv run pytest -n 4 tests/test_servers.py tests/test_worker.py tests/test_newest.py tests/test_db.py tests/test_roots.py tests/test_api_servers.py`
+- [ ] **Step 2: See them fail. Step 3: Implement. Step 4: See them pass:** `uv run pytest -q tests/test_servers.py tests/test_worker.py tests/test_newest.py tests/test_db.py tests/test_roots.py tests/test_api_servers.py`
 - [ ] **Step 5:** Commit "feat(automation): notice new files within minutes".
 
 ### Task 2: Get what is missing

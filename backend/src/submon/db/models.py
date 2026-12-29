@@ -307,6 +307,10 @@ class Root(_HasPath, Base):
 
     A new path takes that back. Nothing is saved once the path leads elsewhere.
     """
+    automatic_since: Mapped[datetime | None]
+    """When the owner had SubMon get subtitles by itself. Only for videos that came after that."""
+    automatic_accepted: Mapped[datetime | None]
+    """The owner said yes to all the new videos there were until then, although they were very many."""
     health: Mapped[Health] = mapped_column(_one_of(Health), default=Health.OK)
     health_detail: Mapped[str | None]
     last_complete_scan: Mapped[datetime | None]
@@ -386,6 +390,8 @@ class MediaFile(_HasPath, Base):
     """The one the owner picked. Not on the title, because the media server merges and parts those."""
     facts_id: Mapped[int | None] = _ref("track_facts.id", ondelete="SET NULL", index=True)
     coverage_stale: Mapped[bool] = mapped_column(default=True, index=True)
+    automatic_version: Mapped[int | None]
+    """The version that SubMon takes care of by itself."""
 
 
 class MediaFileTitle(Base):
@@ -550,6 +556,9 @@ class Batch(Base):
     """Of that title, as it was then."""
     season: Mapped[int | None]
     titles: Mapped[int]
+    root_id: Mapped[int | None] = mapped_column(index=True)
+    """Of the standing one, for the new videos of a library folder. No foreign key, as SQLite cannot add one.
+    An id is never used again."""
     asked_at: Mapped[datetime]
     is_cancelled: Mapped[bool] = mapped_column(default=False)
     """What was handed over and not fetched then does not wait again."""
@@ -578,6 +587,12 @@ class BatchItem(Base):
     """Searches to which no answer came."""
     retry_at: Mapped[datetime | None]
     download_id: Mapped[int | None] = _ref("download.id", ondelete="SET NULL", index=True)
+    file_version: Mapped[int | None]
+    """In a standing batch: the video that it is about, so that a new one is begun anew."""
+    first_try: Mapped[datetime | None]
+    """In a standing batch."""
+    replaces_id: Mapped[int | None]
+    """The subtitle beside the video whose timing could not be confirmed. No foreign key either."""
 
 
 class TimingCheck(Base):
@@ -604,6 +619,7 @@ class TimingCheck(Base):
     error_code: Mapped[str | None]
     asked_at: Mapped[datetime]
     ended_at: Mapped[datetime | None]
+    is_automatic: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
 
 
 class LanguageResult(Base):
