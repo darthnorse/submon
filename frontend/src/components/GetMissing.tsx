@@ -71,13 +71,17 @@ interface QuestionProps {
   titles: TitleSelection;
   /** Null for all of these titles. */
   season?: number | null;
+  /** The id of one episode, and then without a season. */
+  episode?: number | null;
   of: string;
   onClose: () => void;
   onBegun: (batch: Batch) => void;
 }
 
-export function MissingQuestion({ titles, season = null, of, onClose, onBegun }: QuestionProps) {
-  const query = gapsQuery({ titles, season });
+export function MissingQuestion(props: QuestionProps) {
+  const { titles, season = null, episode = null, of, onClose, onBegun } = props;
+  const about = { titles, season, ...(episode !== null && { episode }) };
+  const query = gapsQuery(about);
   const { data: gaps, error, isFetching, refetch } = useQuery(query);
   const sites = useQuery(providersQuery);
   // Not those that have nothing of the kind.
@@ -100,7 +104,7 @@ export function MissingQuestion({ titles, season = null, of, onClose, onBegun }:
     const languages = wanted.map(({ language }) => language);
     let batch: Batch;
     try {
-      batch = await ok(api.POST("/api/v1/batches", { body: { titles, season, languages, most } }));
+      batch = await ok(api.POST("/api/v1/batches", { body: { ...about, languages, most } }));
     } catch (problem) {
       const isOld =
         problem instanceof ApiProblem && ["more_missing", "nothing_missing"].includes(problem.code);

@@ -164,6 +164,7 @@ const season_ = (name: string) => screen.getByRole("button", { name });
 const heading = (name: string) => season_(name).closest("tr") as HTMLElement;
 const row = (name: string) =>
   screen.getAllByRole("button", { name }).map((each) => each.closest("tr") as HTMLElement)[0] as HTMLElement;
+const more = (of: HTMLElement) => within(of).getByRole("button", { name: /^More for/ });
 const isOpen = (name: string) => season_(name).getAttribute("aria-expanded") === "true";
 const tags = (of: HTMLElement) =>
   within(of)
@@ -245,7 +246,7 @@ test("a row opens to its file, and only the lanes of that file are asked for", a
   await waitFor(() => expect(asked).toEqual(["31"]));
   fireEvent.click(details);
   expect(screen.getByRole("region", { name: "Episode 31.mkv" })).toBeTruthy();
-  fireEvent.click(within(row("Episode 2")).getByRole("button"));
+  fireEvent.click(within(row("Episode 2")).getByRole("button", { name: "Episode 2" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Episode 31.mkv" })).toBeNull());
 });
 
@@ -412,6 +413,9 @@ test("the episodes of a season are one stop, and the arrow keys go between them"
   expect(stops()[0]).toBe(document.activeElement);
   expect(stops()).toHaveLength(2);
   press("ArrowRight");
+  press("ArrowRight");
+  expect(document.activeElement).toBe(more(row("Episode 1")));
+  press("ArrowLeft");
   expect(focused()).toEqual(["Episode 1", "Danish: missing"]);
   // The second has only two languages that it needs.
   press("ArrowDown");
@@ -438,7 +442,7 @@ test("the stop stays through a reload that takes its tag, and through closing it
   title = shown([season(3, [first, episode(2, [better]), last])], [lacking, better, full(33)]);
   await act(() => queryClient.invalidateQueries());
   await waitFor(() => expect(tags(row("Episode 2"))).toEqual(["English: embedded"]));
-  expect(focused()).toEqual(["Episode 2", "English: embedded"]);
+  expect(document.activeElement).toBe(more(row("Episode 2")));
   title = shown([season(3, [first])], [lacking]);
   await act(() => queryClient.invalidateQueries());
   await waitFor(() => expect(screen.queryByRole("button", { name: "Episode 2" })).toBeNull());
@@ -471,7 +475,9 @@ test("a link to an episode opens it, scrolls to it and gives it the focus", asyn
   await waitFor(() => expect(focused()).toEqual(["Episode 250", "Episode 250"]));
   expect(seen).toEqual(["Episode 250"]);
   expect(row("Episode 250").getAttribute("data-key")).toBe("250");
-  expect(within(row("Episode 250")).getByRole("button").getAttribute("aria-expanded")).toBe("true");
+  expect(
+    within(row("Episode 250")).getByRole("button", { name: "Episode 250" }).getAttribute("aria-expanded"),
+  ).toBe("true");
   expect(screen.getByRole("region", { name: "Episode 250.mkv" })).toBeTruthy();
 }, 15_000);
 
@@ -485,7 +491,7 @@ test("on a phone the languages stand below the name", async () => {
   device.dark = true;
   await open(SHOW);
   const cells = row("Episode 1").querySelectorAll("td");
-  expect(cells).toHaveLength(1);
+  expect(cells).toHaveLength(2);
   expect(cells[0]?.textContent).toMatch(/^Part 1/);
   expect(tags(row("Episode 1"))).toHaveLength(3);
 });
@@ -519,4 +525,28 @@ test("a season that lacks something has a button for it, which does not open the
   await screen.findByRole("dialog", { name: /Get missing subtitles of .Show., season 3\?/ });
   await waitFor(() => expect(bodies).toEqual([{ titles: [1], season: 3 }]));
   expect(address.query).toBe("?open=none");
+});
+
+test("the button of an episode opens its menu, and not the episode", async () => {
+  await open(SHOW, "", { "GET /roots": () => page({ id: 2, may_write: true }) });
+  fireEvent.click(more(row("Episode 1")));
+  const menu = await screen.findByRole("menu");
+  expect(within(menu).getByRole("menuitem", { name: "Get missing subtitles" })).toBeTruthy();
+  expect(screen.getByRole("dialog").textContent).toContain("Episode 1: Part 1");
+  expect(screen.queryByRole("region", { name: /mkv/ })).toBeNull();
+});
+
+test("the arrow keys reach the button after the tags, and go from one to the next", async () => {
+  await open(SHOW);
+  const press = (key: string) => fireEvent.keyDown(document.activeElement as Element, { key });
+  within(row("Episode 1")).getByRole("button", { name: "Episode 1" }).focus();
+  for (let step = 0; step < 4; step += 1) press("ArrowRight");
+  expect(document.activeElement).toBe(more(row("Episode 1")));
+  await waitFor(() => expect(more(row("Episode 1")).tabIndex).toBe(0));
+  press("ArrowDown");
+  expect(document.activeElement).toBe(more(row("Episode 2")));
+  press("ArrowDown");
+  expect(document.activeElement).toBe(more(row("Episode 3")));
+  press("ArrowLeft");
+  expect(document.activeElement?.getAttribute("role")).toBe("img");
 });

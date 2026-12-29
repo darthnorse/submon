@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { vi } from "vitest";
 import { type Batch, type Download, type Gaps, type Progress, type Provider, queryClient } from "./api";
+import { RowMenuProvider } from "./components/RowMenu";
 import { WatchProvider } from "./components/Watch";
 
 /** `query` is only for the one who answers. */
@@ -167,8 +168,14 @@ export const address = {
   back: () => router?.navigate(-1),
 };
 
+const Providers = ({ children }: { children: ReactNode }) => (
+  <WatchProvider>
+    <RowMenuProvider>{children}</RowMenuProvider>
+  </WatchProvider>
+);
+
 export const show = (content: ReactNode, at = "/") => {
-  router = createMemoryRouter([{ path: "*", element: <WatchProvider>{content}</WatchProvider> }], {
+  router = createMemoryRouter([{ path: "*", element: <Providers>{content}</Providers> }], {
     initialEntries: [at],
   });
   return render(

@@ -1421,3 +1421,54 @@ test("Enter soon after the arrow keys opens the title, and the way back leads to
   await act(async () => address.back());
   expect(address.all).toBe("/library?selected=3");
 });
+
+const more = (name: string) => screen.getByRole("button", { name: new RegExp(`More for .*${name}`) });
+
+test("the button of a row opens its menu, and neither opens, chooses nor ticks the row", async () => {
+  const asked: string[] = [];
+  open(() => listed(THREE), {
+    "GET /titles/2": () => {
+      asked.push("title");
+      return later().answer;
+    },
+  });
+  await screen.findByRole("grid");
+  await waitFor(() => expect(chosen()[0]?.textContent).toContain("Alien"));
+  expect(asked).toEqual([]);
+  fireEvent.click(more("Brazil"));
+  expect(screen.getByRole("dialog").textContent).toContain("Brazil");
+  await waitFor(() => expect(asked).toEqual(["title"]));
+  fireEvent.click(screen.getByRole("dialog"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(chosen()[0]?.textContent).toContain("Alien");
+  expect(address.path).toBe("/library");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Brazil" }).checked).toBe(false);
+});
+
+test("the arrow keys go to the button of a row and on from there", async () => {
+  open(() => listed(THREE));
+  await screen.findByRole("grid");
+  const row = (name: string) => screen.getByRole("row", { name: new RegExp(name) });
+  const press = (key: string) => fireEvent.keyDown(document.activeElement as Element, { key });
+  row("Alien").focus();
+  press("ArrowRight");
+  expect(document.activeElement).toBe(more("Alien"));
+  press("ArrowLeft");
+  expect(document.activeElement).toBe(row("Alien"));
+  press("ArrowRight");
+  press("ArrowDown");
+  expect(document.activeElement).toBe(row("Brazil"));
+  await waitFor(() => expect(chosen()[0]?.textContent).toContain("Brazil"));
+  press("ArrowRight");
+  press("Enter");
+  expect(address.path).toBe("/library");
+});
+
+test("on a phone a tap on the button does not open the page of the title", async () => {
+  device.dark = true;
+  open(() => listed(THREE));
+  await screen.findByRole("table", { name: "Movies" });
+  fireEvent.click(more("Brazil"));
+  expect(screen.getByRole("dialog").className).toContain("sheet");
+  expect(address.path).toBe("/library");
+});

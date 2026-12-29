@@ -27,7 +27,9 @@ import { Mark, STATUSES } from "./Mark";
 import { useIsNarrow } from "./narrow";
 import { seasonName, videoKey } from "./PlaceName";
 import { keepPlace, onScrolling, placeBefore, visitOf } from "./place";
+import { MenuButton } from "./RowMenu";
 import { fileProblems, isAway, seasonGaps, whyNoLanguagesOf, withReason } from "./reasons";
+import type { RowSubject } from "./rowActions";
 import { count, isolated, parted, plural } from "./text";
 import { VideoDetails } from "./VideoDetails";
 
@@ -201,7 +203,7 @@ function useBeginning(isReady: boolean) {
   return { table, to: before?.key ?? linked };
 }
 
-/** What can have the focus in the row of an episode: its button, and then its tags. */
+/** What can have the focus in the row of an episode: its button, its tags, and then that of its menu. */
 const itemsOf = (row: Element) => [...row.querySelectorAll<HTMLElement>("button, .tag")];
 
 interface Stop {
@@ -242,11 +244,10 @@ function useStops() {
     if (!(key in to)) return;
     event.preventDefault();
     const next = to[key as keyof typeof to];
-    if (next)
-      itemsOf(next)
-        .slice(0, item + 1)
-        .at(-1)
-        ?.focus();
+    const its = next ? itemsOf(next) : [];
+    // From one menu to the next, however many tags are before it.
+    const at = item === items.length - 1 ? its.length : Math.min(item + 1, its.length - 1);
+    its[at - 1]?.focus();
   }
 
   return {
@@ -286,12 +287,12 @@ export function Seasons({ title, names, onAsked }: Props) {
   const { drawn, isComplete, begin } = useDrawn(groups, seasons, to);
   const { stopOf, handlers } = useStops();
   const files = useFilesById(title.files);
-  const columns = isNarrow ? 2 : 4;
+  const columns = isNarrow ? 3 : 5;
   const [asked, setAsked] = useState<Group | null>(null);
   const [begun, setBegun] = useState<Batch | null>(null);
 
   function onToggle(target: Element) {
-    if (target.closest("a, .details, .get")) return;
+    if (target.closest("a, .details, .get, .more")) return;
     const row = target.closest<HTMLElement>("tr[data-key]");
     const key = row?.dataset.key;
     if (!key) return;
@@ -362,6 +363,7 @@ export function Seasons({ title, names, onAsked }: Props) {
               <col className="languages-of" />
             </>
           )}
+          <col className="more-of" />
         </colgroup>
         <thead className={isNarrow ? "hidden" : undefined}>
           <tr>
@@ -373,6 +375,7 @@ export function Seasons({ title, names, onAsked }: Props) {
                 <th scope="col">Subtitles</th>
               </>
             )}
+            <td />
           </tr>
         </thead>
         {groups.map((group) => {
@@ -409,6 +412,7 @@ export function Seasons({ title, names, onAsked }: Props) {
                   <EpisodeRow
                     key={key}
                     id={key}
+                    titleId={title.id}
                     episode={episode}
                     files={files}
                     profiles={profiles}
@@ -490,6 +494,7 @@ function Lacks({ group, files, profiles, names }: LacksProps) {
 
 interface RowProps {
   id: string;
+  titleId: number;
   episode: Episode;
   files: Files;
   profiles: readonly Profile[];
@@ -501,16 +506,21 @@ interface RowProps {
 }
 
 const EpisodeRow = memo(function EpisodeRow(props: RowProps) {
-  const { id, episode, files, profiles, names, isOpen, isNarrow, stop } = props;
+  const { id, titleId, episode, files, profiles, names, isOpen, isNarrow, stop } = props;
   const { number, audio, other_languages } = episode;
   const its = filesOf(episode, files);
   const isKnown = episode.id !== null;
   const name = isKnown ? episode.name : parted(its[0]?.path ?? "")[1];
+  const spoken = isKnown ? `Episode ${number ?? "without a number"}` : name || "Video";
+  const subject: RowSubject = {
+    ...{ kind: "episode", titleId, episodeId: episode.id, fileIds: episode.file_ids },
+    name: isKnown && name ? `${spoken}: ${name}` : spoken,
+  };
   const problems = fileProblems(its, profiles);
   const isKept = its.some((file) => !isAway(file));
   const languages = isKept ? episode.languages.map((state) => withReason(state, its)) : [];
   // The last one when a reload took the one that was the stop.
-  const at = stop === null ? -1 : Math.min(stop, tagged(languages).length);
+  const at = stop === null ? -1 : Math.min(stop, tagged(languages).length + 1);
   const tags = (
     <LanguageTags
       languages={languages}
@@ -523,12 +533,7 @@ const EpisodeRow = memo(function EpisodeRow(props: RowProps) {
   return (
     <tr className="episode" data-key={id}>
       <th scope="row">
-        <button
-          type="button"
-          tabIndex={at === 0 ? 0 : -1}
-          aria-expanded={isOpen}
-          aria-label={isKnown ? `Episode ${number ?? "without a number"}` : name || "Video"}
-        >
+        <button type="button" tabIndex={at === 0 ? 0 : -1} aria-expanded={isOpen} aria-label={spoken}>
           {number}
         </button>
       </th>
@@ -558,6 +563,9 @@ const EpisodeRow = memo(function EpisodeRow(props: RowProps) {
           <td>{tags}</td>
         </>
       )}
+      <td className="more-of">
+        <MenuButton subject={subject} tabIndex={at === tagged(languages).length + 1 ? 0 : -1} />
+      </td>
     </tr>
   );
 });

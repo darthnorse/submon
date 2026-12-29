@@ -449,7 +449,7 @@ export const pickPreviewQuery = (body: PickQuestion) =>
   });
 
 /** What several downloads at once could get. Always asked anew, because it is about to be done. */
-export const gapsQuery = (body: { titles: TitleSelection; season: number | null }) =>
+export const gapsQuery = (body: { titles: TitleSelection; season: number | null; episode?: number }) =>
   queryOptions({
     queryKey: ["gaps", body],
     queryFn: ({ signal }) => ok(api.POST("/api/v1/batches/preview", { body, signal })),

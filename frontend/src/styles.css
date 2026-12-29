@@ -1131,6 +1131,9 @@ details > .scrolls {
 .titles .wide {
   width: 10rem;
 }
+.titles .more-of {
+  width: 44px;
+}
 .titles tbody tr {
   cursor: pointer;
 }
@@ -1609,6 +1612,21 @@ tbody .below {
 }
 .seasons col.languages-of {
   width: 36%;
+}
+.seasons col.more-of {
+  width: 44px;
+}
+td.more-of {
+  padding: 0;
+  vertical-align: middle;
+}
+td.more-of > .more {
+  justify-content: center;
+  width: 44px;
+  min-height: 32px;
+  padding: 0;
+  background: none;
+  border-color: transparent;
 }
 .season,
 .episode {
@@ -2230,6 +2248,52 @@ button.run {
 }
 .sheet > * + * {
   margin-top: 0;
+}
+.row-menu:not(.sheet) {
+  position: fixed;
+  width: 18rem;
+  margin: 0;
+  padding: 0;
+}
+.row-menu:not(.sheet)::backdrop {
+  background: transparent;
+}
+.row-menu .sheet-head h2 {
+  font-size: 1rem;
+}
+.row-menu > * + * {
+  margin-top: 0;
+}
+.row-menu > :is(p, .failure, [role="status"]) {
+  padding: 12px var(--right) calc(12px + var(--below)) var(--left);
+}
+.row-menu [role="status"] > * + * {
+  margin-top: 10px;
+}
+.row-menu:not(.sheet) > * {
+  --left: 14px;
+  --right: 14px;
+  --below: 0px;
+}
+.row-menu [role="menu"] {
+  padding-bottom: var(--below);
+}
+.row-menu [role="menuitem"] {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px var(--right) 8px var(--left);
+  background: none;
+  border: 0;
+  text-align: left;
+}
+.row-menu [role="menuitem"] + [role="menuitem"] {
+  border-top: 1px solid var(--line);
+}
+.row-menu [role="menuitem"]:hover {
+  background: var(--raised);
+}
+.row-menu [role="menuitem"]:focus-visible {
+  outline-offset: -2px;
 }
 .sheet-rows {
   padding: 0 var(--right) calc(8px + var(--below)) var(--left);

@@ -3,6 +3,8 @@ import { Link, useNavigate } from "react-router";
 import type { ListedTitle, TitleList } from "../api";
 import { LanguageMark, LanguageTags, type Names } from "./LanguageTag";
 import { isShort, type LongList, type Side } from "./parts";
+import { MenuButton } from "./RowMenu";
+import type { RowSubject } from "./rowActions";
 
 interface Props {
   label: string;
@@ -80,7 +82,7 @@ export function TitleTable(props: Props) {
 
   function onClick(event: MouseEvent<HTMLTableRowElement>, title: ListedTitle) {
     const isOn = (selector: string) => event.target instanceof Element && event.target.closest(selector);
-    if (isOn("a")) return;
+    if (isOn("a, .more")) return;
     if (isOn(".tick-box")) {
       const from = lastTicked.current;
       if (event.shiftKey && from !== null && ticks.isOn(from)) tickRange(from, title.id);
@@ -94,8 +96,17 @@ export function TitleTable(props: Props) {
   function onKeyDown(event: KeyboardEvent<HTMLTableElement>) {
     const { target, currentTarget, key } = event;
     const row = target instanceof HTMLElement && target.matches("tr[data-row]") ? target : null;
-    if (!selection || !(row || target === currentTarget)) return;
+    const button = target instanceof HTMLElement && target.matches(".more") ? target : null;
+    if (!selection || !(row || button || target === currentTarget)) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const beside = {
+      ArrowRight: row?.querySelector<HTMLElement>(".more"),
+      ArrowLeft: button?.closest<HTMLElement>("tr[data-row]"),
+    }[key];
+    if (beside) {
+      event.preventDefault();
+      return beside.focus();
+    }
     // The table has the focus when its row is too far away to be drawn, or none had it yet.
     const known = list.focusedPlace();
     const place = known ?? list.firstPlace();
@@ -125,7 +136,7 @@ export function TitleTable(props: Props) {
       {...list.of<HTMLTableElement>()}
       {...(selection && !isStopLoaded && { tabIndex: 0 })}
       className="titles"
-      style={{ minWidth: columns ? `${20 + 8.5 * columns.length}rem` : undefined }}
+      style={{ minWidth: columns ? `${23 + 8.5 * columns.length}rem` : undefined }}
       aria-label={label}
       aria-rowcount={total + 1}
       role={selection && "grid"}
@@ -154,6 +165,7 @@ export function TitleTable(props: Props) {
               Profile
             </th>
           )}
+          <td className="more-of" />
         </tr>
       </thead>
       <RowsGap part={part} side="before" />
@@ -217,6 +229,9 @@ export function TitleTable(props: Props) {
                   <bdi>{title.profiles.map(({ name }) => name).join(", ")}</bdi>
                 </td>
               )}
+              <td className="more-of">
+                <MenuButton subject={subjectOf(title)} tabIndex={selection && -1} />
+              </td>
             </tr>
           );
         })}
@@ -225,6 +240,12 @@ export function TitleTable(props: Props) {
     </table>
   );
 }
+
+const subjectOf = ({ id, kind, name }: ListedTitle): RowSubject => ({
+  kind: kind === "movie" ? "movie" : "show",
+  titleId: id,
+  name,
+});
 
 /** The room of the rows that are not loaded. */
 function RowsGap({ part, side }: { part: TitleList; side: Side }) {

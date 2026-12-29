@@ -14,8 +14,8 @@ interface Props {
   onEnded: () => Promise<unknown>;
 }
 
-/** Looks only at the folders of one title. */
-export function ScanTitle({ id, of, onEnded }: Props) {
+/** Looks only at the folders of one title. `onEnded` is called as long as this is on the page. */
+export function useTitleScan(id: number, onEnded: () => Promise<unknown>) {
   const [begun, setBegun] = useState<Scan[]>([]);
   const starting = useAction(async () => {
     const { items } = await ok(api.POST("/api/v1/titles/{id}/scans", { params: { path: { id } } }));
@@ -42,14 +42,23 @@ export function ScanTitle({ id, of, onEnded }: Props) {
     wasGoingOn.current = isGoingOn;
   }, [isGoingOn]);
 
+  return {
+    start: () => starting.start(),
+    isBusy: starting.busy || isGoingOn,
+    result: !error && !isGoingOn && scans.length > 0 ? resultOf(scans) : null,
+    problem: error ?? starting.problem,
+  };
+}
+
+export function ScanTitle({ id, of, onEnded }: Props) {
+  const { start, isBusy, result, problem } = useTitleScan(id, onEnded);
   return (
     <div className="get">
-      <Button busy={starting.busy || isGoingOn} waiting="Scanning…" onClick={starting.start}>
+      <Button busy={isBusy} waiting="Scanning…" onClick={start}>
         Scan now <span className="hidden">the folder of {of}</span>
       </Button>
-      <p role="status">{!error && !isGoingOn && scans.length > 0 && resultOf(scans)}</p>
-      {error && <Failure problem={error} />}
-      {starting.problem && <Failure problem={starting.problem} />}
+      <p role="status">{result}</p>
+      {problem && <Failure problem={problem} />}
     </div>
   );
 }

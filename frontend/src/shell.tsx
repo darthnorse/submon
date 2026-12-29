@@ -14,6 +14,7 @@ import {
 import { Failure } from "./components/Failure";
 import { Finder } from "./components/Finder";
 import { Heading } from "./components/Heading";
+import { RowMenuProvider } from "./components/RowMenu";
 import "./components/signOut";
 import { isolated, plural } from "./components/text";
 import { useTheme } from "./components/theme";
@@ -81,15 +82,17 @@ function Shell() {
     if (session.state === "signed_out") return <SignIn />;
     return (
       <WatchProvider>
-        <Routes>
-          <Route path="/" element={<Start />} />
-          <Route path="/setup/:step?" element={<Setup />} />
-          <Route path="/review" element={<Review />} />
-          {PAGES.map(({ path, Content }) => (
-            <Route key={path} path={`${path}/*`} element={<Content />} />
-          ))}
-          <Route path="*" element={<NotFound />} />
-        </Routes>
+        <RowMenuProvider>
+          <Routes>
+            <Route path="/" element={<Start />} />
+            <Route path="/setup/:step?" element={<Setup />} />
+            <Route path="/review" element={<Review />} />
+            {PAGES.map(({ path, Content }) => (
+              <Route key={path} path={`${path}/*`} element={<Content />} />
+            ))}
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </RowMenuProvider>
       </WatchProvider>
     );
   }
