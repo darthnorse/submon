@@ -212,15 +212,12 @@ function RowMenu({ subject, button, begun, onMissing, onClose }: MenuProps) {
       {!said && !failed && actions && (
         <Entries
           actions={actions}
-          onWatch={() => {
-            const first = actions.watch[actions.first];
-            if (first?.source.kind !== "beside") return;
-            const { fileId, rootId, source } = first;
+          onWatch={() =>
             goOn(() => {
               onClose();
-              watch({ kind: "beside", fileId, rootId, subtitle: source.subtitle });
-            });
-          }}
+              watch({ kind: "choice", name: subject.name, watchable: actions.watch, first: actions.first });
+            })
+          }
           onMissing={() => goOn(onMissing)}
           onTiming={async () => {
             const done = await timing.start();

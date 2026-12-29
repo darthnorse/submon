@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type ClipItem, type Download, timingChecksQuery, type WatchedText } from "../api";
 import { type Answer, type Answers, download, later, page, pass, refusal, serve, show } from "../test-api";
+import type { Watchable } from "./rowActions";
 import { type Subject, useWatch } from "./Watch";
 
 const LINES = [{ start: 101, end: 103, text: "Hej <b>du</b> <img src=x>" }];
@@ -28,7 +29,7 @@ const BESIDE: Subject = { kind: "beside", fileId: 5, rootId: 1, subtitle: { id: 
 
 function Opener({ subject }: { subject: Subject }) {
   const watch = useWatch();
-  useQuery({ ...timingChecksQuery(5), enabled: subject.kind === "beside" });
+  useQuery({ ...timingChecksQuery(5), enabled: subject.kind !== "download" });
   return (
     <button type="button" onClick={() => watch(subject)}>
       Open
@@ -366,4 +367,87 @@ test.each<[Partial<ClipItem>, RegExp]>([
   if (values.state === "failed") within(screen.getByRole("alert")).getByRole("button", { name: "Try again" });
   // The question can be answered all the same.
   await screen.findByRole("button", { name: "Save it anyway" });
+});
+
+const watchable = (id: number, label: string, fileId = 5): Watchable => ({
+  ...{ key: `s${fileId}-${id}`, fileId, rootId: 1, language: "sv", label },
+  source: { kind: "beside", subtitle: { id, path: `A/${id}.srt` } },
+});
+const CHOICE: Subject = {
+  ...{ kind: "choice", name: "Film", first: 1 },
+  watchable: [watchable(7, "English"), watchable(8, "Swedish"), watchable(9, "Danish", 6)],
+};
+const TEXTS: Answers = {
+  "GET /files/5/subtitles/7/text": () =>
+    text({ sha256: "b".repeat(64), found: [{ start: 101, end: 103, text: "Hi" }], video_version: 3 }),
+  "GET /files/6/subtitles/9/text": () => text({ found: [{ start: 101, end: 103, text: "Hej dig" }] }),
+  "POST /files/6/clips": (asked) => [
+    202,
+    clip({ ...wanted(asked), id: `other-${asked.body.place}`, file_id: 6 }),
+  ],
+};
+const subtitle = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Subtitle" });
+const change = (key: string) => fireEvent.change(subtitle(), { target: { value: key } });
+
+test("with several to choose from it begins with the first one, and a change keeps the clip and the moment", async () => {
+  const { sent } = open(TEXTS, CHOICE);
+  await press("Pause");
+  expect(screen.getByRole("dialog").getAttribute("aria-labelledby")).toBe(
+    screen.getByRole("heading", { name: /^Watch .*Film/ }).id,
+  );
+  expect([...subtitle().options].map((each) => each.text)).toEqual(["English", "Swedish", "Danish"]);
+  expect(subtitle().value).toBe("s5-8");
+  goTo(1.5);
+  expect(shown()).toEqual(["Hej <b>du</b> <img src=x>"]);
+  const clips = sent.length;
+  change("s5-7");
+  await waitFor(() => expect(shown()).toEqual(["Hi"]));
+  expect(video().currentTime).toBe(1.5);
+  expect(sent).toHaveLength(clips);
+});
+
+test("each keeps how far it was moved, and only the one that is shown is saved", async () => {
+  const { sent } = open(
+    {
+      ...TEXTS,
+      "GET /files/5/subtitles/8/text": () => text(CORRECTED),
+      "POST /files/5/subtitles/7/move": () => refusal(409, "changed_since", "x"),
+      "POST /files/5/subtitles/8/move": () => [
+        200,
+        { id: 12, file_id: 5, subtitle_id: 8, state: "corrected" },
+      ],
+    },
+    CHOICE,
+  );
+  await press("1 s later");
+  fireEvent.click(await screen.findByLabelText("As it was found"));
+  change("s5-7");
+  await screen.findByText("Text as it was timed");
+  await press("Earlier");
+  await press("Correct the timing");
+  await screen.findByText(/^This file was changed since you opened it/);
+  change("s5-8");
+  await screen.findByText("Text 1.0 s later");
+  expect(screen.queryByText(/^This file was changed/)).toBeNull();
+  expect(screen.getByLabelText<HTMLInputElement>("As it was found").checked).toBe(true);
+  await press("Correct the timing");
+  await waitFor(() => expect(document.querySelector("dialog")).toBeNull());
+  expect(answersIn(sent)).toEqual([
+    { shift: -0.1, sha256: "b".repeat(64), video_version: 3, check_id: null },
+    { shift: 1, sha256: "a".repeat(64), video_version: 2, check_id: null },
+  ]);
+});
+
+test("a text of another video has clips of its own", async () => {
+  open(TEXTS, CHOICE);
+  await waitFor(() => expect(video().getAttribute("src")).toBe("/api/v1/clips/start0/video"));
+  change("s6-9");
+  await waitFor(() => expect(video().getAttribute("src")).toBe("/api/v1/clips/other-start/video"));
+});
+
+test("where there is only one there is nothing to choose", async () => {
+  open(TEXTS, { ...CHOICE, first: 0, watchable: [watchable(8, "Swedish")] });
+  await screen.findByRole("button", { name: "Pause" });
+  expect(screen.queryByRole("combobox")).toBeNull();
+  screen.getByRole("heading", { name: "Watch 8.srt" });
 });

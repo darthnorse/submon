@@ -223,8 +223,9 @@ test("Watch opens the window with the first language of the profile", async () =
   open([FULL]);
   press();
   await choose("Watch");
-  await waitFor(() => expect(document.querySelector("dialog.watch")).not.toBeNull());
-  expect(document.querySelector("dialog.watch")?.textContent).toContain("9.srt");
+  await screen.findByRole("heading", { name: /^Watch .*Film/ });
+  const { selectedOptions } = screen.getByRole<HTMLSelectElement>("combobox", { name: "Subtitle" });
+  expect(selectedOptions[0]?.text).toBe("Swedish");
   expect(screen.queryByRole("menu")).toBeNull();
 });
 

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useId, useState } from "react";
 import { Link, useLocation } from "react-router";
 import {
@@ -25,13 +25,23 @@ import { paceOf } from "./downloads";
 import { Failure } from "./Failure";
 import { Path } from "./Path";
 import { CLIP_PROBLEMS } from "./reasons";
+import type { Watchable } from "./rowActions";
+import { Select } from "./Select";
 import { isolated, parted } from "./text";
 import { WatchPlayer } from "./WatchPlayer";
 import { type Chosen, hasLine, inSeconds, movedSaid, savingSaid } from "./watching";
 
 export type Subject =
   | { kind: "download"; download: Download }
-  | { kind: "beside"; fileId: number; rootId: number; subtitle: Pick<SubtitleFile, "id" | "path"> };
+  | Beside
+  /** Those of a movie or an episode. `first` is the place of the one to begin with. */
+  | { kind: "choice"; name: string; watchable: Watchable[]; first: number };
+type Beside = {
+  kind: "beside";
+  fileId: number;
+  rootId: number;
+  subtitle: Pick<SubtitleFile, "id" | "path">;
+};
 
 const Watching = createContext<(subject: Subject) => void>(() => {});
 export const useWatch = () => useContext(Watching);
@@ -67,19 +77,35 @@ const CHANGED: Record<string, string> = {
 const isAnswered = (problem: unknown) => problem instanceof ApiProblem && problem.code === "nothing_asked";
 const explained = (problem: ApiProblem) => new Error(CHANGED[problem.code] ?? problem.message);
 
+type Shown = { key: string; label: string; of: Exclude<Subject, { kind: "choice" }> };
+
+function shownOf(subject: Subject): Shown[] {
+  if (subject.kind !== "choice") return [{ key: "", label: "", of: subject }];
+  return subject.watchable.flatMap(({ key, label, fileId, rootId, source }) =>
+    source.kind === "beside"
+      ? [{ key, label, of: { kind: "beside", fileId, rootId, subtitle: source.subtitle } }]
+      : [],
+  );
+}
+
+const askedFor = ({ of }: Shown) =>
+  of.kind === "download" ? { download: of.download.id } : { file: of.fileId, subtitle: of.subtitle.id };
+
 function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) {
   const heading = useId();
-  const download = subject.kind === "download" ? subject.download : null;
-  const beside = subject.kind === "beside" ? subject : null;
-  const fileId = download ? download.file_id : (beside?.fileId ?? 0);
+  const all = shownOf(subject);
+  const [at, setAt] = useState(subject.kind === "choice" ? subject.first : 0);
+  const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set([at]));
+  const { key, of } = all[at] as Shown;
+  const download = of.kind === "download" ? of.download : null;
+  const beside = of.kind === "beside" ? of : null;
+  const fileId = of.kind === "download" ? of.download.file_id : of.fileId;
 
-  const text = useQuery(
-    watchedTextQuery(
-      subject.kind === "download"
-        ? { download: subject.download.id }
-        : { file: subject.fileId, subtitle: subject.subtitle.id },
-    ),
-  );
+  // Each stays as it was when it was first shown, as its shift is judged by it.
+  const texts = useQueries({
+    queries: all.map((each, place) => ({ ...watchedTextQuery(askedFor(each)), enabled: opened.has(place) })),
+  });
+  const text = texts[at] as (typeof texts)[number];
   const downloads = useQuery({
     ...downloadsQuery(fileId),
     enabled: download !== null,
@@ -89,18 +115,19 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
   const roots = useQuery({ ...rootsQuery, enabled: beside !== null });
   const mayWrite = roots.data?.find(({ id }) => id === beside?.rootId)?.may_write;
 
-  const [picked, setPicked] = useState<Chosen>("corrected");
-  const [wanted, setWanted] = useState(0);
-  const chosen = text.data?.corrected ? picked : "found";
+  const [picks, setPicks] = useState<Record<string, Chosen>>({});
+  const [shifts, setShifts] = useState<Record<string, number>>({});
+  const chosen = text.data?.corrected ? (picks[key] ?? "corrected") : "found";
   const canMove = text.data?.can_move !== false;
-  const tenths = canMove ? wanted : 0;
+  const tenths = canMove ? (shifts[key] ?? 0) : 0;
+  const move = (by: number) => setShifts((now) => ({ ...now, [key]: (now[key] ?? 0) + by }));
 
   const act = useAction(async (what: "save" | "discard") => {
     const shift = inSeconds(tenths);
     // The window goes before the page behind tells what came of it, so that the focus is there by then.
-    if (subject.kind === "download") {
+    if (of.kind === "download") {
       const answer = what === "save" && chosen === "corrected" ? ("save_corrected" as const) : what;
-      const params = { path: { id: subject.download.id } };
+      const params = { path: { id: of.download.id } };
       const body = { answer, shift: what === "save" ? shift : 0 };
       try {
         const answered = await ok(api.POST("/api/v1/downloads/{id}/answer", { params, body }));
@@ -113,14 +140,14 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
       }
     } else if (text.data) {
       const { sha256, video_version, check_id } = text.data;
-      const params = { path: { id: subject.fileId, subtitle_id: subject.subtitle.id } };
+      const params = { path: { id: of.fileId, subtitle_id: of.subtitle.id } };
       const body = {
         shift,
         sha256,
         video_version: video_version ?? 0,
         check_id: chosen === "corrected" ? check_id : null,
       };
-      await changeTiming(subject.fileId, async () => {
+      await changeTiming(of.fileId, async () => {
         const moved = await ok(api.POST("/api/v1/files/{id}/subtitles/{subtitle_id}/move", { params, body }));
         leave();
         return moved;
@@ -139,25 +166,46 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
   return (
     <dialog ref={dialog} className="watch" aria-labelledby={heading} {...guard}>
       <h2 id={heading}>
-        {subject.kind === "download" ? (
-          `Watch the ${isolated(subject.download.language_name)} subtitle`
+        {subject.kind === "choice" && all.length > 1 ? (
+          `Watch ${isolated(subject.name)}`
+        ) : of.kind === "download" ? (
+          `Watch the ${isolated(of.download.language_name)} subtitle`
         ) : (
           <>
-            Watch <Path>{parted(subject.subtitle.path)[1]}</Path>
+            Watch <Path>{parted(of.subtitle.path)[1]}</Path>
           </>
         )}
       </h2>
-      <Clips fileId={fileId} lines={text.data?.[chosen] ?? undefined} tenths={tenths} />
+      {all.length > 1 && (
+        <Select
+          label="Subtitle"
+          value={key}
+          options={all.map((each) => [each.key, each.label] as const)}
+          onChange={(next) => {
+            if (act.busy) return;
+            const place = all.findIndex((each) => each.key === next);
+            act.forgive();
+            setAt(place);
+            setOpened((now) => new Set(now).add(place));
+          }}
+        />
+      )}
+      <Clips key={fileId} fileId={fileId} lines={text.data?.[chosen] ?? undefined} tenths={tenths} />
       {text.error && !isAnswered(text.error) && <Failure problem={text.error} onRetry={text.refetch} />}
       {text.data?.corrected && (
-        <Choice label="Times of the text" value={chosen} options={CHOSEN} onChange={setPicked} />
+        <Choice
+          label="Times of the text"
+          value={chosen}
+          options={CHOSEN}
+          onChange={(next) => setPicks((now) => ({ ...now, [key]: next }))}
+        />
       )}
       {canMove ? (
         <fieldset className="moving">
           <legend className="hidden">Move the text</legend>
           <div className="steps">
             {STEPS.map(([step, name]) => (
-              <button key={step} type="button" onClick={() => setWanted((now) => now + step)}>
+              <button key={step} type="button" onClick={() => move(step)}>
                 {name}
               </button>
             ))}
@@ -167,7 +215,7 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
             <button
               type="button"
               className={tenths === 0 ? "unseen" : undefined}
-              onClick={() => setWanted(0)}
+              onClick={() => move(-tenths)}
             >
               Reset
             </button>
