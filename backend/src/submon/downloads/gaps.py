@@ -57,13 +57,17 @@ class Gaps:
     """Of the open ones."""
 
 
-def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -> Gaps:
-    """`season` is only for shows. A video cannot be searched for unless the server says what it is."""
-    is_known = (
-        or_(MediaTitle.kind == TitleKind.MOVIE, Episode.id.is_not(None))
-        if season is None
-        else Episode.season == season
-    )
+def find_gaps(
+    db: Session, titles: Collection[int], season: int | None = None, episode: int | None = None
+) -> Gaps:
+    """`season` and `episode`, which is an `Episode.id`, are only for shows. A video cannot be searched for
+    unless the server says what it is."""
+    if episode is not None:
+        is_known: ColumnElement[bool] = Episode.id == episode
+    elif season is not None:
+        is_known = Episode.season == season
+    else:
+        is_known = or_(MediaTitle.kind == TitleKind.MOVIE, Episode.id.is_not(None))
     found = (
         select(
             Coverage.media_file_id, Coverage.language, Coverage.required, Root.allowed_place, MediaTitle.kind

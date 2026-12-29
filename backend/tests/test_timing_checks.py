@@ -18,7 +18,16 @@ from gen.files import later, snapshot
 from gen.subtitles import to_ass, to_srt
 from gen.timing import shift
 from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf
-from submon.db.models import Actor, Event, Health, MediaFile, Root, SubtitleFile, TimingCheck
+from submon.db.models import (
+    Actor,
+    Event,
+    Health,
+    MediaFile,
+    Root,
+    SubtitleFile,
+    SubtitleVideo,
+    TimingCheck,
+)
 from submon.downloads import checks as checks_module
 from submon.downloads import place as place_module
 from submon.downloads import run
@@ -586,6 +595,139 @@ def test_one_that_waits_can_be_cancelled(shelf: Shelf, monkeypatch: pytest.Monke
     service_of(shelf.client).downloads.work_off()
     assert checks(shelf)[0]["state"] == "cancelled"
     assert change(shelf, "cancel", id)["state"] == "cancelled"
+
+
+def ask_to_correct(shelf: Shelf, id: int) -> Any:
+    body = {"subtitle_id": id, "correct": True}
+    return shelf.ask("POST", f"/files/{shelf.file}/timing-checks", body, status=202)
+
+
+def work(shelf: Shelf) -> Any:
+    """Gives the newest check."""
+    service_of(shelf.client).downloads.work_off()
+    return checks(shelf)[0]
+
+
+def retimed(shelf: Shelf) -> list[str | None]:
+    """By whom."""
+    with sessions_of(shelf.client)() as db:
+        return list(db.scalars(select(Event.actor).where(Event.kind == "subtitle_retimed")))
+
+
+def test_a_confirmed_correction_is_made_when_that_was_asked_for(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    assert ask_to_correct(shelf, id)["state"] == "waiting"
+    done = work(shelf)
+    assert (done["state"], done["can_undo"]) == ("corrected", True)
+    assert visible(shelf) == {SRT: FITS}
+    assert retimed(shelf) == [Actor.OWNER]
+    change(shelf, "undo", done["id"])
+    assert shelf.beside == {SRT: EARLY}
+
+
+def share(shelf: Shelf, id: int) -> None:
+    with sessions_of(shelf.client).begin() as db:
+        film = db.get_one(MediaFile, shelf.file)
+        its = "root_id", "size", "mtime_ns", "identity", "probe_state", "tracks_version", "version"
+        other = MediaFile(**{name: getattr(film, name) for name in its}, raw_path=b"other.mkv")
+        db.add(other)
+        db.flush()
+        db.add(SubtitleVideo(subtitle_file_id=id, media_file_id=other.id))
+
+
+def test_only_a_confirmed_correction_is_made(shelf: Shelf, quick: Say) -> None:
+    id = put(shelf)
+    for said, can_correct in ((likely(FITS), True), (UNSURE, False), (IN_SYNC, False)):
+        quick(said)
+        ask_to_correct(shelf, id)
+        done = work(shelf)
+        assert (done["state"], done["can_correct"]) == ("done", can_correct)
+        assert shelf.beside == {SRT: EARLY}
+
+
+def test_a_subtitle_of_two_videos_is_only_checked(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    share(shelf, id)
+    ask_to_correct(shelf, id)
+    done = work(shelf)
+    assert (done["state"], done["can_correct"]) == ("done", True)
+    assert shelf.beside == {SRT: EARLY}
+
+
+def test_where_submon_may_not_save_it_is_only_checked(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    forbid(shelf)
+    ask_to_correct(shelf, id)
+    assert work(shelf)["state"] == "done"
+    assert shelf.beside == {SRT: EARLY}
+
+
+@pytest.mark.parametrize("first", [ask, ask_to_correct])
+def test_a_correction_that_is_asked_for_twice_is_made_once(
+    shelf: Shelf, quick: Say, first: Callable[[Shelf, int], Any]
+) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    asked = first(shelf, id)["id"]
+    assert ask_to_correct(shelf, id)["id"] == asked
+    assert work(shelf)["state"] == "corrected"
+    assert [each["id"] for each in checks(shelf)] == [asked]
+    assert len(retimed(shelf)) == 1
+
+
+def test_a_check_of_submon_that_the_owner_takes_over_does_not_wait_behind(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    downloads = service_of(shelf.client).downloads
+    downloads.checks.request(shelf.file, id, automatic=True)
+    ask_to_correct(shelf, id)
+    assert downloads.checks.step()
+    assert checks(shelf)[0]["state"] == "corrected"
+    assert retimed(shelf) == [Actor.OWNER]
+
+
+def test_a_cancelled_check_corrects_nothing(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    change(shelf, "cancel", ask_to_correct(shelf, id)["id"])
+    assert work(shelf)["state"] == "cancelled"
+    # The wish does not pass on to the next one.
+    assert check(shelf, id)["state"] == "done"
+    assert shelf.beside == {SRT: EARLY}
+
+
+def test_one_that_was_corrected_before_is_corrected_again(shelf: Shelf, quick: Say) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+    ask_to_correct(shelf, id)
+    work(shelf)
+    off_again = to_srt(shift(SWEDISH, 5)).encode()
+    (shelf.folder / SRT).write_bytes(off_again)
+    scan(shelf)
+    ask_to_correct(shelf, id)
+    done = work(shelf)
+    assert done["state"] == "corrected"
+    assert visible(shelf) == {SRT: FITS}
+    change(shelf, "undo", done["id"])
+    assert visible(shelf) == {SRT: off_again}
+
+
+def test_an_error_while_it_corrects_leaves_the_offer(
+    shelf: Shelf, quick: Say, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick(corrected(FITS))
+    id = put(shelf)
+
+    def fail(*_: Any) -> None:
+        raise RuntimeError
+
+    monkeypatch.setattr(service_of(shelf.client).downloads._files, "replace", fail)
+    ask_to_correct(shelf, id)
+    done = work(shelf)
+    assert (done["state"], done["error"], done["can_correct"]) == ("done", None, True)
 
 
 @pytest.fixture

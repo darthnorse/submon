@@ -35,6 +35,7 @@ from submon.db.models import (
     BatchItem,
     Download,
     DownloadState,
+    Episode,
     Health,
     ItemState,
     MediaFile,
@@ -142,17 +143,25 @@ class Batches:
         self._wake = wake
 
     def start(
-        self, titles: Collection[int], season: int | None, languages: Collection[str], most: int
+        self,
+        titles: Collection[int],
+        season: int | None,
+        languages: Collection[str],
+        most: int,
+        episode: int | None = None,
     ) -> int:
         """Gives the id of the batch. Raises NothingMissing or MoreMissing."""
         with self._sessions.begin() as db:
             lock_writes(db)
-            gaps = [gap for gap in find_gaps(db, titles, season).open if gap.language in languages]
+            found = find_gaps(db, titles, season, episode).open
+            gaps = [gap for gap in found if gap.language in languages]
             if not gaps:
                 raise NothingMissing
             if len(gaps) > most:
                 raise MoreMissing
             title = db.get(MediaTitle, next(iter(titles))) if len(titles) == 1 else None
+            if episode is not None:
+                season = db.get_one(Episode, episode).season
             batch = Batch(
                 title_id=title and title.id,
                 name=title and title.name,

@@ -1459,6 +1459,8 @@ export interface components {
             titles: number[] | components["schemas"]["AllMatching"];
             /** Season */
             season?: number | null;
+            /** Episode */
+            episode?: number | null;
             /** Languages */
             languages: string[];
             /** Most */
@@ -1890,6 +1892,8 @@ export interface components {
             titles: number[] | components["schemas"]["AllMatching"];
             /** Season */
             season?: number | null;
+            /** Episode */
+            episode?: number | null;
         };
         /**
          * GapsItem
@@ -3117,6 +3121,11 @@ export interface components {
         TimingCheckBody: {
             /** Subtitle Id */
             subtitle_id: number;
+            /**
+             * Correct
+             * @default false
+             */
+            correct?: boolean;
         };
         /**
          * TimingCheckItem

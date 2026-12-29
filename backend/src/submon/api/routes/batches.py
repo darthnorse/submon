@@ -38,7 +38,7 @@ router = APIRouter()
 @router.post("/batches/preview")
 def preview_batch(body: GapsBody, db: Snapshot) -> GapsItem:
     """What `POST /batches` could get for the same titles."""
-    gaps = find_gaps(db, chosen_titles(db, body.titles), body.season)
+    gaps = find_gaps(db, chosen_titles(db, body.titles), body.season, body.episode)
     languages: dict[str, MissingLanguage] = {}
     for gap in gaps.open:
         its = languages.setdefault(
@@ -62,7 +62,7 @@ def start_batch(body: BatchBody, sessions: FreeSessions, downloads: Queue) -> Ba
     with sessions() as db:
         titles = chosen_titles(db, body.titles)
     try:
-        id = downloads.batches.start(titles, body.season, body.languages, body.most)
+        id = downloads.batches.start(titles, body.season, body.languages, body.most, body.episode)
     except NothingMissing:
         message = "Nothing of this is missing any more, or it is being fetched already."
         raise ApiError(409, "nothing_missing", message) from None

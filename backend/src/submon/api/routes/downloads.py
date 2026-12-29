@@ -147,7 +147,7 @@ Tell = Annotated[Callable[[TimingCheck], TimingCheckItem], Depends(_tell_check)]
 def add_timing_check(id: Id, body: TimingCheckBody, downloads: Queue, tell: Tell) -> TimingCheckItem:
     """Gives the one there is while it goes on. Only reads, also where SubMon may not save."""
     with _checking():
-        return tell(downloads.checks.request(id, body.subtitle_id))
+        return tell(downloads.checks.request(id, body.subtitle_id, correct=body.correct))
 
 
 @router.get("/timing-checks")

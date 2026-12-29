@@ -794,6 +794,7 @@ def test_a_season_has_only_its_own_episodes(shelf: Shelf) -> None:
             db.add(link)
         refresh(db)
         id, film_id = show.id, title(shelf)
+        second = db.scalars(select(Episode.id).where(Episode.season == 1, Episode.number == 2)).one()
 
     def missing(**body: Any) -> int:
         gaps = shelf.ask("POST", "/batches/preview", {"titles": [id]} | body)["languages"]
@@ -808,6 +809,19 @@ def test_a_season_has_only_its_own_episodes(shelf: Shelf) -> None:
     listed = shelf.get(f"/batches/{batch['id']}/items")["items"]
     assert [each["place"]["episode"] for each in listed] == [1, 2]
     shelf.ask("POST", "/batches/preview", {"titles": [id, film_id], "season": 1}, status=422)
+
+    everything = {"kind": "show", "without": []}
+    for wrong in ({"titles": [id, film_id]}, {"titles": everything}, {"titles": [id], "season": 1}):
+        shelf.ask("POST", "/batches/preview", {"episode": second} | wrong, status=422)
+    assert [missing(episode=second), missing(titles=[film_id], episode=second)] == [0, 0]
+    shelf.ask("POST", f"/batches/{batch['id']}/cancel")
+    assert [missing(episode=second), missing(titles=[film_id], episode=second)] == [1, 0]
+    body = {"titles": [film_id], "episode": second, "languages": ["sv"], "most": 1}
+    shelf.refused("POST", "/batches", body, 409, "nothing_missing")
+    alone = start(shelf, titles=[id], episode=second, languages=["sv"], most=1)
+    assert (alone["season"], alone["counts"]["waiting"]) == (1, 1)
+    [item] = shelf.get(f"/batches/{alone['id']}/items")["items"]
+    assert (item["place"]["season"], item["place"]["episode"]) == (1, 2)
 
 
 def test_what_is_left_of_the_allowance(shelf: Shelf) -> None:

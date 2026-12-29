@@ -1176,6 +1176,8 @@ class TimingItem(BaseModel):
 
 class TimingCheckBody(BaseModel):
     subtitle_id: Id
+    correct: bool = False
+    """Also corrects it, if that is confirmed and no other video has the same subtitle."""
 
 
 class TimingCheckItem(BaseModel):
@@ -1249,11 +1251,16 @@ class GapsBody(BaseModel):
     titles: Annotated[_Titles, Field(min_length=1)] | AllMatching
     season: Annotated[int, Field(ge=0, lt=2**31)] | None = None
     """Only with one title. Null for all of it."""
+    episode: Id | None = None
+    """Likewise, and without `season`."""
 
     @model_validator(mode="after")
-    def _season_of_one(self) -> Self:
-        if self.season is not None and not (isinstance(self.titles, list) and len(self.titles) == 1):
-            raise ValueError("a season is that of one title")
+    def _part_of_one(self) -> Self:
+        parts = [part for part in (self.season, self.episode) if part is not None]
+        if len(parts) > 1:
+            raise ValueError("ask for a season or for an episode")
+        if parts and not (isinstance(self.titles, list) and len(self.titles) == 1):
+            raise ValueError("a season or an episode is that of one title")
         return self
 
 
