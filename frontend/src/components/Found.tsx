@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import type { FoundSubtitle, Search } from "../api";
+import type { FoundSubtitle, Search, SiteAnswer } from "../api";
 import { Button } from "./Button";
 import { isRarelyKnown, RARELY_KNOWN } from "./downloads";
-import { APART, FITS } from "./reasons";
+import { Repair } from "./Repair";
+import { APART, FITS, repairOf, whyNotSaved } from "./reasons";
+import { allowance } from "./sites";
 import { count, isolated, plural } from "./text";
 
 /** So many are shown before the owner asks for the rest. */
@@ -21,28 +23,19 @@ interface Props {
   onGet: (id: string) => void;
 }
 
-export const allowance = (left: number, limit: number | null) => {
-  const downloads =
-    limit === null ? plural(left, "download") : `${count(left)} of ${plural(limit, "download")}`;
-  const says = `OpenSubtitles.com says that you have ${downloads} left.`;
-  return left > 0
-    ? says
-    : `${says} Other apps that use your account, such as Bazarr, count too. The number can be wrong, so you can still try.`;
-};
-
 /** What a search found, the best first. What the profile would not count comes last, under a heading. */
 export function Found({ search, language, name, taken, held, onGet }: Props) {
-  const { items, downloads_left, downloads_limit } = search;
+  const { items, sites } = search;
+  const left = sites.flatMap(({ name, left, limit }) => (left === null ? [] : [{ name, left, limit }]));
   // When it is so for all of them, that need not stand at each.
   const isByTitle = items.length > 0 && items.every(({ title_only }) => title_only);
   const isMixed = new Set(items.map((item) => item.language)).size > 1;
   return (
     <>
+      <NotAnswered sites={sites} hasOthers={items.length > 0} />
       <p role="status">
-        {items.length === 0
-          ? `OpenSubtitles.com has no ${isolated(name)} subtitle for this video. New ones are added every day, so try again another time.`
-          : `${plural(items.length, "subtitle")} found.`}
-        {downloads_left !== null && items.length > 0 && ` ${allowance(downloads_left, downloads_limit)}`}
+        {items.length === 0 ? nothingSaid(sites, name) : `${plural(items.length, "subtitle")} found.`}
+        {left.length > 0 && items.length > 0 && ` ${allowance(left)}`}
       </p>
       {isByTitle && <p>They were found by the title alone. Compare the names before you take one.</p>}
       {items.length > 0 && isRarelyKnown(language) && <p>{RARELY_KNOWN}</p>}
@@ -76,6 +69,39 @@ export function Found({ search, language, name, taken, held, onGet }: Props) {
   );
 }
 
+function nothingSaid(sites: SiteAnswer[], language: string): string {
+  const answered = sites.filter(({ problem }) => problem === null);
+  const [only] = answered;
+  const none =
+    answered.length < sites.length
+      ? `The others have no ${isolated(language)} subtitle for this video.`
+      : only && answered.length === 1
+        ? `${only.name} has no ${isolated(language)} subtitle for this video.`
+        : `None of the sites has a subtitle in ${isolated(language)} for this video.`;
+  return `${none} New ones are added every day, so try again another time.`;
+}
+
+/** The sites whose results are not among these. */
+function NotAnswered({ sites, hasOthers }: { sites: SiteAnswer[]; hasOthers: boolean }) {
+  const missing = sites.filter(({ problem }) => problem !== null);
+  if (missing.length === 0) return null;
+  const said = missing.map(({ name, problem, retry_at }) =>
+    problem === null || problem === "transient"
+      ? `${name} did not answer.`
+      : whyNotSaved(problem, retry_at, name),
+  );
+  const toRepair = missing.find(({ problem }) => problem !== null && repairOf(problem));
+  return (
+    <>
+      <p className="need">
+        {said.join(" ")}
+        {hasOthers && " These are from the others."}
+      </p>
+      {toRepair && <Repair code={toRepair.problem} />}
+    </>
+  );
+}
+
 interface ResultsProps extends Pick<Props, "language" | "taken" | "held" | "onGet"> {
   items: FoundSubtitle[];
   isByTitle: boolean;
@@ -94,13 +120,12 @@ function Results({ items, language, isByTitle, isMixed, taken, held, onGet }: Re
     <>
       <ul className="results" ref={list}>
         {(isWhole ? items : items.slice(0, FIRST)).map((item) => {
-          const known = standing(item);
           return (
             <li key={item.id}>
               <div>
                 <bdi>{item.release ?? "Without a release name"}</bdi>
                 <span className="quiet block">{about(item, language, isByTitle, isMixed)}</span>
-                {known && <span className="quiet block">{known}</span>}
+                <span className="quiet block">{standing(item)}</span>
               </div>
               <Button busy={taken === item.id} held={held} onClick={() => onGet(item.id)}>
                 Get
@@ -132,11 +157,12 @@ function about(item: FoundSubtitle, language: string, isByTitle: boolean, isMixe
   return facts.filter(Boolean).join(", ");
 }
 
-/** What others made of it, as far as the site says. */
-function standing({ trusted, downloads }: FoundSubtitle): string {
+/** Which site has it, and what others made of it as far as the site says. */
+function standing({ site, trusted, downloads }: FoundSubtitle): string {
   const facts = [
-    trusted && "Trusted uploader",
-    downloads !== null && `${trusted ? "downloaded" : "Downloaded"} ${plural(downloads, "time")}`,
+    site,
+    trusted && "trusted uploader",
+    downloads !== null && `downloaded ${plural(downloads, "time")}`,
   ];
   return facts.filter(Boolean).join(", ");
 }

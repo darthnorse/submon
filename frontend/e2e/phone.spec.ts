@@ -694,7 +694,9 @@ test.describe("subtitles for new videos", () => {
     await expect(itself).toBeChecked();
     await look(page, "40-libraries");
     await page.goto("/settings/providers");
-    await page.getByLabel("Downloads to keep for yourself each day").selectOption("None");
+    await page
+      .getByLabel("Keep for downloads by hand, on each site that says what is left")
+      .selectOption("None");
     await expect(page.getByText("Saved")).toBeVisible();
     await look(page, "41-provider");
     await submon.let("add episode 5");

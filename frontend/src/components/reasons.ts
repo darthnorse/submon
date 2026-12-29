@@ -280,11 +280,11 @@ export const ROOT_PROBLEMS: typeof FOLDER_PROBLEMS = {
 
 type DownloadProblem = NonNullable<Download["error"]>;
 
-/** Why there is no subtitle, and what the owner can do. The refusals of a search have the same codes. */
+/** Why there is no subtitle, and what the owner can do. The refusals of a search have the same codes. `{site}`
+ * is the one it is about, or all of them. */
 export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
   too_large: "This file is too large for a subtitle. Take another result.",
-  web_page:
-    "OpenSubtitles.com sent a web page in place of the subtitle. Try again later, or take another result.",
+  web_page: "{site} sent a web page in place of the subtitle. Try again later, or take another result.",
   archive: "This file is an archive and not a subtitle. Take another result.",
   empty: "This file is empty. Take another result.",
   not_subtitle: "SubMon cannot read this file as a subtitle. Take another result.",
@@ -304,12 +304,13 @@ export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
     "An earlier change of a file in this library folder is not finished. If its disk or share is away, bring it back, then try again.",
   name_taken:
     "There is a file with the name that this subtitle needs, and SubMon replaces none. Move it or give it another name, then try again.",
-  no_app_key: "This SubMon has no key for OpenSubtitles.com. The settings say what to do.",
-  no_account: "SubMon needs your account at OpenSubtitles.com. Enter it in the settings.",
-  auth: "OpenSubtitles.com refused your account. Enter it again.",
-  password_lost: "SubMon can no longer read the stored password for OpenSubtitles.com. Enter it again.",
+  no_app_key: "This SubMon has no key for {site}. The settings say what to do.",
+  no_account: "No subtitle site is on. Turn one on in the settings.",
+  auth: "{site} refused your account or key. Enter it again in the settings.",
+  password_lost:
+    "SubMon can no longer read the stored password or key for {site}. Enter it again in the settings.",
   language_not_offered:
-    "OpenSubtitles.com has no subtitles in this language, so another search will not help.",
+    "None of the sites that are on has this language for this kind of video, so another search will not help.",
   unknown_file: "This video is no longer there. Scan its folder to see what became of it.",
   not_identified:
     "The media server does not say which film or episode this is. Correct it there, then search again.",
@@ -325,12 +326,13 @@ export const DOWNLOAD_PROBLEMS: Record<DownloadProblem, string> = {
   changed_since:
     "The subtitle that was to be replaced was changed or removed meanwhile, so SubMon did not touch it.",
   another_tried: "It did not surely fit, so SubMon went on to the next one.",
+  same_text: "It is the same as one from another site that SubMon had tried already.",
   interrupted:
-    "SubMon ended before it had the subtitle. Search again. OpenSubtitles.com may have counted this download.",
+    "SubMon ended before it had the subtitle, which {site} may have counted as a download. Search again.",
   unexpected: "Something went wrong in SubMon. Look into its log for the reason, or try again.",
-  transient: "OpenSubtitles.com did not answer as it should. Try again in a moment.",
-  rate_limit: "OpenSubtitles.com allows no more for now. Try again later.",
-  permanent: "OpenSubtitles.com gave an answer that SubMon cannot use. Take another result.",
+  transient: "{site} did not answer properly. Try again in a moment.",
+  rate_limit: "No more is allowed for now. Try again later.",
+  permanent: "{site} gave an answer that SubMon cannot use. Take another result.",
 };
 /** Why the timing of a subtitle that is there could not be checked. */
 export const CHECK_PROBLEMS: Record<NonNullable<TimingCheck["error"]>, string> = {
@@ -352,20 +354,26 @@ export const CHECK_PROBLEMS: Record<NonNullable<TimingCheck["error"]>, string> =
   unfinished_changes:
     "The correction was not finished, and its library folder no longer waits for that. If the subtitle is missing, its original is beside the video, in a file with a hidden name that starts with .submon-",
 };
-/** In the settings, beside the account itself. */
-export const ACCOUNT_PROBLEMS: Record<NonNullable<Provider["problem"]>, string> = {
-  no_app_key:
-    "This SubMon has no key for OpenSubtitles.com, so it cannot search there. Set SUBMON_OPENSUBTITLES_KEY where you start SubMon, as its install guide shows, and start it again.",
-  auth: DOWNLOAD_PROBLEMS.auth,
-  password_lost: DOWNLOAD_PROBLEMS.password_lost,
-};
+/** In the settings, beside the site itself. */
+export function siteProblem(problem: NonNullable<Provider["problem"]>, { name, needs }: Provider): string {
+  if (problem === "no_app_key")
+    return `This SubMon has no key for ${name}, so it cannot search there. Set SUBMON_OPENSUBTITLES_KEY where you start SubMon, as its install guide shows, and start it again.`;
+  if (needs === "nothing") return `${name} refused what SubMon asked. Try again later, or turn it off.`;
+  if (problem === "auth") return `${name} refused your ${needs}. Enter it again.`;
+  return `SubMon can no longer read the stored ${needs === "key" ? "key" : "password"} for ${name}. Enter it again.`;
+}
 const isDownloadProblem = (code: string): code is DownloadProblem => Object.hasOwn(DOWNLOAD_PROBLEMS, code);
 
-/** `other` is for a code that has no sentence here. */
-export function whyNotSaved(code: string, retryAt: string | null, other = ""): string {
-  if (code === "rate_limit" && retryAt)
-    return `OpenSubtitles.com allows no more for now. Try again ${when(retryAt)}.`;
-  return isDownloadProblem(code) ? DOWNLOAD_PROBLEMS[code] : other;
+/** Without a `site` it is about all of them. `other` is for a code that has no sentence here. */
+export function whyNotSaved(code: string, retryAt: string | null, site?: string, other = ""): string {
+  if (code === "rate_limit")
+    return `${site ? `${site} allows` : "The subtitle sites allow"} no more for now. Try again ${retryAt ? when(retryAt) : "later"}.`;
+  if (!isDownloadProblem(code)) return other;
+  const text = DOWNLOAD_PROBLEMS[code];
+  return text.replace(
+    "{site}",
+    site ?? (text.startsWith("{site}") ? "The subtitle sites" : "the subtitle sites"),
+  );
 }
 
 const [PROVIDERS, LIBRARIES] = [
@@ -374,6 +382,7 @@ const [PROVIDERS, LIBRARIES] = [
 ] as const;
 const REPAIRS: Partial<Record<DownloadProblem, readonly [to: string, name: string]>> = {
   ...{ no_app_key: PROVIDERS, no_account: PROVIDERS, auth: PROVIDERS, password_lost: PROVIDERS },
+  language_not_offered: PROVIDERS,
   ...{ not_allowed: LIBRARIES, folder_elsewhere: LIBRARIES },
 };
 /** The settings where it can be put right. */
@@ -390,7 +399,7 @@ export const FITS: Record<FoundSubtitle["fit"], string> = {
 
 /** What does not give the profile what it wants. After the first sentence comes that it does not count. */
 export const APART: Record<NonNullable<FoundSubtitle["apart"]>, [heading: string, why: string]> = {
-  region_not_stated: ["Region not stated", "OpenSubtitles.com does not say for which region these are."],
+  region_not_stated: ["Region not stated", "The site does not say for which region these are."],
   other_region: ["For another region", "Your profile does not ask for this region."],
   forced_only: ["Forced", "These have only a few lines, such as those in a foreign language."],
 };

@@ -3,7 +3,7 @@ import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { vi } from "vitest";
-import { type Batch, type Download, type Progress, queryClient } from "./api";
+import { type Batch, type Download, type Progress, type Provider, queryClient } from "./api";
 
 /** `query` is only for the one who answers. */
 export type Asked = Sent & { query: Record<string, string> };
@@ -52,10 +52,49 @@ export const batch = (
   counts: { waiting: 0, later: 0, working: 0, for_you: 0, saved: 0, not_saved: 0, ...counts },
 });
 
+const SITE = { is_on: false, problem: null, user_name: null, vip: false } as const;
+export const openSubtitles = (values: Partial<Provider> = {}): Provider => ({
+  ...SITE,
+  id: "opensubtitlescom",
+  name: "OpenSubtitles.com",
+  address: "https://www.opensubtitles.com",
+  media: ["movie", "episode"],
+  needs: "account",
+  has_limit: true,
+  says_left: true,
+  ...values,
+});
+export const subVault = (values: Partial<Provider> = {}): Provider => ({
+  ...SITE,
+  id: "subvault",
+  name: "SubVault",
+  address: "https://www.subvault.tv",
+  media: ["episode"],
+  needs: "nothing",
+  has_limit: false,
+  says_left: false,
+  ...values,
+});
+export const subDl = (values: Partial<Provider> = {}): Provider => ({
+  ...SITE,
+  id: "subdl",
+  name: "SubDL",
+  address: "https://subdl.com",
+  media: ["movie", "episode"],
+  needs: "key",
+  has_limit: true,
+  says_left: false,
+  ...values,
+});
+/** OpenSubtitles.com with an account. */
+export const signedIn = (values: Partial<Provider> = {}) =>
+  openSubtitles({ is_on: true, user_name: "ann", ...values });
+
 const GOES_ON = ["waiting", "fetching", "checking", "asking", "saving"];
 export const download = (values: Partial<Download> = {}): Download => ({
   id: 3,
   file_id: 5,
+  site: "OpenSubtitles.com",
   language: "es",
   language_name: "Spanish",
   form: "full",

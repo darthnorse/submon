@@ -11,7 +11,7 @@ import {
   type VideoFile,
 } from "../api";
 import TitlePage from "../pages/Title";
-import { type Answers, address, idle, page, serve, show } from "../test-api";
+import { type Answers, address, idle, page, serve, show, signedIn } from "../test-api";
 import { device } from "../test-setup";
 
 type Status = FileLanguage["status"];
@@ -500,8 +500,8 @@ test("a season that lacks something has a button for it, which does not open the
     "GET /languages": () => page(...languages),
     "GET /progress": () => [200, idle],
     "GET /activity": () => page(),
-    "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
-    "GET /providers/opensubtitles/allowance": () => [200, { left: 9, limit: 20, resets_at: null }],
+    "GET /providers": () => page(signedIn()),
+    "GET /providers/opensubtitlescom/allowance": () => [200, { left: 9, limit: 20, resets_at: null }],
     "POST /batches/preview": ({ body }) => {
       bodies.push(body);
       return [

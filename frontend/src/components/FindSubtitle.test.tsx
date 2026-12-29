@@ -9,9 +9,23 @@ import {
   type Provider,
   queryClient,
   type Search,
+  type SiteAnswer,
   type VideoFile,
 } from "../api";
-import { type Answer, type Answers, download, later, page, pass, refusal, serve, show } from "../test-api";
+import {
+  type Answer,
+  type Answers,
+  download,
+  later,
+  openSubtitles,
+  page,
+  pass,
+  refusal,
+  serve,
+  show,
+  signedIn,
+  subVault,
+} from "../test-api";
 import { baseOf, isRarelyKnown, type Timing, timingSaid } from "./downloads";
 import type { LaneAnswer } from "./Lanes";
 import { DOWNLOAD_PROBLEMS, whyNotSaved } from "./reasons";
@@ -54,6 +68,7 @@ const file: VideoFile = {
 const item = (id: string, values: Partial<FoundSubtitle> = {}): FoundSubtitle => ({
   id,
   release: `Release.${id}`,
+  site: "OpenSubtitles.com",
   fit: "other",
   title_only: false,
   language: "es",
@@ -66,13 +81,19 @@ const item = (id: string, values: Partial<FoundSubtitle> = {}): FoundSubtitle =>
   downloads: null,
   ...values,
 });
+const answered = (values: Partial<SiteAnswer> = {}): SiteAnswer => ({
+  ...{ id: "opensubtitlescom", name: "OpenSubtitles.com" },
+  ...{ left: 7, limit: null, problem: null, retry_at: null },
+  ...values,
+});
+const vault = (values: Partial<SiteAnswer> = {}) =>
+  answered({ id: "subvault", name: "SubVault", left: null, ...values });
 const found = (items: FoundSubtitle[], values: Partial<Search> = {}): Answer => [
   201,
   {
     id: "s1",
     expires_at: "2026-12-27T13:00:00Z",
-    downloads_left: 7,
-    downloads_limit: null,
+    sites: [answered()],
     items,
     ...values,
   },
@@ -92,7 +113,6 @@ const SAVED: Partial<Download> = {
   can_undo: true,
   timing: { ...TIMING, verdict: "corrected", offset: 3, scale: 1 },
 };
-const account: Provider = { problem: null, user_name: "ann", vip: false };
 const lanes: LaneAnswer = {
   data: { items: [], total: 0 },
   error: null,
@@ -108,7 +128,7 @@ function open(
 ) {
   const onAsked = vi.fn(async () => {});
   const sent = serve({
-    "GET /providers/opensubtitles": () => [200, account],
+    "GET /providers": () => page(signedIn()),
     "GET /roots": () => page({ id: 1, may_write: true }),
     "GET /profiles": () => page(),
     "GET /downloads": () => page(...now.items),
@@ -134,6 +154,10 @@ function open(
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 const search = async (language = "Spanish") => fireEvent.click(await button(`Search for ${language}`));
 const releases = () => [...document.querySelectorAll(".results bdi")].map((each) => each.textContent);
+const whys = () =>
+  [...document.querySelectorAll(".results li")].map((each) =>
+    plain(each.querySelector(".quiet")?.textContent),
+  );
 const plain = (text: string | null | undefined) => text?.replace(/[\u2068\u2069]/g, "").replace(/\s+/g, " ");
 const state = () => plain(document.querySelector(".download")?.textContent);
 
@@ -146,23 +170,23 @@ afterEach(() => {
 });
 
 test.each<[string, Partial<Provider>, boolean, string, string]>([
-  ["no account", { user_name: null }, false, "Add your account", "/settings/providers"],
-  ["no key", { problem: "no_app_key", user_name: null }, true, "What it needs", "/settings/providers"],
+  ["no site", { is_on: false, user_name: null }, false, "Turn one on", "/settings/providers"],
+  ["no key", { problem: "no_app_key" }, true, "Subtitle providers", "/settings/providers"],
   ["a refused account", { problem: "auth" }, true, "Subtitle providers", "/settings/providers"],
   ["a lost password", { problem: "password_lost" }, true, "Subtitle providers", "/settings/providers"],
   ["no permission", {}, false, "Allow it", "/settings/libraries"],
 ])("with %s there is one link to the setting, and no button", async (_, values, may_write, name, to) => {
   open({
-    "GET /providers/opensubtitles": () => [200, { ...account, ...values }],
+    "GET /providers": () => page(signedIn(values), subVault()),
     "GET /roots": () => page({ id: 1, may_write }),
   });
   expect((await screen.findByRole("link", { name })).getAttribute("href")).toBe(to);
   expect(screen.queryByRole("button")).toBeNull();
 });
 
-test("a video that lacks nothing asks for no account", async () => {
-  const asked = vi.fn((): Answer => [200, { ...account, user_name: null }]);
-  open({ "GET /providers/opensubtitles": asked }, { items: [] }, { languages: [] });
+test("a video that lacks nothing asks for no site", async () => {
+  const asked = vi.fn((): Answer => page(openSubtitles()));
+  open({ "GET /providers": asked }, { items: [] }, { languages: [] });
   await screen.findByText("There are none.");
   await pass(1);
   expect(asked).not.toHaveBeenCalled();
@@ -182,7 +206,7 @@ test("results are one list that says why each stands there, and a name is only t
     item("d", { release: null }),
   ];
   const { sent } = open({
-    "POST /files/5/searches": () => found(items, { downloads_left: 0, downloads_limit: 1000 }),
+    "POST /files/5/searches": () => found(items, { sites: [answered({ left: 0, limit: 1000 })] }),
   });
   await search();
   expect(plain((await screen.findByText(/subtitles found/)).textContent)).toBe(
@@ -191,7 +215,7 @@ test("results are one list that says why each stands there, and a name is only t
   expect(sent[0]?.body).toEqual({ language: "es" });
   expect(releases()).toEqual([markup, "Release.b", "Release.c", "Without a release name"]);
   expect(document.querySelector(".results :is(img, a)")).toBeNull();
-  expect([...document.querySelectorAll(".results .quiet")].map((each) => plain(each.textContent))).toEqual([
+  expect(whys()).toEqual([
     "Spanish, same file name as yours",
     "Latin American Spanish, same release as this file, for the hearing impaired",
     "Spanish, same source as this file, machine translated, found by the title alone",
@@ -211,7 +235,7 @@ test("two of one release name are told apart by their language", async () => {
   open({ "POST /files/5/searches": () => found(items) });
   await search();
   await screen.findByText(/subtitles found/);
-  expect([...document.querySelectorAll(".results .quiet")].map((each) => plain(each.textContent))).toEqual([
+  expect(whys()).toEqual([
     "Spanish, same source as this file",
     "Latin American Spanish, same source as this file",
   ]);
@@ -222,7 +246,7 @@ test("a file that the site knows says so, with what others made of it", async ()
     item("a", { fit: "hash", trusted: true, downloads: 2300 }),
     item("b", { downloads: 1 }),
     item("c", { trusted: true }),
-    item("d", { trusted: false }),
+    item("d", { trusted: false, site: "SubVault" }),
   ];
   const { now } = open({ "POST /files/5/searches": () => found(items) });
   await search();
@@ -231,23 +255,23 @@ test("a file that the site knows says so, with what others made of it", async ()
     [...each.querySelectorAll(".quiet")].map((line) => line.textContent),
   );
   expect(lines).toEqual([
-    ["Made for this file", "Trusted uploader, downloaded 2,300 times"],
-    ["Not known to fit this file", "Downloaded 1 time"],
-    ["Not known to fit this file", "Trusted uploader"],
-    ["Not known to fit this file"],
+    ["Made for this file", "OpenSubtitles.com, trusted uploader, downloaded 2,300 times"],
+    ["Not known to fit this file", "OpenSubtitles.com, downloaded 1 time"],
+    ["Not known to fit this file", "OpenSubtitles.com, trusted uploader"],
+    ["Not known to fit this file", "SubVault"],
   ]);
   fireEvent.click(screen.getAllByRole("button", { name: "Get" })[0] as HTMLElement);
   await pass(0.1);
   now.items = [download({ ...SAVED, same_file: true })];
   await pass(1.1);
-  expect(state()).toContain("From Release.a, made for this file");
+  expect(state()).toContain("From OpenSubtitles.com: Release.a, made for this file");
 });
 
 test.each([
   [7, null, "7 downloads left."],
   [999, 1000, "999 of 1,000 downloads left."],
-])("with %s of %s left it says only that", async (downloads_left, downloads_limit, says) => {
-  open({ "POST /files/5/searches": () => found([item("a")], { downloads_left, downloads_limit }) });
+])("with %s of %s left it says only that", async (left, limit, says) => {
+  open({ "POST /files/5/searches": () => found([item("a")], { sites: [answered({ left, limit })] }) });
   await search();
   expect(plain((await screen.findByText(/subtitle found/)).textContent)).toBe(
     `1 subtitle found. OpenSubtitles.com says that you have ${says}`,
@@ -256,7 +280,7 @@ test.each([
 
 test("a long list begins with ten, and the rest is one tap away", async () => {
   const items = Array.from({ length: 25 }, (_, n) => item(`${n}`));
-  open({ "POST /files/5/searches": () => found(items, { downloads_left: null }) });
+  open({ "POST /files/5/searches": () => found(items, { sites: [vault()] }) });
   await search();
   expect((await screen.findByText(/subtitles found/)).textContent).toBe("25 subtitles found.");
   expect(releases()).toHaveLength(10);
@@ -285,8 +309,55 @@ test("nothing found is not the same as no answer", async () => {
   fireEvent.click(await button(/^Close/));
   answer = refusal(424, "transient", "Unused");
   await search();
-  expect((await screen.findByRole("alert")).textContent).toBe(DOWNLOAD_PROBLEMS.transient);
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "OpenSubtitles.com did not answer properly. Try again in a moment.",
+  );
   expect(screen.queryByText(/has no/)).toBeNull();
+});
+
+test("a site that did not answer is named above what the others have", async () => {
+  let sites = [answered(), vault({ problem: "transient" })];
+  let items = [item("a")];
+  open({ "POST /files/5/searches": () => found(items, { sites }) });
+  await search();
+  const said = await screen.findByText(/SubVault did not answer/);
+  expect(said.textContent).toBe("SubVault did not answer. These are from the others.");
+  const list = document.querySelector(".results") as Element;
+  expect(said.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(await button(/^Close/));
+  items = [];
+  sites = [answered(), vault({ problem: "auth", name: "SubDL" })];
+  await search();
+  expect((await screen.findByText(/SubDL refused/)).textContent).not.toContain("These are");
+  expect(screen.getByRole("link", { name: "Subtitle providers" })).toBeTruthy();
+  expect(plain(screen.getByText(/have no/).textContent)).toMatch(/^The others have no Spanish subtitle/);
+});
+
+test("nothing found at several sites, and what each of them has left", async () => {
+  let items: FoundSubtitle[] = [];
+  const sites = [answered({ left: 5, limit: 20 }), answered({ id: "b", name: "Other", left: 1 }), vault()];
+  open({ "POST /files/5/searches": () => found(items, { sites }) });
+  await search();
+  expect(plain((await screen.findByText(/None of the sites/)).textContent)).toMatch(
+    /^None of the sites has a subtitle in Spanish for this video\./,
+  );
+  fireEvent.click(await button(/^Close/));
+  items = [item("a")];
+  await search();
+  expect((await screen.findByText(/subtitle found/)).textContent).toBe(
+    "1 subtitle found. OpenSubtitles.com says that you have 5 of 20 downloads left. Other says that you have 1 download left.",
+  );
+});
+
+test("when all of several sites refuse, no single one is named", async () => {
+  open({
+    "GET /providers": () => page(signedIn(), subVault({ is_on: true })),
+    "POST /files/5/searches": () => refusal(424, "transient", "m"),
+  });
+  await search();
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "The subtitle sites did not answer properly. Try again in a moment.",
+  );
 });
 
 test("a limit says when it ends, and a refused account where to enter it again", async () => {
@@ -723,8 +794,8 @@ test("what SubMon still has to read is not searched for", async () => {
 });
 
 test("every way to end has a sentence that ends", () => {
-  for (const text of Object.values(DOWNLOAD_PROBLEMS)) expect(text).toMatch(/^[A-Z].*\.$/);
-  expect(whyNotSaved("busy", null, "SubMon is busy.")).toBe("SubMon is busy.");
+  for (const text of Object.values(DOWNLOAD_PROBLEMS)) expect(text).toMatch(/^([A-Z]|\{site\}).*\.$/);
+  expect(whyNotSaved("busy", null, undefined, "SubMon is busy.")).toBe("SubMon is busy.");
 });
 
 test("the timing is told with what it was compared with", () => {

@@ -74,12 +74,14 @@ test("a Spanish subtitle without a region is found, saved without a question, an
 }) => {
   await makeExample(page, submon);
   await open(page);
-  await expect(page.getByText("SubMon can search OpenSubtitles.com")).toBeVisible();
+  await expect(page.getByText("SubMon can search subtitle sites")).toBeVisible();
   await expect(spanish(page)).toHaveCount(0);
   await look(page, "01-no-account");
-  await page.getByRole("link", { name: "Add your account" }).click();
+  await page.getByRole("link", { name: "Turn one on" }).click();
   await expect(heading(page, "Subtitle providers")).toBeFocused();
   await look(page, "02-provider");
+  await page.getByRole("button", { name: "Turn on OpenSubtitles.com" }).click();
+  await expect(page.getByLabel("User name")).toBeFocused();
   await page.getByLabel("User name").fill("pat-example");
   await page.getByLabel("Password").fill("wrong");
   await page.getByRole("button", { name: "Save" }).click();
@@ -104,7 +106,7 @@ test("a Spanish subtitle without a region is found, saved without a question, an
   const listed = page.locator(".results li");
   await expect(listed.first()).toContainText("MADE-FOR-THIS-FILE");
   await expect(listed.first()).toContainText("made for this file");
-  await expect(listed.first()).toContainText("Trusted uploader, downloaded 14,200 times");
+  await expect(listed.first()).toContainText("OpenSubtitles.com, trusted uploader, downloaded 14,200 times");
   await expect(listed.nth(1)).toContainText("same file name as yours");
   await expect(result(page, FILM)).not.toContainText("region");
   await get(page, FILM);

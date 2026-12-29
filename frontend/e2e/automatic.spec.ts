@@ -101,7 +101,9 @@ test("the downloads that are kept for the owner are left, until the next day", a
   await look(page, "93-automatic-reserve");
   expect(spanish(submon, 5)).toHaveLength(0);
   await page.goto("/settings/providers");
-  await expect(page.getByLabel("Downloads to keep for yourself each day")).toHaveValue("20");
+  await expect(
+    page.getByLabel("Keep for downloads by hand, on each site that says what is left"),
+  ).toHaveValue("20");
   await look(page, "94-automatic-provider");
   await submon.let("begin a new day");
   await downloads(page);
@@ -140,7 +142,7 @@ test("when there is none yet it says when it tries again, and gets a later one",
     .click();
   await page.getByRole("link", { name: /^Not found yet 1/ }).click();
   const item = page.getByRole("list", { name: "Subtitles" }).getByRole("listitem");
-  await expect(item).toContainText("OpenSubtitles.com has none for this video yet.");
+  await expect(item).toContainText("The subtitle sites have none for this video yet.");
   await expect(item).toContainText(/Tries again (today at \d\d:\d\d|soon)\./);
   await look(page, "95-automatic-later");
   await submon.let("have subtitles");

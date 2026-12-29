@@ -15,6 +15,7 @@ import {
   refusal,
   serve,
   show,
+  signedIn,
 } from "../test-api";
 import { device } from "../test-setup";
 import Library from "./Library";
@@ -807,8 +808,8 @@ test("with one profile, titles are selected to get what they lack", async () => 
       return answer;
     };
   open(() => listed(THREE), {
-    "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
-    "GET /providers/opensubtitles/allowance": () => [200, { left: 20, limit: 20, resets_at: null }],
+    "GET /providers": () => page(signedIn()),
+    "GET /providers/opensubtitlescom/allowance": () => [200, { left: 20, limit: 20, resets_at: null }],
     "POST /batches/preview": keep([
       200,
       {

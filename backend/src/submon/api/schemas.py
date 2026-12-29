@@ -996,6 +996,8 @@ class ProviderItem(BaseModel):
     needs: Needs
     has_limit: bool
     """It allows only so many downloads a day."""
+    says_left: bool
+    """It says how many are left. Where it does not, none can be kept back for the owner."""
     is_on: bool
     problem: Literal["no_app_key"] | AccountProblem | None
     """`no_app_key`: this SubMon cannot use the provider, so there is nothing to fill in. `auth`: it refused
@@ -1120,6 +1122,8 @@ class TimingCheckItem(BaseModel):
 class DownloadItem(BaseModel):
     id: int
     file_id: int
+    site: str
+    """The name of the one that it comes from."""
     language: str
     """With its region only when the provider stated that."""
     language_name: str

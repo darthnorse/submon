@@ -783,26 +783,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/providers/opensubtitles": {
+    "/api/v1/providers": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Provider */
-        get: operations["get_provider_api_v1_providers_opensubtitles_get"];
-        /** Store Account */
-        put: operations["store_account_api_v1_providers_opensubtitles_put"];
+        /** List Providers */
+        get: operations["list_providers_api_v1_providers_get"];
+        put?: never;
         post?: never;
-        /** Remove Account */
-        delete: operations["remove_account_api_v1_providers_opensubtitles_delete"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/providers/opensubtitles/allowance": {
+    "/api/v1/providers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Store Provider
+         * @description Switches the site on, once it accepted what it needs.
+         */
+        put: operations["store_provider_api_v1_providers__id__put"];
+        post?: never;
+        /**
+         * Remove Provider
+         * @description Switches the site off, and forgets its account or key.
+         */
+        delete: operations["remove_provider_api_v1_providers__id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{id}/allowance": {
         parameters: {
             query?: never;
             header?: never;
@@ -813,7 +835,7 @@ export interface paths {
          * Get Allowance
          * @description Asks the provider, unless it said so with the last download.
          */
-        get: operations["get_allowance_api_v1_providers_opensubtitles_allowance_get"];
+        get: operations["get_allowance_api_v1_providers__id__allowance_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1414,6 +1436,8 @@ export interface components {
             id: number;
             /** File Id */
             file_id: number;
+            /** Site */
+            site: string;
             /** Language */
             language: string;
             /** Language Name */
@@ -1522,6 +1546,11 @@ export interface components {
          * @enum {string}
          */
         EventKind: "added" | "back" | "replaced" | "gone" | "identified" | "moved" | "unidentified" | "renamed" | "corrected" | "profile_picked" | "profile_created" | "profile_changed" | "profile_folders_changed" | "profile_deleted" | "settings_changed" | "subtitle_saved" | "subtitle_undone" | "subtitle_retimed" | "subtitle_restored";
+        /**
+         * FailureKind
+         * @enum {string}
+         */
+        FailureKind: "transient" | "rate_limit" | "auth" | "permanent";
         /** FileItem */
         FileItem: {
             /** Id */
@@ -1629,6 +1658,8 @@ export interface components {
             /** Release */
             release: string | null;
             fit: components["schemas"]["Fit"];
+            /** Site */
+            site: string;
             /** Title Only */
             title_only: boolean;
             /** Language */
@@ -1914,6 +1945,8 @@ export interface components {
             year: number | null;
             status: components["schemas"]["CoverageStatus"];
         };
+        /** @enum {string} */
+        Needs: "account" | "key" | "nothing";
         /** NewProfile */
         NewProfile: {
             /** Rules */
@@ -2258,7 +2291,7 @@ export interface components {
          * @enum {string}
          */
         ProbeState: "pending" | "ok" | "partial" | "failed";
-        Problem: components["schemas"]["Unusable"] | components["schemas"]["SaveProblem"] | components["schemas"]["RefusalCode"] | ("video_changed" | "folder_away" | "not_allowed" | "name_too_long" | "discarded" | "not_wanted") | ("another_tried" | "changed_since") | ("interrupted" | "unexpected" | "transient" | "rate_limit" | "permanent");
+        Problem: components["schemas"]["Unusable"] | components["schemas"]["SaveProblem"] | components["schemas"]["RefusalCode"] | ("video_changed" | "folder_away" | "not_allowed" | "name_too_long" | "discarded" | "not_wanted") | ("another_tried" | "same_text" | "changed_since") | ("interrupted" | "unexpected" | "transient" | "rate_limit" | "permanent");
         /** ProfileChange */
         ProfileChange: {
             /** Rules */
@@ -2344,15 +2377,15 @@ export interface components {
             paused: boolean;
             running: components["schemas"]["RunningScan"] | null;
         };
-        /** ProviderBody */
+        /**
+         * ProviderBody
+         * @description What the site `needs`: an account, only a key as `secret`, or nothing.
+         */
         ProviderBody: {
             /** User Name */
-            user_name: string;
-            /**
-             * Password
-             * Format: password
-             */
-            password: string;
+            user_name?: string | null;
+            /** Secret */
+            secret?: string | null;
             /**
              * Vip
              * @default false
@@ -2361,12 +2394,32 @@ export interface components {
         };
         /** ProviderItem */
         ProviderItem: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Address */
+            address: string;
+            /** Media */
+            media: ("movie" | "episode")[];
+            needs: components["schemas"]["Needs"];
+            /** Has Limit */
+            has_limit: boolean;
+            /** Says Left */
+            says_left: boolean;
+            /** Is On */
+            is_on: boolean;
             /** Problem */
             problem: "no_app_key" | components["schemas"]["AccountProblem"] | null;
             /** User Name */
             user_name: string | null;
             /** Vip */
             vip: boolean;
+        };
+        /** ProviderList */
+        ProviderList: {
+            /** Items */
+            items: components["schemas"]["ProviderItem"][];
         };
         /** @enum {string} */
         Question: "other_language" | "mixed_languages" | "timing_unconfirmed" | "language_unconfirmed";
@@ -2605,10 +2658,8 @@ export interface components {
              * Format: date-time
              */
             expires_at: string;
-            /** Downloads Left */
-            downloads_left: number | null;
-            /** Downloads Limit */
-            downloads_limit: number | null;
+            /** Sites */
+            sites: components["schemas"]["SiteAnswer"][];
             /** Items */
             items: components["schemas"]["FoundItem"][];
         };
@@ -2749,6 +2800,21 @@ export interface components {
         };
         /** @enum {string} */
         Show: "all" | "missing" | "unknown" | "embedded" | "external" | "unreadable";
+        /** SiteAnswer */
+        SiteAnswer: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Left */
+            left: number | null;
+            /** Limit */
+            limit: number | null;
+            /** Problem */
+            problem: components["schemas"]["FailureKind"] | components["schemas"]["RefusalCode"] | null;
+            /** Retry At */
+            retry_at: string | null;
+        };
         /**
          * Square
          * @description An episode, or a video of a show that is no known one, which only has a `file_id`.
@@ -4744,7 +4810,7 @@ export interface operations {
             };
         };
     };
-    get_provider_api_v1_providers_opensubtitles_get: {
+    list_providers_api_v1_providers_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -4759,7 +4825,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProviderItem"];
+                    "application/json": components["schemas"]["ProviderList"];
                 };
             };
             /** @description Default Response */
@@ -4773,11 +4839,13 @@ export interface operations {
             };
         };
     };
-    store_account_api_v1_providers_opensubtitles_put: {
+    store_provider_api_v1_providers__id__put: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                id: string;
+            };
             cookie?: never;
         };
         requestBody: {
@@ -4806,11 +4874,13 @@ export interface operations {
             };
         };
     };
-    remove_account_api_v1_providers_opensubtitles_delete: {
+    remove_provider_api_v1_providers__id__delete: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -4833,11 +4903,13 @@ export interface operations {
             };
         };
     };
-    get_allowance_api_v1_providers_opensubtitles_allowance_get: {
+    get_allowance_api_v1_providers__id__allowance_get: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;

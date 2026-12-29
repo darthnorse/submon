@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 import {
@@ -12,16 +12,16 @@ import {
   gapsQuery,
   noteBatch,
   ok,
-  providerQuery,
+  type Provider,
+  providersQuery,
   type TitleSelection,
   useAction,
 } from "../api";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
-import { accountObstacle } from "./FindSubtitle";
-import { allowance } from "./Found";
 import { useLanguageNames } from "./LanguageTag";
+import { allowance, isUsable, siteObstacle } from "./sites";
 import { count, plural, when } from "./text";
 
 export const DOWNLOADS = "/activity?tab=downloads";
@@ -79,8 +79,8 @@ interface QuestionProps {
 export function MissingQuestion({ titles, season = null, of, onClose, onBegun }: QuestionProps) {
   const query = gapsQuery({ titles, season });
   const { data: gaps, error, isFetching, refetch } = useQuery(query);
-  const provider = useQuery(providerQuery);
-  const obstacle = accountObstacle(provider.data);
+  const sites = useQuery(providersQuery);
+  const obstacle = siteObstacle(sites.data);
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
   const names = useLanguageNames();
 
@@ -108,7 +108,7 @@ export function MissingQuestion({ titles, season = null, of, onClose, onBegun }:
     onBegun(batch);
   });
 
-  const isReady = gaps !== undefined && names !== undefined && !provider.isPending;
+  const isReady = gaps !== undefined && names !== undefined && !sites.isPending;
   const canStart = isReady && !obstacle && offered.length > 0;
   return (
     <Dialog
@@ -156,7 +156,9 @@ export function MissingQuestion({ titles, season = null, of, onClose, onBegun }:
             </fieldset>
           )}
           {offered.length === 0 && <p>{nothingSaid(gaps)}</p>}
-          {canStart && <Uses missing={most} each={gaps.most_each} />}
+          {canStart && (
+            <Uses missing={most} each={gaps.most_each} sites={(sites.data ?? []).filter(isUsable)} />
+          )}
           <LeftOut gaps={gaps} isAll={offered.length === 0} />
           {canStart && (
             <p>
@@ -181,31 +183,43 @@ const nothingSaid = ({ not_allowed, under_way }: Gaps) =>
     : "Nothing is missing that SubMon can search for.";
 
 /** What it may use of the allowance, and what happens when that is not enough. */
-function Uses({ missing, each }: { missing: number; each: number }) {
-  const { data, error } = useQuery(allowanceQuery);
-  const left = data?.left ?? null;
+function Uses({ missing, each, sites }: { missing: number; each: number; sites: Provider[] }) {
+  const telling = sites.filter(({ says_left }) => says_left);
+  const answers = useQueries({ queries: telling.map(({ id }) => allowanceQuery(id)) });
+  const asked = telling.map(({ name }, index) => ({ name, answer: answers[index] }));
+  const known = asked.flatMap(({ name, answer }) =>
+    answer?.data && answer.data.left !== null ? [{ ...answer.data, name, left: answer.data.left }] : [],
+  );
+  const isAsking = answers.some(({ isPending }) => isPending);
+  const unknown = asked.filter(({ answer }) => !answer?.isPending && (answer?.data?.left ?? null) === null);
+  const silent = sites.filter(({ has_limit, says_left }) => has_limit && !says_left);
   const most = missing * each;
+  const isShort = known.length > 0 && most > known.reduce((sum, { left }) => sum + left, 0);
   return (
     <>
       <p>
         {most === 0
           ? "Choose at least one language."
           : `This uses about ${plural(missing, "download")}, and at most ${count(most)}: when a subtitle does not fit, SubMon tries up to ${each}.`}{" "}
-        {left !== null && data && allowance(left, data.limit)}
-        {!data && !error && <span className="quiet">Asking how many you have left…</span>}
-        {(error || (data && left === null)) && "SubMon could not find out how many you have left."}
+        {known.length > 0 && allowance(known)}
+        {isAsking && <span className="quiet"> Asking how many you have left…</span>}
+        {unknown.map(({ name }) => ` SubMon could not find out how many you have left at ${name}.`)}
+        {silent.map(({ name }) => ` ${name} does not say how many are left.`)}
       </p>
-      {left !== null && most > left && (
-        <p>
-          When they are used up SubMon waits
-          {data?.resets_at && Date.parse(data.resets_at) > Date.now()
-            ? ` for new ones, ${when(data.resets_at)},`
-            : " until OpenSubtitles.com allows more,"}{" "}
-          and goes on by itself.
-        </p>
-      )}
+      {isShort && !isAsking && <p>{whenUsedUp(known, sites)}</p>}
     </>
   );
+}
+
+function whenUsedUp(known: { name: string; resets_at: string | null }[], sites: Provider[]): string {
+  if (known.length < sites.length)
+    return "When they are used up SubMon goes on with the other sites, and gets the rest by itself once there are new ones.";
+  const [next] = known.flatMap(({ resets_at }) => (resets_at === null ? [] : [resets_at])).sort();
+  const until =
+    next && Date.parse(next) > Date.now()
+      ? ` for new ones, ${when(next)},`
+      : ` until ${known.length === 1 ? known[0]?.name : "a site"} allows more,`;
+  return `When they are used up SubMon waits${until} and goes on by itself.`;
 }
 
 function LeftOut({ gaps: { not_allowed, under_way }, isAll }: { gaps: Gaps; isAll: boolean }) {

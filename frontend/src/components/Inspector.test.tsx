@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { type ListedTitle, queryClient } from "../api";
-import { page, serve, show } from "../test-api";
+import { page, serve, show, signedIn } from "../test-api";
 import { Inspector } from "./Inspector";
 
 const NAMES: Record<string, string> = { en: "English", sv: "Swedish" };
@@ -42,13 +42,18 @@ function open(values: Partial<ListedTitle> = {}, now = { files: [file] }) {
       asked.push("title");
       return [200, { ...title, files: now.files }];
     },
-    "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
+    "GET /providers": () => page(signedIn()),
     "GET /roots": () => page({ id: 1, may_write: true }),
     "GET /downloads": () => page(),
     "GET /timing-checks": () => page(),
     "POST /files/5/searches": () => [
       201,
-      { id: "s", downloads_left: null, downloads_limit: null, items: [] },
+      {
+        ...{ id: "s", items: [] },
+        sites: [
+          { id: "a", name: "OpenSubtitles.com", left: null, limit: null, problem: null, retry_at: null },
+        ],
+      },
     ],
   });
   show(<Inspector title={{ ...title, ...values }} names={{ of, exact: of }} whyEmpty={() => ""} isListed />);

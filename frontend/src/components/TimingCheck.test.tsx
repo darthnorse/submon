@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { TimingCheck as Check, SubtitleFile, VideoFile } from "../api";
-import { type Answers, page, pass, refusal, serve, show } from "../test-api";
+import { type Answers, page, pass, refusal, serve, show, signedIn } from "../test-api";
 import type { Timing } from "./downloads";
 import { isOff } from "./downloads";
 import { CHECK_PROBLEMS } from "./reasons";
@@ -93,7 +93,7 @@ function open(items: Check[], answers: Answers = {}, values: Partial<VideoFile> 
   const now = { items };
   const onAsked = vi.fn(async () => {});
   const sent = serve({
-    "GET /providers/opensubtitles": () => [200, { problem: null, user_name: "ann", vip: false }],
+    "GET /providers": () => page(signedIn()),
     "GET /roots": () => page({ id: 1, may_write }),
     "GET /profiles": () => page(),
     "GET /downloads": () => page(),

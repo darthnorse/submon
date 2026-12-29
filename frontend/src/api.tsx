@@ -74,6 +74,8 @@ export interface ListQuery<Answer extends Part> {
 }
 export type TitleList = Schemas["TitlePage"] & { asked: TitleFilters; askedAt: number };
 export type Provider = Schemas["ProviderItem"];
+export type SiteAnswer = Schemas["SiteAnswer"];
+export type ProviderBody = Schemas["ProviderBody"];
 export type Search = Schemas["SearchItem"];
 export type FoundSubtitle = Schemas["FoundItem"];
 export type Download = Schemas["DownloadItem"];
@@ -222,10 +224,10 @@ export const settingsQuery = queryOptions({
   queryFn: () => ok(api.GET("/api/v1/settings")),
 });
 
-/** The account at OpenSubtitles.com. */
-export const providerQuery = queryOptions({
-  queryKey: ["provider"],
-  queryFn: ({ signal }) => ok(api.GET("/api/v1/providers/opensubtitles", { signal })),
+/** All subtitle sites that SubMon knows, also those that are off. */
+export const providersQuery = queryOptions({
+  queryKey: ["providers"],
+  queryFn: async ({ signal }) => (await ok(api.GET("/api/v1/providers", { signal }))).items,
 });
 
 /** Keeps what a change answered, whatever is still on its way, unless the session ends meanwhile. */
@@ -244,7 +246,10 @@ const noteRow = <Row extends { id: number }>(queryKey: DataTag<readonly unknown[
     [row, ...before.filter(({ id }) => id !== row.id)].sort((one, other) => other.id - one.id),
   );
 
-export const noteProvider = (provider: Provider) => note(providerQuery.queryKey, () => provider);
+export const noteProvider = (provider: Provider) =>
+  note(providersQuery.queryKey, (before = [provider]) =>
+    before.map((each) => (each.id === provider.id ? provider : each)),
+  );
 
 /** The last ones for one video, the newest first. */
 export const downloadsQuery = (file: number) =>
@@ -401,14 +406,16 @@ export const gapsQuery = (body: { titles: TitleSelection; season: number | null 
     gcTime: 0,
   });
 
-/** How many downloads the provider still allows. It is asked, so this can take a moment. */
-export const allowanceQuery = queryOptions({
-  queryKey: ["allowance"],
-  queryFn: ({ signal }) => ok(api.GET("/api/v1/providers/opensubtitles/allowance", { signal })),
-  staleTime: 0,
-  gcTime: 0,
-  retry: false,
-});
+/** How many downloads a site still allows. It is asked, so this can take a moment. */
+export const allowanceQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["allowance", id],
+    queryFn: ({ signal }) =>
+      ok(api.GET("/api/v1/providers/{id}/allowance", { params: { path: { id } }, signal })),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
 
 /** The last ones, the newest first. */
 export const batchesQuery = queryOptions({

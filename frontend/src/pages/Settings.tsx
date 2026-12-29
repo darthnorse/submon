@@ -14,7 +14,7 @@ import {
   librariesQuery,
   ok,
   progressQuery,
-  providerQuery,
+  providersQuery,
   queryClient,
   type Root,
   rootsQuery,
@@ -34,7 +34,7 @@ import { Field } from "../components/Field";
 import { Folders, isConfirmable } from "../components/Folders";
 import { Heading } from "../components/Heading";
 import { PAUSED_TEXT, PauseButton } from "../components/Progress";
-import { ProviderAccount } from "../components/ProviderAccount";
+import { ProviderSite } from "../components/ProviderSite";
 import { Reserve } from "../components/Reserve";
 import { isScanning, RootFolder, UNFINISHED } from "../components/RootFolder";
 import { SCHEDULES, TIMING_CHECKS } from "../components/reasons";
@@ -359,13 +359,21 @@ function FolderForm({ root: now }: { root: Root }) {
 }
 
 function Providers() {
-  const { data, error, refetch } = useQuery({ ...providerQuery, refetchOnMount: "always" });
+  const { data, error, refetch } = useQuery({ ...providersQuery, refetchOnMount: "always" });
   return (
     <>
       <Title>Subtitle providers</Title>
       {error && !data && <Failure problem={error} onRetry={refetch} />}
-      {data && <ProviderAccount provider={data} />}
-      {data && data.user_name !== null && <Reserve />}
+      {data && (
+        <p className="quiet">
+          SubMon searches all sites that are on, and takes what fits best. It only saves subtitles in the
+          library folders where you allow it. <Link to="/settings/libraries">Libraries</Link>
+        </p>
+      )}
+      {data?.map((provider) => (
+        <ProviderSite key={provider.id} provider={provider} />
+      ))}
+      {data?.some(({ is_on, says_left }) => is_on && says_left) && <Reserve />}
     </>
   );
 }

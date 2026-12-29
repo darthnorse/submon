@@ -87,6 +87,7 @@ SubVault and SubDL were tried again on 2026-12-28 with 7 and 8 searches and 2 an
 | Spanish | 6 results for the film, all under one code, `ES` | Verified live |
 | Season packs | A search for one episode also gives packs, marked `full_season`, without an episode number: 22 of 25 in English. The one opened had a file for each episode, named with S01E01 | Verified live |
 | File format | ZIP mostly. Of 41 results for film and series, 1 was RAR | Verified live |
+| Language codes | `SV`, `EN` and `ES` were seen in answers. The codes of the other languages were not tried | Unknown |
 | Hearing impaired | A search with `hi=1` gives only those marked so. Two files with the mark were opened, and neither had sounds or speakers in it. Do not trust a yes | Verified live |
 | Forced | No field seen | Verified live |
 | Terms for third-party apps | The site refuses automated reads | Unknown |

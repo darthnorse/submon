@@ -172,20 +172,25 @@ These lines can be added to `.env`. Run `docker compose up --detach` after a cha
 
 ## Get missing subtitles
 
-SubMon finds subtitles on OpenSubtitles.com and saves one beside its video when you tap *Get*. It never changes a video,
-and a download never replaces a file that is there. *Undo* removes what it saved. This takes four steps, in this order.
+SubMon searches one or more subtitle sites at once and saves a subtitle beside its video when you tap *Get*. It never
+changes a video, and a download never replaces a file that is there. *Undo* removes what it saved. This takes four steps, in this order.
 
-When you search, SubMon sends the site what your media server says the video is, such as its title, year and IMDb
-number, the language, and a fingerprint of the file: 16 characters worked out from its size, its first 64 KB and its
-last 64 KB. By that, the site can tell which subtitles were made for exactly this file. No part of the video and no
-name of a file or folder is sent.
+When you search, SubMon tells each site that is on what your media server says the video is, such as its title, its
+number at IMDb or TheTVDB, the season and episode, and the language. OpenSubtitles.com also gets a fingerprint of the
+file: 16 characters worked out from its size, its first 64 KB and its last 64 KB. By that, the site can tell which
+subtitles were made for exactly this file. No part of the video and no name of a file or folder is sent.
 
-### 1. An account
+### 1. Choose the sites
 
-You need an account at [OpenSubtitles.com](https://www.opensubtitles.com), and a free one is enough. You enter its user
-name and password in SubMon in step 3. The site counts your downloads each day, and a free account has only a few.
+All are off until you turn them on. One is enough, and with several SubMon takes what fits best.
 
-**Only if you build SubMon yourself:** the site also wants a key that says which program asks. The ready image has the
+| Site | Has | Needs | Downloads a day |
+|---|---|---|---|
+| [OpenSubtitles.com](https://www.opensubtitles.com) | Films and series | An account, and a free one is enough | A few with a free account |
+| [SubVault](https://www.subvault.tv) | Series | Nothing | No limit known |
+| [SubDL](https://subdl.com) | Films and series | A free key from your account there | 50 with a free account |
+
+**Only if you build SubMon yourself:** OpenSubtitles.com also wants a key that says which program asks. The ready image has the
 one of SubMon in it. For your own build, sign in at the site, open *API consumers* in your profile, and make one.
 
 ### 2. Start SubMon with write access
@@ -227,11 +232,11 @@ of your videos.
 
 On unRAID you can first [check how SubMon changes files](unraid-filesystem-check.md) in an empty test folder.
 
-### 3. Enter the account
+### 3. Turn the sites on
 
-In SubMon, open *Settings*, then *Subtitle providers*. It signs in once to see that the account works, and stores the
-password encrypted. On the way from your browser to SubMon, the account crosses your home network over plain HTTP, unless
-you open SubMon through [a proxy with HTTPS](#behind-a-reverse-proxy).
+In SubMon, open *Settings*, then *Subtitle providers*, and turn on each site you want. SubMon tries the account or key
+once to see that it works, and stores the password or key encrypted. On the way from your browser to SubMon it crosses
+your home network over plain HTTP, unless you open SubMon through [a proxy with HTTPS](#behind-a-reverse-proxy).
 
 ### 4. Allow each folder
 
@@ -244,8 +249,8 @@ A film or an episode with a missing subtitle now has the button *Search*.
 ### Let SubMon do it for new videos
 
 Under *Settings*, then *Libraries*, tick *Get subtitles for new videos by itself* at a folder. It is off until you do,
-and counts for videos that come from then on. A new episode has its subtitles without a click, as soon as OpenSubtitles.com
-has one that fits:
+and counts for videos that come from then on. A new episode has its subtitles without a click, as soon as one of your
+sites has one that fits:
 
 - SubMon asks your media server for its newest videos every five minutes, so the server has to know the file first. It
   then waits until the file has not changed for 15 minutes.
@@ -259,7 +264,8 @@ has one that fits:
 *Activity*, then *Downloads*, shows what it got, what it could not find yet and when it tries again.
 
 SubMon leaves 20 downloads of each day for you, and a quarter of them on a small account. You can change that under
-*Settings*, then *Subtitle providers*.
+*Settings*, then *Subtitle providers*. It counts for each site that says how many are left. SubDL does not, so there
+SubMon can use up all of them.
 
 ### When the timing is checked
 
@@ -325,15 +331,15 @@ On unRAID it is in `/mnt/user/appdata/submon/backups`. With Compose, this copies
 docker compose cp submon:/config/backups .
 ```
 
-The sign-in for your media server and the password for OpenSubtitles.com are stored encrypted. Their key is the file
-`secret.key` beside the database, and it is **not in the backups**. Without the key everything else is still there, and
-you enter both again.
+The sign-in for your media server and the passwords and keys of the subtitle sites are stored encrypted. Their key is the
+file `secret.key` beside the database, and it is **not in the backups**. Without the key everything else is still there,
+and you enter them again.
 
 ### Keep the key somewhere else
 
 Whoever can read the whole `/config` folder has both the encrypted sign-in and its key. You can keep the key apart.
 It is a file of exactly 32 random bytes, not a text. SubMon must be able to read it. If you do this after the first
-start, sign in to the media server again, and enter the account for OpenSubtitles.com again.
+start, sign in to the media server again, and enter the accounts and keys of the subtitle sites again.
 
 With Compose, in the folder `submon`. The first line refuses to replace a key that is there already, as nothing could be
 read without it:

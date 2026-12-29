@@ -69,7 +69,7 @@ test("what is not sure is not fetched, and is listed for the owner", async ({ pa
   await look(page, "82-several-for-you");
   await page.getByRole("link", { name: /^Not saved 1/ }).click();
   await expect(items).toHaveCount(1);
-  await expect(items).toContainText("OpenSubtitles.com has none for this video");
+  await expect(items).toContainText("The subtitle sites have none for this video");
   await items.getByRole("link").click();
   await expect(page.getByRole("button", { name: "Search for Spanish" })).toBeVisible();
 });

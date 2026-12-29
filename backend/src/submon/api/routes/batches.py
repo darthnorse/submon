@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from submon.api.errors import ApiError, not_found
 from submon.api.parts import Asked, place_in
 from submon.api.routes.downloads import download_item
+from submon.api.routes.providers import All
 from submon.api.routes.servers import FreeSessions
 from submon.api.routes.titles import chosen_titles
 from submon.api.schemas import (
@@ -103,6 +104,7 @@ def list_items(
     id: Id,
     db: Snapshot,
     asked: Asked,
+    sites: All,
     show: Annotated[Literal["all", "for_you", "later", "saved", "not_saved"], Query()] = "all",
 ) -> Part[BatchItemDetail]:
     """In the order in which each gets its first try. Of a batch that SubMon fills by itself the newest are
@@ -141,7 +143,7 @@ def list_items(
                 "error": item.error_code,
                 "next_try": item.retry_at if goes_on and item.state is ItemState.WAITING else None,
                 "others_tried": others.get(item.id, 0),
-                "download": download and download_item(download),
+                "download": download and download_item(download, sites),
             }
         )
         for item, download, path, outcome in rows

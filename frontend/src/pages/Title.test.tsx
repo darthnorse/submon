@@ -12,7 +12,7 @@ import {
   type Track,
   type VideoFile,
 } from "../api";
-import { type Answers, idle, later, page, pass, refusal, serve, show } from "../test-api";
+import { type Answers, idle, later, openSubtitles, page, pass, refusal, serve, show } from "../test-api";
 import TitlePage from "./Title";
 
 const languages = [
@@ -158,7 +158,7 @@ function open(now: () => Title, more: Answers = {}) {
     "GET /activity": () => page(),
     "GET /profiles": () => page(profile(1, "Family"), profile(2, "Kids")),
     "GET /progress": () => [200, idle],
-    "GET /providers/opensubtitles": () => [200, { problem: null, user_name: null, vip: false }],
+    "GET /providers": () => page(openSubtitles()),
     "GET /roots": () => page(),
     "GET /downloads": () => page(),
     "GET /timing-checks": () => page(),

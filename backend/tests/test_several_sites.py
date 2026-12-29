@@ -573,7 +573,7 @@ def test_copies_of_one_text_are_not_fetched_without_end(
     assert work(shelf) == {"sv": "asking"}
     assert len(free.fetched) == 5
     [shown] = shelf.get(f"/downloads?file={shelf.file}")["items"]
-    assert shown["state"] == "asking"
+    assert (shown["state"], shown["site"]) == ("asking", "OpenSubtitles.com")
 
 
 def test_a_site_is_removed_during_a_search(

@@ -77,7 +77,7 @@ test("each press is listed with what became of it, and the tab counts what waits
   const rows = await texts();
   expect(rows[0]).toContain("14 titles");
   expect(rows[0]).toContain("30 to go, 20 saved");
-  expect(rows[0]).toMatch(/allows no more downloads for now\. SubMon goes on by itself .* at \d\d:\d\d\./);
+  expect(rows[0]).toMatch(/allow no more downloads for now\. SubMon goes on by itself .* at \d\d:\d\d\./);
   expect(rows[1]).toContain("refused your account");
   expect(screen.getByRole("link", { name: "Subtitle providers" }).getAttribute("href")).toBe(
     "/settings/providers",
@@ -130,7 +130,7 @@ test("one of them shows each subtitle, and why it was not saved", async () => {
   const rows = await texts();
   expect(rows[0]).toContain("Show (2015), season 2, episode 1Swedish");
   expect(rows[0]).toContain("Nothing was fetched. What was found was translated by a machine.");
-  expect(rows[1]).toContain("OpenSubtitles.com has none");
+  expect(rows[1]).toContain("The subtitle sites have none");
   expect(rows[2]).toContain("no longer missing");
   expect(rows[3]).toContain("may not save subtitles in this library folder");
   expect(rows[4]).toContain("until the folder of this video is available again");
@@ -193,7 +193,7 @@ test("a result that was not kept is not said to be missing at the site", async (
     "GET /batches/7": () => [200, batch({}, { not_saved: 1 })],
     "GET /batches/7/items": () => page(item(1, "nothing_found", { error: "none_left" })),
   });
-  await screen.findByText(/has only those that you did not keep/);
+  await screen.findByText(/have only those that you did not keep/);
 });
 
 const tomorrow = () => new Date(Date.now() + 86_400_000).toISOString();
@@ -226,6 +226,40 @@ test("downloads that are kept for the owner hold it up", async () => {
   expect(screen.queryByRole("button", { name: /Cancel/ })).toBeNull();
 });
 
+test("when no site can be used now it says when it goes on", async () => {
+  open("?tab=downloads", {
+    "GET /batches": () =>
+      page(
+        batch({ held_by: "rate_limit", retry_at: tomorrow() }, { waiting: 2 }),
+        batch({ id: 6, held_by: "transient" }, { waiting: 2 }),
+        batch({ id: 5, held_by: "auth" }, { waiting: 2 }),
+      ),
+  });
+  const rows = await texts();
+  expect(rows[0]).toMatch(
+    /All subtitle sites allow no more downloads for now\. SubMon goes on by itself .* at \d\d:\d\d\./,
+  );
+  expect(rows[1]).toContain("The subtitle sites did not answer properly. SubMon tries again soon.");
+  expect(rows[2]).toContain("The subtitle sites refused your account or key.");
+});
+
+test("one that waits for its site says so", async () => {
+  open("?tab=downloads&batch=7", {
+    "GET /batches": () => page(batch()),
+    "GET /batches/7": () => [200, batch({}, { waiting: 3 })],
+    "GET /batches/7/items": () =>
+      page(
+        item(1, "waiting"),
+        item(2, "waiting", { error: "rate_limit" }),
+        item(3, "waiting", { error: "transient" }),
+      ),
+  });
+  const rows = await texts();
+  expect(rows[0]).toContain("Waits for its turn.");
+  expect(rows[1]).toContain("Waits for a subtitle site that allows no more downloads for now.");
+  expect(rows[2]).toContain("Waits for a subtitle site that did not answer properly.");
+});
+
 test("a list that was switched off promises nothing", async () => {
   open("?tab=downloads", {
     "GET /batches": () => page(batch({ ...ofFolder, goes_on: false }, { saved: 1, later: 3, waiting: 2 })),
@@ -255,13 +289,13 @@ test("what was not found yet says why, and when SubMon tries again", async () =>
   });
   const rows = await texts();
   const again = /Tries again \d+ \w+ \d{4} at \d\d:\d\d\./;
-  expect(rows[0]).toMatch(/has none for this video yet\./);
+  expect(rows[0]).toMatch(/have none for this video yet\./);
   expect(rows[0]).toMatch(again);
-  expect(rows[1]).toContain("Nothing that OpenSubtitles.com has surely fits.");
+  expect(rows[1]).toContain("Nothing that the subtitle sites have surely fits.");
   expect(rows[2]).toContain("only the title in common");
   expect(rows[3]).toContain("until the folder of this video is available again");
   expect(rows[3]).toContain("Tries again soon.");
-  expect(rows[4]).toContain("did not answer as it should");
+  expect(rows[4]).toContain("Not every subtitle site answered properly.");
   expect(rows[4]).not.toContain("Try again");
   expect(rows[5]).toMatch(/SubMon goes on looking for a better one\. Tries again/);
   expect(rows[6]).not.toContain("Tries again");

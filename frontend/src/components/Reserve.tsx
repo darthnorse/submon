@@ -7,7 +7,7 @@ import { count } from "./text";
 
 const OFFERED = [0, 5, 10, 20, 50, 100, 200, 500];
 
-/** How many downloads of each day SubMon leaves when it gets subtitles by itself. */
+/** How many downloads of each day SubMon leaves at a site when it gets subtitles by itself. */
 export function Reserve() {
   const { data, error, refetch } = useQuery(settingsQuery);
   const [chosen, setChosen] = useState<number | null>(null);
@@ -27,11 +27,11 @@ export function Reserve() {
   return (
     <div className="reserve apart">
       <Select
-        label="Downloads to keep for yourself each day"
+        label="Keep for downloads by hand, on each site that says what is left"
         value={`${value}`}
         options={numbers.map((number) => [`${number}`, number === 0 ? "None" : count(number)] as const)}
         onChange={(number) => saving.start(Number(number))}
-        hint="What SubMon gets by itself for new videos stops when so many are left. On an account with few downloads it leaves a quarter of them at most."
+        hint="For new videos SubMon gets nothing more from a site by itself when so many are left there. On an account with few downloads it leaves a quarter of them at most."
       />
       {saving.problem && <Failure problem={saving.problem} />}
       <p role="status">{chosen !== null && !saving.busy && "Saved"}</p>

@@ -112,6 +112,7 @@ class FakeSite(FakeProvider):
             needs="key" if self.accepted else "nothing",
             connect=self.connect,
             has_limit=self.accepted is not None,
+            says_left=self.accepted is not None,
         )
 
     def connect(self, credentials: Credentials, app_key: str | None) -> FakeSite:

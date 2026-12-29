@@ -29,6 +29,8 @@ class Site:
     needs_app_key: bool = False
     has_limit: bool = True
     """Whether it is known to allow only so many downloads a day."""
+    says_left: bool = True
+    """Whether it says how many of them are left, so that some can be kept back."""
 
 
 def _opensubtitles(credentials: Credentials, app_key: str | None) -> ProviderAdapter:
@@ -73,6 +75,7 @@ SUBVAULT = Site(
     needs="nothing",
     connect=_subvault,
     has_limit=False,
+    says_left=False,
 )
 
 SUBDL = Site(
@@ -82,6 +85,7 @@ SUBDL = Site(
     media=frozenset(MediaKind),
     needs="key",
     connect=_subdl,
+    says_left=False,
 )
 
 SITES: tuple[Site, ...] = (OPENSUBTITLES, SUBVAULT, SUBDL)

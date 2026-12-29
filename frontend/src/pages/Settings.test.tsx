@@ -4,7 +4,19 @@ import { expect, test } from "vitest";
 import type { Provider, Root, Server } from "../api";
 import { queryClient, rootsQuery } from "../api";
 import { keepFresh, keptFresh } from "../components/drafts";
-import { type Answers, later, page, refusal, type Sent, serve, show } from "../test-api";
+import {
+  type Answers,
+  later,
+  openSubtitles,
+  page,
+  refusal,
+  type Sent,
+  serve,
+  show,
+  signedIn,
+  subDl,
+  subVault,
+} from "../test-api";
 import Settings from "./Settings";
 
 const server = {
@@ -701,15 +713,85 @@ test("signing out forgets what was not saved", async () => {
   expect(localStorage.getItem("signed-out")).toBeTruthy();
 });
 
-const provider = { problem: null, user_name: null, vip: false } as Provider;
-const stored: Provider = { ...provider, user_name: "ann" };
+const SITE = "/providers/opensubtitlescom";
+const REFUSED = "OpenSubtitles.com refused the user name or the password.";
+const part = async (name: string) => within(await screen.findByRole("region", { name }));
 
-test("the account at the provider is stored once it works, and what was typed stays when it does not", async () => {
-  let answer = refusal(424, "auth", "OpenSubtitles.com refused the user name or the password.");
+test("each site says what it has and what it needs", async () => {
+  open("providers", { "GET /providers": () => page(openSubtitles(), subVault(), subDl()) });
+  const vault = await part("SubVault");
+  expect(vault.getByRole("heading").textContent).toBe("SubVault Off");
+  vault.getByText("Series only. No account needed.");
+  const subdl = await part("SubDL");
+  const needs = subdl.getByText(/Needs a free key/);
+  expect(needs.textContent).toBe("Needs a free key. You can make one on SubDL (new tab).");
+  expect(within(needs).getByRole("link").getAttribute("href")).toBe("https://subdl.com");
+  (await part("OpenSubtitles.com")).getByText(/Needs your account, and a free one is enough/);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByLabelText(/^Keep for downloads/)).toBeNull();
+});
+
+test("a site that needs nothing is turned on and off with one tap", async () => {
   const sent = open("providers", {
-    "GET /providers/opensubtitles": () => [200, provider],
-    "PUT /providers/opensubtitles": () => answer,
+    "GET /providers": () => page(subVault()),
+    "PUT /providers/subvault": () => [200, subVault({ is_on: true })],
+    "DELETE /providers/subvault": () => [204, null],
   });
+  (await screen.findByRole("button", { name: "Turn on SubVault" })).focus();
+  await press("Turn on SubVault");
+  expect(await screen.findByText("SubVault is on.")).toBe(document.activeElement);
+  await press("Turn off SubVault");
+  await screen.findByText("SubVault is off.");
+  expect(sent.map(({ method, body }) => [method, body])).toEqual([
+    ["PUT", {}],
+    ["DELETE", {}],
+  ]);
+});
+
+test("a key is stored once it works, is never shown again, and stays when it is refused", async () => {
+  let answer = refusal(424, "auth", "SubDL refused the key.");
+  const sent = open("providers", {
+    "GET /providers": () => page(subDl()),
+    "PUT /providers/subdl": () => answer,
+  });
+  await press("Turn on SubDL");
+  const key = await screen.findByLabelText<HTMLInputElement>("Key");
+  expect([key.type, key.getAttribute("autocomplete")]).toEqual(["password", "new-password"]);
+  expect(key).toBe(document.activeElement);
+  type("Key", "k3y");
+  await press("Save");
+  expect((await screen.findByRole("alert")).textContent).toContain("SubDL refused the key.");
+  expect(key.value).toBe("k3y");
+  answer = [200, subDl({ is_on: true })];
+  await press("Save");
+  await screen.findByText("The key works, and is stored.");
+  screen.getByText("SubDL does not say how many downloads are left, so nothing is kept back for you there.");
+  await press("Change SubDL");
+  expect(screen.getByLabelText<HTMLInputElement>("Key").value).toBe("");
+  expect(sent.map(({ body }) => body)).toEqual(Array(2).fill({ secret: "k3y" }));
+});
+
+test("what is typed for one site does not touch another", async () => {
+  open("providers", {
+    "GET /providers": () => page(openSubtitles(), subDl()),
+    "PUT /providers/subdl": () => [200, subDl({ is_on: true })],
+  });
+  await press("Turn on OpenSubtitles.com");
+  type("User name", "ann");
+  await press("Turn on SubDL");
+  type("Key", "k3y");
+  fireEvent.click((await part("SubDL")).getByRole("button", { name: "Save" }));
+  await screen.findByText("The key works, and is stored.");
+  expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("ann");
+});
+
+test("the account at a site is stored once it works, and what was typed stays when it does not", async () => {
+  let answer = refusal(424, "auth", REFUSED);
+  const sent = open("providers", {
+    "GET /providers": () => page(openSubtitles()),
+    [`PUT ${SITE}`]: () => answer,
+  });
+  await press("Turn on OpenSubtitles.com");
   expect((await screen.findByLabelText("Password")).getAttribute("autocomplete")).toBe("new-password");
   type("User name", "ann");
   type("Password", "s3cret");
@@ -717,42 +799,71 @@ test("the account at the provider is stored once it works, and what was typed st
   await press("Save");
   expect((await screen.findByRole("alert")).textContent).toContain("refused the user name");
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("ann");
-  answer = [200, { ...stored, vip: true }];
+  answer = [200, signedIn({ vip: true })];
   screen.getByRole("button", { name: "Save" }).focus();
   await press("Save");
   expect(await screen.findByText("The account works, and is stored.")).toBe(document.activeElement);
   expect(screen.queryByLabelText("Password")).toBeNull();
   expect(screen.getByText("ann").parentElement?.textContent).toBe("ann, VIP");
   expect(sent.map(({ body }) => body)).toEqual(
-    Array(2).fill({ user_name: "ann", password: "s3cret", vip: true }),
+    Array(2).fill({ user_name: "ann", secret: "s3cret", vip: true }),
   );
 });
 
-test.each<[string, Partial<Provider>, string, boolean]>([
-  ["refused", { problem: "auth" }, "OpenSubtitles.com refused your account. Enter it again.", true],
-  ["lost", { problem: "password_lost" }, "SubMon can no longer read the stored password for", true],
-  ["without a key", { problem: "no_app_key", user_name: null }, "SUBMON_OPENSUBTITLES_KEY", false],
-])("an account that is %s says what to do", async (_, values, words, hasForm) => {
-  open("providers", { "GET /providers/opensubtitles": () => [200, { ...stored, ...values }] });
-  expect(
-    (await screen.findByText(/SubMon|OpenSubtitles.com refused/, { selector: ".need" })).textContent,
-  ).toContain(words);
-  expect(screen.queryByLabelText("Password") !== null).toBe(hasForm);
-  expect(screen.queryByRole("button", { name: "Remove" }) !== null).toBe(hasForm);
+test.each<[string, Provider, string, string | null]>([
+  [
+    "a refused account",
+    signedIn({ problem: "auth" }),
+    "OpenSubtitles.com refused your account. Enter it again.",
+    "Password",
+  ],
+  [
+    "a refused key",
+    subDl({ is_on: true, problem: "auth" }),
+    "SubDL refused your key. Enter it again.",
+    "Key",
+  ],
+  [
+    "a lost password",
+    signedIn({ problem: "password_lost" }),
+    "SubMon can no longer read the stored password for OpenSubtitles.com.",
+    "Password",
+  ],
+  [
+    "a lost key",
+    subDl({ is_on: true, problem: "password_lost" }),
+    "SubMon can no longer read the stored key for SubDL.",
+    "Key",
+  ],
+  ["a SubMon without a key", openSubtitles({ problem: "no_app_key" }), "SUBMON_OPENSUBTITLES_KEY", null],
+  [
+    "a site that refused SubMon",
+    subVault({ is_on: true, problem: "auth" }),
+    "SubVault refused what SubMon asked.",
+    null,
+  ],
+])("%s says what to do", async (_, provider, words, label) => {
+  open("providers", { "GET /providers": () => page(provider) });
+  const site = await part(provider.name);
+  expect(site.getByText(/SubMon|refused/, { selector: ".need" }).textContent).toContain(words);
+  expect(site.queryByLabelText(/^(Password|Key)$/)).toBe(label && site.getByLabelText(label));
+  expect(site.queryByRole("button", { name: /^(Remove|Turn off)/ }) !== null).toBe(provider.is_on);
+  expect(site.queryByRole("button", { name: /^Turn on/ })).toBeNull();
 });
 
 test("a stored account is changed or removed", async () => {
   open("providers", {
-    "GET /providers/opensubtitles": () => [200, stored],
-    "DELETE /providers/opensubtitles": () => [204, null],
+    "GET /providers": () => page(signedIn()),
+    [`DELETE ${SITE}`]: () => [204, null],
   });
-  await press("Change");
+  await press("Change OpenSubtitles.com");
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("ann");
   expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe("");
   await press("Cancel");
-  screen.getByRole("button", { name: "Remove" }).focus();
-  await press("Remove");
+  screen.getByRole("button", { name: "Remove OpenSubtitles.com" }).focus();
+  await press("Remove OpenSubtitles.com");
   expect(await screen.findByText("The account was removed.")).toBe(document.activeElement);
+  await press("Turn on OpenSubtitles.com");
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("");
 });
 
@@ -760,36 +871,37 @@ test("an account that was read before a change does not come back", async () => 
   const { answer, give } = later();
   let isLate = false;
   open("providers", {
-    "GET /providers/opensubtitles": () => (isLate ? answer : [200, stored]),
-    "DELETE /providers/opensubtitles": () => [204, null],
+    "GET /providers": () => (isLate ? answer : page(signedIn())),
+    [`DELETE ${SITE}`]: () => [204, null],
   });
-  await screen.findByRole("button", { name: "Remove" });
+  await screen.findByRole("button", { name: "Remove OpenSubtitles.com" });
   isLate = true;
-  const reading = queryClient.refetchQueries({ queryKey: ["provider"] });
-  await press("Remove");
+  const reading = queryClient.refetchQueries({ queryKey: ["providers"] });
+  await press("Remove OpenSubtitles.com");
   await screen.findByText("The account was removed.");
   await act(async () => {
-    give([200, stored]);
+    give(page(signedIn()));
     await reading;
   });
-  expect(queryClient.getQueryData<Provider>(["provider"])?.user_name).toBeNull();
+  expect(queryClient.getQueryData<Provider[]>(["providers"])?.[0]?.user_name).toBeNull();
 });
 
 test("an account is not removed while it is being stored, nor stored while it is removed", async () => {
   const { answer, give } = later();
   const sent = open("providers", {
-    "GET /providers/opensubtitles": () => [200, { ...stored, problem: "auth" }],
-    "PUT /providers/opensubtitles": () => answer,
-    "DELETE /providers/opensubtitles": () => [204, null],
+    "GET /providers": () => page(signedIn({ problem: "auth" })),
+    [`PUT ${SITE}`]: () => answer,
+    [`DELETE ${SITE}`]: () => [204, null],
   });
   await screen.findByLabelText("Password");
   type("Password", "s3cret");
   await press("Save");
-  await press("Remove");
+  await press("Remove OpenSubtitles.com");
   expect(sent.map(({ method }) => method)).toEqual(["PUT"]);
   await act(async () => give(refusal(424, "auth", "No.")));
-  await press("Remove");
+  await press("Remove OpenSubtitles.com");
   await screen.findByText("The account was removed.");
+  await press("Turn on OpenSubtitles.com");
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("");
   expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe("");
 });
@@ -823,19 +935,19 @@ test("subtitles for new videos are off, and need the permission to save", async 
   await waitFor(() => expect([itself.checked, itself.disabled]).toEqual([false, true]));
 });
 
-const account = { problem: null, user_name: "ann", vip: false } as Provider;
+const KEPT = "Keep for downloads by hand, on each site that says what is left";
 
 test("downloads are kept for the owner, as many as they say", async () => {
   let now = settings;
   const sent = open("providers", {
-    "GET /providers/opensubtitles": () => [200, account],
+    "GET /providers": () => page(signedIn()),
     "GET /settings": () => [200, now],
     "PATCH /settings": ({ body }) => {
       now = { ...now, ...body };
       return [200, now];
     },
   });
-  const kept = await screen.findByLabelText<HTMLSelectElement>("Downloads to keep for yourself each day");
+  const kept = await screen.findByLabelText<HTMLSelectElement>(KEPT);
   expect([kept.value, kept.options[0]?.text]).toEqual(["20", "None"]);
   expect(hintOf(kept)).toContain("a quarter");
   fireEvent.change(kept, { target: { value: "0" } });
@@ -846,10 +958,10 @@ test("downloads are kept for the owner, as many as they say", async () => {
 
 test("a number that is not offered is shown as it is stored", async () => {
   open("providers", {
-    "GET /providers/opensubtitles": () => [200, account],
+    "GET /providers": () => page(signedIn()),
     "GET /settings": () => [200, { ...settings, reserve: 35 }],
   });
-  const kept = await screen.findByLabelText<HTMLSelectElement>("Downloads to keep for yourself each day");
+  const kept = await screen.findByLabelText<HTMLSelectElement>(KEPT);
   expect(kept.value).toBe("35");
   expect([...kept.options].map(({ value }) => Number(value)).slice(3, 6)).toEqual([20, 35, 50]);
 });

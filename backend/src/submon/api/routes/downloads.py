@@ -8,7 +8,7 @@ from sqlalchemy import LargeBinary, or_, select, type_coerce
 from sqlalchemy.orm import Session
 
 from submon.api.errors import ApiError, not_found
-from submon.api.routes.providers import MOST_AT_ONCE, explained
+from submon.api.routes.providers import MOST_AT_ONCE, All, explained
 from submon.api.routes.roots import WRITE_PROBLEMS
 from submon.api.routes.servers import FreeSessions, Looking, look
 from submon.api.schemas import (
@@ -41,6 +41,7 @@ from submon.db.models import (
 from submon.downloads.checks import CheckRefusal, CheckRefused, can_correct, told_checks
 from submon.downloads.queue import Impossible, NotPossible, can_discard
 from submon.downloads.search import Found, Results
+from submon.downloads.sites import Sites
 from submon.names.tags import plain_name
 
 _MOST_SHOWN = 25
@@ -191,14 +192,14 @@ def _timing_check(db: Session, row: TimingCheck) -> TimingCheckItem:
 
 
 @router.post("/downloads", status_code=202)
-def add_download(body: DownloadBody, downloads: Queue) -> DownloadItem:
+def add_download(body: DownloadBody, downloads: Queue, sites: All) -> DownloadItem:
     """Gives the one there is when this result was asked for already and has not ended."""
     with explained():
-        return download_item(downloads.request(body.search_id, body.result_id))
+        return download_item(downloads.request(body.search_id, body.result_id), sites)
 
 
 @router.get("/downloads")
-def list_downloads(file: Id, db: Snapshot) -> Page[DownloadItem]:
+def list_downloads(file: Id, db: Snapshot, sites: All) -> Page[DownloadItem]:
     """The last ones for one video, the newest first. Not those after which a batch tried another, nor those
     whose file somebody removed since."""
     video = db.get(MediaFile, file)
@@ -218,30 +219,31 @@ def list_downloads(file: Id, db: Snapshot) -> Page[DownloadItem]:
     )
     there = of_file.where(or_(Download.state != DownloadState.SAVED, ~gone))
     rows = db.scalars(there.order_by(Download.id.desc()).limit(_MOST_SHOWN))
-    return Page.whole([download_item(row) for row in rows])
+    return Page.whole([download_item(row, sites) for row in rows])
 
 
 @router.post("/downloads/{id}/answer")
-def answer_download(id: Id, body: AnswerBody, downloads: Queue) -> DownloadItem:
+def answer_download(id: Id, body: AnswerBody, downloads: Queue, sites: All) -> DownloadItem:
     """`discard` is also possible while nothing is asked, as long as nothing is being fetched or saved."""
     with _possible():
-        return download_item(downloads.answer(id, body.answer))
+        return download_item(downloads.answer(id, body.answer), sites)
 
 
 @router.post("/downloads/{id}/undo")
-def undo_download(id: Id, downloads: Queue, looks: Looking) -> DownloadItem:
+def undo_download(id: Id, downloads: Queue, looks: Looking, sites: All) -> DownloadItem:
     """Removes the file, unless it was changed after SubMon saved it."""
     with _possible():
-        return download_item(look(looks, lambda: downloads.undo(id), within=_UNDO_LIMIT))
+        return download_item(look(looks, lambda: downloads.undo(id), within=_UNDO_LIMIT), sites)
 
 
-def download_item(row: Download) -> DownloadItem:
+def download_item(row: Download, sites: Sites) -> DownloadItem:
     saved = row.state is DownloadState.SAVED
     has_file = saved or row.state is DownloadState.UNDONE
     return DownloadItem.model_validate(
         {
             "id": row.id,
             "file_id": row.media_file_id,
+            "site": sites.name_of(row.provider),
             "language": row.language,
             "language_name": plain_name(row.language),
             "form": row.form,

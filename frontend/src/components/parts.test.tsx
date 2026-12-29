@@ -379,3 +379,15 @@ test("whoever comes back to rows that have moved far asks for them once", async 
   expect(visible().map(({ id, top }) => [id, top])).toEqual(before.map(({ id, top }) => [id, top]));
   expect(asked).toHaveLength(1);
 });
+
+test("no page names one subtitle site where it means whichever is on", () => {
+  const sources = import.meta.glob<string>(
+    ["../**/*.{ts,tsx}", "!../**/*.test.*", "!../test-*", "!../api-types.ts"],
+    {
+      ...{ query: "?raw", import: "default", eager: true },
+    },
+  );
+  expect(Object.keys(sources).length).toBeGreaterThan(50);
+  const naming = Object.entries(sources).filter(([, text]) => /OpenSubtitles|SubDL|SubVault/.test(text));
+  expect(naming.map(([path]) => path)).toEqual([]);
+});

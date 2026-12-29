@@ -101,9 +101,8 @@ function whyHeld({ held_by, retry_at }: Batch): string | null {
   if (!held_by) return null;
   const at = retry_at && Date.parse(retry_at) > Date.now() ? when(retry_at) : "soon";
   if (held_by === "rate_limit")
-    return `OpenSubtitles.com allows no more downloads for now. SubMon goes on by itself ${at}.`;
-  if (held_by === "transient")
-    return `OpenSubtitles.com did not answer as it should. SubMon tries again ${at}.`;
+    return `All subtitle sites allow no more downloads for now. SubMon goes on by itself ${at}.`;
+  if (held_by === "transient") return `The subtitle sites did not answer properly. SubMon tries again ${at}.`;
   if (held_by === "reserve") return `What is left for today is kept for you. SubMon goes on by itself ${at}.`;
   return `${whyNotSaved(held_by, null)} The rest waits until then.`;
 }
@@ -311,9 +310,9 @@ function whyNotYet(error: BatchItem["error"]): string {
   if (isDoubt(error)) return DOUBTS[error];
   switch (error) {
     case null:
-      return "OpenSubtitles.com has none for this video yet.";
+      return "The subtitle sites have none for this video yet.";
     case "none_left":
-      return "Nothing that OpenSubtitles.com has surely fits.";
+      return "Nothing that the subtitle sites have surely fits.";
     case "under_way":
       return "Another download is about the same subtitle.";
     case "folder_away":
@@ -321,9 +320,10 @@ function whyNotYet(error: BatchItem["error"]): string {
     case "video_changed":
       return "The video was changed, so SubMon looks at it again first.";
     case "transient":
-    case "rate_limit":
     case "permanent":
-      return "OpenSubtitles.com did not answer as it should.";
+      return "Not every subtitle site answered properly.";
+    case "rate_limit":
+      return "A subtitle site that it needs allows no more downloads for now.";
     default:
       return whyNotSaved(error, null);
   }
@@ -335,7 +335,10 @@ const AWAY = "Waits until the folder of this video is available again.";
 function outcomeSaid({ outcome, error }: BatchItem): string {
   switch (outcome) {
     case "waiting":
-      return error === "folder_away" ? AWAY : "Waits for its turn.";
+      if (error === "folder_away") return AWAY;
+      if (error === "rate_limit") return "Waits for a subtitle site that allows no more downloads for now.";
+      if (error === "transient") return "Waits for a subtitle site that did not answer properly.";
+      return "Waits for its turn.";
     case "later":
       return whyNotYet(error);
     case "working":
@@ -344,8 +347,8 @@ function outcomeSaid({ outcome, error }: BatchItem): string {
       return `Nothing was fetched. ${isDoubt(error) ? DOUBTS[error] : "SubMon is not sure that what it found fits."} Open the title and search there to choose one.`;
     case "nothing_found":
       return error === "none_left"
-        ? "OpenSubtitles.com has only those that you did not keep, or that could not be used."
-        : "OpenSubtitles.com has none for this video. New ones are added every day.";
+        ? "The subtitle sites have only those that you did not keep, or that could not be used."
+        : "The subtitle sites have none for this video. New ones are added every day.";
     case "settled":
       return "SubMon was not sure of what it found. The video has one by now.";
     case "skipped":

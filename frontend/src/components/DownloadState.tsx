@@ -32,7 +32,7 @@ interface Props {
 
 /** Where a download is, what it asks, and how it ended. */
 export function DownloadState({ download, names, isOwn, onTouched, onChanged }: Props) {
-  const { id, file_id, state, release, language } = download;
+  const { id, file_id, site, state, release, language } = download;
   const said = useRef<HTMLParagraphElement>(null);
   const change = useAction(async (what: Answer | "undo") => {
     onTouched();
@@ -78,9 +78,14 @@ export function DownloadState({ download, names, isOwn, onTouched, onChanged }: 
         </>
       )}
       {(state === "refused" || state === "failed") && <Repair code={download.error} />}
-      {release && !(download.error === "discarded") && (
+      {download.error !== "discarded" && (
         <p className="quiet">
-          From <bdi>{release}</bdi>
+          From {site}
+          {release && (
+            <>
+              : <bdi>{release}</bdi>
+            </>
+          )}
           {download.same_file && ", made for this file"}
           {download.machine_translated && ", machine translated"}
         </p>
@@ -112,7 +117,7 @@ const isOldNews = ({ state, ended_at }: Download) =>
   state === "saved" && ended_at !== null && Date.now() - Date.parse(ended_at) > A_DAY;
 
 function Said({ download }: { download: Download }) {
-  const { state, error, retry_at, ended_at, path } = download;
+  const { site, state, error, retry_at, ended_at, path } = download;
   const name = isolated(download.language_name);
   if (download.is_active && error === "folder_away")
     return `The folder of this video is not available now. SubMon keeps the ${name} subtitle for a day and goes on
@@ -120,7 +125,7 @@ function Said({ download }: { download: Download }) {
   switch (state) {
     case "waiting":
       return retry_at
-        ? `OpenSubtitles.com allows no more downloads for now. This one goes on by itself ${when(retry_at)}.`
+        ? `${site} allows no more downloads for now. This one goes on by itself ${when(retry_at)}.`
         : `The ${name} subtitle is fetched as soon as its turn comes.`;
     case "fetching":
       return `Fetching the ${name} subtitle…`;
@@ -144,7 +149,7 @@ function Said({ download }: { download: Download }) {
         </>
       );
     default:
-      return `No ${name} subtitle was saved. ${error ? whyNotSaved(error, retry_at) : ""}`;
+      return `No ${name} subtitle was saved. ${error ? whyNotSaved(error, retry_at, site) : ""}`;
   }
 }
 

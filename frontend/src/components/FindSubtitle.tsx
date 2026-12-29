@@ -11,7 +11,7 @@ import {
   noteDownload,
   ok,
   type Provider,
-  providerQuery,
+  providersQuery,
   type Root,
   rootsQuery,
   type Search,
@@ -26,6 +26,7 @@ import { Found } from "./Found";
 import type { Names } from "./LanguageTag";
 import { Repair } from "./Repair";
 import { whyNotSaved } from "./reasons";
+import { isUsable, type Obstacle, siteObstacle } from "./sites";
 
 export type SubtitleFinder = ReturnType<typeof useSubtitleFinder>;
 
@@ -42,7 +43,7 @@ interface Taken {
 export function useSubtitleFinder(file: VideoFile, onChanged: () => void) {
   const lacked = lackedBy(file);
   const lacks = lacked.length > 0;
-  const provider = useQuery({ ...providerQuery, enabled: lacks });
+  const sites = useQuery({ ...providersQuery, enabled: lacks });
   const roots = useQuery({ ...rootsQuery, enabled: lacks });
   const { data, error, refetch } = useQuery({
     ...downloadsQuery(file.id),
@@ -99,15 +100,16 @@ export function useSubtitleFinder(file: VideoFile, onChanged: () => void) {
     }
   }, [data]);
 
+  const usable = sites.data?.filter(isUsable);
   const root = roots.data?.find(({ id }) => id === file.root_id);
   return {
     told: toldOf(data ?? NONE, lacked),
-    /** What of the account and the folder cannot be read is not told, as the API refuses if it has to. */
-    isKnown: data !== undefined && !provider.isPending && !roots.isPending,
+    /** What of the sites and the folder cannot be read is not told, as the API refuses if it has to. */
+    isKnown: data !== undefined && !sites.isPending && !roots.isPending,
     /** Why it is not known which downloads there are. Until it is, none is begun. */
     unread: error && { problem: error, retry: () => refetch() },
     lacked,
-    obstacle: obstacleTo(provider.data, root),
+    obstacle: obstacleTo(sites.data, root),
     ...{ opened, own, taken, searching, getting },
     close: () => {
       setOpened(null);
@@ -115,30 +117,15 @@ export function useSubtitleFinder(file: VideoFile, onChanged: () => void) {
       getting.forgive();
     },
     touch: setOwn,
+    /** The name of the only one that is searched. */
+    onlySite: usable?.length === 1 ? usable[0]?.name : undefined,
   };
 }
 
-interface Obstacle {
-  text: string;
-  to: string;
-  link: string;
-}
-
-/** What of the account keeps SubMon from searching, with the setting that changes it. */
-export function accountObstacle(provider: Provider | undefined): Obstacle | null {
-  const to = "/settings/providers";
-  if (provider?.problem === "no_app_key")
-    return { text: "SubMon cannot search for subtitles yet.", to, link: "What it needs" };
-  if (provider?.user_name === null)
-    return { text: "SubMon can search OpenSubtitles.com for what is missing.", to, link: "Add your account" };
-  if (provider?.problem) return { text: whyNotSaved(provider.problem, null), to, link: "Subtitle providers" };
-  return null;
-}
-
 /** Why nothing can be searched for. */
-function obstacleTo(provider: Provider | undefined, root: Root | undefined): Obstacle | null {
-  const ofAccount = accountObstacle(provider);
-  if (ofAccount) return ofAccount;
+function obstacleTo(sites: Provider[] | undefined, root: Root | undefined): Obstacle | null {
+  const ofSites = siteObstacle(sites);
+  if (ofSites) return ofSites;
   if (root && !root.may_write)
     return {
       text: "SubMon may not save subtitles in this library folder yet.",
@@ -209,7 +196,7 @@ export const newsOf = ({ told, opened, taken, getting }: SubtitleFinder): string
 
 /** What was found for a language, and what became of the one that was taken. */
 export function FindSubtitle({ finder, language, names }: Props) {
-  const { told, unread, opened, own, taken, searching, getting, touch } = finder;
+  const { told, unread, opened, own, taken, searching, getting, touch, onlySite } = finder;
   const isOpen = opened?.language === language && !isUnderWay(finder, language);
   const again = () => searching.start(language);
   return (
@@ -223,10 +210,11 @@ export function FindSubtitle({ finder, language, names }: Props) {
           onTouched={() => touch(download.id)}
         />
       ))}
-      {isOpen && searching.problem && <Refusal problem={searching.problem} />}
+      {isOpen && searching.problem && <Refusal problem={searching.problem} site={onlySite} />}
       {getting.problem && taken?.language === language && (
         <Refusal
           problem={getting.problem}
+          site={opened?.found?.items.find(({ id }) => id === taken.result)?.site}
           {...(getting.problem.code === "search_again" && { onRetry: again })}
         />
       )}
@@ -245,12 +233,19 @@ export function FindSubtitle({ finder, language, names }: Props) {
   );
 }
 
-function Refusal({ problem, onRetry }: { problem: ApiProblem; onRetry?: () => void }) {
+interface RefusalProps {
+  problem: ApiProblem;
+  /** Without one it is about all of them. */
+  site: string | undefined;
+  onRetry?: () => void;
+}
+
+function Refusal({ problem, site, onRetry }: RefusalProps) {
   const { code, message, retryAt } = problem;
   return (
     <>
       <Failure
-        problem={new ApiProblem(code, whyNotSaved(code, retryAt, message))}
+        problem={new ApiProblem(code, whyNotSaved(code, retryAt, site, message))}
         {...(onRetry && { onRetry })}
       />
       <Repair code={code} />
