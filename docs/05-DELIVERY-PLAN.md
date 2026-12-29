@@ -39,7 +39,7 @@ Use incremental vertical slices, test-driven core logic, Git commits after verif
   - It begins about 15 minutes after a file stops changing. Without a good result it tries again, often at first and then less often.
   - It looks first at what is there. Media servers and other programs fetch subtitles too, so each new file beside a video is judged by its language and its timing, and something is downloaded only when it is missing or bad. No file of another program is replaced or removed without permission.
   - Subtitles that a media server fetched can be in its own storage instead of beside the video: always in Plex, by a setting of the library in Emby and Jellyfin. SubMon does not see these from the disk. So it asks the server which subtitles it has, judges language and timing where the server hands out the text, and shows such a one as being only in that server. It counts as not missing when both are right. The guide says that it is simplest to let only one program download. This part is built.
-  - It has a daily limit of its own, below that of the account, so that downloads by hand are always possible.
+  - It leaves the last 20 downloads of the day for the owner, or a quarter on a small account. A setting changes that, down to none.
   - When very many files are new at once, it asks before it begins.
 - Tell the media server about new subtitles, and optional Sonarr/Radarr import hints. The core stays fully functional without Sonarr and Radarr, and removing a title from a manager changes nothing in SubMon.
 - Gate: restarts do not duplicate writes, quotas respected, integration loss or path mismatch leaves the inventory correct.
