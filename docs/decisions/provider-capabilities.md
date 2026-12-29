@@ -4,6 +4,8 @@ Checked on 2026-12-25 (UTC) with `spike/probe_providers.py`, using *The Matrix* 
 
 Searches at OpenSubtitles.com were repeated on 2026-12-27 through SubMon's own search code, with the IMDb ids of both titles, for every kind of Spanish, and for the first page of each answer.
 
+SubVault and SubDL were tried again on 2026-12-28 with 7 and 8 searches and 2 and 3 downloads: *The Matrix*, and *Breaking Bad* S01E01 and S03E02.
+
 - **Verified live**: seen in a real answer that day.
 - **Documented**: stated by the provider or present in Subliminal 2.8.0, but not seen in a real answer.
 - **Unknown**: not established. Do not build on it.
@@ -40,12 +42,17 @@ Searches at OpenSubtitles.com were repeated on 2026-12-27 through SubMon's own s
 |---|---|---|
 | Address | `api.subvault.tv` | Verified live |
 | Authentication | None | Verified live |
-| Limits | No limit reported in the answers | Unknown |
+| Limits | No answer says anything about a limit, downloads included | Unknown |
 | Media | Episodes only | Documented |
-| English | 6 results | Verified live |
-| Spanish | The search worked and found nothing for this episode. One generic Spanish code | Verified live |
-| Swedish | The language is listed. The request budget ran out before the search | Documented |
-| Download | Not tried, for the same reason | Unknown |
+| Where they are from | Its page says Addic7ed and SuperSubtitles. All results seen say Addic7ed | Verified live |
+| Show | Found by TVDB id. The answer has its name, TVDB id and TMDB id | Verified live |
+| Episode | Each answer states show, season and number | Verified live |
+| English | 6 results for each of two episodes | Verified live |
+| Swedish | 2 and 1 results | Verified live |
+| Spanish | The search worked and found nothing for either episode. One generic Spanish code | Verified live |
+| Release | Only a version such as `FQM`, `720p.ORENJI` or `DVDRip ORPHEUS`; the field `release` was empty | Verified live |
+| Unfinished ones | Each result says whether it is complete. All seen were | Verified live |
+| Download | Two, plain SRT, 412 and 676 lines | Verified live |
 | Flags | Hearing impaired yes, forced no | Verified live |
 | Terms for third-party apps | Not found on the pages read | Unknown |
 
@@ -72,12 +79,16 @@ Searches at OpenSubtitles.com were repeated on 2026-12-27 through SubMon's own s
 | Authentication | API key in the address | Verified live |
 | Key exposure | Each result's download link contains the caller's API key. Never log, store or show these links | Verified live |
 | Limits | 50 downloads a day on a free account, reset at midnight UTC | Verified live |
+| Used up | 429 with `limit`, `retryAfterSeconds` and `resetAt` | Verified live |
+| What is left | Neither searches nor downloads say it | Verified live |
 | Search limit | The owner recalls 2,000 calls a day | Unknown |
-| Swedish | 11 results | Verified live |
-| Spanish | 6 results, all under one code, `ES` | Verified live |
-| Media | Movies verified live. Episodes documented | Mixed |
-| File format | Links end in `.zip`, `.rar` or `.txt`. The download was refused by the daily limit, so no file was opened | Links verified live; contents unknown |
-| Flags | Hearing impaired yes; no forced field seen | Verified live |
+| Search by id | A film by its IMDb id, an episode by the show's IMDb id with season and number. `results` names the work, with IMDb and TMDB id | Verified live |
+| Swedish | 11 results for the film, 1 season pack for the series | Verified live |
+| Spanish | 6 results for the film, all under one code, `ES` | Verified live |
+| Season packs | A search for one episode also gives packs, marked `full_season`, without an episode number: 22 of 25 in English. The one opened had a file for each episode, named with S01E01 | Verified live |
+| File format | ZIP mostly. Of 41 results for film and series, 1 was RAR | Verified live |
+| Hearing impaired | A search with `hi=1` gives only those marked so. Two files with the mark were opened, and neither had sounds or speakers in it. Do not trust a yes | Verified live |
+| Forced | No field seen | Verified live |
 | Terms for third-party apps | The site refuses automated reads | Unknown |
 
 ## What this means for SubMon

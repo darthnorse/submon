@@ -64,7 +64,7 @@ SubVault                                                      Get
 | All sites are held | Only then does the whole batch wait, until the first is free. |
 | Tries for a gap | Five in all, as now, not five for each site. |
 | The same subtitle on two sites | One with the release name, language and form of one already tried goes behind the others. If the text turns out to be the same as one tried for this gap, that result stands: no second timing check, and it does not count towards the five. The download itself is spent. |
-| Reserve | The one setting holds for each site with a limit: 20, or a quarter when that is less, so 12 of SubDL's 50. A site that does not say what is left has no reserve, as now. |
+| Reserve | The one setting holds for each site with a limit: 20, or a quarter when that is less, so 5 of 20. A site that does not say what is left has no reserve, as now; SubDL is one. |
 | A site is switched on | Gaps of the automation that wait for a later try become due, one after the other, as there is now somewhere new to look. |
 | A site is switched off | It is not asked again. Subtitles from it stay, with undo. What waits to be fetched there goes back to its gap. |
 | No site is on | As today without an account: SubMon says what to do. |
@@ -100,20 +100,23 @@ Language, timing, saving, history and undo are the same for every site.
 - The key is in every address, and the site repeats it in its links. The adapter keeps only the path without the key, and adds the key when it sends. Failures never carry an address, and the log filter that hides Plex PINs gets the same for this key. A test searches log, database and API answers for the key.
 - A ZIP is opened in memory, with limits on files, unpacked size and ratio. No name in it is ever used as a path. Exactly one file must fit: the only subtitle of a film, or the one of a season pack that names this episode. Otherwise the result is unusable, and SubMon does not guess. Reading the episode from a name is allowed here because it is the subtitle's, and language and timing are still checked.
 - A pack that was fetched is kept in memory for an hour, 20 MB at most for all, so that a season from one pack costs one download and not ten.
-- RAR is left out: opening it needs a program whose licence does not fit. How many results that loses is counted in step 1.
+- RAR is left out: opening it needs a program whose licence does not fit. One of 41 results in the trial was one.
 
-## Unknown until tried
+## What the trial showed (2026-12-28)
 
-SubDL's API page refuses automated reads, and SubVault's API description was not at the usual addresses. Terms for apps are unknown for both. Step 1 settles, with a small number of real requests:
+7 and 8 searches, 2 and 3 downloads; details in `provider-capabilities.md`. It changes this:
 
-- SubVault: Swedish, one real download, and what an answer says about limits.
-- SubDL: search by IMDb id for a film and an episode, how season packs are listed, what is in a ZIP, whether it says what is left, what a used-up answer looks like, and the share of RAR.
+- Both sites work, with Swedish on both. SubVault states show, season, number, TVDB and TMDB id.
+- SubVault says whether a subtitle is complete. Unfinished ones are left out.
+- Most SubDL results for an episode are season packs, so keeping a fetched pack matters as much as thought. RAR is rare (1 of 41) and can be left out.
+- SubDL never says what is left, only that it is used up, with the time of the reset. **So the reserve cannot work there, and the automation may use all 50.**
+- SubDL's mark "hearing impaired" was wrong on both files opened. A yes counts as not known, a no as a no. With a profile that asks for one form, the automation then leaves the marked ones for the owner to choose.
 
-If SubDL does not say what is left, the reserve cannot work there and the automation may use all 50. If terms forbid the use, that site is dropped and the rest stands.
+Terms for apps are still unknown for both. If they forbid the use, that site is dropped and the rest stands.
 
 ## Order of work
 
-1. Try both sites: at most 10 searches and 3 downloads at each. Results go into `provider-capabilities.md`.
+1. Try both sites. Done.
 2. The seam with OpenSubtitles.com alone, migration included. Nothing changes for the owner, and the present tests must pass with changes to names only.
 3. The rules above, with two fake sites: used up, down, refused, equal ids, the same text twice.
 4. SubVault, then SubDL.
