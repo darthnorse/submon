@@ -8,9 +8,6 @@ from submon.language import decode, shown_lines
 
 type Span = tuple[float, float]
 
-_ROUNDED = 0.02
-"""Seconds. Some formats count in hundredths."""
-
 
 @dataclass(frozen=True)
 class _Format:
@@ -99,20 +96,20 @@ def moved_by(content: bytes, seconds: float) -> bytes:
     timed = TimedText.parse(text)
     try:
         spans = timed.spans()
+        if not spans:
+            raise CueError("has no lines")
+        # A player also takes times that are written a little wrong, and these would stay where they are.
+        ours = {_in_ms(span) for span in spans}
+        if any(_in_ms((line.start, line.end)) not in ours for line in shown_lines(content)):
+            raise CueError("has lines whose times SubMon cannot change")
+        moved = timed.with_spans([move(span, 1.0, seconds) for span in spans])
     except ValueError, OverflowError:
         raise CueError("has impossible times") from None
-    if not spans:
-        raise CueError("has no lines")
-    moved = with_times_of(timed.with_spans([move(span, 1.0, seconds) for span in spans]).encode(), content)
-    wanted = [move((line.start, line.end), 1.0, seconds) for line in shown_lines(content)]
-    now = [(line.start, line.end) for line in shown_lines(moved)]
-    if len(now) != len(wanted) or any(
-        abs(have - want) > _ROUNDED
-        for each, other in zip(now, wanted, strict=True)
-        for have, want in zip(each, other, strict=True)
-    ):
-        raise CueError("has lines whose times SubMon cannot change")
-    return moved
+    return with_times_of(moved.encode(), content)
+
+
+def _in_ms(span: Span) -> tuple[int, int]:
+    return round(span[0] * 1000), round(span[1] * 1000)
 
 
 def can_be_moved(content: bytes) -> bool:

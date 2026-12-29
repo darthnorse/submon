@@ -390,15 +390,16 @@ ARROWS = b"".join(
     b"%d\n00:00:0%d,000 %s 00:00:0%d,500\nHej\n\n" % (n, n, arrow, n)
     for n, arrow in enumerate((b"-->", b"-- >", b"->", b"-->"), 1)
 )
-HUGE = b"1\n" + b"9" * 400 + b":00:01,000 --> 00:00:03,000\nHej\n"
+HUGE, LARGE = (b"1\n" + b"9" * digits + b":00:01,000 --> 00:00:03,000\nHej\n" for digits in (400, 303))
 
 
-@pytest.mark.parametrize("content", [FRAMES, ARROWS, HUGE, b"WEBVTT\n\n"])
+@pytest.mark.parametrize("content", [FRAMES, ARROWS, HUGE, LARGE, b"WEBVTT\n\n"])
 def test_times_that_cannot_be_changed(shelf: Shelf, quick: Say, content: bytes) -> None:
     assert not can_be_moved(content)
     id = put(shelf, content)
     assert text_of(shelf, id)["can_move"] is False
-    shelf.refused("POST", *moving(shelf, id, 1.0), 409, "cannot_be_moved")
+    for shift in (1.0, 0.01):
+        shelf.refused("POST", *moving(shelf, id, shift), 409, "cannot_be_moved")
     assert shelf.beside == {SRT: content}
 
 

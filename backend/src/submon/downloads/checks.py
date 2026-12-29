@@ -187,10 +187,9 @@ class Checks:
         before: tuple[int, str],
         begin: Callable[[Session, str], None],
     ) -> ChangeProblem | None:
-        """`before`: the size and SHA-256 of what is replaced. `begin` stores the operation just before."""
+        """Only after `folder_problem` found nothing. `before`: the size and SHA-256 of what is replaced.
+        `begin` stores the operation just before."""
         file, subtitle, root = of
-        if problem := folder_problem(root):
-            raise CheckRefused(problem)
         if file.missing_since is not None:
             raise CheckRefused("video_changed")
         place = place_of(root, file, open_place(root))
@@ -221,7 +220,7 @@ class Checks:
             file, subtitle = _pair(db, file_id, subtitle_id)
             root = db.get_one(Root, file.root_id)
             if root.health is not Health.OK:
-                raise Ended("folder_away")
+                raise CheckRefused("folder_away")
             newest = (
                 select(TimingCheck)
                 .where(
@@ -236,7 +235,7 @@ class Checks:
                 .options(undefer(TimingCheck.content))
             )
             row = db.scalars(newest).first()
-        require_video(self._sessions, place_to_read(root, file))
+        self._require_video(place_to_read(root, file))
         content = read_beside(root, subtitle)
         is_of_this = row and row.content is not None and row.sha256 == hashlib.sha256(content).hexdigest()
         return Text(content, file.version, row if is_of_this else None)

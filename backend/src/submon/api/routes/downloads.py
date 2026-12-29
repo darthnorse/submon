@@ -186,8 +186,7 @@ def read_subtitle_text(id: Id, subtitle_id: Id, downloads: Queue, looks: Looking
         try:
             text = look(looks, lambda: downloads.checks.text(id, subtitle_id))
         except Ended as ended:
-            why = {str(code): text for code, text in _CHECK_REFUSALS.items()}.get(ended.code)
-            raise ApiError(409, ended.code, why or "This subtitle cannot be read now.") from None
+            raise ApiError(409, ended.code, "This subtitle cannot be read now.") from None
     corrected, check_id = (text.check.content, text.check.id) if text.check else (None, None)
     return _watched(text.content, corrected, video_version=text.video_version, check_id=check_id)
 
