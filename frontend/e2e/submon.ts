@@ -27,6 +27,8 @@ interface Options {
   plex_expires_in?: number;
   plex_listed?: boolean;
   has_app_key?: boolean;
+  /** The lines of Winter Light are spoken in it, and its picture has a clock. With `hasExample`. */
+  has_speech?: boolean;
   /** What SubMon does by itself for new videos takes seconds and not hours. */
   is_quick?: boolean;
   /** With the library of backend/tests/gen/example.py. It is made once for a run, and copied for each test. */
@@ -44,6 +46,9 @@ type Event =
   | "bring the shows back"
   | "have no subtitles"
   | "have subtitles"
+  | "put an early text beside Winter Light"
+  | "put another text beside Winter Light"
+  | "replace Winter Light"
   | "restart SubMon"
   | "switch Jellyfin off"
   | "switch Jellyfin on"
@@ -444,6 +449,30 @@ export async function allowDownloads(page: Page, ...kinds: ("movie" | "series")[
   for (const { id, kind, path } of items)
     if (kinds.includes(kind))
       await send(page, "PATCH", `/roots/${id}`, { may_write: true, shown_path: path });
+}
+
+export async function openWinterLight(page: Page) {
+  const { items } = await (await page.request.get("/api/v1/titles?kind=movie&q=winter+light")).json();
+  await page.goto(`/library/${items.find(({ name }: { name: string }) => name === "Winter Light").id}`);
+}
+
+/** Gets the Spanish subtitle of *Winter Light* with this in its name, about which SubMon has a question. */
+export async function askAbout(page: Page, group: string) {
+  await page.getByRole("button", { name: "Search for Spanish" }).click();
+  const show = page.getByRole("button", { name: /^Show all/ });
+  if (await show.isVisible()) await show.click();
+  await page.locator(".results li").filter({ hasText: group }).getByRole("button", { name: "Get" }).click();
+  await expect(page.locator(".download").getByRole("button", { name: "Watch" })).toBeVisible({
+    timeout: 60_000,
+  });
+}
+
+/** Whatever changed in the folder of the films is known afterwards. */
+export async function scanFilms(page: Page) {
+  const { items } = await (await page.request.get("/api/v1/roots")).json();
+  const { id } = items.find(({ kind }: { kind: string }) => kind === "movie");
+  await send(page, "POST", "/scans", { root_id: id });
+  await untilIdle(page);
 }
 
 /** The folder of the films or the series is gone, as when its disk is not mounted, and SubMon knows. */

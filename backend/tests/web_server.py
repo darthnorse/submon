@@ -37,6 +37,7 @@ from gen.example import Example, example, lines_of_example, make_example
 from gen.household import MOVIES, SERIES, household, lines_of_household, make_household
 from gen.library import die_hard, make_library
 from gen.past import write_many_events, write_many_titles, write_past
+from gen.speech import make_spoken_film
 from gen.subtitles import to_srt, translate_cues
 from gen.timing import shift
 from submon.api.app import create_app
@@ -50,6 +51,8 @@ from submon.worker.schedule import change_settings
 
 OFF = {path: Reply(502) for path in ("/System/Info/Public", "/System/Info", "/Library/VirtualFolders")}
 SPANISH_FILM = "/data/films/Winter Light (1980)/Winter Light (1980).mkv"
+WINTER_LIGHT = Path("films/Winter Light (1980)/Winter Light (1980).mkv")
+"""The same as SubMon sees it."""
 USER, USER_PASSWORD = "pat-example", "r1ght password"
 
 
@@ -68,6 +71,8 @@ class Options:
     `mounted` mean nothing."""
     is_household: bool = False
     """`example` is for the files of `gen.household` instead."""
+    has_speech: bool = False
+    """The lines of *Winter Light* are spoken in it, for `example`. Without it, its sound is a tone."""
     has_app_key: bool = True
     """Without it, SubMon cannot use OpenSubtitles.com."""
     is_quick: bool = False
@@ -130,6 +135,25 @@ def copy_example(folder: Path, media: Path, *, is_household: bool) -> Example:
     return household(folder) if is_household else example()
 
 
+def let_it_speak(folder: Path, media: Path) -> None:
+    """Made once beside the files of the example, like them."""
+    spoken = folder.with_name(f"{folder.name}-spoken.mkv")
+    if not spoken.exists():
+        make_spoken_film(spoken, lines_of_example(SPANISH_FILM), "en")
+    shutil.copyfile(spoken, media / WINTER_LIGHT.with_suffix(".mkv"))
+
+
+def put_early_text(media: Path, seconds: float) -> None:
+    """Another program puts a Spanish subtitle beside *Winter Light*, whose text comes too early."""
+    cues = shift(translate_cues(lines_of_example(SPANISH_FILM), "es", seed=2), -seconds)
+    (media / WINTER_LIGHT.with_suffix(".es.srt")).write_text(to_srt(cues))
+
+
+def replace_film(media: Path) -> None:
+    with (media / WINTER_LIGHT.with_suffix(".mkv")).open("ab") as film:
+        film.write(b"\0" * 100)
+
+
 def hurry() -> None:
     """Long enough still for a test to do something in between."""
     seconds: list[tuple[ModuleType, dict[str, float]]] = [
@@ -181,6 +205,8 @@ def main() -> None:
         if options.example
         else Example(libraries(options, media))
     )
+    if options.example and options.has_speech:
+        let_it_speak(Path(options.example), media)
     seen = Path(options.mounted_at) if options.mounted_at else media
     found = made.libraries
     users = {USER: FakeUser(USER_PASSWORD)}
@@ -275,6 +301,9 @@ def main() -> None:
                     "add episode 5": lambda: add_episode(found[1].titles[0], media, 5),
                     "add episode 6": lambda: add_episode(found[1].titles[0], media, 6),
                     "add an early one": lambda: add_episode(found[1].titles[0], media, 7, early=True),
+                    "put an early text beside Winter Light": lambda: put_early_text(media, 2),
+                    "put another text beside Winter Light": lambda: put_early_text(media, 1),
+                    "replace Winter Light": lambda: replace_film(media),
                     "ask about each new video": lambda: setattr(automatic, "MOST_AT_ONCE", 0),
                     "have no subtitles": lambda: each("is_empty", True),
                     "have subtitles": lambda: each("is_empty", False),

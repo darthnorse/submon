@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import {
   allowDownloads,
+  askAbout,
   connect,
   expect,
   expectAccessible,
@@ -11,6 +12,7 @@ import {
   makeExample,
   makeHousehold,
   makeLongSeason,
+  openWinterLight,
   PASSWORD,
   PICTURES,
   photograph,
@@ -773,5 +775,60 @@ test.describe("as at home", () => {
     await see("09-history", "/activity?tab=history", "li.event");
     await see("10-review", "/review", ".review > li");
     await see("11-libraries", "/settings/libraries", ".root");
+  });
+});
+
+test.describe("watching", () => {
+  test.use({ options: { hasExample: true, has_speech: true } });
+
+  test("a subtitle on its video, moved with a finger", async ({ page, submon }) => {
+    await makeExample(page, submon);
+    await allowDownloads(page, "movie");
+    await openWinterLight(page);
+    await askAbout(page, "LIKELY-CORRECTION");
+    const open = page.locator(".download").getByRole("button", { name: "Watch" });
+    await open.scrollIntoViewIfNeeded();
+    const before = await page.evaluate(() => scrollY);
+    await tap(open);
+    const window = page.getByRole("dialog");
+    await expect(window).toBeVisible();
+    await tap(page.getByRole("button", { name: "Close", exact: true }));
+    await expect(window).toHaveCount(0);
+    expect(await page.evaluate(() => scrollY)).toBe(before);
+    await tap(open);
+    const button = (name: string) => window.getByRole("button", { name, exact: true });
+    await expect(button("Pause").or(button("Play"))).toBeVisible({ timeout: 60_000 });
+    if (await button("Play").isVisible()) await tap(button("Play"));
+    const at = () => page.locator("video").evaluate((video: HTMLVideoElement) => video.currentTime);
+    const began = await at();
+    await expect.poll(at).toBeGreaterThan(began + 2);
+    await expect(window.locator(".shown p").first()).toBeVisible({ timeout: 20_000 });
+    await tap(button("1 s later"));
+    await tap(button("Later"));
+    await expect(window.getByRole("status").filter({ hasText: "later" })).toBeVisible();
+    for (const [width, height] of [
+      [390, 844],
+      [375, 667],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expectTouchable(page);
+      await expectNoSidewaysScrolling(page);
+      expect(await window.evaluate((it) => it.scrollHeight - it.clientHeight)).toBeLessThanOrEqual(0);
+      const box = await window.boundingBox();
+      expect(box?.x).toBeGreaterThanOrEqual(12);
+      expect(box?.y).toBeGreaterThanOrEqual(12);
+      expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(height - 12);
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        await expectAccessible(page);
+        if (PICTURES) await photograph(page, `${PICTURES}/phone-50-watch-${width}-${colorScheme}.png`, false);
+      }
+    }
+    await page.setViewportSize({ width: 844, height: 390 });
+    await button("Close").scrollIntoViewIfNeeded();
+    await expectTouchable(page);
+    await expectNoSidewaysScrolling(page);
+    await tap(button("Close"));
+    await expect(open).toBeVisible();
   });
 });

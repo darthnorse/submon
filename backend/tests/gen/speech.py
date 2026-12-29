@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from gen.subtitles import Cue
+from gen.subtitles import Cue, to_srt
 
 RATE = 22050
 VOICES = {"en": "en-us", "es": "es", "sv": "sv"}
@@ -24,6 +24,41 @@ def _spoken(text: str, language: str) -> NDArray[np.int16]:
             samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16)
     loud = np.flatnonzero(np.abs(samples) > 200)
     return samples[loud[0] : loud[-1] + 1]
+
+
+def make_spoken_film(path: Path, cues: list[Cue], language: str) -> None:
+    """With these lines spoken and written inside it, and a clock on its picture."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+        sound, text, made = (Path(scratch) / name for name in ("s.wav", "s.srt", "made.mkv"))
+        spoken = speak(cues, language, sound)
+        text.write_text(to_srt(spoken))
+        picture = f"testsrc=size=640x360:rate=10:duration={spoken[-1].end + 5}"
+        command = [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            picture,
+            "-i",
+            str(sound),
+            "-i",
+            str(text),
+        ]
+        command += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"]
+        command += [
+            "-c:s",
+            "copy",
+            "-metadata:s:1",
+            "language=eng",
+            "-metadata:s:2",
+            "language=eng",
+            str(made),
+        ]
+        subprocess.run(command, check=True, capture_output=True, timeout=300)
+        made.rename(path)
 
 
 def speak(cues: list[Cue], language: str, path: Path) -> list[Cue]:

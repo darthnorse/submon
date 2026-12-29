@@ -43,6 +43,8 @@ def make_clip(
         command += ["-map", f"0:a:{audio_track}", "-af", part.sound]
         command += ["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000"]
     command += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart"]
+    # FFmpeg puts an average bit rate of 0 there, and WebKit on Linux then stops after four pictures.
+    command += ["-write_btrt", "0"]
     command += ["-t", str(seconds), "-f", "mp4", file_url(target)]
     try:
         run_tool(command, timeout=timeout, warnings_are_errors=False, cancel=cancel, memory=_MEMORY)

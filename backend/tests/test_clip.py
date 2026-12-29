@@ -146,6 +146,13 @@ def test_plays_on_a_phone(tmp_path: Path) -> None:
     assert (sound["codec_name"], sound["channels"], sound["sample_rate"]) == ("aac", 2, "48000")
 
 
+def test_says_no_bit_rate_of_zero(tmp_path: Path, flash: Path) -> None:
+    """FFmpeg does, and WebKit on Linux then stops after four pictures."""
+    target = tmp_path / "clip.mp4"
+    make_clip(flash, probe(flash), None, 20, 5, target, timeout=60)
+    assert b"btrt" not in target.read_bytes()
+
+
 @pytest.mark.parametrize(
     ("size", "sar", "expected"), [("720x576", "16/11", (872, 480)), ("853x481", "1", (850, 480))]
 )

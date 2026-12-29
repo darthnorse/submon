@@ -302,6 +302,17 @@ SubMon keeps the original beside the new file, under a hidden name such as `.sub
 do not list. *Undo the correction* puts it back, unless the corrected file was changed meanwhile. SubMon never deletes
 an original. You can delete it yourself when you are happy with the correction, which then can no longer be undone.
 
+### Watch a subtitle on its video
+
+*Watch* shows 20 seconds of the video with the subtitle on it. It is there for every text subtitle beside a video, and
+when SubMon asks you about a download. The clip comes from the start, the middle or the end of the video, at a moment
+where somebody speaks. If the text comes too early or too late, move it with *Earlier* and *Later* until it fits, and
+save it that way. Look at the middle and the end too: when the text fits at the start only, moving it does not help.
+
+Nothing in your library changes before you save, and *Undo* takes it back. The first clip of a large film can take a
+while, as SubMon has to listen for speech first. The picture is small, and the colours of an HDR film look pale. The
+clips are kept in `/config/clips` for an hour and take 200 MB at most.
+
 If your media server does not show a new subtitle at once, let it scan its library.
 
 ## Good to know

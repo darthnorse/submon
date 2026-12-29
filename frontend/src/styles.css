@@ -2521,6 +2521,25 @@ dialog > * + * {
 .moved {
   font-variant-numeric: tabular-nums;
 }
+@media (max-width: 30rem) {
+  .steps {
+    flex: 1 1 100%;
+  }
+  .steps button {
+    flex: auto;
+    justify-content: center;
+    padding-inline: 4px;
+  }
+  .watch {
+    padding: 16px;
+  }
+  .places-of .choice span {
+    padding-inline: 8px;
+  }
+  .places-of button {
+    padding-inline: 8px;
+  }
+}
 
 @media (max-width: 73.75rem) {
   .split {
