@@ -49,6 +49,12 @@ def _subvault(credentials: Credentials, app_key: str | None) -> ProviderAdapter:
     return subvault()
 
 
+def _subdl(credentials: Credentials, app_key: str | None) -> ProviderAdapter:
+    from submon.providers.subdl import subdl
+
+    return subdl(credentials.secret or "")
+
+
 OPENSUBTITLES = Site(
     id="opensubtitlescom",
     name="OpenSubtitles.com",
@@ -69,4 +75,13 @@ SUBVAULT = Site(
     has_limit=False,
 )
 
-SITES: tuple[Site, ...] = (OPENSUBTITLES, SUBVAULT)
+SUBDL = Site(
+    id="subdl",
+    name="SubDL",
+    address="https://subdl.com",
+    media=frozenset(MediaKind),
+    needs="key",
+    connect=_subdl,
+)
+
+SITES: tuple[Site, ...] = (OPENSUBTITLES, SUBVAULT, SUBDL)

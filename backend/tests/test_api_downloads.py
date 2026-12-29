@@ -51,7 +51,8 @@ class Place(Owner):
 
 
 def shown(place: Place) -> dict[str, Any]:
-    [item] = place.get("/providers")["items"]
+    item = place.get("/providers")["items"][0]
+    assert item["id"] == "opensubtitlescom"
     assert item["is_on"] is (item["user_name"] is not None)
     return {name: item[name] for name in NOTHING}
 

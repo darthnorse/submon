@@ -18,7 +18,7 @@ import responses
 
 from provider_contract import contract_checks
 from submon.downloads.search import Video, Wish, rank
-from submon.providers import subliminal_adapter
+from submon.providers import http, subliminal_adapter
 from submon.providers.base import (
     FailureKind,
     MediaKind,
@@ -127,7 +127,7 @@ def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
     """What the names of hosts lead to, without asking anybody. All others are public."""
     known: dict[str, set[str]] = {}
     monkeypatch.setattr(
-        subliminal_adapter,
+        http,
         "addresses_of",
         lambda host: known.get(host, {host if host[-1].isdigit() or ":" in host else PUBLIC}),
     )
@@ -514,7 +514,7 @@ def test_secrets_do_not_leak(
 def test_oversized_answer_is_refused(
     case: Case, mock: responses.RequestsMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(subliminal_adapter, "MAX_RESPONSE_BYTES", 10)
+    monkeypatch.setattr(http, "MAX_RESPONSE_BYTES", 10)
     case.stub(mock)
     assert failure(lambda: case.make().search(case.video, SPANISH, timeout=5)).kind is FailureKind.PERMANENT
 
@@ -592,7 +592,7 @@ def test_download_may_move_to_another_https_host(mock: responses.RequestsMock) -
 def test_unsafe_download_redirect_is_refused(
     mock: responses.RequestsMock, monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]
 ) -> None:
-    monkeypatch.setattr(subliminal_adapter, "MAX_RESPONSE_BYTES", 1000)
+    monkeypatch.setattr(http, "MAX_RESPONSE_BYTES", 1000)
     stub_subtis(mock)
     mock.get("http://192.168.1.1/admin", body=SRT)
     mock.get("https://storage.example/a.srt", body=SRT)
@@ -895,7 +895,7 @@ def test_a_name_that_cannot_be_looked_up_can_be_tried_again(
     def fail(_: str) -> set[str]:
         raise socket.gaierror("unknown")
 
-    monkeypatch.setattr(subliminal_adapter, "addresses_of", fail)
+    monkeypatch.setattr(http, "addresses_of", fail)
     assert failure(found_at(mock, "https://files.example/1.srt")).kind is FailureKind.TRANSIENT
     assert files_asked(mock) == []
 

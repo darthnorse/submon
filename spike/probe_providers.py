@@ -16,7 +16,8 @@ import requests
 import urllib3
 
 from submon.providers.base import FailureKind, MediaKind, ProviderAdapter, ProviderFailure, VideoQuery
-from submon.providers.subliminal_adapter import USER_AGENT, opensubtitles_com, subtis, subvault
+from submon.providers.http import USER_AGENT
+from submon.providers.subliminal_adapter import opensubtitles_com, subtis, subvault
 
 HERE = Path(__file__).parent
 CACHE = HERE / "cache" / "probe"
