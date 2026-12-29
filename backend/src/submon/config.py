@@ -35,6 +35,10 @@ class Config:
         return self.folder / "artwork"
 
     @property
+    def clips(self) -> Path:
+        return self.folder / "clips"
+
+    @property
     def journals(self) -> Path:
         return self.folder / "journals"
 

@@ -44,6 +44,8 @@ from submon.providers.base import FailureKind
 from submon.providers.sites import Limit, Needs
 from submon.servers.base import ErrorCode
 from submon.servers.user_sign_in import WithUsers
+from submon.watch.clips import ClipProblem, ClipState
+from submon.watch.moments import ClipPlace
 from submon.worker.schedule import Schedule, TimingCheck
 
 
@@ -1099,6 +1101,37 @@ class WatchedText(BaseModel):
     """With the correction that SubMon knows."""
     check_id: int | None
     """The check that this correction is from, for a subtitle beside a video."""
+
+
+class ClipBody(BaseModel):
+    """Not a time in the video, as that would end in a command."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    place: ClipPlace
+    number: Annotated[int, Field(ge=0, le=10_000)] = 0
+    """How often another moment was wanted there."""
+
+
+class ClipItem(BaseModel):
+    """A short part of a video, to judge a subtitle by."""
+
+    id: str
+    file_id: int
+    place: ClipPlace
+    number: int
+    places: list[ClipPlace]
+    """All that this video has."""
+    state: ClipState
+    """`no_speech`: SubMon listened and found none, so there is no clip. Another moment can have some."""
+    start: float | None
+    """In the video, as the times of its subtitles."""
+    seconds: float | None
+    has_speech: bool | None
+    """None: SubMon could not listen to it."""
+    error: ClipProblem | None
+    is_active: bool
+    """It goes on."""
 
 
 class MoveBody(BaseModel):

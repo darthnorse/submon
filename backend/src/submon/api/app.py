@@ -19,6 +19,7 @@ from submon.api.errors import ApiError, error_response, handle_error
 from submon.api.routes import (
     activity,
     batches,
+    clips,
     downloads,
     overview,
     profiles,
@@ -109,7 +110,7 @@ def create_app(
 
     for routes in (
         *(auth, servers, sign_in, roots, scans, progress, settings),
-        *(titles, profiles, overview, activity, review, providers, downloads, batches),
+        *(titles, profiles, overview, activity, review, providers, downloads, batches, clips),
     ):
         app.include_router(routes.router, prefix=API)
     _add_web(app, config)

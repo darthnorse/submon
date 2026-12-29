@@ -10,16 +10,16 @@ import numpy as np
 
 from submon.sync.evidence import RATE, Mask
 
-type Place = Literal["start", "middle", "end"]
+type ClipPlace = Literal["start", "middle", "end"]
 
 CLIP = 20.0
 PIECE = 120.0
 MOST_PIECES = 3
 
-_AT: dict[Place, float] = {"start": 0.1, "middle": 0.5, "end": 0.85}
+_AT: dict[ClipPlace, float] = {"start": 0.1, "middle": 0.5, "end": 0.85}
 """Shares of the video, which leave out its opening and its closing credits."""
 _SHORT = 180.0
-_FEWEST_SPOKEN = 3.0
+FEWEST_SPOKEN = 3.0
 _GOOD = (0.3, 0.8)
 """Share of speech. With more of it, there are too few gaps to see whether the text keeps to them."""
 _BEFORE = 1.0
@@ -36,7 +36,7 @@ class Moment:
     is_good: bool
 
 
-def places_of(duration: float | None) -> dict[Place, tuple[float, float]]:
+def places_of(duration: float | None) -> dict[ClipPlace, tuple[float, float]]:
     """From where to where each is looked for."""
     if duration is None or duration < _SHORT:
         return {"start": (0.0, inf if duration is None else duration)}
@@ -62,7 +62,7 @@ def moment_in(speech: Mask, length: float) -> Moment | None:
         found = Moment(begin / RATE, spoken, _GOOD[0] <= spoken / length <= _GOOD[1])
         if found.is_good:
             return found
-        if spoken >= _FEWEST_SPOKEN and (best is None or spoken > best.spoken):
+        if spoken >= FEWEST_SPOKEN and (best is None or spoken > best.spoken):
             best = found
     return best
 

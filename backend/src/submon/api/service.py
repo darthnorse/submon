@@ -24,6 +24,7 @@ from submon.profiles.assign import make_first_profile
 from submon.providers.sites import OPENSUBTITLES, SITES, Site
 from submon.secrets_store import KeyUnusable, Vault, read_key
 from submon.servers.base import lost_token
+from submon.watch.clips import Clips
 from submon.worker.supervisor import Worker
 
 _log = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ class Service:
     worker: Worker
     sites: Sites
     results: Results
+    clips: Clips
 
     def __init__(
         self, config: Config, *, worker: bool, files: Files | None = None, sites: Sequence[Site] = SITES
@@ -94,6 +96,7 @@ class Service:
         self._stopping.set()
         self._thread.join(_STOP_LIMIT)
         if self._working:
+            self.clips.stop(max(0.1, deadline - monotonic()))
             self.worker.stop(max(0.1, deadline - monotonic()))
         if not self._thread.is_alive() and hasattr(self, "sessions"):
             self.sessions.kw["bind"].dispose()
@@ -131,6 +134,7 @@ class Service:
             app_keys = {OPENSUBTITLES.id: self._config.opensubtitles_key}
             self.sites = Sites(self.sessions, app_keys, self._sites)
             self.results = Results(self.sessions, self.sites)
+            self.clips = Clips(self.sessions, self._config.clips)
             if self._files:
                 self._files.start(roots)
                 self._downloads = Downloads(
@@ -147,6 +151,7 @@ class Service:
                 self.worker = Worker(self.sessions, self._config)
             if self._with_worker and not self._stopping.is_set():
                 self.worker.start()
+                self.clips.start()
                 self._working = True
         except MigrationFailed as error:
             _log.error("SubMon could not start: %s", error, exc_info=error)
