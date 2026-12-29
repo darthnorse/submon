@@ -132,8 +132,9 @@ class Automatic:
             return
         with self._sessions.begin() as db:
             lock_writes(db)
-            file = db.get(MediaFile, file_id)
-            if file and file.version == version:
+            # The owner can have switched it off and on again, or left the new ones out.
+            still = select(MediaFile).join(Root, Root.id == MediaFile.root_id).where(*IS_ON, *_IS_NEW)
+            if file := db.scalar(still.where(MediaFile.id == file_id, MediaFile.version == version)):
                 file.automatic_version = version
 
     def _add_gaps(self) -> bool:

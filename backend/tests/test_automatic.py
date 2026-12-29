@@ -412,6 +412,30 @@ def test_switched_off_while_one_is_being_checked(shelf: Shelf, monkeypatch: pyte
     assert (shelf.beside, states(shelf)) == ({}, [DownloadState.REFUSED])
 
 
+def test_switched_off_before_the_download_was_begun(shelf: Shelf) -> None:
+    downloads = service_of(shelf.client).downloads
+    while not downloads.batches.step():
+        assert downloads.automatic.step()
+    shelf.change_root(automatic_since=None)
+    downloads.work_off()
+    assert (shelf.beside, shelf.site.fetched) == ({}, [])
+
+
+def test_switched_off_and_on_while_a_video_is_looked_at(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    look = automatic.require_video
+
+    def meanwhile(*args: Any) -> None:
+        look(*args)
+        with sessions_of(shelf.client).begin() as db:
+            automatic.switch_on(db, db.scalars(select(Root)).one())
+
+    monkeypatch.setattr(automatic, "require_video", meanwhile)
+    work(shelf)
+    assert (shelf.beside, shelf.site.asked) == ({}, [])
+
+
 def test_switched_on_again_it_leaves_what_was_there(shelf: Shelf, say: Any) -> None:
     say(UNSURE)
     offer(shelf, "a")
@@ -483,8 +507,6 @@ def test_the_only_file_fails_each_time(shelf: Shelf, monkeypatch: pytest.MonkeyP
         later(shelf, 1 / 6)
     assert 5 < len(asked) < 10
     assert item(shelf).tries == 0
-    monkeypatch.undo()
-    monkeypatch.setattr(run, "check_timing", lambda *_, **__: IN_SYNC)
 
 
 def test_a_site_that_gave_no_files_uses_up_none_of_the_five(

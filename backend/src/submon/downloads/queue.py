@@ -5,7 +5,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from time import monotonic
 from typing import Any, Literal
 
@@ -40,7 +40,7 @@ from submon.downloads.batches import (
     still_wanted,
     try_another,
 )
-from submon.downloads.checks import Checks
+from submon.downloads.checks import Checks, read_beside
 from submon.downloads.place import (
     Place,
     begin_undo,
@@ -431,9 +431,8 @@ class Downloads:
         row, place = self._read(id)
         require_video(self._sessions, place)
         # The ending is known only later, but it is nearly always this one.
-        target, before = self._target(place, row, "srt")
-        if before and not _is_as_compared(place.allowed / target, before):
-            raise Ended("changed_since")
+        target, _ = self._target(place, row, "srt")
+        self._require_as_compared(row)
         if problem := self._files.why_not_savable(place.root_id, place.folder, place.allowed, target):
             raise Ended(told(problem))
         self._found.pop(id, None)
@@ -660,7 +659,7 @@ class Downloads:
     ) -> tuple[PurePosixPath, tuple[int, str] | None]:
         """Where it goes, with the size and the SHA-256 of what it takes the place of."""
         with self._sessions() as db:
-            if is_replacement(db, row):
+            if row.question is None and (gap := gap_of(db, row.id)) and is_standing(db, gap):
                 _require_wanted(db, row, db.get_one(MediaFile, row.media_file_id))
             check = replaced_by(db, row)
             if check and check.size is not None and check.sha256 is not None:
@@ -668,6 +667,21 @@ class Downloads:
                 if old.suffix.lower() == f".{ending}":
                     return old, (check.size, check.sha256)
         return self._free_name(place, row, ending), None
+
+    def _require_as_compared(self, row: Download) -> None:
+        """Or the file service would refuse to replace it, after a download was used up."""
+        with self._sessions() as db:
+            check = replaced_by(db, row)
+            if check is None:
+                return
+            subtitle = db.get_one(SubtitleFile, check.subtitle_file_id)
+            root = db.get_one(Root, db.get_one(MediaFile, row.media_file_id).root_id)
+        try:
+            content = read_beside(root, subtitle)
+        except Ended:
+            raise Ended("changed_since") from None
+        if hashlib.sha256(content).hexdigest() != check.sha256:
+            raise Ended("changed_since")
 
     def _free_name(self, place: Place, row: Download, ending: str) -> PurePosixPath:
         target = place.named(row.language, row.form, ending)
@@ -720,14 +734,6 @@ def _require_wanted(db: Session, row: Download, file: MediaFile) -> None:
         raise _Later
     if not is_wanted:
         raise Ended("not_wanted")
-
-
-def _is_as_compared(path: Path, before: tuple[int, str]) -> bool:
-    size, sha256 = before
-    try:
-        return path.stat().st_size == size and hashlib.sha256(path.read_bytes()).hexdigest() == sha256
-    except OSError:
-        return False
 
 
 def _another_may_be_better(question: Question | None, timing: SyncResult | None) -> bool:

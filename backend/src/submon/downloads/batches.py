@@ -21,7 +21,6 @@ from submon.db.models import (
     ACTIVE_DOWNLOADS,
     Batch,
     BatchItem,
-    Coverage,
     Download,
     DownloadState,
     Health,
@@ -33,7 +32,7 @@ from submon.db.models import (
 )
 from submon.downloads.accounts import Accounts, RefusalCode, Refused, wait_after
 from submon.downloads.beside import compared
-from submon.downloads.gaps import IS_GAP, find_gaps, is_gap, is_under_way, with_profile
+from submon.downloads.gaps import find_gaps, gap_of_video, is_gap, is_under_way
 from submon.downloads.place import (
     folder_problem,
     log_error,
@@ -56,7 +55,6 @@ from submon.downloads.standing import (
     take_back_questions,
     undone,
 )
-from submon.profiles.model import CoverageReason
 from submon.providers.base import FailureKind, ProviderFailure
 from submon.worker.schedule import read_settings
 
@@ -481,14 +479,12 @@ def _pause_after(db: Session, item: BatchItem, download: Download) -> timedelta:
     if download.error_code not in _MAY_COME_BACK:
         return _AWAY_AGAIN
     before = sum(each.error_code in _MAY_COME_BACK for each in _tried(db, item)) - 1
-    return min(_AWAY_AGAIN * 2 ** min(before, 10), _LONGEST_AWAY)
+    return _growing_pause(before, _AWAY_AGAIN, _LONGEST_AWAY)
 
 
 def _end_filled(db: Session) -> None:
     """Gaps of the standing batches that something else filled, however long they were to wait."""
-    its = Coverage.media_file_id == BatchItem.media_file_id, Coverage.language == BatchItem.language
-    gap = with_profile(select(Coverage.id)).where(*its, *IS_GAP).correlate(BatchItem)
-    is_worked_out = ~exists().where(*its, Coverage.reason == CoverageReason.SERVER_WAITING)
+    is_open, is_missing = gap_of_video(BatchItem.media_file_id, BatchItem.language)
     filled = (
         select(BatchItem.id)
         .join(Batch, Batch.id == BatchItem.batch_id)
@@ -496,7 +492,7 @@ def _end_filled(db: Session) -> None:
         .where(
             *(Batch.root_id.is_not(None), BatchItem.state == ItemState.WAITING),
             *(BatchItem.replaces_id.is_(None), BatchItem.file_version == MediaFile.version),
-            *(MediaFile.missing_since.is_(None), ~MediaFile.coverage_stale, is_worked_out, ~gap.exists()),
+            *(MediaFile.missing_since.is_(None), ~is_open, ~is_missing),
         )
     )
     ended = update(BatchItem).where(BatchItem.id.in_(filled))
@@ -608,8 +604,10 @@ def _forget_tried(db: Session) -> None:
     )
 
 
-def _growing_pause(unanswered: int) -> timedelta:
-    return min(_NO_ANSWER * 2 ** min(unanswered, 10), _LONGEST_NO_ANSWER)
+def _growing_pause(
+    before: int, first: timedelta = _NO_ANSWER, longest: timedelta = _LONGEST_NO_ANSWER
+) -> timedelta:
+    return min(first * 2 ** min(before, 10), longest)
 
 
 def _still_open(db: Session, item: _Next) -> BatchItem | None:
@@ -739,13 +737,14 @@ def still_wanted(db: Session, row: Download, file: MediaFile) -> bool | None:
 
 
 def is_replacement(db: Session, row: Download) -> bool:
-    item = db.get(BatchItem, row.batch_item_id) if row.batch_item_id is not None else None
-    return item is not None and item.replaces_id is not None
+    return _replaces(db, row) is not None
 
 
 def replaced_by(db: Session, row: Download) -> TimingCheck | None:
     """The check of the subtitle whose place this download takes, if that is still there."""
-    item = db.get(BatchItem, row.batch_item_id) if row.batch_item_id is not None else None
-    if item is None or item.replaces_id is None:
-        return None
-    return compared(db, item.media_file_id, item.replaces_id)
+    old = _replaces(db, row)
+    return None if old is None else compared(db, row.media_file_id, old)
+
+
+def _replaces(db: Session, row: Download) -> int | None:
+    return db.scalar(select(BatchItem.replaces_id).where(BatchItem.id == row.batch_item_id))

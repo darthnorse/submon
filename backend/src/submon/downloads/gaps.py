@@ -7,7 +7,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from submon.db.engine import among
@@ -129,12 +129,17 @@ def with_profile(rows: Any) -> Any:
 
 def is_gap(db: Session, media_file_id: int, language: str) -> bool | None:
     """Whether the profile wants it now and the video lacks it. None while that is being worked out."""
-    file = db.get(MediaFile, media_file_id, populate_existing=True)
-    if file is not None and file.missing_since is None and file.coverage_stale:
-        return None
-    gap = with_profile(select(Coverage.id)).where(
-        Coverage.media_file_id == media_file_id, Coverage.language == language
+    is_open, is_missing = db.execute(select(*gap_of_video(media_file_id, language))).one()
+    return None if is_open else bool(is_missing)
+
+
+def gap_of_video(media_file_id: Any, language: Any) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+    """For values or for columns of `BatchItem`: whether it is still being worked out, and whether it is
+    missing."""
+    its = Coverage.media_file_id == media_file_id, Coverage.language == language
+    stale = select(MediaFile.id).where(
+        MediaFile.id == media_file_id, MediaFile.missing_since.is_(None), MediaFile.coverage_stale
     )
-    if db.scalar(gap.where(Coverage.reason == CoverageReason.SERVER_WAITING)) is not None:
-        return None
-    return db.scalar(gap.where(*IS_GAP)) is not None
+    on_server = exists().where(*its, Coverage.reason == CoverageReason.SERVER_WAITING)
+    missing = with_profile(select(Coverage.id)).where(*its, *IS_GAP)
+    return or_(stale.correlate(BatchItem).exists(), on_server), missing.correlate(BatchItem).exists()
