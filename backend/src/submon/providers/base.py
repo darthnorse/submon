@@ -39,6 +39,7 @@ class Work:
     episode: int | None = None
     imdb_id: str | None = None
     tmdb_id: str | None = None
+    tvdb_id: str | None = None
 
 
 @dataclass(frozen=True)

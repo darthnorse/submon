@@ -43,6 +43,12 @@ def _opensubtitles(credentials: Credentials, app_key: str | None) -> ProviderAda
     )
 
 
+def _subvault(credentials: Credentials, app_key: str | None) -> ProviderAdapter:
+    from submon.providers.subliminal_adapter import subvault
+
+    return subvault()
+
+
 OPENSUBTITLES = Site(
     id="opensubtitlescom",
     name="OpenSubtitles.com",
@@ -53,4 +59,14 @@ OPENSUBTITLES = Site(
     needs_app_key=True,
 )
 
-SITES: tuple[Site, ...] = (OPENSUBTITLES,)
+SUBVAULT = Site(
+    id="subvault",
+    name="SubVault",
+    address="https://www.subvault.tv",
+    media=frozenset({MediaKind.EPISODE}),
+    needs="nothing",
+    connect=_subvault,
+    has_limit=False,
+)
+
+SITES: tuple[Site, ...] = (OPENSUBTITLES, SUBVAULT)

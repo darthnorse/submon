@@ -19,7 +19,7 @@ import urllib3
 from babelfish import Language, language_converters
 from requests.adapters import HTTPAdapter
 from subliminal.exceptions import ProviderError
-from subliminal.providers.gestdown import GestdownProvider
+from subliminal.providers.gestdown import GestdownProvider, GestdownSubtitle
 from subliminal.providers.opensubtitlescom import (
     OpenSubtitlesComProvider,
     OpenSubtitlesComSubtitle,
@@ -247,16 +247,61 @@ class _Session(requests.Session):
         return bytes(content)
 
 
+class _SubVaultSubtitle(GestdownSubtitle):
+    def __init__(
+        self, series: str, show: dict[str, Any], episode: dict[str, Any], said: dict[str, Any], language: Any
+    ) -> None:
+        super().__init__(
+            language,
+            str(said["downloadUri"]).rsplit("/", 1)[-1],
+            hearing_impaired=said["hearingImpaired"],
+            page_link=f"{_SubVaultProvider.server_url}{said['downloadUri']}",
+            series=series,
+            season=episode["season"],
+            episode=episode["number"],
+            title=episode["title"],
+            release_group=said["version"] or "",
+        )
+        tvdb, tmdb = show.get("tvDbId"), show.get("tmdbId")
+        self.stated_work = Work(
+            MediaKind.EPISODE,
+            show["name"],
+            season=episode["season"],
+            episode=episode["number"],
+            tvdb_id=str(tvdb) if tvdb else None,
+            tmdb_id=str(tmdb) if tmdb else None,
+        )
+        self.stated_downloads = _count(said.get("downloadCount"))
+
+    def get_matches(self, video: Video) -> set[str]:
+        """A version is often no more than the name of the group, which then stands for its release."""
+        matches: set[str] = super().get_matches(video)
+        stated = safely_guessit(self.release_group or "", {"type": "episode"}).get("source")
+        return matches | {"source"} if "release_group" in matches and not stated else matches
+
+
 class _SubVaultProvider(GestdownProvider):
     session: requests.Session
     server_url = "https://api.subvault.tv"
 
-    def get_title_and_show_id(self, video: Episode) -> tuple[str, str | None]:
-        """Subliminal ignores a known show id and puts the title into the address unescaped."""
+    def list_subtitles(self, video: Video, languages: Set[Any]) -> list[Any]:
+        """Subliminal ignores a known show id, puts the title into the address unescaped, and drops most of
+        what the site says."""
+        if not isinstance(video, Episode) or video.episode is None:
+            return []
         known = video.external_ids.get("series_tvdb_id")
         show = self._first_show(f"external/tvdb/{quote(known, '')}") if known else None
         show = show or self._first_show(f"search/{quote(video.series, '')}", video.series)
-        return video.series, str(show["id"]) if show else None
+        if show is None:
+            return []
+        id = quote(str(show["id"]), "")
+        return [
+            _SubVaultSubtitle(video.series, show, episode, said, language)
+            for language in languages
+            for episode in self._query_single_episode(id, video.season, video.episode, language)
+            for said in episode["subtitles"]
+            if said.get("completed") is not False
+        ]
 
     def _first_show(self, path: str, title: str | None = None) -> dict[str, Any] | None:
         response = self.session.get(f"{self.server_url}/shows/{path}")
@@ -487,9 +532,8 @@ class _SubVault(_SubliminalAdapter):
     def _release(self, subtitle: Any) -> str | None:
         return subtitle.release_group or None
 
-    def _id(self, subtitle: Any) -> str:
-        """Subliminal cuts the id at its first capital letter, so two subtitles can share one."""
-        return str(subtitle.page_link).rsplit("/", 1)[-1]
+    def _details(self, subtitle: Any) -> dict[str, Any]:
+        return {"work": subtitle.stated_work, "downloads": subtitle.stated_downloads}
 
     def _link(self, subtitle: Any) -> str:
         return str(subtitle.page_link)

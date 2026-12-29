@@ -278,7 +278,9 @@ def _is_same(query: VideoQuery, work: Work) -> Literal["id", "title"] | None:
     # The ids are the show's, so they do not say which episode it is.
     if query.kind is MediaKind.EPISODE and (work.season, work.episode) != (query.season, query.episode):
         return None
-    asked, said = ((_number(each.imdb_id), _number(each.tmdb_id)) for each in (query, work))
+    asked, said = (
+        [_number(id) for id in (each.imdb_id, each.tmdb_id, each.tvdb_id)] for each in (query, work)
+    )
     ids = [one == other for one, other in zip(asked, said, strict=True) if one and other]
     if ids:
         return "id" if any(ids) else None

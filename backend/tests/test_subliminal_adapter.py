@@ -17,6 +17,7 @@ import requests
 import responses
 
 from provider_contract import contract_checks
+from submon.downloads.search import Video, Wish, rank
 from submon.providers import subliminal_adapter
 from submon.providers.base import (
     FailureKind,
@@ -607,6 +608,82 @@ def test_downloaded_bytes_are_unchanged(mock: responses.RequestsMock) -> None:
     mock.replace("GET", "https://files.subt.is/matrix.srt", body=content)
     adapter = subtis()
     assert adapter.fetch(adapter.search(FILM, SPANISH, timeout=5)[0], timeout=5) == content
+
+
+def subvault_answers(mock: responses.RequestsMock, *versions: str, **values: Any) -> None:
+    """As the site answered on 2026-12-28."""
+    show = {"id": "a1", "name": "Breaking Bad", "tvDbId": 81189, "tmdbId": 1396, "slug": "breaking-bad"}
+    mock.get(f"{SUBVAULT}/shows/external/tvdb/81189", json={"shows": [show]})
+    mock.get(f"{SUBVAULT}/shows/search/Breaking%20Bad", json={"shows": [show]})
+    found = [
+        {
+            **{"subtitleId": f"0FrHxk{n}", "version": version, "completed": True, "hearingImpaired": False},
+            **{"corrected": True, "hd": False, "downloadUri": f"/subtitles/download/0FrHxk{n}"},
+            **{"language": "Swedish", "downloadCount": 186, "source": "Addic7ed", "qualities": []},
+            "release": None,
+        }
+        | values
+        for n, version in enumerate(versions)
+    ]
+    episode = {"season": 1, "number": 1, "title": "Pilot", "show": "Breaking Bad", "discovered": None}
+    mock.get(f"{SUBVAULT}/subtitles/get/a1/1/1/swe", json={"matchingSubtitles": found, "episode": episode})
+
+
+KNOWN_EPISODE = replace(EPISODE, tvdb_id="81189")
+SWEDISH = frozenset({"sv"})
+
+
+def test_subvault_states_the_work(mock: responses.RequestsMock) -> None:
+    subvault_answers(mock, "DVDRip ORPHEUS")
+    [found] = subvault().search(KNOWN_EPISODE, SWEDISH, timeout=5)
+    assert found.work == Work(
+        MediaKind.EPISODE, "Breaking Bad", season=1, episode=1, tvdb_id="81189", tmdb_id="1396"
+    )
+    assert (found.id, found.downloads, found.release) == ("0FrHxk0", 186, "DVDRip ORPHEUS")
+
+
+def test_unfinished_ones_are_left_out(mock: responses.RequestsMock) -> None:
+    subvault_answers(mock, "LOL", completed=False)
+    assert subvault().search(KNOWN_EPISODE, SWEDISH, timeout=5) == []
+
+
+@pytest.mark.parametrize(
+    ("query", "title_only"),
+    [
+        (KNOWN_EPISODE, [False]),
+        (EPISODE, [True]),
+        (replace(EPISODE, tmdb_id="1396"), [False]),
+        (replace(EPISODE, tmdb_id="99"), []),
+    ],
+)
+def test_found_by_an_id_is_sure(
+    mock: responses.RequestsMock, query: VideoQuery, title_only: list[bool]
+) -> None:
+    subvault_answers(mock, "LOL")
+    found = subvault().search(query, SWEDISH, timeout=5)
+    ranked = rank(Video(1, 1), query, found, Wish("sv", ("sv",)))
+    assert [each.title_only for each in ranked] == title_only
+
+
+@pytest.mark.parametrize(
+    ("version", "fit"),
+    [
+        ("NTb", "release"),
+        ("WEB-DL NTb", "release"),
+        ("FQM", "other"),
+        ("HDTV NTb", "other"),
+        ("720p.ORENJI", "other"),
+        ("", "other"),
+    ],
+)
+def test_the_release_group_alone_is_the_same_release(
+    mock: responses.RequestsMock, version: str, fit: str
+) -> None:
+    subvault_answers(mock, version)
+    query = replace(KNOWN_EPISODE, file_name="Show.S01E01.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb.mkv")
+    found = subvault().search(query, SWEDISH, timeout=5)
+    [ranked] = rank(Video(1, 1), query, found, Wish("sv", ("sv",)))
+    assert ranked.fit == fit
 
 
 def test_known_show_id_finds_a_show_with_another_title(mock: responses.RequestsMock) -> None:
