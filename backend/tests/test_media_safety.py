@@ -108,14 +108,14 @@ def test_target_created_during_extraction_is_kept(
     path = make_video(tmp_path / "a.mkv")
     track = probe(path).subtitles[0]
     target = dest / f"track-{track.index}.srt"
-    run = media._run
+    run = media.run_media_tool
 
     def run_after_rival(command: list[str], **kwargs: object) -> None:
         if command[0] == "ffmpeg":
             target.write_text("rival")
         run(command, **kwargs)
 
-    monkeypatch.setattr(media, "_run", run_after_rival)
+    monkeypatch.setattr(media, "run_media_tool", run_after_rival)
     with pytest.raises(MediaError):
         extract_text(path, track, dest)
     assert target.read_text() == "rival"
@@ -182,7 +182,7 @@ def test_long_error_output_does_not_reveal_part_of_a_path(tmp_path: Path) -> Non
     path = tmp_path / ("p" * 200)
     script = 'for i in $(seq 40); do printf "%s\\n" "$0" >&2; done; exit 1'
     with pytest.raises(MediaError) as caught:
-        media._run(["sh", "-c", script, media.file_url(path)], timeout=10)
+        media.run_media_tool(["sh", "-c", script, media.file_url(path)], timeout=10)
     assert "ppp" not in str(caught.value)
 
 

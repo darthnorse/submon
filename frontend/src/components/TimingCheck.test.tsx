@@ -137,8 +137,8 @@ test("each text beside the video has a button that names its file, and nothing e
   ).toEqual(["Check timing of Alien (1979).sv.srt", "Check timing of Alien (1979).en.srt"]);
 });
 
-test("a text inside the video can be watched, and pictures cannot", async () => {
-  const track = (index: number, language: string, is_text: boolean) =>
+test("a text inside the video can be watched when SubMon can read it", async () => {
+  const track = (index: number, language: string, is_text: boolean, is_readable: boolean) =>
     ({
       index,
       kind: "subtitle",
@@ -148,8 +148,10 @@ test("a text inside the video can be watched, and pictures cannot", async () => 
       title: null,
       form: "full",
       is_text,
+      is_readable,
     }) as Track;
-  open([], {}, { subtitles: [], tracks: [track(2, "sv", true), track(3, "en", false)] });
+  const tracks = [track(2, "sv", true, true), track(3, "en", false, false), track(4, "da", true, false)];
+  open([], {}, { subtitles: [], tracks });
   fireEvent.click(await button(/^Watch \W*Swedish\W* inside the video$/));
   await screen.findByRole("heading", { name: /^Watch the \W*Swedish\W* subtitle inside the video$/ });
   expect(screen.queryByRole("button", { name: /^Check timing/ })).toBeNull();

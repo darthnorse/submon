@@ -330,16 +330,22 @@ def test_a_minute_for_all_of_it(shelf: Shelf, reel: Film, clock: Clock, monkeypa
     assert make(shelf)["error"] == "too_slow"
 
 
+@pytest.mark.parametrize("error", [MediaError("no"), OSError(28, "No space left on device", "/films/secret")])
 def test_texts_that_cannot_be_read_leave_the_clip(
-    shelf: Shelf, reel: Film, monkeypatch: pytest.MonkeyPatch
+    shelf: Shelf,
+    reel: Film,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
 ) -> None:
     def fail(*_: Any, **__: Any) -> None:
-        raise MediaError("no")
+        raise error
 
     reel.talk(0, 3600)
     monkeypatch.setattr(clips_module, "lines_near", fail)
     clip = make(shelf)
     assert (clip["state"], clip["error"], clip["texts"]) == ("ready", None, None)
+    assert "secret" not in caplog.text
 
 
 def test_no_time_is_left_for_the_texts(shelf: Shelf, reel: Film, clock: Clock) -> None:

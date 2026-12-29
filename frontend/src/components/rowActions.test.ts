@@ -27,7 +27,7 @@ const file = (id: number, subtitles: SubtitleFile[] = [], values: Partial<VideoF
   }) as unknown as VideoFile;
 const inside = (index: number, language: string | null, values: Partial<Track> = {}): Track =>
   ({
-    ...{ index, language, kind: "subtitle", codec: "subrip", form: "full", is_text: true, title: null },
+    ...{ index, language, kind: "subtitle", codec: "subrip", form: "full", is_readable: true, title: null },
     ...values,
   }) as Track;
 const lacks = (id: number) =>
@@ -72,8 +72,8 @@ test("a text beside the video can be watched and compared, and a picture cannot"
 });
 
 test("a text inside the video can be watched, and not compared", () => {
-  const audio = inside(1, "en", { kind: "audio", is_text: null });
-  const tracks = [audio, inside(2, "en"), inside(3, "sv", { is_text: false })];
+  const audio = inside(1, "en", { kind: "audio", is_readable: false });
+  const tracks = [audio, inside(2, "en"), inside(3, "sv", { is_readable: false })];
   const found = of(MOVIE, titleOf(file(1, [], { tracks })));
   expect(found.watch).toEqual([
     { key: "t1-2", fileId: 1, rootId: 1, label: "English", source: { kind: "inside", track: 2 } },

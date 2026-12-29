@@ -11,14 +11,14 @@ from submon.process import ToolError, run_tool
 # FFmpeg picks a demuxer by content, so a playlist named .mkv could open files outside the library.
 CONTAINERS = "matroska,webm,mov,mp4,avi,mpegts,mpeg,asf,flv,ogg"
 
-_EXTRACT_AS = {
+EXTRACT_AS = {
     "subrip": (".srt", "copy"),
     "ass": (".ass", "copy"),
     "ssa": (".ass", "copy"),
     "webvtt": (".vtt", "copy"),
     "mov_text": (".srt", "subrip"),
 }
-_TEXT_CODECS = frozenset(_EXTRACT_AS) | {"text", "ttml", "hdmv_text_subtitle"}
+_TEXT_CODECS = frozenset(EXTRACT_AS) | {"text", "ttml", "hdmv_text_subtitle"}
 _LONGEST_TAG = 500
 """Characters kept of a title or language. The file decides how long they are."""
 _IMAGE_CODECS = frozenset({"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"})
@@ -52,7 +52,7 @@ class SubtitleTrack:
 
     @property
     def is_extractable(self) -> bool:
-        return self.codec in _EXTRACT_AS
+        return self.codec in EXTRACT_AS
 
 
 @dataclass(frozen=True)
@@ -133,7 +133,7 @@ def extract_text(
 ) -> Path:
     if not track.is_extractable:
         raise NotExtractable(f"{track.codec} cannot be extracted as text")
-    suffix, codec = _EXTRACT_AS[track.codec]
+    suffix, codec = EXTRACT_AS[track.codec]
     target = dest_dir / f"track-{track.index}{suffix}"
     # FFmpeg's default rebases on the earliest stream, often audio priming, which moves every cue.
     data, problems = _probe_json(path, timeout=timeout, cancel=cancel)
@@ -146,7 +146,7 @@ def extract_text(
         command += ["-format_whitelist", CONTAINERS, "-i", file_url(path)]
         command += ["-map", f"0:{track.index}", "-c:s", codec]
         command += ["-output_ts_offset", str(-video_start), file_url(partial)]
-        _run(command, timeout=timeout, cancel=cancel)
+        run_media_tool(command, timeout=timeout, cancel=cancel)
         try:
             os.link(partial, target)
         except FileExistsError:
@@ -162,7 +162,7 @@ def _probe_json(
     command = ["ffprobe", "-v", "error", "-format_whitelist", CONTAINERS]
     command += ["-of", "json", "-show_streams", "-show_format", file_url(path)]
     with tempfile.TemporaryFile() as output:
-        problems = _run(command, timeout=timeout, stdout=output, strict=False, cancel=cancel)
+        problems = run_media_tool(command, timeout=timeout, stdout=output, strict=False, cancel=cancel)
         output.seek(0)
         try:
             data: dict[str, Any] = json.load(output)
@@ -186,7 +186,7 @@ def file_url(path: Path) -> str:
     return f"file:{path.absolute()}"
 
 
-def _run(
+def run_media_tool(
     command: list[str],
     *,
     timeout: float,

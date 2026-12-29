@@ -175,7 +175,7 @@ const nameIn = (names: Names, language: string | null, countsFor: string[]) =>
   language !== null && countsFor.length > 0 ? countedName(names, language) : names.exact(language);
 
 function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
-  const { index, language, tag, title, form, codec, is_text } = track;
+  const { index, language, tag, title, form, codec, is_text, is_readable } = track;
   const label = tag ? `The track is labelled “${tag}”` : "The track has no label";
   const [base = "", variant] = language?.split("-") ?? [];
   const countsFor = file.languages
@@ -194,7 +194,7 @@ function ofTrack(track: Track, file: VideoFile, names: Names): Subtitle {
     countsFor,
     mayBeOfAnother: false,
     checkable: undefined,
-    track: is_text ? index : undefined,
+    track: is_readable ? index : undefined,
     news: null,
   };
 }

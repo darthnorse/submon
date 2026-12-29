@@ -3317,6 +3317,8 @@ export interface components {
             form: components["schemas"]["Form"] | null;
             /** Is Text */
             is_text: boolean | null;
+            /** Is Readable */
+            is_readable: boolean;
             /** Is Default */
             is_default: boolean;
             /** Commentary */

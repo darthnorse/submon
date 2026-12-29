@@ -502,6 +502,16 @@ test("a text inside the video that could not be read is told, and the clip plays
   await screen.findByText(/could not listen to this video/);
 });
 
+test("a text inside the video that was left out is told, though another was read", async () => {
+  open(
+    { "POST /files/5/clips": (asked) => [202, clip({ ...wanted(asked), texts: [{ track: 3, lines: [] }] })] },
+    BOTH,
+  );
+  await screen.findByRole("button", { name: "Pause" });
+  change("t5-2");
+  screen.getByText("SubMon could not read the text inside this video.");
+});
+
 test("a text inside the video that says nothing there is not said to be unread", async () => {
   open(
     { "POST /files/5/clips": (asked) => [202, clip({ ...wanted(asked), texts: [{ track: 2, lines: [] }] })] },
@@ -523,6 +533,12 @@ test("one text inside the video asks for no text of a file", async () => {
   expect(shown()).toEqual(["Hello"]);
   screen.getByRole("heading", { name: /^Watch the \W*English\W* subtitle inside the video$/ });
   expect(texts).not.toHaveBeenCalled();
+});
+
+test("the only text of a title is named by its language when it is inside the video", async () => {
+  open(WITH_TEXTS, { ...BOTH, watchable: [INSIDE(2, "English")] } as Subject);
+  await screen.findByRole("button", { name: "Pause" });
+  screen.getByRole("heading", { name: /^Watch the \W*English\W* subtitle inside the video$/ });
 });
 
 test("where there is only one there is nothing to choose", async () => {

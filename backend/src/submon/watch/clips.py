@@ -306,7 +306,9 @@ class Clips:
             return lines_near(video, info, start, seconds, timeout=_left(deadline), cancel=self._stopping)
         except (MediaError, ToolTimeout) as error:
             _log.info("The texts inside a video could not be read: %s", error)
-            return None
+        except OSError as error:
+            log_error("The texts inside a video could not be read", error)
+        return None
 
     def _listen(
         self,

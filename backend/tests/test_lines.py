@@ -8,9 +8,11 @@ from typing import Any
 
 import pytest
 
-from gen.subtitles import Cue, make_pgs, to_ass, to_srt
+from gen.media import AudioSpec, SubSpec, make_media
+from gen.subtitles import Cue, make_pgs, to_ass, to_srt, to_vtt
 from submon.language import Line, shown_lines
 from submon.media import MediaError, extract_text, probe
+from submon.process import Cancelled
 from submon.watch import lines as lines_module
 from submon.watch.lines import lines_near
 
@@ -27,26 +29,9 @@ CUES = [
 NEAR = ["It began long before.", "In the middle.", "It goes on after."]
 
 
-def vtt(cues: list[Cue]) -> str:
-    def time(at: float) -> str:
-        return f"{int(at // 3600):02}:{int(at // 60) % 60:02}:{at % 60:06.3f}"
-
-    return "WEBVTT\n\n" + "\n".join(f"{time(c.start)} --> {time(c.end)}\n{c.text}\n" for c in cues)
-
-
 def film(path: Path, *texts: tuple[str, str | bytes], begins: float = 0, length: int = LENGTH) -> Path:
-    inputs: list[object] = ["-itsoffset", begins, "-f", "lavfi", "-i", f"testsrc=s=64x36:r=5:d={length}"]
-    inputs += ["-f", "lavfi", "-i", f"sine=r=8000:d={length}"]
-    maps = ["-map", "0:v", "-map", "1:a"]
-    for n, (ending, content) in enumerate(texts):
-        file = path.parent / f"in{n}.{ending}"
-        file.write_bytes(content if isinstance(content, bytes) else content.encode())
-        inputs += ["-itsoffset", begins, "-i", file]
-        maps += ["-map", f"{n + 2}:s"]
-    codec = "mov_text" if path.suffix == ".mp4" else "copy"
-    command = ["ffmpeg", "-v", "error", "-y", *inputs, *maps, "-c:v", "mpeg4", "-c:a", "aac", "-c:s", codec]
-    subprocess.run([*map(str, command), f"file:{path}"], check=True, capture_output=True, timeout=300)
-    return path
+    subtitles = [SubSpec(content, ending, None) for ending, content in texts]
+    return make_media(path, duration=length, audio=[AudioSpec(None)], subtitles=subtitles, begins=begins)
 
 
 def near(
@@ -78,13 +63,82 @@ def assert_same(found: dict[int, list[Line]], expected: dict[int, list[Line]]) -
 @pytest.mark.parametrize("begins", [0, 3])
 @pytest.mark.parametrize("name", ["film.mkv", "film.mp4"])
 def test_they_are_those_of_the_whole_text(tmp_path: Path, name: str, begins: float) -> None:
-    texts = [("srt", to_srt(CUES)), ("ass", to_ass(CUES)), ("vtt", vtt(CUES))]
+    texts = [("srt", to_srt(CUES)), ("ass", to_ass(CUES)), ("vtt", to_vtt(CUES))]
     video = film(tmp_path / name, *texts, begins=begins)
     found = near(video)
     assert [[line.text for line in lines] for lines in found.values()] == [NEAR] * 3
     assert found[2][1].start == pytest.approx(103.125, abs=0.02)
     assert_same(found, whole(video, tmp_path / "whole"))
     assert_same(near(video, 0), whole(video, tmp_path / "first", 0))
+
+
+def test_lines_that_come_late_in_the_file(tmp_path: Path) -> None:
+    video, late = film(tmp_path / "film.mkv", ("srt", to_srt(CUES))), tmp_path / "late.mkv"
+    # The filter puts the times right again, but by then the lines are behind the pictures.
+    command = ["ffmpeg", "-v", "error", "-i", video, "-itsoffset", "1", "-i", video]
+    command += ["-map", "0:v", "-map", "0:a", "-map", "1:s", "-c", "copy"]
+    command += ["-bsf:s", "setts=ts=TS-1/TB", "-max_interleave_delta", "1", late]
+    subprocess.run([str(part) for part in command], check=True, capture_output=True, timeout=300)
+    assert [line.text for line in near(late)[2]] == NEAR
+
+
+def test_a_track_in_another_encoding_leaves_the_others(tmp_path: Path) -> None:
+    old = to_srt([*CUES[:3], Cue(103.125, 105, "Déjà vu à la fenêtre."), *CUES[4:]]).encode("latin-1")
+    video = film(tmp_path / "film.mkv", ("srt", old), ("srt", to_srt(CUES)))
+    found = near(video)
+    assert [line.text for line in found[3]] == NEAR
+    # Its encoding is a guess, and so few lines give little to go by.
+    assert [line.text for line in found[2] if line.text.isascii()] == [NEAR[0], NEAR[2]]
+
+
+def test_what_a_subtitle_draws_is_no_line(tmp_path: Path) -> None:
+    drawing = "{\\p1}m 0 0 l 100 0 100 100 0 100{\\p0}"
+    video = film(tmp_path / "film.mkv", ("ass", to_ass([*CUES[:4], Cue(106, 108, drawing), *CUES[4:]])))
+    assert [line.text for line in near(video)[2]] == NEAR
+
+
+@pytest.mark.parametrize(
+    "crowd",
+    [
+        [Cue(100 + n / 1000, 101 + n / 1000, "x") for n in range(5_000)],
+        [Cue(100 + n / 100, 101 + n / 100, "x" * 2_000) for n in range(900)],
+        [Cue(100 + n / 100, 101 + n / 100, "x" * 500) for n in range(900)],
+    ],
+    ids=["lines", "bytes", "characters"],
+)
+def test_a_track_with_far_too_much_is_left_out(tmp_path: Path, crowd: list[Cue]) -> None:
+    video = film(tmp_path / "film.mkv", ("srt", to_srt(crowd)), ("srt", to_srt(CUES)))
+    found = near(video)
+    assert list(found) == [3]
+    assert [line.text for line in found[3]] == NEAR
+
+
+def test_only_so_many_tracks_are_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lines_module, "_MOST_TRACKS", 2)
+    video = film(tmp_path / "film.mkv", *[("srt", to_srt(CUES))] * 3)
+    assert list(near(video)) == [2, 3]
+
+
+@pytest.mark.parametrize("ending", ["time", "stop"])
+def test_the_reading_of_the_lines_can_end_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    video = film(tmp_path / "film.mkv", *[("srt", to_srt(CUES))] * 2)
+    info, cancel, read = probe(video), threading.Event(), []
+    clock = [0.0]
+
+    def slowly(content: bytes) -> list[Line]:
+        read.append(content)
+        if ending == "stop":
+            cancel.set()
+        clock[0] += 31
+        return []
+
+    monkeypatch.setattr(lines_module, "shown_lines", slowly)
+    monkeypatch.setattr(lines_module, "monotonic", lambda: clock[0], raising=False)
+    with pytest.raises(Cancelled if ending == "stop" else MediaError):
+        lines_near(video, info, AT, SECONDS, timeout=30, cancel=cancel)
+    assert len(read) == 1
 
 
 def test_a_track_of_pictures_is_left_out(tmp_path: Path) -> None:
@@ -95,7 +149,7 @@ def test_a_track_of_pictures_is_left_out(tmp_path: Path) -> None:
 def test_without_a_text_nothing_is_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     video = film(tmp_path / "film.mkv", ("sup", make_pgs()))
     info = probe(video)
-    monkeypatch.setattr(lines_module, "run_tool", None)
+    monkeypatch.setattr(lines_module, "run_media_tool", None)
     assert lines_near(video, info, AT, SECONDS, timeout=30, cancel=threading.Event()) == {}
 
 
@@ -120,7 +174,7 @@ def test_only_a_part_of_the_video_is_read(tmp_path: Path, monkeypatch: pytest.Mo
         said.append(subprocess.run(louder, check=True, capture_output=True, timeout=60).stderr.decode())
         return ""
 
-    monkeypatch.setattr(lines_module, "run_tool", loudly)
+    monkeypatch.setattr(lines_module, "run_media_tool", loudly)
     assert near(video, 600) == {2: []}
     read = sum(int(count) for count in re.findall(r"Statistics: (\d+) bytes read", said[0]))
     assert 0 < read < 0.15 * video.stat().st_size

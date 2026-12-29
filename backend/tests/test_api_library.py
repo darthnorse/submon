@@ -47,6 +47,7 @@ from submon.db.models import (
     ScanState,
     SubtitleFile,
     SubtitleVideo,
+    Track,
 )
 from submon.kinds import Form, Match, MediaKind
 from submon.language import MAX_BYTES, DetectionReason, Ranking, detect_language
@@ -167,6 +168,7 @@ def test_die_hard_end_to_end(tmp_path: Path) -> None:
     assert [track["language"] for track in file["tracks"] if track["kind"] == "audio"] == ["en"]
     inside = [track for track in file["tracks"] if track["kind"] == "subtitle"]
     assert [(track["language"], track["is_text"]) for track in inside] == [("en", True), ("es-419", False)]
+    assert [track["is_readable"] for track in inside] == [True, False]
     [beside] = file["subtitles"]
     assert (beside["language"], beside["format"], beside["language_from"]) == ("sv", "srt", "both")
     assert beside["detected"]["reason"] == "detected"
@@ -540,6 +542,16 @@ def test_tracks_count_only_for_the_current_version(
     [file] = owner.get(f"/titles/{title}")["files"]
     assert (file["state"], file["read_before"], len(file["tracks"])) == (state, read_before, tracks)
     assert file["languages"][0]["reason"] == ("present" if tracks else "not_read")
+
+
+def test_a_text_of_a_rare_kind_is_not_one_that_can_be_read(owner: Owner, world: World) -> None:
+    [(title, _)] = world.film(inside=[ENGLISH_INSIDE]).places
+    with sessions_of(owner.client).begin() as db:
+        db.execute(update(Track).values(codec="ttml"))
+    world.refresh()
+    [file] = owner.get(f"/titles/{title}")["files"]
+    [track] = [track for track in file["tracks"] if track["kind"] == "subtitle"]
+    assert (track["is_text"], track["is_readable"]) == (True, False)
 
 
 def test_a_file_that_is_read_again_or_gone(owner: Owner, world: World) -> None:

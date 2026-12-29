@@ -682,6 +682,8 @@ class TrackItem(BaseModel):
     title: str | None
     form: Form | None
     is_text: bool | None
+    is_readable: bool
+    """SubMon can read its text. There are kinds of text for which it cannot."""
     is_default: bool
     commentary: bool
 

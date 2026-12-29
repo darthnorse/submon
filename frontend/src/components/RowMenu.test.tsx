@@ -100,7 +100,7 @@ test("a video that is no known episode has nothing to search for", async () => {
 });
 
 test("a row whose only text is inside the video can be watched", async () => {
-  const track = { index: 2, kind: "subtitle", language: "en", title: null, form: "full", is_text: true };
+  const track = { index: 2, kind: "subtitle", language: "en", title: null, form: "full", is_readable: true };
   open([file([], [], { tracks: [track] as VideoFile["tracks"] })], {}, { subject: EPISODE });
   press();
   expect(await entries()).toEqual(["Watch"]);

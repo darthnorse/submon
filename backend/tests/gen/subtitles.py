@@ -86,6 +86,13 @@ def to_srt(cues: list[Cue]) -> str:
     )
 
 
+def to_vtt(cues: list[Cue]) -> str:
+    def time(seconds: float) -> str:
+        return _srt_time(seconds).replace(",", ".")
+
+    return "WEBVTT\n\n" + "\n".join(f"{time(c.start)} --> {time(c.end)}\n{c.text}\n" for c in cues)
+
+
 _ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 640

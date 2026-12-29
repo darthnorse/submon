@@ -109,7 +109,7 @@ const textsOf = (file: VideoFile, names: Names): Text[] => [
 
 const insideOf = (file: VideoFile, names: Names): Text[] =>
   file.tracks
-    .filter(({ is_text }) => is_text)
+    .filter(({ is_readable }) => is_readable)
     .map(({ index, language, form, title }) => ({
       key: `t${file.id}-${index}`,
       file,

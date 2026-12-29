@@ -103,8 +103,8 @@ function askedFor({ of }: Shown) {
 function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) {
   const heading = useId();
   const all = shownOf(subject);
-  const [at, setAt] = useState(subject.kind === "choice" ? subject.first : 0);
-  const { key, of } = all[at] as Shown;
+  const [key, setKey] = useState((all[subject.kind === "choice" ? subject.first : 0] as Shown).key);
+  const { of } = all.find((each) => each.key === key) as Shown;
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set([key]));
   const download = of.kind === "download" ? of.download : null;
   const beside = of.kind === "beside" ? of : null;
@@ -180,7 +180,7 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
   return (
     <dialog ref={dialog} className="watch" aria-labelledby={heading} {...guard}>
       <h2 id={heading}>
-        {subject.kind === "choice" && (all.length > 1 || inside) ? (
+        {subject.kind === "choice" && all.length > 1 ? (
           `Watch ${isolated(subject.name)}`
         ) : of.kind === "download" ? (
           `Watch the ${isolated(of.download.language_name)} subtitle`
@@ -199,9 +199,8 @@ function Watch({ subject, onClose }: { subject: Subject; onClose: () => void }) 
           options={all.map((each) => [each.key, each.label] as const)}
           onChange={(next) => {
             if (act.busy) return;
-            const place = all.findIndex((each) => each.key === next);
             act.forgive();
-            setAt(place);
+            setKey(next);
             setOpened((now) => new Set(now).add(next));
           }}
         />
