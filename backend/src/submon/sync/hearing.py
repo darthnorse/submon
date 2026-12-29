@@ -90,10 +90,10 @@ def listen(blocks: Iterator[bytes]) -> _Numbers:
 
 
 def main() -> None:
-    video, track, containers, target = sys.argv[1:]
-    command = ["ffmpeg", "-v", "error", "-nostdin", "-format_whitelist", containers, "-i", video]
-    # async fills gaps in the timestamps, without which everything after them would seem early.
-    command += ["-map", f"0:a:{track}", "-ac", "1", "-af", "aresample=async=1", "-ar", str(SAMPLES)]
+    video, track, containers, target, filters, seconds, *options = sys.argv[1:]
+    command = ["ffmpeg", "-v", "error", "-nostdin", *options, "-format_whitelist", containers, "-i", video]
+    command += ["-map", f"0:a:{track}", "-ac", "1", "-af", filters, "-ar", str(SAMPLES)]
+    command += ["-t", seconds] if seconds else []
     with subprocess.Popen([*command, "-f", "s16le", "-"], stdout=subprocess.PIPE) as ffmpeg:
         if (sound := ffmpeg.stdout) is not None:
             size = _TOGETHER * _PIECE * STEP * 2

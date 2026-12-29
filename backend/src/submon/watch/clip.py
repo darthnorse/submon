@@ -1,0 +1,50 @@
+import threading
+from pathlib import Path
+from time import monotonic
+
+from submon.media import CONTAINERS, MediaError, MediaInfo, Part, file_url, probe
+from submon.process import ToolError, ToolTimeout, run_tool
+
+_THREADS = "2"
+"""The media server may be playing something on the same machine."""
+_LINES = r"min(480\,ih)"
+_PICTURE = f"scale=trunc({_LINES}*dar/2)*2:trunc({_LINES}/2)*2,setsar=1,format=yuv420p"
+
+
+def make_clip(
+    video: Path,
+    info: MediaInfo,
+    audio_track: int | None,
+    start: float,
+    seconds: float,
+    target: Path,
+    *,
+    timeout: float,
+    cancel: threading.Event | None = None,
+) -> None:
+    """An MP4 that every browser plays. `start` counts from the first picture, as the times of subtitles do.
+
+    Raises MediaError, ToolTimeout and Cancelled."""
+    deadline = monotonic() + timeout
+    part = Part.of(info, start)
+    command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-filter_threads", _THREADS, "-threads", _THREADS]
+    command += [*part.options, "-format_whitelist", CONTAINERS, "-i", file_url(video)]
+    # The capital V leaves out covers.
+    command += ["-map", "0:V:0", "-vf", f"{part.picture},{_PICTURE}"]
+    command += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "3M", "-bufsize", "6M"]
+    # Without reordered pictures, no player has to make up for their delay.
+    command += ["-bf", "0", "-threads", _THREADS]
+    if audio_track is not None:
+        command += ["-map", f"0:a:{audio_track}", "-af", part.sound]
+        command += ["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000"]
+    command += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart"]
+    command += ["-t", str(seconds), "-f", "mp4", file_url(target)]
+    try:
+        run_tool(command, timeout=timeout, warnings_are_errors=False, cancel=cancel)
+    except ToolTimeout:
+        raise
+    except ToolError as error:
+        raise MediaError(str(error)) from None
+    # FFmpeg also ends well when it found nothing to write.
+    if not probe(target, timeout=max(1.0, deadline - monotonic()), cancel=cancel).has_picture:
+        raise MediaError("the clip has no picture")

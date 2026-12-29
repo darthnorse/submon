@@ -58,6 +58,41 @@ class MediaInfo:
     subtitles: tuple[SubtitleTrack, ...]
     problems: str | None = None
     """What FFprobe complained about while still answering, so tracks may be missing."""
+    video_start: float = 0.0
+    """The time in the file of the first picture, from which the times of subtitles count."""
+    container: str = ""
+    """As FFprobe names it."""
+    has_picture: bool = False
+
+
+_LATE_PICTURES = ("mpegts", "mpeg")
+_LEAD = 10.0
+
+
+@dataclass(frozen=True)
+class Part:
+    """How FFmpeg reads a part of a file, so that its picture and its sound begin at 0 together.
+
+    By the times in the file itself: FFmpeg would otherwise count from the earliest of the tracks that are
+    used, which was 1.5 s off for the sound of a transport stream."""
+
+    options: tuple[str, ...]
+    """Before the input."""
+    picture: str
+    sound: str
+    """Filters."""
+
+    @classmethod
+    def of(cls, info: MediaInfo, start: float) -> Part:
+        """`start` counts from the first picture."""
+        begin = info.video_start + start
+        # In these, the picture would be missing until the next key frame.
+        seek = max(0.0, begin - (_LEAD if info.container in _LATE_PICTURES else 0.0))
+        return cls(
+            ("-copyts", "-seek_timestamp", "1", "-ss", f"{seek:.6f}"),
+            f"trim=start={begin:.6f},setpts=PTS-{begin:.6f}/TB",
+            f"atrim=start={begin:.6f},asetpts=PTS-{begin:.6f}/TB,aresample=async=1:first_pts=0",
+        )
 
 
 class MediaError(Exception):
@@ -78,6 +113,9 @@ def probe(path: Path, *, timeout: float = 30, cancel: threading.Event | None = N
         audio=tuple(_audio(s, video_start) for s in streams if s.get("codec_type") == "audio"),
         subtitles=tuple(_subtitle(s) for s in streams if s.get("codec_type") == "subtitle"),
         problems=problems or None,
+        video_start=video_start,
+        container=str(data.get("format", {}).get("format_name", "")),
+        has_picture=bool(_pictures(data)),
     )
 
 
@@ -131,8 +169,12 @@ def _probe_json(
     return data, problems
 
 
+def _pictures(data: dict[str, Any]) -> list[dict[str, Any]]:
+    return [s for s in data["streams"] if s.get("codec_type") == "video" and not _flag(s, "attached_pic")]
+
+
 def _video_start(data: dict[str, Any]) -> float:
-    videos = [s for s in data["streams"] if s.get("codec_type") == "video" and not _flag(s, "attached_pic")]
+    videos = _pictures(data)
     return float(videos[0].get("start_time", 0)) if videos else 0.0
 
 
