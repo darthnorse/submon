@@ -395,6 +395,8 @@ class SettingsItem(BaseModel):
     paused: bool
     timing_check: TimingCheck
     """Of downloads. One that the owner asks for himself is always made."""
+    reserve: int
+    """Downloads of each day that are left for the owner. On a small account it is a quarter at most."""
     most_probe_workers: int
     most_language_workers: int
 
@@ -409,6 +411,7 @@ class SettingsChange(BaseModel):
     schedule: Schedule | None = None
     paused: StrictBool | None = None
     timing_check: TimingCheck | None = None
+    reserve: StrictInt | None = None
 
 
 class Counts(BaseModel):
@@ -1176,7 +1179,7 @@ class BatchDetail(BaseModel):
     titles: int
     asked_at: datetime
     counts: BatchCounts
-    held_by: Problem | None
+    held_by: Problem | Literal["reserve"] | None
     """Why all that waits is held up. It goes on by itself, `retry_at` or when that was put right."""
     retry_at: datetime | None
 

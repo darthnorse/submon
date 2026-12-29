@@ -17,6 +17,7 @@ SCHEDULES: tuple[str, ...] = get_args(Schedule.__value__)
 _TIMING_CHECKS: tuple[str, ...] = get_args(TimingCheck.__value__)
 MOST_PROBE_WORKERS = 16
 MOST_LANGUAGE_WORKERS = 8
+MOST_RESERVED = 1000
 _NIGHTLY = time(4)
 _SIX_HOURS = timedelta(hours=6)
 
@@ -28,10 +29,12 @@ class Settings:
     schedule: Schedule = "nightly"
     paused: bool = False
     timing_check: TimingCheck = "always"
+    reserve: int = 20
+    """Downloads of each day that SubMon leaves for the owner when it gets subtitles by itself."""
 
 
-def _count(most: int) -> Callable[[object], bool]:
-    return lambda value: isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= most
+def _count(most: int, *, least: int = 1) -> Callable[[object], bool]:
+    return lambda value: isinstance(value, int) and not isinstance(value, bool) and least <= value <= most
 
 
 _FITS: dict[str, Callable[[object], bool]] = {
@@ -40,6 +43,7 @@ _FITS: dict[str, Callable[[object], bool]] = {
     "schedule": lambda value: value in SCHEDULES,
     "paused": lambda value: isinstance(value, bool),
     "timing_check": lambda value: value in _TIMING_CHECKS,
+    "reserve": _count(MOST_RESERVED, least=0),
 }
 
 

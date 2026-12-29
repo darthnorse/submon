@@ -5,16 +5,19 @@ It can get texts only, so nothing is a gap for a profile that counts none.
 
 from collections.abc import Collection
 from dataclasses import dataclass
+from typing import Any
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from submon.db.engine import among
 from submon.db.models import (
     ACTIVE_DOWNLOADS,
+    Batch,
     BatchItem,
     Coverage,
     Download,
+    DownloadState,
     Episode,
     Health,
     ItemState,
@@ -29,7 +32,7 @@ from submon.kinds import CoverageStatus, MediaKind
 from submon.names.tags import base_of
 from submon.profiles.model import CoverageReason
 
-_IS_GAP = Coverage.status == CoverageStatus.MISSING, Profile.count_text, MediaFile.missing_since.is_(None)
+IS_GAP = Coverage.status == CoverageStatus.MISSING, Profile.count_text, MediaFile.missing_since.is_(None)
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,7 @@ def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -
         .outerjoin(Episode, Episode.id == MediaFileTitle.episode_id)
         .where(
             among(MediaTitle.id, titles),
-            *_IS_GAP,
+            *IS_GAP,
             Root.health == Health.OK,
             is_known,
         )
@@ -92,7 +95,12 @@ def find_gaps(db: Session, titles: Collection[int], season: int | None = None) -
 
 
 def _under_way(db: Session) -> set[tuple[int, str]]:
-    waiting = select(BatchItem.media_file_id, BatchItem.language).where(BatchItem.state == ItemState.WAITING)
+    # Not what a standing batch tries now and then, which must not keep the owner from getting it.
+    waiting = (
+        select(BatchItem.media_file_id, BatchItem.language)
+        .join(Batch, Batch.id == BatchItem.batch_id)
+        .where(BatchItem.state == ItemState.WAITING, Batch.root_id.is_(None))
+    )
     return {(file, language) for file, language in db.execute(waiting)} | _downloading(db)
 
 
@@ -102,9 +110,21 @@ def _downloading(db: Session, *where: ColumnElement[bool]) -> set[tuple[int, str
     return {(file, base_of(language)) for file, language in rows}
 
 
-def is_under_way(db: Session, media_file_id: int, language: str) -> bool:
-    """Whether a download for it goes on or asks something."""
-    return (media_file_id, language) in _downloading(db, Download.media_file_id == media_file_id)
+def is_under_way(db: Session, media_file_id: int, language: str, *, besides: int) -> bool:
+    """Whether a download for it goes on or asks something. A question about the gap `besides` does not
+    count."""
+    own = and_(Download.batch_item_id == besides, Download.state == DownloadState.ASKING)
+    others = Download.media_file_id == media_file_id, func.coalesce(~own, True)
+    return (media_file_id, language) in _downloading(db, *others)
+
+
+def with_profile(rows: Any) -> Any:
+    """For `IS_GAP`, from coverage on."""
+    return (
+        rows.select_from(Coverage)
+        .join(MediaFile, MediaFile.id == Coverage.media_file_id)
+        .join(Profile, Profile.id == MediaFile.profile_id)
+    )
 
 
 def is_gap(db: Session, media_file_id: int, language: str) -> bool | None:
@@ -112,12 +132,9 @@ def is_gap(db: Session, media_file_id: int, language: str) -> bool | None:
     file = db.get(MediaFile, media_file_id, populate_existing=True)
     if file is not None and file.missing_since is None and file.coverage_stale:
         return None
-    gap = (
-        select(Coverage.id)
-        .join(MediaFile, MediaFile.id == Coverage.media_file_id)
-        .join(Profile, Profile.id == MediaFile.profile_id)
-        .where(Coverage.media_file_id == media_file_id, Coverage.language == language)
+    gap = with_profile(select(Coverage.id)).where(
+        Coverage.media_file_id == media_file_id, Coverage.language == language
     )
     if db.scalar(gap.where(Coverage.reason == CoverageReason.SERVER_WAITING)) is not None:
         return None
-    return db.scalar(gap.where(*_IS_GAP)) is not None
+    return db.scalar(gap.where(*IS_GAP)) is not None

@@ -1,6 +1,8 @@
 import logging
+import math
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Literal, Protocol
 
@@ -29,6 +31,9 @@ _QUOTA_LIMIT = 5.0
 _ALLOWANCE_LIMIT = 10.0
 _USUAL_WAIT = 60.0
 """Seconds, when the provider says that it has a limit but not for how long."""
+_ASK_WHAT_IS_LEFT_EVERY = 600.0
+_LOOK_AT_RESERVE_EVERY = 3600.0
+"""Seconds, as the owner can change the reserve at any time."""
 _LONGEST_WAIT = 48 * 3600.0
 
 type _Account = tuple[str, str, bool]
@@ -79,6 +84,8 @@ class Accounts:
         self._user: tuple[str, bool] | None = None
         """User name and VIP of the account that the pauses are for."""
         self._pauses: dict[_Paused, float] = {}
+        self._left: tuple[float, Quota | None] | None = None
+        """What was left of the downloads when the provider was last asked, and when."""
 
     @property
     def has_app_key(self) -> bool:
@@ -133,6 +140,8 @@ class Accounts:
         return self.use(ask, within=SEARCH_LIMIT)
 
     def fetch(self, candidate: Candidate, *, within: float) -> bytes:
+        self._left = None
+
         def ask(adapter: ProviderAdapter, within: float) -> bytes:
             return self._unless_paused("download", lambda: adapter.fetch(candidate, timeout=within))
 
@@ -145,6 +154,21 @@ class Accounts:
     def wait_for_download(self) -> float:
         """Seconds that the provider still wants no download."""
         return self._wait("download")
+
+    def wait_for_reserve(self, reserve: int) -> float:
+        """Seconds until more than so many downloads may be left again. The provider is asked now and then.
+        Raises Refused or ProviderFailure."""
+        if not reserve:
+            return 0.0
+        if self._left is None or monotonic() - self._left[0] > _ASK_WHAT_IS_LEFT_EVERY:
+            self._left = monotonic(), self.allowance()
+        quota = self._left[1]
+        if quota is None or quota.remaining is None:
+            return 0.0
+        if quota.remaining > (reserve if quota.limit is None else min(reserve, quota.limit // 4)):
+            return 0.0
+        until = (quota.resets_at - datetime.now(UTC)).total_seconds() if quota.resets_at else math.inf
+        return min(max(until, _USUAL_WAIT), _LOOK_AT_RESERVE_EVERY)
 
     def _wait(self, what: _Paused) -> float:
         return max(0.0, self._pauses.get(what, 0.0) - monotonic())
@@ -209,6 +233,7 @@ class Accounts:
     def _note_user(self, name: str, vip: bool) -> None:
         if self._user != (name, vip):
             self._user = name, vip
+            self._left = None
             self._pauses.clear()
 
     def _key(self) -> str:

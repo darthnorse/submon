@@ -1393,7 +1393,8 @@ def test_the_progress_is_of_one_moment(home: Home) -> None:
 
 def test_settings(home: Home) -> None:
     defaults = {"probe_workers": 4, "language_workers": 4, "schedule": "nightly", "paused": False} | {
-        "timing_check": "always"
+        "timing_check": "always",
+        "reserve": 20,
     }
     limits = {"most_probe_workers": 16, "most_language_workers": 8}
     assert home.ask("GET", "/settings") == defaults | limits

@@ -1,0 +1,89 @@
+"""The standing batch of a library folder: when a gap without a good result is tried again.
+
+Its gaps stay `waiting` with a later `retry_at`. The owner is asked beside that, so that a sure result can
+still take the question back.
+"""
+
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import and_, or_, select, update
+from sqlalchemy.orm import Session
+
+from submon.db.models import (
+    Batch,
+    BatchItem,
+    Download,
+    DownloadState,
+    ItemState,
+    MediaFile,
+)
+
+ASKS_AFTER = timedelta(days=1)
+"""Until then up to MOST_SUBTITLES are fetched for a gap, and after that one for each try."""
+_AT_FIRST = tuple(timedelta(hours=hours) for hours in (1, 3, 8))
+_DAILY_UNTIL = timedelta(days=14)
+_WEEKLY_UNTIL = timedelta(days=90)
+
+
+def next_try(first: datetime, tries: int, now: datetime) -> datetime | None:
+    """After so many tries without a good result. None: no more."""
+    age = now - first
+    if tries <= len(_AT_FIRST):
+        return now + _AT_FIRST[tries - 1]
+    if age < _DAILY_UNTIL:
+        return now + timedelta(days=1)
+    return now + timedelta(days=7) if age < _WEEKLY_UNTIL else None
+
+
+def is_standing(db: Session, item: BatchItem) -> bool:
+    return db.get_one(Batch, item.batch_id).root_id is not None
+
+
+def is_past_first_day(item: BatchItem, now: datetime) -> bool:
+    return item.first_try is not None and now - item.first_try >= ASKS_AFTER
+
+
+def rest(db: Session, item: BatchItem, code: str | None) -> None:
+    """This try found nothing sure."""
+    now = datetime.now(UTC)
+    item.first_try = item.first_try or now
+    item.tries += 1
+    item.download_id, item.error_code = None, code
+    item.retry_at = next_try(item.first_try, item.tries, now)
+    item.state = ItemState.WAITING if item.retry_at else ItemState.NOTHING_FOUND
+    db.flush()
+
+
+def take_back_questions(db: Session) -> None:
+    """Those about another video than there is now, or whose gap was filled in the meantime."""
+    asking = (
+        select(Download.id)
+        .join(BatchItem, BatchItem.id == Download.batch_item_id)
+        .join(Batch, Batch.id == BatchItem.batch_id)
+        .join(MediaFile, MediaFile.id == Download.media_file_id)
+        .outerjoin_from(BatchItem, _TAKEN, _TAKEN.c.id == BatchItem.download_id)
+        .where(
+            Batch.root_id.is_not(None),
+            Download.state == DownloadState.ASKING,
+            or_(
+                MediaFile.version != Download.file_version,
+                BatchItem.state == ItemState.SKIPPED,
+                and_(BatchItem.state == ItemState.TAKEN, _TAKEN.c.state == DownloadState.SAVED),
+            ),
+        )
+    )
+    db.execute(
+        update(Download)
+        .where(Download.id.in_(asking))
+        .values(
+            state=DownloadState.REFUSED,
+            error_code="another_tried",
+            content=None,
+            corrected=None,
+            ended_at=datetime.now(UTC),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+_TAKEN = select(Download.id, Download.state).subquery("taken")

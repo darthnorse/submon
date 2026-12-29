@@ -27,7 +27,16 @@ from submon.db.models import (
 )
 from submon.downloads import run
 from submon.downloads.accounts import Accounts, Refused, wait_after
-from submon.downloads.batches import UNUSABLE, Batches, batch_of, still_wanted, try_another
+from submon.downloads.automatic import Automatic
+from submon.downloads.batches import (
+    UNUSABLE,
+    Batches,
+    batch_of,
+    has_gap,
+    is_for_standing,
+    still_wanted,
+    try_another,
+)
 from submon.downloads.checks import Checks
 from submon.downloads.place import (
     Place,
@@ -142,6 +151,7 @@ class Downloads:
             wake=self._wake.set,
         )
         """They wait for all that the owner asked for one by one."""
+        self.automatic = Automatic(sessions, self._stopping)
         self.on_server = ServerSubtitles(
             *(sessions, self._checkers.detect, self._stopping),
             interrupt=self._wake,
@@ -271,7 +281,13 @@ class Downloads:
     def work_off(self) -> None:
         """Does all that waits. For tests, which have no thread."""
         self._wake.clear()
-        while self._step() or self.checks.step() or self.batches.step() or self.on_server.step():
+        while (
+            self._step()
+            or self.checks.step()
+            or self.batches.step()
+            or self.automatic.step()
+            or self.on_server.step()
+        ):
             self._wake.clear()
         self._tidy()
 
@@ -341,7 +357,7 @@ class Downloads:
                     continue
                 # Before what can go on for days in a large library.
                 self._tidy()
-                if self.on_server.step():
+                if self.automatic.step() or self.on_server.step():
                     continue
                 pause = self.batches.seconds_until_next(_TRY_AGAIN)
             except Exception as error:
@@ -483,9 +499,13 @@ class Downloads:
             now = _get(db, id)
             if likely and question == "timing_unconfirmed" and confirmed_by_another(db, now):
                 take_correction(now, like_another=True)
-            elif _another_may_be_better(question, timing) and try_another(db, id):
+            elif has_gap(db, id) and (
+                _another_may_be_better(question, timing) or (question and is_for_standing(db, id))
+            ):
                 now.state, now.error_code = DownloadState.REFUSED, "another_tried"
                 now.ended_at = datetime.now(UTC)
+                db.flush()
+                try_another(db, id)
 
         write_surely(self._sessions, self._stopping, store)
         if timing and timing.verdict is Verdict.CORRECTED:
@@ -597,7 +617,9 @@ class Downloads:
             if row.state is not DownloadState.SAVING:
                 return
             about = {"language": row.language, **event_detail(row.sync), "confirmed": row.question}
-            db.add(_event(row, EventKind.SUBTITLE_SAVED, about | {"batch": batch_of(db, id)}))
+            is_own = row.question is None and is_for_standing(db, id)
+            actor = Actor.SCHEDULE if is_own else Actor.OWNER
+            db.add(_event(row, EventKind.SUBTITLE_SAVED, about | {"batch": batch_of(db, id)}, actor))
             _end(row, DownloadState.SAVED)
             root = db.get_one(Root, root.id)
             store_subtitles(db, root, listed, told=os.fsencode(path))
@@ -724,12 +746,12 @@ def _end(
     row.ended_at = datetime.now(UTC)
 
 
-def _event(row: Download, kind: EventKind, about: dict[str, Any]) -> Event:
+def _event(row: Download, kind: EventKind, about: dict[str, Any], actor: Actor = Actor.OWNER) -> Event:
     path = shown(os.fsencode(row.saved_path or ""))
     return Event(
         at=datetime.now(UTC),
         kind=kind,
-        actor=Actor.OWNER,
+        actor=actor,
         media_file_id=row.media_file_id,
         detail={"type": "subtitle", "path": path} | {key: value for key, value in about.items() if value},
     )
