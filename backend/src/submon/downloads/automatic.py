@@ -175,8 +175,10 @@ def waiting(db: Session, root_id: int) -> int:
     return db.scalar(new) or 0
 
 
-def too_many(db: Session, root: Root) -> bool:
-    return waiting(db, root.id) > MOST_AT_ONCE
+def too_many(db: Session, root: Root) -> int | None:
+    """How many new videos wait for the owner's yes. None while they are few enough to need none."""
+    number = waiting(db, root.id)
+    return number if number > MOST_AT_ONCE else None
 
 
 def switch_on(db: Session, root: Root) -> None:

@@ -35,6 +35,7 @@ import { Folders, isConfirmable } from "../components/Folders";
 import { Heading } from "../components/Heading";
 import { PAUSED_TEXT, PauseButton } from "../components/Progress";
 import { ProviderAccount } from "../components/ProviderAccount";
+import { Reserve } from "../components/Reserve";
 import { isScanning, RootFolder, UNFINISHED } from "../components/RootFolder";
 import { SCHEDULES, TIMING_CHECKS } from "../components/reasons";
 import { optionsOf, Select } from "../components/Select";
@@ -364,6 +365,7 @@ function Providers() {
       <Title>Subtitle providers</Title>
       {error && !data && <Failure problem={error} onRetry={refetch} />}
       {data && <ProviderAccount provider={data} />}
+      {data && data.user_name !== null && <Reserve />}
     </>
   );
 }

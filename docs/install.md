@@ -241,6 +241,26 @@ one folder if you like.
 
 A film or an episode with a missing subtitle now has the button *Search*.
 
+### Let SubMon do it for new videos
+
+Under *Settings*, then *Libraries*, tick *Get subtitles for new videos by itself* at a folder. It is off until you do,
+and counts for videos that come from then on. A new episode has its subtitles without a click, as soon as OpenSubtitles.com
+has one that fits:
+
+- SubMon asks your media server for its newest videos every five minutes, so the server has to know the file first. It
+  then waits until the file has not changed for 15 minutes.
+- It saves a subtitle only when the language and the timing are confirmed. If there is none yet, it tries again after 1,
+  3 and 8 hours, then every day for two weeks, then every week for three months. After a day it asks you about the best
+  one it found.
+- A subtitle that another program put beside the new video is compared with it. SubMon corrects its timing, or replaces it
+  when that cannot be confirmed and another one surely fits. The original is kept, and *Undo* puts it back.
+- When more than 100 new videos come at once in a folder, it asks you first.
+
+*Activity*, then *Downloads*, shows what it got, what it could not find yet and when it tries again.
+
+SubMon leaves 20 downloads of each day for you, and a quarter of them on a small account. You can change that under
+*Settings*, then *Subtitle providers*.
+
 ### When the timing is checked
 
 SubMon compares each subtitle it downloads with the video and moves the text when it comes too early or too late. For
@@ -268,8 +288,8 @@ the new video but was there before it is still counted, and the page says that i
 
 Every text subtitle beside a video has the button *Check timing* on the page of the title, also those that SubMon did
 not save. The check only reads, and says whether the text fits, or by how much it is off. When it is off, *Correct it*
-changes the times in the file, and the text stays as it is. A file in UTF-16 becomes UTF-8. This is the only case in
-which SubMon replaces a file that is there.
+changes the times in the file, and the text stays as it is. A file in UTF-16 becomes UTF-8. SubMon replaces no other
+file that is there, except [beside new videos](#let-submon-do-it-for-new-videos) when you allow that.
 
 SubMon keeps the original beside the new file, under a hidden name such as `.submon-0123abcd.bak`, which media servers
 do not list. *Undo the correction* puts it back, unless the corrected file was changed meanwhile. SubMon never deletes

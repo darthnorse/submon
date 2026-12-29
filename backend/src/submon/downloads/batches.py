@@ -180,6 +180,14 @@ class Batches:
             _let_go(db)
         self._wake()
 
+    def change_reserve(self) -> None:
+        """What was held for the one before may go on now."""
+        with self._sessions.begin() as db:
+            lock_writes(db)
+            held = update(Batch).where(Batch.held_by == "reserve")
+            db.execute(held.values(held_by=None, retry_at=None))
+        self._wake()
+
     def step(self) -> bool:
         """Works on one gap. False when none can be worked on now."""
         if self._stopping.is_set():
@@ -443,6 +451,14 @@ def gap_of(db: Session, download_id: int) -> BatchItem | None:
     )
 
 
+def take_answered(db: Session, row: Download) -> None:
+    """The owner wants to keep this one, which its gap went on without."""
+    item = None if row.batch_item_id is None else db.get(BatchItem, row.batch_item_id)
+    if item and item.download_id is None:
+        item.state, item.download_id = ItemState.TAKEN, row.id
+        item.error_code = item.retry_at = None
+
+
 def try_another(db: Session, item: BatchItem) -> None:
     """Lets a gap wait for the next subtitle."""
     if is_standing(db, item) and is_past_first_day(item, datetime.now(UTC)):
@@ -622,7 +638,7 @@ def _still_open(db: Session, item: _Next) -> BatchItem | None:
         row.state, row.error_code, row.retry_at = ItemState.SKIPPED, "not_missing", None
     elif is_under_way(db, item.media_file_id, item.language, besides=item.id):
         if item.is_standing:
-            row.retry_at = datetime.now(UTC) + _AWAY_AGAIN
+            row.retry_at, row.error_code = datetime.now(UTC) + _AWAY_AGAIN, "under_way"
             return None
         row.state, row.error_code, row.retry_at = ItemState.SKIPPED, "under_way", None
     else:

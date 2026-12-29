@@ -161,13 +161,14 @@ test("a changed profile and changed settings are told in words", () => {
     place: null,
     detail: {
       type: "settings",
-      from: { schedule: "nightly", probe_workers: 2, paused: false, timing_check: "always" },
-      to: { schedule: "manual", probe_workers: 4, paused: true, timing_check: "never" },
+      from: { schedule: "nightly", probe_workers: 2, paused: false, timing_check: "always", reserve: 20 },
+      to: { schedule: "manual", probe_workers: 4, paused: true, timing_check: "never", reserve: 0 },
     },
   });
   expect(settings).toContain("Look for changesEvery night at 04:00, now Only when I ask");
   expect(settings).toContain("Videos read at once2, now 4");
   expect(settings).toContain("PausedNo, now Yes");
+  expect(settings).toContain("Downloads to keep for yourself each day20, now 0");
   expect(settings).toContain("Check the timing of downloadsAlways, now Never");
   const folders = opened({
     kind: "profile_folders_changed",
@@ -217,6 +218,10 @@ test("a saved subtitle says what was done to its timing, and against what", () =
   expect(said).toContain("Swedish");
   expect(said).toContain("Timing corrected: moved 2.5 seconds earlier to match the speech in the video.");
   expect(said).not.toContain("Your answer");
+  expect(said).not.toContain("In place of");
+  expect(opened({ kind, detail: { ...detail, replaced: true } })).toMatch(
+    /In place ofOne whose timing could not be confirmed. It was kept.*WhoSubMon/,
+  );
   const unsure = {
     ...detail,
     ...compared,

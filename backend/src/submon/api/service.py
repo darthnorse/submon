@@ -186,6 +186,11 @@ def _worker(request: Request) -> Worker:
     return service.worker
 
 
+def _downloads(request: Request) -> Downloads:
+    service: Service = request.app.state.service
+    return service.downloads
+
+
 # The default scope would commit after the answer is sent, which could then report what was not stored.
 # Every route shares the limit because it shares this `Depends` object.
 Database = Annotated[Session, Depends(_database, scope="function", max_concurrency=MOST_SESSIONS)]
@@ -202,3 +207,5 @@ Snapshot = Annotated[Session, Depends(_snapshot, scope="function")]
 
 Background = Annotated[Worker, Depends(_worker)]
 """Call `db.commit()` before `wake()`, or the worker may look too early."""
+
+Queue = Annotated[Downloads, Depends(_downloads)]

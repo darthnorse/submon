@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
@@ -7,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from submon.api.errors import ApiError, not_found
 from submon.api.parts import Asked, place_in
-from submon.api.routes.downloads import Queue, download_item
+from submon.api.routes.downloads import download_item
 from submon.api.routes.servers import FreeSessions
 from submon.api.routes.titles import chosen_titles
 from submon.api.schemas import (
@@ -21,11 +22,11 @@ from submon.api.schemas import (
     Page,
     Part,
 )
-from submon.api.service import Snapshot
-from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, ItemState, MediaFile
+from submon.api.service import Queue, Snapshot
+from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, ItemState, MediaFile, Root
 from submon.downloads.batches import MOST_SUBTITLES, MoreMissing, NothingMissing, others_tried
 from submon.downloads.gaps import find_gaps
-from submon.downloads.outcomes import GROUPS, OUTCOME
+from submon.downloads.outcomes import GROUPS, ITS_DOWNLOAD, OUTCOME
 from submon.library.titles import places_of
 
 _MOST_SHOWN = 100
@@ -70,15 +71,17 @@ def start_batch(body: BatchBody, sessions: FreeSessions, downloads: Queue) -> Ba
 
 @router.get("/batches")
 def list_batches(db: Snapshot) -> Page[BatchDetail]:
-    """The newest first. Older ones are left out unless something of them goes on or waits for the owner."""
+    """Those that SubMon fills by itself, then the newest first. Older ones are left out unless something of
+    them goes on or waits for the owner."""
     newest = select(Batch.id).order_by(Batch.id.desc()).limit(_MOST_SHOWN)
-    its = select(BatchItem.batch_id).outerjoin(Download, Download.id == BatchItem.download_id)
+    its = select(BatchItem.batch_id).outerjoin(Download, ITS_DOWNLOAD)
     active = its.where(Download.state.in_(ACTIVE_DOWNLOADS))
     without_download = its.where(
         BatchItem.state.in_((ItemState.WAITING, ItemState.UNSURE)), OUTCOME != "settled"
     )
-    listed = or_(*(Batch.id.in_(ids) for ids in (newest, active, without_download)))
-    rows = db.scalars(select(Batch).where(listed).order_by(Batch.id.desc())).all()
+    is_standing = Batch.root_id.is_not(None)
+    listed = or_(is_standing, *(Batch.id.in_(ids) for ids in (newest, active, without_download)))
+    rows = db.scalars(select(Batch).where(listed).order_by(is_standing.desc(), Batch.id.desc())).all()
     return Page.whole(_details(db, rows))
 
 
@@ -100,23 +103,27 @@ def list_items(
     id: Id,
     db: Snapshot,
     asked: Asked,
-    show: Annotated[Literal["all", "for_you", "saved", "not_saved"], Query()] = "all",
+    show: Annotated[Literal["all", "for_you", "later", "saved", "not_saved"], Query()] = "all",
 ) -> Part[BatchItemDetail]:
-    """In the order in which each gets its first try."""
-    if db.get(Batch, id) is None:
+    """In the order in which each gets its first try. Of a batch that SubMon fills by itself the newest are
+    first, as it has no end."""
+    batch = db.get(Batch, id)
+    if batch is None:
         raise not_found("batch")
+    order = BatchItem.id if batch.root_id is None else BatchItem.id.desc()
+    goes_on = _folder_of(db, batch)[1]
     where: list[ColumnElement[bool]] = [BatchItem.batch_id == id]
     if show != "all":
-        its = select(BatchItem.id).outerjoin(Download, Download.id == BatchItem.download_id)
+        its = select(BatchItem.id).outerjoin(Download, ITS_DOWNLOAD)
         where.append(BatchItem.id.in_(its.where(BatchItem.batch_id == id, OUTCOME.in_(GROUPS[show]))))
     total = db.scalar(select(func.count(BatchItem.id)).where(*where)) or 0
-    skip = asked.start(total, place_in(db, BatchItem.id, [BatchItem.id], *where))
+    skip = asked.start(total, place_in(db, BatchItem.id, [order], *where))
     rows = db.execute(
         select(BatchItem, Download, MediaFile.path, OUTCOME)
         .join(MediaFile, MediaFile.id == BatchItem.media_file_id)
-        .outerjoin(Download, Download.id == BatchItem.download_id)
+        .outerjoin(Download, ITS_DOWNLOAD)
         .where(*where)
-        .order_by(BatchItem.id)
+        .order_by(order)
         .offset(skip)
         .limit(asked.limit)
     ).all()
@@ -132,6 +139,7 @@ def list_items(
                 "language": item.language,
                 "outcome": outcome,
                 "error": item.error_code,
+                "next_try": item.retry_at if goes_on and item.state is ItemState.WAITING else None,
                 "others_tried": others.get(item.id, 0),
                 "download": download and download_item(download),
             }
@@ -148,28 +156,45 @@ def _batch(db: Session, id: int) -> BatchDetail:
     return _details(db, [batch])[0]
 
 
+def _folder_of(db: Session, batch: Batch) -> tuple[str | None, bool]:
+    """The name of the library folder whose new videos it is for, and whether SubMon still goes on there."""
+    root = None if batch.root_id is None else db.get(Root, batch.root_id)
+    return (root.name, root.automatic_since is not None) if root else (None, False)
+
+
+def _held(batch: Batch, counts: dict[str, int], now: datetime) -> tuple[str | None, datetime | None]:
+    # One that is over says nothing about those that are not due yet.
+    lasts = batch.retry_at is not None and batch.retry_at > now
+    if counts["waiting"] or (counts["later"] and lasts):
+        return batch.held_by, batch.retry_at
+    return None, None
+
+
 def _details(db: Session, batches: Sequence[Batch]) -> list[BatchDetail]:
     counted: dict[int, dict[str, int]] = {batch.id: dict.fromkeys(GROUPS, 0) for batch in batches}
     outcomes = (
         select(BatchItem.batch_id, OUTCOME, func.count())
-        .outerjoin(Download, Download.id == BatchItem.download_id)
+        .outerjoin(Download, ITS_DOWNLOAD)
         .where(BatchItem.batch_id.in_(counted))
         .group_by(BatchItem.batch_id, OUTCOME)
     )
     group_of: dict[str, str] = {outcome: group for group, outcomes in GROUPS.items() for outcome in outcomes}
     for id, outcome, number in db.execute(outcomes):
         counted[id][group_of[outcome]] += number
-    return [
-        BatchDetail.model_validate(
-            {
-                **{name: getattr(batch, name) for name in ("id", "title_id", "name", "season", "titles")},
-                "asked_at": batch.asked_at,
-                "counts": counted[batch.id],
-                **{
-                    name: getattr(batch, name) if counted[batch.id]["waiting"] else None
-                    for name in ("held_by", "retry_at")
-                },
-            }
+    now = datetime.now(UTC)
+    details = []
+    for batch in batches:
+        counts = counted[batch.id]
+        held_by, retry_at = _held(batch, counts, now)
+        folder, goes_on = _folder_of(db, batch)
+        details.append(
+            BatchDetail.model_validate(
+                {
+                    **{name: getattr(batch, name) for name in ("id", "title_id", "season", "titles")},
+                    **{"root_id": batch.root_id, "goes_on": goes_on or batch.root_id is None},
+                    **{"name": folder or batch.name, "asked_at": batch.asked_at, "counts": counts},
+                    **{"held_by": held_by, "retry_at": retry_at},
+                }
+            )
         )
-        for batch in batches
-    ]
+    return details

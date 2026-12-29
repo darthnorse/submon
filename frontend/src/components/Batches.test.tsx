@@ -37,6 +37,7 @@ const item = (id: number, outcome: BatchItem["outcome"], values: Partial<BatchIt
   language: "sv",
   outcome,
   error: null,
+  next_try: null,
   others_tried: 0,
   download: null,
   ...values,
@@ -192,4 +193,149 @@ test("a result that was not kept is not said to be missing at the site", async (
     "GET /batches/7/items": () => page(item(1, "nothing_found", { error: "none_left" })),
   });
   await screen.findByText(/has only those that you did not keep/);
+});
+
+const tomorrow = () => new Date(Date.now() + 86_400_000).toISOString();
+const ofFolder = { id: 5, root_id: 1, name: "Films", season: null, titles: 0 };
+
+test("the list that SubMon fills by itself names its folder, and has no end to wait for", async () => {
+  open("?tab=downloads", {
+    "GET /batches": () =>
+      page(batch(ofFolder, { saved: 12, later: 3, for_you: 1 }), batch({ id: 9 }, { waiting: 2 })),
+  });
+  const [first] = await texts();
+  expect(first).toContain("New videos in Films");
+  expect(first).toContain("12 saved, 1 for you to decide, 3 not found yet");
+  expect(first).toContain("SubMon gets these by itself");
+  expect(first).not.toContain("to go");
+  expect(first).not.toContain("Asked for");
+  expect(screen.getAllByRole("button", { name: "Cancel what is left" })).toHaveLength(1);
+});
+
+test("downloads that are kept for the owner hold it up", async () => {
+  open("?tab=downloads", {
+    "GET /batches": () =>
+      page(batch({ ...ofFolder, held_by: "reserve", retry_at: tomorrow() }, { waiting: 2 })),
+  });
+  const [first] = await texts();
+  expect(first).toMatch(/2 to go/);
+  expect(first).toMatch(
+    /What is left for today is kept for you\. SubMon goes on by itself .* at \d\d:\d\d\./,
+  );
+  expect(screen.queryByRole("button", { name: /Cancel/ })).toBeNull();
+});
+
+test("a list that was switched off promises nothing", async () => {
+  open("?tab=downloads", {
+    "GET /batches": () => page(batch({ ...ofFolder, goes_on: false }, { saved: 1, later: 3, waiting: 2 })),
+  });
+  const [first] = await texts();
+  expect(first).toContain("1 saved, 5 not found");
+  expect(first).toContain("switched off");
+  expect(first).not.toContain("to go");
+  expect(screen.getByRole("link", { name: "Libraries" }).getAttribute("href")).toBe("/settings/libraries");
+});
+
+test("what was not found yet says why, and when SubMon tries again", async () => {
+  const next_try = tomorrow();
+  const items = [
+    item(1, "later", { next_try }),
+    item(2, "later", { next_try, error: "none_left" }),
+    item(3, "later", { next_try, error: "title_only" }),
+    item(4, "later", { next_try: "2026-01-01T00:00:00Z", error: "folder_away" }),
+    item(5, "later", { next_try, error: "transient" }),
+    item(6, "asking", { next_try, download: download({ ...question, file_id: 6 }) }),
+    item(7, "later"),
+  ];
+  open("?tab=downloads&batch=5&show=later", {
+    "GET /batches": () => page(),
+    "GET /batches/5": () => [200, batch(ofFolder, { later: 6, for_you: 1 })],
+    "GET /batches/5/items": () => page(...items),
+  });
+  const rows = await texts();
+  const again = /Tries again \d+ \w+ \d{4} at \d\d:\d\d\./;
+  expect(rows[0]).toMatch(/has none for this video yet\./);
+  expect(rows[0]).toMatch(again);
+  expect(rows[1]).toContain("Nothing that OpenSubtitles.com has surely fits.");
+  expect(rows[2]).toContain("only the title in common");
+  expect(rows[3]).toContain("until the folder of this video is available again");
+  expect(rows[3]).toContain("Tries again soon.");
+  expect(rows[4]).toContain("did not answer as it should");
+  expect(rows[4]).not.toContain("Try again");
+  expect(rows[5]).toMatch(/SubMon goes on looking for a better one\. Tries again/);
+  expect(rows[6]).not.toContain("Tries again");
+  expect(screen.getByRole("link", { name: /^Not found yet ?6/ }).getAttribute("aria-current")).toBe("page");
+});
+
+test("only the list of a folder has a part for what is tried again", async () => {
+  open("?tab=downloads&batch=7", {
+    "GET /batches": () => page(),
+    "GET /batches/7": () => [200, batch({}, { saved: 1 })],
+    "GET /batches/7/items": () => page(item(1, "saved")),
+  });
+  await texts();
+  expect(screen.queryByRole("link", { name: /^Not found yet/ })).toBeNull();
+});
+
+const asksAbout = (id: number, name: string, new_videos_waiting: number | null) => ({
+  ...{ id, name, new_videos_waiting },
+  health: "ok",
+});
+
+test.each([
+  ["Get subtitles", true, "SubMon gets the subtitles for the new videos in \u2068Films\u2069."],
+  ["Leave them out", false, "The new videos in \u2068Films\u2069 were left out."],
+])("very many new videos wait for a yes: %s", async (name, get, said) => {
+  let now: number | null = 1240;
+  const sent = open("?tab=downloads", {
+    "GET /batches": () => page(batch({}, { for_you: 2 })),
+    "GET /roots": () => page(asksAbout(1, "Films", now), asksAbout(2, "Shows", null)),
+    "POST /roots/1/new-videos": () => {
+      now = null;
+      return [200, asksAbout(1, "Films", null)];
+    },
+  });
+  const asked = await screen.findByText(/^1,240 new videos in/);
+  expect(asked.textContent).toBe("1,240 new videos in Films. Get their subtitles?");
+  expect(screen.queryByText(/new videos in Shows/)).toBeNull();
+  await screen.findByRole("link", { name: /^Downloads ?3/ });
+  const button = screen.getByRole("button", { name: `${name} in Films` });
+  button.focus();
+  fireEvent.click(button);
+  const answer = await screen.findByText(said);
+  await waitFor(() => expect(document.activeElement).toBe(answer));
+  expect(sent).toEqual([{ method: "POST", path: "/roots/1/new-videos", body: { get } }]);
+  expect(screen.queryByText(/^1,240 new videos in/)).toBeNull();
+});
+
+test("a question about new videos that was answered elsewhere goes", async () => {
+  let now: number | null = 101;
+  open("?tab=downloads", {
+    "GET /batches": () => page(),
+    "GET /roots": () => page(asksAbout(1, "Films", now)),
+    "POST /roots/1/new-videos": () => {
+      now = null;
+      return refusal(409, "nothing_to_accept", "This was answered already.");
+    },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Get subtitles in Films" }));
+  await screen.findByText("This was answered already.");
+  await waitFor(() => expect(screen.queryByText(/new videos in/)).toBeNull());
+});
+
+test("one that took the place of another says so, also when that is undone", async () => {
+  const saved = { state: "saved", path: "Show/1.sv.srt", replaced: true, can_undo: true } as const;
+  let now = download({ ...saved, ended_at: new Date().toISOString() });
+  open("?tab=downloads&batch=5", {
+    "GET /batches": () => page(),
+    "GET /batches/5": () => [200, batch(ofFolder, { saved: 1 })],
+    "GET /batches/5/items": () => page(item(1, "saved", { download: now })),
+    "POST /downloads/3/undo": () => {
+      now = download({ ...saved, state: "undone", can_undo: false });
+      return [200, now];
+    },
+  });
+  await screen.findByText(/took the place of one whose timing could not be confirmed/);
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await screen.findByText(/is again as it was/);
 });

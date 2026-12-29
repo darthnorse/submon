@@ -32,13 +32,18 @@ import { whyNotSaved } from "./reasons";
 import { Tabs } from "./Tabs";
 import { count, plural, when } from "./text";
 
-const leftOf = ({ counts }: Batch) => counts.waiting + counts.working;
+const leftOf = ({ counts, goes_on }: Batch) => (goes_on ? counts.waiting : 0) + counts.working;
+/** Of one that SubMon fills by itself: what no subtitle was found for so far. */
+const notFoundOf = ({ counts, goes_on }: Batch) => counts.later + (goes_on ? 0 : counts.waiting);
+
+const SELDOM = 30_000;
 
 /** Milliseconds until the next look, or false when nothing goes on. What is held up can wait for hours. */
 function paceOf(batches: readonly Batch[] = []): number | false {
   const active = batches.filter((batch) => leftOf(batch) > 0);
-  if (active.length === 0) return false;
-  return active.every(({ held_by, counts }) => held_by && counts.working === 0) ? 30_000 : 3_000;
+  // One that SubMon fills by itself can go on at any time.
+  if (active.length === 0) return batches.some(({ root_id, goes_on }) => root_id && goes_on) && SELDOM;
+  return active.every(({ held_by, counts }) => held_by && counts.working === 0) ? SELDOM : 3_000;
 }
 
 export function useForOwner(): number {
@@ -46,7 +51,7 @@ export function useForOwner(): number {
   return data.reduce((sum, { counts }) => sum + counts.for_you, 0);
 }
 
-/** What was asked for with one press each, the newest first. */
+/** What SubMon gets by itself, then what was asked for with one press each, the newest first. */
 export function Batches() {
   const { data, error, refetch } = useQuery({
     ...batchesQuery,
@@ -61,7 +66,8 @@ export function Batches() {
         <Empty title="No missing subtitles were asked for yet.">
           <p>
             Open a movie or a show, or select some in the <Link to="/library">library</Link>, and get all that
-            they lack with one press.
+            they lack with one press. For new videos SubMon can do it by itself, when you allow that under{" "}
+            <Link to="/settings/libraries">Libraries</Link>.
           </p>
         </Empty>
       ) : (
@@ -82,8 +88,9 @@ export function Batches() {
   );
 }
 
-const Name = ({ batch: { name, season, titles } }: { batch: Batch }) => (
+const Name = ({ batch: { root_id, name, season, titles } }: { batch: Batch }) => (
   <>
+    {root_id !== null && "New videos in "}
     {name ? <bdi>{name}</bdi> : plural(titles, "title")}
     {season !== null && `, ${seasonName(season).toLowerCase()}`}
   </>
@@ -96,13 +103,15 @@ function whyHeld({ held_by, retry_at }: Batch): string | null {
     return `OpenSubtitles.com allows no more downloads for now. SubMon goes on by itself ${at}.`;
   if (held_by === "transient")
     return `OpenSubtitles.com did not answer as it should. SubMon tries again ${at}.`;
+  if (held_by === "reserve") return `What is left for today is kept for you. SubMon goes on by itself ${at}.`;
   return `${whyNotSaved(held_by, null)} The rest waits until then.`;
 }
 
 function State({ batch }: { batch: Batch }) {
-  const { id, asked_at, counts, held_by } = batch;
+  const { id, root_id, goes_on, asked_at, counts, held_by } = batch;
   const left = leftOf(batch);
-  const held = whyHeld(batch);
+  const notFound = notFoundOf(batch);
+  const held = goes_on ? whyHeld(batch) : null;
   const cancelling = useAction(async () => {
     await noteBatch(await ok(api.POST("/api/v1/batches/{id}/cancel", { params: { path: { id } } })));
     forgetBatches();
@@ -111,21 +120,33 @@ function State({ batch }: { batch: Batch }) {
     left > 0 && `${count(left)} to go`,
     counts.saved > 0 && `${count(counts.saved)} saved`,
     counts.for_you > 0 && `${count(counts.for_you)} for you to decide`,
+    notFound > 0 && `${count(notFound)} not found${goes_on ? " yet" : ""}`,
     counts.not_saved > 0 && `${count(counts.not_saved)} not saved`,
   ].filter(Boolean);
   return (
     <>
       <p>
         {told.join(", ")}
-        <span className="quiet block">Asked for {when(asked_at)}</span>
+        <span className="quiet block">
+          {root_id === null
+            ? `Asked for ${when(asked_at)}`
+            : goes_on
+              ? "SubMon gets these by itself, as set for this folder."
+              : "This was switched off for this folder, so SubMon looks for no more."}
+        </span>
       </p>
+      {root_id !== null && (
+        <p>
+          <Link to="/settings/libraries">Libraries</Link>
+        </p>
+      )}
       {held && (
         <div>
           <p>{held}</p>
           <Repair code={held_by} />
         </div>
       )}
-      {counts.waiting > 0 && (
+      {root_id === null && counts.waiting > 0 && (
         <Button busy={cancelling.busy} waiting="Cancelling…" onClick={() => cancelling.start()}>
           Cancel <span className="hidden">what is left</span>
         </Button>
@@ -138,6 +159,7 @@ function State({ batch }: { batch: Batch }) {
 const SHOWN: Record<BatchShow, string> = {
   all: "All",
   for_you: "For you",
+  later: "Not found yet",
   saved: "Saved",
   not_saved: "Not saved",
 };
@@ -181,6 +203,7 @@ export function OneBatch({ id, show }: { id: number; show: BatchShow }) {
   const { counts } = batch;
   const { data } = list;
   const numbers = { ...counts, all: sumOf(counts) };
+  const hasPart = (part: BatchShow) => part !== "later" || batch.root_id !== null;
   return (
     <>
       {back}
@@ -192,7 +215,7 @@ export function OneBatch({ id, show }: { id: number; show: BatchShow }) {
       </div>
       <Tabs
         label="Subtitles"
-        tabs={(Object.keys(SHOWN) as BatchShow[]).map((each) => ({
+        tabs={(Object.keys(SHOWN) as BatchShow[]).filter(hasPart).map((each) => ({
           to: `${toBatch(id)}${each === "all" ? "" : `&show=${each}`}`,
           text: SHOWN[each],
           count: numbers[each],
@@ -254,10 +277,12 @@ function Item({ item, names, isOwn, onTouched }: ItemProps) {
               SubMon also fetched {plural(item.others_tried, "other")}, which fitted no better.
             </p>
           )}
+          {item.next_try && <p>SubMon goes on looking for a better one. {triesAgain(item.next_try)}</p>}
         </div>
       ) : (
         <div>
           <p>{outcomeSaid(item)}</p>
+          {item.next_try && item.outcome === "later" && <p>{triesAgain(item.next_try)}</p>}
           {item.outcome === "failed" && <Repair code={item.error} />}
         </div>
       )}
@@ -278,13 +303,40 @@ const DOUBTS: Record<Doubt, string> = {
 
 const isDoubt = (error: BatchItem["error"]): error is Doubt => error !== null && error in DOUBTS;
 
+const triesAgain = (next: string) => `Tries again ${Date.parse(next) > Date.now() ? when(next) : "soon"}.`;
+
+/** Why SubMon has none so far. It goes on by itself, so that the owner is told to do nothing they need not. */
+function whyNotYet(error: BatchItem["error"]): string {
+  if (isDoubt(error)) return DOUBTS[error];
+  switch (error) {
+    case null:
+      return "OpenSubtitles.com has none for this video yet.";
+    case "none_left":
+      return "Nothing that OpenSubtitles.com has surely fits.";
+    case "under_way":
+      return "Another download is about the same subtitle.";
+    case "folder_away":
+      return AWAY;
+    case "video_changed":
+      return "The video was changed, so SubMon looks at it again first.";
+    case "transient":
+    case "rate_limit":
+    case "permanent":
+      return "OpenSubtitles.com did not answer as it should.";
+    default:
+      return whyNotSaved(error, null);
+  }
+}
+
+const AWAY = "Waits until the folder of this video is available again.";
+
 /** What became of one for which nothing was fetched. */
 function outcomeSaid({ outcome, error }: BatchItem): string {
   switch (outcome) {
     case "waiting":
-      return error === "folder_away"
-        ? "Waits until the folder of this video is available again."
-        : "Waits for its turn.";
+      return error === "folder_away" ? AWAY : "Waits for its turn.";
+    case "later":
+      return whyNotYet(error);
     case "working":
       return "SubMon is working on it.";
     case "unsure":

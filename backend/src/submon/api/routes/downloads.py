@@ -25,7 +25,7 @@ from submon.api.schemas import (
     TimingCheckItem,
     TimingItem,
 )
-from submon.api.service import Service, Snapshot
+from submon.api.service import Queue, Service, Snapshot
 from submon.db.models import (
     ACTIVE_CHECKS,
     ACTIVE_DOWNLOADS,
@@ -38,7 +38,7 @@ from submon.db.models import (
     shown,
 )
 from submon.downloads.checks import CheckRefusal, CheckRefused, can_correct, told_checks
-from submon.downloads.queue import Downloads, Impossible, NotPossible, can_discard
+from submon.downloads.queue import Impossible, NotPossible, can_discard
 from submon.downloads.search import Found, Results
 from submon.names.tags import plain_name
 
@@ -89,14 +89,6 @@ def search_for_file(id: Id, body: SearchBody, results: Searching) -> SearchItem:
         downloads_limit=search.quota.limit if search.quota else None,
         items=[_item(found) for found in search.found],
     )
-
-
-def downloads_of(request: Request) -> Downloads:
-    service: Service = request.app.state.service
-    return service.downloads
-
-
-Queue = Annotated[Downloads, Depends(downloads_of)]
 
 
 @contextmanager
@@ -250,6 +242,7 @@ def download_item(row: Download) -> DownloadItem:
             "detected": row.detected and Detected.model_validate(row.detected),
             "timing": row.sync and TimingItem.model_validate(row.sync),
             "path": shown(os.fsencode(row.saved_path)) if has_file and row.saved_path else None,
+            "replaced": row.replaced,
             "error": row.error_code,
             "retry_at": row.retry_at,
             "asked_at": row.asked_at,

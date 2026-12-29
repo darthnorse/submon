@@ -143,7 +143,7 @@ def test_a_film_gets_all_that_it_lacks(shelf: Shelf) -> None:
     assert {language: item["outcome"] for language, item in done.items()} == {"sv": "saved", "es": "saved"}
     assert set(shelf.beside) == {f"{NAME}.sv.srt", f"{NAME}.es.srt"}
     assert newest(shelf)["counts"] == {
-        **{"waiting": 0, "working": 0, "for_you": 0},
+        **{"waiting": 0, "later": 0, "working": 0, "for_you": 0},
         **{"saved": 2, "not_saved": 0},
     }
     assert shelf.get("/progress")["subtitles"] == 0

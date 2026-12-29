@@ -531,6 +531,8 @@ class Download(Base):
     """In the journal of the library folder. Set before the first change there."""
     saved_path: Mapped[str | None] = mapped_column(FileName)
     """Below the root. Set together with the operation."""
+    replaced: Mapped[bool] = mapped_column(default=False)
+    """There was a subtitle with that name, which the file service kept."""
     undoing: Mapped[bool] = mapped_column(default=False)
     """An undo began and its end was not stored yet."""
     error_code: Mapped[str | None]
@@ -596,7 +598,7 @@ class BatchItem(Base):
 
 
 class TimingCheck(Base):
-    """A subtitle file that the owner wants compared with a video. Kept while a correction can be undone."""
+    """A subtitle file to be compared with a video. Kept while a correction can be undone."""
 
     __tablename__ = "timing_check"
     __table_args__ = (Index(None, "state"), _NEVER_REUSED)

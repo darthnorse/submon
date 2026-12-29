@@ -633,3 +633,22 @@ test("without an answer no other folder is asked for, and none is blamed", async
   expect(alert.textContent).toBe("SubMon cannot be reached. Is it running?");
   expect(asked).toBe(1);
 });
+
+test("very many new videos wait for a yes among what needs a look", async () => {
+  let asked: number | null = 300;
+  const sent = open(overview, {
+    "GET /roots": () => page({ ...root, new_videos_waiting: asked }),
+    "POST /roots/1/new-videos": () => {
+      asked = null;
+      return [200, { ...root, new_videos_waiting: null }];
+    },
+  });
+  const looks = within(await part("Needs a look"));
+  expect((await looks.findByText(/^300 new videos in/)).textContent).toBe(
+    "300 new videos in Films. Get their subtitles?",
+  );
+  expect(looks.queryByText("Nothing right now.")).toBeNull();
+  fireEvent.click(looks.getByRole("button", { name: "Get subtitles in Films" }));
+  await looks.findByText(/^SubMon gets the subtitles/);
+  expect(sent.map(({ body }) => body)).toEqual([{ get: true }]);
+});

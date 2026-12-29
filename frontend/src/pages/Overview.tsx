@@ -26,6 +26,7 @@ import { Incomplete } from "../components/Incomplete";
 import { LanguageBar, SEGMENTS } from "../components/LanguageBar";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Legend } from "../components/Legend";
+import { NewVideos, useNewVideos } from "../components/NewVideos";
 import { NoLanguages, NothingAdded } from "../components/NoLanguages";
 import { useIsNarrow } from "../components/narrow";
 import { ProfileFilter } from "../components/ProfileFilter";
@@ -237,11 +238,13 @@ const LOOKS: Record<Attention["code"], (item: Attention) => { to: string; title:
 
 function NeedsALook({ items }: { items: Numbers["attention"] }) {
   const { data: review, error, refetch } = useQuery(firstOf(reviewQuery("language")));
+  const hasQuestion = useNewVideos().length > 0;
   // One file can be in several tabs, so that their numbers cannot be added up.
   const hasReview = review !== undefined && Object.values(review.counts).some((number) => number > 0);
   return (
     <>
-      {items.length === 0 && review && !hasReview && <p>Nothing right now.</p>}
+      <NewVideos />
+      {items.length === 0 && !hasQuestion && review && !hasReview && <p>Nothing right now.</p>}
       {items.length > 0 && (
         <ul className="lines looks">
           {items.map((item) => {

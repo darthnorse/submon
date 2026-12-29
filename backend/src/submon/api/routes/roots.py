@@ -34,15 +34,16 @@ from submon.api.schemas import (
     Id,
     Link,
     NewRoot,
+    NewVideosAnswer,
     Page,
     RootChange,
     RootItem,
     ScanToAccept,
 )
-from submon.api.service import Background, Database, Files, Snapshot
+from submon.api.service import Background, Database, Files, Queue, Snapshot
 from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Batch, Health, MediaFile, MediaServer, Root, Scan, ScanState
-from submon.downloads.automatic import switch_on
+from submon.downloads.automatic import answer, switch_on, too_many
 from submon.library.folders import Looks, TooSlow
 from submon.library.roots import FolderProblem, WriteProblem, health_of, known_files, without_dots
 from submon.servers.base import Library
@@ -350,6 +351,21 @@ def accept_root(id: Id, body: ScanToAccept, db: Database, worker: Background) ->
     return item
 
 
+@router.post("/roots/{id}/new-videos")
+def answer_new_videos(id: Id, body: NewVideosAnswer, db: Database, downloads: Queue) -> RootItem:
+    """Whether to get subtitles for very many that came at once."""
+    lock_writes(db)
+    root = _get(db, id)
+    if too_many(db, root) is None:
+        raise ApiError(409, "nothing_to_accept", "This was answered already, or there are fewer by now.")
+    answer(db, root, get=body.get)
+    db.flush()
+    [item] = _items(db, [root])
+    db.commit()
+    downloads.wake()
+    return item
+
+
 def _get(db: Session, id: int) -> Root:
     root = db.get(Root, id)
     if root is None:
@@ -466,6 +482,7 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
             exclusions=root.exclusions,
             may_write=root.allowed_place is not None,
             automatic=root.automatic_since is not None,
+            new_videos_waiting=too_many(db, root) if root.automatic_since else None,
             health=root.health,
             health_message=root.health_detail,
             last_complete_scan=root.last_complete_scan,

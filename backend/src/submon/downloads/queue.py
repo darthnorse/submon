@@ -38,6 +38,7 @@ from submon.downloads.batches import (
     is_replacement,
     replaced_by,
     still_wanted,
+    take_answered,
     try_another,
 )
 from submon.downloads.checks import Checks, read_beside
@@ -188,6 +189,10 @@ class Downloads:
             self._thread.join(timeout)
         self._checkers.close_idle()
 
+    def wake(self) -> None:
+        """Something was changed that it may have waited for."""
+        self._wake.set()
+
     def request(self, search_id: str, result_id: str) -> Download:
         """Gives the one there is when the same result was asked for and has not ended. Raises Refused."""
         found = self._results.take(search_id, result_id)
@@ -251,6 +256,8 @@ class Downloads:
                 row.state, row.corrected = DownloadState.SAVING, None
             else:
                 _end(row, DownloadState.REFUSED, "discarded")
+            if answer != "discard":
+                take_answered(db, row)
             db.commit()
         if answer == "discard" and (cancel := self._cancels.get(id)):
             cancel.set()
@@ -567,6 +574,7 @@ class Downloads:
                 if now.question is None and batch_of(db, id) is not None:
                     _require_wanted(db, now, file)
                 now.operation_id, now.saved_path = operation, str(target)
+                now.replaced = before is not None
 
             write_surely(self._sessions, self._stopping, note)
             reserved.append(operation)
@@ -621,7 +629,8 @@ class Downloads:
             gap = gap_of(db, id)
             is_own = row.question is None and gap is not None and is_standing(db, gap)
             actor = Actor.SCHEDULE if is_own else Actor.OWNER
-            db.add(_event(row, EventKind.SUBTITLE_SAVED, about | {"batch": batch_of(db, id)}, actor))
+            about |= {"batch": batch_of(db, id), "replaced": row.replaced}
+            db.add(_event(row, EventKind.SUBTITLE_SAVED, about, actor))
             _end(row, DownloadState.SAVED)
             root = db.get_one(Root, root.id)
             store_subtitles(db, root, listed, told=os.fsencode(path))

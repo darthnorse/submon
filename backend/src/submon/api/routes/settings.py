@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from submon.api.errors import ApiError
 from submon.api.schemas import SettingsChange, SettingsItem
-from submon.api.service import Background, Database
+from submon.api.service import Background, Database, Queue
 from submon.worker.schedule import MOST_LANGUAGE_WORKERS, MOST_PROBE_WORKERS, change_settings, read_settings
 
 router = APIRouter()
@@ -17,7 +17,7 @@ def get_settings(db: Database) -> SettingsItem:
 
 
 @router.patch("/settings")
-def patch_settings(body: SettingsChange, db: Database, worker: Background) -> SettingsItem:
+def patch_settings(body: SettingsChange, db: Database, worker: Background, downloads: Queue) -> SettingsItem:
     try:
         change_settings(db, body.model_dump(exclude_none=True))
     except ValueError as error:
@@ -26,6 +26,8 @@ def patch_settings(body: SettingsChange, db: Database, worker: Background) -> Se
     item = _item(db)
     db.commit()
     worker.wake()
+    if body.reserve is not None:
+        downloads.batches.change_reserve()
     return item
 
 

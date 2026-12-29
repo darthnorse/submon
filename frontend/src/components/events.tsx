@@ -127,6 +127,7 @@ const SETTINGS: { [Name in keyof Settings]?: [label: string, said?: (value: Sett
   language_workers: ["Subtitles checked at once"],
   timing_check: ["Check the timing of downloads", (value) => TIMING_CHECKS[value]],
   paused: ["Paused", (value) => (value ? "Yes" : "No")],
+  reserve: ["Downloads to keep for yourself each day"],
 };
 
 function settingRows(from: Partial<Settings>, to: Partial<Settings>): Row[] {
@@ -175,6 +176,7 @@ interface Saved {
   suggestion?: Timing["suggestion"];
   too_few_lines?: boolean;
   confirmed?: NonNullable<Download["question"]>;
+  replaced?: boolean;
 }
 
 const CONFIRMED: Record<NonNullable<Saved["confirmed"]>, string> = {
@@ -185,7 +187,7 @@ const CONFIRMED: Record<NonNullable<Saved["confirmed"]>, string> = {
 };
 
 function savedRows(saved: Saved, names: Names): Row[] {
-  const { language, timing: verdict, compared_with: reference = null, confirmed } = saved;
+  const { language, timing: verdict, compared_with: reference = null, confirmed, replaced } = saved;
   const { offset = null, scale = null, suggestion = null, too_few_lines = false } = saved;
   const timing = verdict && { verdict, reference, offset, scale, suggestion, too_few_lines };
   return [
@@ -195,6 +197,7 @@ function savedRows(saved: Saved, names: Names): Row[] {
       ? [["Timing", timingSaid(timing)] as Row]
       : []),
     ...(confirmed ? [["Your answer", CONFIRMED[confirmed]] as Row] : []),
+    ...(replaced ? [["In place of", "One whose timing could not be confirmed. It was kept."] as Row] : []),
   ];
 }
 

@@ -3,21 +3,22 @@
 from collections.abc import Mapping
 from typing import Literal
 
-from sqlalchemy import ColumnElement, String, and_, case, exists, literal, type_coerce
+from sqlalchemy import ColumnElement, String, and_, case, exists, literal, or_, type_coerce
 
 from submon.db.models import BatchItem, Coverage, Download, DownloadState, ItemState
 from submon.kinds import CoverageStatus
 
 type Outcome = Literal[
-    "waiting", "working", "asking", "saved", "undone", "refused", "failed",
+    "waiting", "later", "working", "asking", "saved", "undone", "refused", "failed",
     "nothing_found", "unsure", "settled", "skipped", "cancelled",
 ]  # fmt: skip
-"""`unsure`: something was found, but only the owner can say whether it is right. `settled`: it was, and the
-video lacks the language no longer."""
-type Group = Literal["waiting", "working", "for_you", "saved", "not_saved"]
+"""`later`: SubMon tries it again by itself, at a time of its own. `unsure`: something was found, but only the
+owner can say whether it is right. `settled`: it was, and the video lacks the language no longer."""
+type Group = Literal["waiting", "later", "working", "for_you", "saved", "not_saved"]
 
 GROUPS: Mapping[Group, tuple[Outcome, ...]] = {
     "waiting": ("waiting",),
+    "later": ("later",),
     "working": ("working",),
     "for_you": ("asking", "unsure"),
     "saved": ("saved",),
@@ -40,12 +41,29 @@ _TELLING = (
     DownloadState.FAILED,
 )
 
+ITS_DOWNLOAD = or_(
+    Download.id == BatchItem.download_id,
+    and_(
+        BatchItem.download_id.is_(None),
+        *(Download.batch_item_id == BatchItem.id, Download.state == DownloadState.ASKING),
+    ),
+)
+"""The one that it is about now. A gap that SubMon goes on trying by itself has only that with a question."""
+
 OUTCOME: ColumnElement[str] = case(
+    (and_(BatchItem.download_id.is_(None), Download.id.is_not(None)), literal("asking")),
     (
         BatchItem.state == ItemState.TAKEN,
         case((Download.state.in_(_TELLING), type_coerce(Download.state, String)), else_=literal("working")),
     ),
     (and_(BatchItem.state == ItemState.UNSURE, ~_still_lacked), literal("settled")),
+    (
+        and_(
+            *(BatchItem.state == ItemState.WAITING, BatchItem.retry_at.is_not(None)),
+            BatchItem.file_version.is_not(None),
+        ),
+        literal("later"),
+    ),
     else_=type_coerce(BatchItem.state, String),
 )
-"""Needs the item joined with its download, if it has one."""
+"""Needs the item joined with ITS_DOWNLOAD, if there is one."""

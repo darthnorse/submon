@@ -43,6 +43,8 @@ const films = {
   path: "/media/films",
   exclusions: ["Extras"],
   may_write: false,
+  automatic: false,
+  new_videos_waiting: null,
   health: "ok",
   health_message: null,
   last_complete_scan: null,
@@ -57,7 +59,12 @@ const dropped = (id: number, error: string): Root => ({
 });
 
 function open(address: string, answers: Answers): Sent[] {
-  const sent = serve({ "GET /servers": () => page(server), "GET /roots": () => page(films), ...answers });
+  const sent = serve({
+    "GET /servers": () => page(server),
+    "GET /roots": () => page(films),
+    "GET /settings": () => [200, settings],
+    ...answers,
+  });
   show(
     <Routes>
       <Route path="/settings/*" element={<Settings />} />
@@ -66,6 +73,17 @@ function open(address: string, answers: Answers): Sent[] {
   );
   return sent;
 }
+
+const settings = {
+  probe_workers: 4,
+  language_workers: 2,
+  schedule: "nightly",
+  paused: false,
+  timing_check: "always",
+  reserve: 20,
+  most_probe_workers: 16,
+  most_language_workers: 8,
+};
 
 const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
 const type = (label: string, value: string) =>
@@ -434,16 +452,6 @@ test("a server that has folders meanwhile stays, and the question says why", asy
   expect((await question.findByRole("alert")).textContent).toContain("Remove the folders");
 });
 
-const settings = {
-  probe_workers: 4,
-  language_workers: 2,
-  schedule: "nightly",
-  paused: false,
-  timing_check: "always",
-  most_probe_workers: 16,
-  most_language_workers: 8,
-};
-
 test("only changed settings are saved, and a change made meanwhile is kept", async () => {
   const { answer, give } = later();
   const sent = open("reading", {
@@ -784,4 +792,64 @@ test("an account is not removed while it is being stored, nor stored while it is
   await screen.findByText("The account was removed.");
   expect(screen.getByLabelText<HTMLInputElement>("User name").value).toBe("");
   expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe("");
+});
+
+const BY_ITSELF = "Get subtitles for new videos by itself";
+const hintOf = (field: HTMLElement) =>
+  document.getElementById(field.getAttribute("aria-describedby") ?? "")?.textContent;
+
+test("subtitles for new videos are off, and need the permission to save", async () => {
+  let now: Root = films;
+  const sent = open("libraries", {
+    "GET /roots": () => page(now),
+    "PATCH /roots/1": ({ body }) => {
+      now = { ...now, ...(body as Partial<Root>) };
+      if (!now.may_write) now = { ...now, automatic: false };
+      return [200, now];
+    },
+  });
+  const itself = await screen.findByRole<HTMLInputElement>("checkbox", { name: BY_ITSELF });
+  const mayWrite = screen.getByRole<HTMLInputElement>("checkbox", { name: "SubMon may save subtitles here" });
+  expect([itself.checked, itself.disabled]).toEqual([false, true]);
+  expect(hintOf(itself)).toBe("SubMon has to be allowed to save subtitles here first.");
+  fireEvent.click(mayWrite);
+  await waitFor(() => expect(itself.disabled).toBe(false));
+  expect(hintOf(itself)).toMatch(/come from now on.*wrong timing.*original is kept/);
+  fireEvent.click(itself);
+  await waitFor(() => expect(sent.at(-1)?.body).toEqual({ automatic: true }));
+  await waitFor(() => expect(itself.checked).toBe(true));
+  await waitFor(() => expect(screen.queryByText("One moment…")).toBeNull());
+  fireEvent.click(mayWrite);
+  await waitFor(() => expect([itself.checked, itself.disabled]).toEqual([false, true]));
+});
+
+const account = { problem: null, user_name: "ann", vip: false } as Provider;
+
+test("downloads are kept for the owner, as many as they say", async () => {
+  let now = settings;
+  const sent = open("providers", {
+    "GET /providers/opensubtitles": () => [200, account],
+    "GET /settings": () => [200, now],
+    "PATCH /settings": ({ body }) => {
+      now = { ...now, ...body };
+      return [200, now];
+    },
+  });
+  const kept = await screen.findByLabelText<HTMLSelectElement>("Downloads to keep for yourself each day");
+  expect([kept.value, kept.options[0]?.text]).toEqual(["20", "None"]);
+  expect(hintOf(kept)).toContain("a quarter");
+  fireEvent.change(kept, { target: { value: "0" } });
+  await screen.findByText("Saved");
+  expect(sent.map(({ body }) => body)).toEqual([{ reserve: 0 }]);
+  expect(kept.value).toBe("0");
+});
+
+test("a number that is not offered is shown as it is stored", async () => {
+  open("providers", {
+    "GET /providers/opensubtitles": () => [200, account],
+    "GET /settings": () => [200, { ...settings, reserve: 35 }],
+  });
+  const kept = await screen.findByLabelText<HTMLSelectElement>("Downloads to keep for yourself each day");
+  expect(kept.value).toBe("35");
+  expect([...kept.options].map(({ value }) => Number(value)).slice(3, 6)).toEqual([20, 35, 50]);
 });

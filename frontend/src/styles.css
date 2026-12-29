@@ -105,6 +105,7 @@ main:focus,
 .reason:focus,
 .download > :focus,
 .timing > :focus,
+.new-videos > :focus,
 .titles:focus,
 .picks:focus,
 h1:focus,
@@ -1996,6 +1997,32 @@ button[aria-expanded="true"]::before {
 }
 .batch {
   margin-bottom: 18px;
+}
+.new-videos > section {
+  padding-block: 14px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.new-videos > section > * + * {
+  margin-top: 8px;
+}
+.new-videos > [role="status"]:not(:empty) {
+  margin-bottom: 14px;
+}
+.reserve {
+  margin-top: 26px;
+}
+.reserve .field {
+  flex-wrap: wrap;
+}
+.reserve > * + *,
+.reserve .hinted > .quiet {
+  margin-top: 8px;
+  max-width: 44rem;
+}
+.tick + .quiet {
+  max-width: 44rem;
+  margin-top: 4px;
 }
 .batch > * + * {
   margin-top: 10px;

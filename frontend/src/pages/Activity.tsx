@@ -8,6 +8,7 @@ import {
   forget,
   isChanging,
   progressQuery,
+  rootsQuery,
   type Scan,
   scansQuery,
 } from "../api";
@@ -21,6 +22,7 @@ import { DOWNLOADS } from "../components/GetMissing";
 import { Heading } from "../components/Heading";
 import { useLanguageNames } from "../components/LanguageTag";
 import { Gap, LongList } from "../components/LongList";
+import { NewVideos, useNewVideos } from "../components/NewVideos";
 import { Path } from "../components/Path";
 import { Progress, ScanNow } from "../components/Progress";
 import { rowOf, useLongList } from "../components/parts";
@@ -46,12 +48,16 @@ export default function Activity() {
   const isHistory = filters.tab === "history";
   const isDownloads = filters.tab === "downloads";
   const batch = numberIn(filters.batch);
-  const forOwner = useForOwner();
+  const forOwner = useForOwner() + useNewVideos().length;
   const { data: progress } = useQuery(progressQuery);
   const changedAt = progress?.changedAt ?? 0;
   useEffect(() => {
     if (changedAt) forget({ queryKey: ["activity"] }, { queryKey: ["scans"] });
   }, [changedAt]);
+  const endedAt = progress?.endedAt ?? 0;
+  useEffect(() => {
+    if (endedAt) forget(rootsQuery);
+  }, [endedAt]);
   const isBusy = progress !== undefined && isChanging(progress);
   return (
     <>
@@ -87,7 +93,10 @@ export default function Activity() {
       ) : batch ? (
         <OneBatch key={batch} id={batch} show={isShow(filters.show) ? filters.show : "all"} />
       ) : (
-        <Batches />
+        <>
+          <NewVideos />
+          <Batches />
+        </>
       )}
     </>
   );

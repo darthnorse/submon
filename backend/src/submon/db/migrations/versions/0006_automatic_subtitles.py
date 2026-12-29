@@ -23,3 +23,7 @@ def upgrade() -> None:
         sa.Column("is_automatic", sa.Boolean(), server_default=sa.text("0"), nullable=False),
     )
     op.add_column("timing_check", sa.Column("corrected_by", sa.String(length=8), nullable=True))
+    op.add_column(
+        "download",
+        sa.Column("replaced", sa.Boolean(), server_default=sa.text("0"), nullable=False),
+    )

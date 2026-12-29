@@ -98,4 +98,11 @@ When the text is in another language, the timing does not fit or the file is no 
 
 The release that a subtitle was made for only decides which one is tried first. Its timing says more than a name.
 
+The same holds for what SubMon gets by itself for new videos, with these differences:
+
+- It never saves anything that is not confirmed, and asks only after a day without success, about the best it found. It goes on looking meanwhile, and takes the question back when it finds one that is sure.
+- It tries again after 1, 3 and 8 hours, then daily for two weeks, then weekly until three months have passed. After the first day it fetches one subtitle for each try, and never one that was tried before.
+- A text subtitle that another program put beside a new video is compared with it. A confirmed correction is made. One that cannot be confirmed is replaced only by one whose timing is confirmed against the same video, and stays otherwise. The original is kept in both cases, and Undo puts it back.
+- What the owner undid is left alone from then on, for that video and language.
+
 Where no result is good enough nothing is fetched, and the owner is told why and asked to choose. A result that the owner discarded or undid is not taken again for the same video.

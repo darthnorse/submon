@@ -43,11 +43,13 @@ export const batch = (
   name: "Show",
   season: 2,
   titles: 1,
+  root_id: null,
+  goes_on: true,
   asked_at: "2026-12-28T01:00:00Z",
   held_by: null,
   retry_at: null,
   ...values,
-  counts: { waiting: 0, working: 0, for_you: 0, saved: 0, not_saved: 0, ...counts },
+  counts: { waiting: 0, later: 0, working: 0, for_you: 0, saved: 0, not_saved: 0, ...counts },
 });
 
 const GOES_ON = ["waiting", "fetching", "checking", "asking", "saving"];
@@ -65,6 +67,7 @@ export const download = (values: Partial<Download> = {}): Download => ({
   detected: null,
   timing: null,
   path: null,
+  replaced: false,
   error: null,
   retry_at: null,
   asked_at: "2026-12-27T12:00:00Z",

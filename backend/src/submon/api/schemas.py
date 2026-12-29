@@ -310,6 +310,11 @@ class RootChange(BaseModel):
         return self
 
 
+class NewVideosAnswer(BaseModel):
+    get: StrictBool
+    """False leaves out all that are there now."""
+
+
 class ScanItem(BaseModel):
     id: int
     root_id: int
@@ -350,6 +355,8 @@ class RootItem(BaseModel):
     """SubMon may save subtitles in it."""
     automatic: bool
     """It gets them for new videos by itself."""
+    new_videos_waiting: int | None
+    """So many came at once that the owner is asked whether to get their subtitles. Null when not asked."""
     health: Health
     health_message: str | None
     last_complete_scan: datetime | None
@@ -1062,7 +1069,7 @@ class TimingCheckBody(BaseModel):
 
 
 class TimingCheckItem(BaseModel):
-    """A subtitle file compared with a video, as the owner asked for."""
+    """A subtitle file compared with a video."""
 
     id: int
     file_id: int
@@ -1102,6 +1109,9 @@ class DownloadItem(BaseModel):
     timing: TimingItem | None
     path: str | None
     """Below the library folder, once it was saved."""
+    replaced: bool
+    """It took the place of a subtitle whose timing could not be confirmed. That one was kept, and Undo puts
+    it back."""
     error: Problem | None
     """Why it was refused or failed. `folder_away` while it is `checking` or `saving`: SubMon waits for the
     folder, for a day at most. It can be discarded meanwhile."""
@@ -1163,6 +1173,8 @@ class BatchBody(GapsBody):
 
 class BatchCounts(BaseModel):
     waiting: int
+    later: int
+    """Nothing sure was found yet. SubMon tries these again by itself, each at its `next_try`."""
     working: int
     for_you: int
     """Those with a question, and those for which only something doubtful was found."""
@@ -1174,9 +1186,13 @@ class BatchDetail(BaseModel):
     id: int
     title_id: int | None
     name: str | None
-    """Of the title, when it is about one."""
+    """Of the title, when it is about one, or of the library folder."""
     season: int | None
     titles: int
+    root_id: int | None
+    """The library folder for whose new videos SubMon fills this one by itself. It cannot be cancelled."""
+    goes_on: bool
+    """False once the owner switched that off."""
     asked_at: datetime
     counts: BatchCounts
     held_by: Problem | Literal["reserve"] | None
@@ -1194,6 +1210,8 @@ class BatchItemDetail(BaseModel):
     outcome: Outcome
     error: Problem | Doubt | Literal["not_missing", "under_way", "none_left"] | None
     """Why it was skipped or failed, why it still waits, or what is doubtful about the best that was found."""
+    next_try: datetime | None
+    """When SubMon tries it again by itself, also while the owner is asked."""
     others_tried: int
     """Subtitles that were fetched for it and fitted no better than the one in `download`."""
     download: DownloadItem | None

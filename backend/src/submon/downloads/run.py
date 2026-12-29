@@ -45,7 +45,7 @@ type CheckProblem = (
     | Literal["picture", "subtitle_changed", "subtitle_unreadable", "video_changed", "folder_away"]
     | Literal["interrupted", "unexpected", "unfinished_changes"]
 )
-"""Why a check of the timing that the owner asked for ended without an answer."""
+"""Why a check of the timing of a file that was there ended without an answer."""
 
 _LONGEST_LINE = 5_000
 _MOST_CUES = 20_000

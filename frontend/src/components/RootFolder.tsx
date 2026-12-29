@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
 import {
   type ApiProblem,
@@ -79,6 +79,11 @@ export function RootFolder({ root, onRemoved }: Props) {
     );
     await askAgain(rootsQuery);
   });
+  const automating = useAction(async (automatic: boolean) => {
+    await ok(api.PATCH("/api/v1/roots/{id}", { params: { path: { id } }, body: { automatic } }));
+    await askAgain(rootsQuery);
+  });
+  const hint = useId();
   const accepting = useAccepting();
   const state = stateOf(root);
 
@@ -138,8 +143,26 @@ export function RootFolder({ root, onRemoved }: Props) {
         />
         SubMon may save subtitles here
       </label>
-      {allowing.busy && <p role="status">One moment…</p>}
       {allowing.problem && <Failure problem={allowing.problem} />}
+      <div>
+        <label className="tick">
+          <input
+            type="checkbox"
+            checked={root.automatic !== automating.busy}
+            disabled={!root.may_write}
+            aria-describedby={hint}
+            onChange={({ target }) => automating.start(target.checked)}
+          />
+          Get subtitles for new videos by itself
+        </label>
+        <p id={hint} className="quiet">
+          {root.may_write
+            ? "For videos that come from now on. SubMon gets what they lack. A subtitle with a wrong timing beside them is corrected or replaced, and its original is kept."
+            : "SubMon has to be allowed to save subtitles here first."}
+        </p>
+      </div>
+      {(allowing.busy || automating.busy) && <p role="status">One moment…</p>}
+      {automating.problem && <Failure problem={automating.problem} />}
       {scanning.problem && <Failure problem={scanning.problem} />}
       {accepting.problem && !accepting.shown && <Failure problem={accepting.problem} />}
       <div className="buttons">

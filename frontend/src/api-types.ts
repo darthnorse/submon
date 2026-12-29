@@ -285,6 +285,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/roots/{id}/new-videos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer New Videos
+         * @description Whether to get subtitles for very many that came at once.
+         */
+        post: operations["answer_new_videos_api_v1_roots__id__new_videos_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scans": {
         parameters: {
             query?: never;
@@ -1013,7 +1033,8 @@ export interface paths {
         };
         /**
          * List Batches
-         * @description The newest first. Older ones are left out unless something of them goes on or waits for the owner.
+         * @description Those that SubMon fills by itself, then the newest first. Older ones are left out unless something of
+         *     them goes on or waits for the owner.
          */
         get: operations["list_batches_api_v1_batches_get"];
         put?: never;
@@ -1071,7 +1092,8 @@ export interface paths {
         };
         /**
          * List Items
-         * @description In the order in which each gets its first try.
+         * @description In the order in which each gets its first try. Of a batch that SubMon fills by itself the newest are
+         *     first, as it has no end.
          */
         get: operations["list_items_api_v1_batches__id__items_get"];
         put?: never;
@@ -1261,6 +1283,8 @@ export interface components {
         BatchCounts: {
             /** Waiting */
             waiting: number;
+            /** Later */
+            later: number;
             /** Working */
             working: number;
             /** For You */
@@ -1282,13 +1306,18 @@ export interface components {
             season: number | null;
             /** Titles */
             titles: number;
+            /** Root Id */
+            root_id: number | null;
+            /** Goes On */
+            goes_on: boolean;
             /**
              * Asked At
              * Format: date-time
              */
             asked_at: string;
             counts: components["schemas"]["BatchCounts"];
-            held_by: components["schemas"]["Problem"] | null;
+            /** Held By */
+            held_by: components["schemas"]["Problem"] | "reserve" | null;
             /** Retry At */
             retry_at: string | null;
         };
@@ -1306,6 +1335,8 @@ export interface components {
             outcome: components["schemas"]["Outcome"];
             /** Error */
             error: components["schemas"]["Problem"] | components["schemas"]["Doubt"] | ("not_missing" | "under_way" | "none_left") | null;
+            /** Next Try */
+            next_try: string | null;
             /** Others Tried */
             others_tried: number;
             download: components["schemas"]["DownloadItem"] | null;
@@ -1400,6 +1431,8 @@ export interface components {
             timing: components["schemas"]["TimingItem"] | null;
             /** Path */
             path: string | null;
+            /** Replaced */
+            replaced: boolean;
             error: components["schemas"]["Problem"] | null;
             /** Retry At */
             retry_at: string | null;
@@ -1921,6 +1954,11 @@ export interface components {
             /** Root Id */
             root_id: number;
         };
+        /** NewVideosAnswer */
+        NewVideosAnswer: {
+            /** Get */
+            get: boolean;
+        };
         /**
          * OnServer
          * @description What SubMon knows of a subtitle that only the media server has.
@@ -1928,7 +1966,7 @@ export interface components {
          */
         OnServer: "waiting" | "right" | "wrong_timing" | "unconfirmed" | "wrong_language" | "unreadable" | "beside";
         /** @enum {string} */
-        Outcome: "waiting" | "working" | "asking" | "saved" | "undone" | "refused" | "failed" | "nothing_found" | "unsure" | "settled" | "skipped" | "cancelled";
+        Outcome: "waiting" | "later" | "working" | "asking" | "saved" | "undone" | "refused" | "failed" | "nothing_found" | "unsure" | "settled" | "skipped" | "cancelled";
         /** OverviewItem */
         OverviewItem: {
             /** Languages */
@@ -2220,7 +2258,7 @@ export interface components {
          * @enum {string}
          */
         ProbeState: "pending" | "ok" | "partial" | "failed";
-        Problem: components["schemas"]["Unusable"] | components["schemas"]["SaveProblem"] | components["schemas"]["RefusalCode"] | ("video_changed" | "folder_away" | "not_allowed" | "name_too_long" | "discarded" | "not_wanted") | "another_tried" | ("interrupted" | "unexpected" | "transient" | "rate_limit" | "permanent");
+        Problem: components["schemas"]["Unusable"] | components["schemas"]["SaveProblem"] | components["schemas"]["RefusalCode"] | ("video_changed" | "folder_away" | "not_allowed" | "name_too_long" | "discarded" | "not_wanted") | ("another_tried" | "changed_since") | ("interrupted" | "unexpected" | "transient" | "rate_limit" | "permanent");
         /** ProfileChange */
         ProfileChange: {
             /** Rules */
@@ -2415,6 +2453,8 @@ export interface components {
             exclusions?: string[] | null;
             /** May Write */
             may_write?: boolean | null;
+            /** Automatic */
+            automatic?: boolean | null;
             /** Shown Path */
             shown_path?: string | null;
             /**
@@ -2452,6 +2492,10 @@ export interface components {
             exclusions: string[];
             /** May Write */
             may_write: boolean;
+            /** Automatic */
+            automatic: boolean;
+            /** New Videos Waiting */
+            new_videos_waiting: number | null;
             health: components["schemas"]["Health"];
             /** Health Message */
             health_message: string | null;
@@ -2683,6 +2727,8 @@ export interface components {
             /** Paused */
             paused?: boolean | null;
             timing_check?: components["schemas"]["TimingCheck"] | null;
+            /** Reserve */
+            reserve?: number | null;
         };
         /** SettingsItem */
         SettingsItem: {
@@ -2694,6 +2740,8 @@ export interface components {
             /** Paused */
             paused: boolean;
             timing_check: components["schemas"]["TimingCheck"];
+            /** Reserve */
+            reserve: number;
             /** Most Probe Workers */
             most_probe_workers: number;
             /** Most Language Workers */
@@ -2777,7 +2825,7 @@ export interface components {
         };
         /**
          * TimingCheckItem
-         * @description A subtitle file compared with a video, as the owner asked for.
+         * @description A subtitle file compared with a video.
          */
         TimingCheckItem: {
             /** Id */
@@ -3639,6 +3687,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ScanToAccept"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RootItem"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    answer_new_videos_api_v1_roots__id__new_videos_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewVideosAnswer"];
             };
         };
         responses: {
@@ -5263,7 +5346,7 @@ export interface operations {
     list_items_api_v1_batches__id__items_get: {
         parameters: {
             query?: {
-                show?: "all" | "for_you" | "saved" | "not_saved";
+                show?: "all" | "for_you" | "later" | "saved" | "not_saved";
                 skip?: number;
                 limit?: number;
                 /** @description A row of the list. While it is there, `skip` means nothing. */

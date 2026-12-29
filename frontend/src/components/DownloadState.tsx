@@ -72,6 +72,9 @@ export function DownloadState({ download, names, isOwn, onTouched, onChanged }: 
           {download.timing && <p>{timingSaid(download.timing)}</p>}
           {languageSaid(download, names.of) && <p>{languageSaid(download, names.of)}</p>}
           {isRarelyKnown(language) && <p>{RARELY_KNOWN}</p>}
+          {download.replaced && (
+            <p>It took the place of one whose timing could not be confirmed. Undo puts that one back.</p>
+          )}
         </>
       )}
       {(state === "refused" || state === "failed") && <Repair code={download.error} />}
@@ -134,7 +137,12 @@ function Said({ download }: { download: Download }) {
         </>
       );
     case "undone":
-      return <>Undone. {path && <Path>{parted(path)[1]}</Path>} was removed.</>;
+      return (
+        <>
+          Undone. {path && <Path>{parted(path)[1]}</Path>}{" "}
+          {download.replaced ? "is again as it was." : "was removed."}
+        </>
+      );
     default:
       return `No ${name} subtitle was saved. ${error ? whyNotSaved(error, retry_at) : ""}`;
   }
