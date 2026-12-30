@@ -7,7 +7,7 @@ import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Literal, get_args
 
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
@@ -17,7 +17,7 @@ from submon.db.models import Download, Health, MediaFile, Root, TimingCheck
 from submon.downloads import run
 from submon.downloads.run import Ended
 from submon.kinds import Form
-from submon.library.roots import health_of, known_files
+from submon.library.roots import WriteProblem, health_of, known_files
 from submon.library.tracks import path_in
 from submon.library.walk import NotAsSeen, Seen
 from submon.names.subtitle import suggest_name
@@ -160,6 +160,10 @@ def begin_undo(
 
     write_surely(sessions, stopping, begin)
     return root.id, folder, allowed, operation
+
+
+OF_THE_FOLDER = ("folder_away", "not_allowed", *get_args(WriteProblem.__value__))
+"""Problems of a library folder or of one in it, which say nothing about a video or its subtitles."""
 
 
 def told[Code: str](problem: Code) -> Code | Literal["not_allowed"]:

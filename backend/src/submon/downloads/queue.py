@@ -162,7 +162,7 @@ class Downloads:
         )
         """They wait for all that the owner asked for one by one."""
         self.automatic = Automatic(sessions, self.checks, self._stopping)
-        self.older = Older(sessions, self._stopping)
+        self.older = Older(sessions, files, self._stopping)
         self.on_server = ServerSubtitles(
             *(sessions, self._checkers.detect, self._stopping),
             interrupt=self._wake,
@@ -314,17 +314,18 @@ class Downloads:
     def work_off(self) -> None:
         """Does all that waits. For tests, which have no thread."""
         self._wake.clear()
-        while (
-            self._step()
-            or self.checks.step()
-            or self.batches.step()
-            or self.automatic.step()
+        while self._step() or self.checks.step() or self.batches.step() or self._step_by_itself():
+            self._wake.clear()
+        self._tidy()
+
+    def _step_by_itself(self) -> bool:
+        """What nobody asked for. New videos go before those that were there before."""
+        return (
+            self.automatic.step()
             or self.on_server.step()
             or self.batches.step(older=True)
             or self.older.step()
-        ):
-            self._wake.clear()
-        self._tidy()
+        )
 
     def recover(self) -> None:
         """What was interrupted when SubMon last ended. Before the first step."""
@@ -392,9 +393,7 @@ class Downloads:
                     continue
                 # Before what can go on for days in a large library.
                 self._tidy()
-                if self.automatic.step() or self.on_server.step():
-                    continue
-                if self.batches.step(older=True) or self.older.step():
+                if self._step_by_itself():
                     continue
                 pause = self.batches.seconds_until_next(_TRY_AGAIN)
             except Exception as error:

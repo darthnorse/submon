@@ -2,9 +2,9 @@
 
 import os
 import shutil
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 import pytest
@@ -33,12 +33,13 @@ from submon.db.models import (
     TimingCheck,
 )
 from submon.downloads import accounts, automatic, older
+from submon.downloads.permission import LibraryFiles
 from submon.downloads.standing import next_try, scan_beside
 from submon.kinds import Form
 from submon.library.scan import run_scan
-from submon.providers.base import Quota
+from submon.providers.base import FailureKind, ProviderFailure, Quota
 from submon.worker.schedule import change_settings, request_scan
-from test_automatic import SAVED, later, offer, replace_video, say, states, wants, work
+from test_automatic import SAVED, failing, later, offer, replace_video, say, states, wants, work
 from test_automatic import scan as run_scans
 
 __all__ = ["say"]
@@ -46,6 +47,10 @@ __all__ = ["say"]
 
 @pytest.fixture(autouse=True)
 def on(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    switch_both_on(shelf, monkeypatch)
+
+
+def switch_both_on(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
     """Both were switched on an hour ago. The film came ten days ago and lacks only Swedish."""
     monkeypatch.setattr(older, "_LOOK_AGAIN", 0.0)
     wants(shelf, "sv")
@@ -191,11 +196,10 @@ def with_rows(shelf: Shelf) -> None:
     with sessions_of(shelf.client).begin() as db:
         batch = db.scalars(select(Batch).where(Batch.is_older)).one()
         for file in files:
-            db.add(BatchItem(batch_id=batch.id, media_file_id=file, language="sv", file_version=1))
+            version = db.get_one(MediaFile, file).version
+            db.add(BatchItem(batch_id=batch.id, media_file_id=file, language="sv", file_version=version))
         db.flush()
         items = db.scalars(select(BatchItem).order_by(BatchItem.id)).all()
-        for item in items:
-            item.file_version = db.get_one(MediaFile, item.media_file_id).version
         for item in items[1:]:
             item.first_try, item.tries, item.retry_at = now, 1, now + timedelta(days=30)
         db.add(
@@ -418,6 +422,83 @@ def test_new_ones_that_are_held_hold_the_older_ones_too(shelf: Shelf) -> None:
     assert held(shelf) == {True: "reserve", False: "reserve"}
 
 
+def is_full(monkeypatch: pytest.MonkeyPatch, *, below: str = "") -> Callable[[], None]:
+    """Until the answer is called."""
+    real = LibraryFiles.why_not_savable
+    full = [True]
+
+    def why(self: LibraryFiles, root: int, folder: Path, allowed: Path, target: PurePath) -> Any:
+        if full[0] and str(target).startswith(below):
+            return "disk_full"
+        return real(self, root, folder, allowed, target)
+
+    monkeypatch.setattr(LibraryFiles, "why_not_savable", why)
+    return lambda: full.__setitem__(0, False)
+
+
+def look_at_folders_again(shelf: Shelf) -> None:
+    service_of(shelf.client).downloads.older._folders_not_before.clear()
+
+
+def test_a_full_disk_stops_its_folder_and_costs_no_try(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    names = ["One", "Two", "Three"]
+    for n, name in enumerate(names):
+        another(shelf, name, 3 + n)
+    has_room = is_full(monkeypatch)
+    work(shelf)
+    assert [(row.error_code, row.tries) for row in rows(shelf)] == [("disk_full", 0)]
+    has_room()
+    look_at_folders_again(shelf)
+    later(shelf, 24)
+    assert saved(shelf, [NAME, *names]) == {NAME, *names}
+
+
+def test_one_folder_in_it_that_cannot_be_written_does_not_stop_the_rest(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    another(shelf, "Closed", 2)
+    another(shelf, "Closed too", 3)
+    is_full(monkeypatch, below="Closed")
+    work(shelf)
+    assert set(shelf.beside) == {SAVED}
+
+
+def test_a_folder_that_leads_elsewhere_stops_it(shelf: Shelf) -> None:
+    another(shelf, "Next", 20)
+    moved = shelf.films.with_name("moved")
+    shelf.films.rename(moved)
+    shelf.films.symlink_to(moved)
+    work(shelf)
+    assert [(row.error_code, row.tries) for row in rows(shelf)] == [("not_allowed", 0)]
+
+
+def test_a_file_that_cannot_be_had_makes_room_for_the_next(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    offer(shelf, "a", "b")
+    failing(shelf, monkeypatch, {"a": FailureKind.PERMANENT})
+    work(shelf)
+    assert set(shelf.beside) == {SAVED}
+
+
+def test_a_site_that_refuses_every_search_is_no_answer(shelf: Shelf) -> None:
+    for n in range(4):
+        another(shelf, f"Film {n}", 20 + n)
+    shelf.site.failure = ProviderFailure(FailureKind.PERMANENT, "answered 400")
+    service_of(shelf.client).downloads.work_off()
+    assert [(row.error_code, row.tries) for row in rows(shelf)] == [("permanent", 0), (None, 0)]
+    shelf.site.failure = None
+    later(shelf, 25)
+    assert set(shelf.beside) == {SAVED}
+
+
+def test_all_are_counted_while_the_first_switch_is_off(shelf: Shelf) -> None:
+    offer(shelf)
+    dated(shelf, another(shelf, "New", 0), 0.02)
+    work(shelf)
+    assert switch(shelf, automatic=False)["older_lacking"] == 2
+
+
 def test_a_disk_that_is_away_stops_its_folder(shelf: Shelf) -> None:
     names = [f"Film {n}" for n in range(4)]
     for n, name in enumerate(names):
@@ -430,6 +511,7 @@ def test_a_disk_that_is_away_stops_its_folder(shelf: Shelf) -> None:
     assert [row.error_code for row in rows(shelf)] == ["folder_away", None]
     assert (folder / "Elsewhere" / "Elsewhere.sv.srt").exists()
     away.rename(shelf.films)
+    look_at_folders_again(shelf)
     later(shelf, 1)
     assert saved(shelf, [NAME, *names]) == {NAME, *names}
 

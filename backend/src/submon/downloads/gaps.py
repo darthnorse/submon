@@ -37,6 +37,10 @@ from submon.providers.base import MediaKind
 IS_GAP = Coverage.status == CoverageStatus.MISSING, Profile.count_text, MediaFile.missing_since.is_(None)
 
 
+CAN_BE_SEARCHED = or_(MediaTitle.kind == TitleKind.MOVIE, MediaFileTitle.episode_id.is_not(None))
+"""The server says what the video is."""
+
+
 @dataclass(frozen=True)
 class Gap:
     media_file_id: int
@@ -67,7 +71,7 @@ def find_gaps(
     elif season is not None:
         is_known = Episode.season == season
     else:
-        is_known = or_(MediaTitle.kind == TitleKind.MOVIE, Episode.id.is_not(None))
+        is_known = CAN_BE_SEARCHED
     found = (
         select(
             Coverage.media_file_id, Coverage.language, Coverage.required, Root.allowed_place, MediaTitle.kind

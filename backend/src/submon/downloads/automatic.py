@@ -30,6 +30,7 @@ from submon.downloads.standing import (
     IS_ON,
     IS_TAKEN_UP,
     add_gap,
+    has_row,
     is_read,
     scan_beside,
     standing_batch,
@@ -192,26 +193,14 @@ def answer(db: Session, root: Root, *, get: bool) -> None:
 def _uncovered(db: Session) -> list[tuple[int, str, int | None]]:
     """Gaps of videos that were taken up and that no standing batch has for the same video. Also a language
     whose only subtitle is to be replaced, with that."""
-    has_item = (
-        select(BatchItem.id)
-        .join(Batch, Batch.id == BatchItem.batch_id)
-        .where(
-            *(Batch.root_id == MediaFile.root_id, ~Batch.is_older),
-            BatchItem.media_file_id == MediaFile.id,
-            BatchItem.language == Coverage.language,
-            BatchItem.file_version == MediaFile.version,
-            # One that was filled can be open again.
-            BatchItem.state != ItemState.SKIPPED,
-        )
-        .exists()
-    )
+    is_new = ~has_row(older=False)
     rows = db.execute(
         with_profile(select(MediaFile.id, Coverage.language))
         .join(Root, Root.id == MediaFile.root_id)
-        .where(*IS_GAP, *IS_ON, IS_TAKEN_UP, ~MediaFile.coverage_stale, ~has_item)
+        .where(*IS_GAP, *IS_ON, IS_TAKEN_UP, ~MediaFile.coverage_stale, is_new)
         .order_by(MediaFile.id)
     ).all()
     left_alone = undone(db, {file for file, _ in rows})
     missing = [(file, language, None) for file, language in rows if (file, language) not in left_alone]
-    beside = [(each.media_file_id, each.language, each.subtitle_id) for each in to_replace(db, ~has_item)]
+    beside = [(each.media_file_id, each.language, each.subtitle_id) for each in to_replace(db, is_new)]
     return [*missing, *beside]

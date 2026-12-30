@@ -47,6 +47,7 @@ from submon.downloads.accounts import Asker, Mark, RefusalCode, Refused, growing
 from submon.downloads.beside import compared
 from submon.downloads.gaps import find_gaps, gap_of_video, is_gap, is_under_way
 from submon.downloads.place import (
+    OF_THE_FOLDER,
     folder_problem,
     log_error,
     open_place,
@@ -57,14 +58,13 @@ from submon.downloads.place import (
 from submon.downloads.run import Ended, Unusable, could_be_compared, take_correction
 from submon.downloads.search import Found, Results, why_unsure, wish_of
 from submon.downloads.siblings import confirmed_by_another
-from submon.downloads.sites import Answers, Hold, Sites, soonest
+from submon.downloads.sites import Answers, Hold, Said, Sites, soonest
 from submon.downloads.standing import (
-    IS_ON,
-    IS_ON_OLDER,
-    IS_TAKEN_UP,
     goes_on,
     is_first_round,
+    is_older,
     is_standing,
+    may_go_on,
     rest,
     scan_beside,
     take_back_questions,
@@ -101,7 +101,7 @@ _AWAY_AGAIN = timedelta(minutes=10)
 _LONGEST_AWAY = timedelta(days=1)
 _NO_ANSWER_AGAIN, _NO_ANSWER_UNTIL = timedelta(days=1), timedelta(days=3)
 """For an older video, when a site that did not answer may still have something: the next try is far away."""
-_MAY_COME_BACK = ("transient", "changed_since")
+_MAY_COME_BACK = ("transient", "changed_since", *(code for code in OF_THE_FOLDER if code != "folder_away"))
 """The same can happen again each time, and may use up a download, so the gap waits longer and longer."""
 _NO_TRY = ("folder_away", "video_changed", "not_wanted", "interrupted", *_MAY_COME_BACK)
 """Ends of a download that say nothing about the subtitles that there are."""
@@ -213,8 +213,8 @@ class Batches:
             now = datetime.now(UTC)
             standing = BatchItem.batch_id.in_(select(Batch.id).where(Batch.root_id.is_not(None)))
             waits_for_site = BatchItem.error_code.in_(_OF_A_SITE)
-            may_go_on = or_(waits_for_site, standing) if has_new_site else waits_for_site
-            later = BatchItem.state == ItemState.WAITING, BatchItem.retry_at > now, may_go_on
+            is_due = or_(waits_for_site, standing) if has_new_site else waits_for_site
+            later = BatchItem.state == ItemState.WAITING, BatchItem.retry_at > now, is_due
             db.execute(update(BatchItem).where(*later).values(retry_at=now))
         self._wake()
 
@@ -282,7 +282,7 @@ class Batches:
         except ProviderFailure as failure:
             self._note_failure(item, failure)
         except Ended as ended:
-            if ended.code == "folder_away":
+            if ended.code == "folder_away" or (item.is_standing and ended.code in OF_THE_FOLDER):
                 self._put_off(item, _AWAY_AGAIN, ended.code)
             elif ended.code == "video_changed" and item.is_standing:
                 self._put_off(item, _AWAY_AGAIN, ended.code)
@@ -293,7 +293,7 @@ class Batches:
             raise
         except Exception as error:
             log_error(f"The gap {item.id} failed", error)
-            self._fail(item, "unexpected")
+            self._fail(item, "unexpected", is_answer=False)
         return True
 
     def left(self, db: Session) -> int:
@@ -375,6 +375,7 @@ class Batches:
             row = _still_open(db, item)
             if row is None:
                 return
+            before = row.error_code
             row.error_code = row.retry_at = None
             if item.is_standing and row.first_try is None:
                 row.first_try = datetime.now(UTC)
@@ -399,8 +400,7 @@ class Batches:
                 return
             if sure is None and not item.is_standing and _waits_for_answers(row, answers):
                 return
-            if sure is None and item.is_older and answers.missing and _is_early(row):
-                row.retry_at, row.error_code = datetime.now(UTC) + _NO_ANSWER_AGAIN, "transient"
+            if sure is None and item.is_older and _waits_for_more(row, before, answers):
                 return
             if sure is None and item.is_standing:
                 _rest(db, row, why_unsure(left[0], wish) if left else "none_left" if found else None)
@@ -429,7 +429,7 @@ class Batches:
         elif failure.kind is FailureKind.TRANSIENT:
             self._hold(item, "transient", timedelta(seconds=wait_after(failure)), is_a_try=True)
         else:
-            self._fail(item, failure.kind.value)
+            self._fail(item, failure.kind.value, is_answer=False)
 
     def _hold(self, item: _Next, code: str, wait: timedelta, *, is_a_try: bool = False) -> None:
         """This gap, and the rest of its batch until the first site is free."""
@@ -474,11 +474,20 @@ class Batches:
         )
         write_surely(self._sessions, self._stopping, lambda db: db.execute(change))
 
-    def _fail(self, item: _Next, code: str) -> None:
+    def _fail(self, item: _Next, code: str, *, is_answer: bool = True) -> None:
+        """`is_answer`: another try would end like this one."""
+
         def fail(db: Session) -> None:
             lock_writes(db)
             row = db.get(BatchItem, item.id)
-            if row and row.state is ItemState.WAITING and item.is_standing:
+            if row and row.state is ItemState.WAITING and item.is_older and not is_answer and _is_early(row):
+                now = datetime.now(UTC)
+                row.first_try = row.first_try or now
+                row.retry_at, row.error_code = now + _NO_ANSWER_AGAIN, code
+                # The next video would most likely end the same way.
+                older = update(Batch).where(Batch.is_older)
+                db.execute(older.values(held_by="transient", retry_at=now + _AWAY_AGAIN))
+            elif row and row.state is ItemState.WAITING and item.is_standing:
                 _rest(db, row, code)
             elif row and row.state is ItemState.WAITING and not _ask_about_best(db, row):
                 row.state, row.error_code, row.retry_at = ItemState.FAILED, code, None
@@ -583,6 +592,9 @@ def _go_on_standing(db: Session) -> None:
             item.state, item.download_id = ItemState.WAITING, None
             item.retry_at = datetime.now(UTC) + _pause_after(db, item, download)
             item.error_code = download.error_code
+        elif is_older(db, item):
+            # Of this file only, and the next try is far away.
+            try_another(db, item)
         else:
             _rest(db, item, download.error_code)
     db.flush()
@@ -661,6 +673,18 @@ def _is_early(item: BatchItem) -> bool:
     return item.first_try is None or datetime.now(UTC) - item.first_try < _NO_ANSWER_UNTIL
 
 
+def _waits_for_more(item: BatchItem, before: str | None, answers: Answers) -> bool:
+    """Of an older video: lets it wait for the sites that did not answer. For a few days at first, and once at
+    each later try."""
+    has_waited = before in ("transient", "rate_limit")
+    if not answers.missing or not (_is_early(item) or (item.tries and not has_waited)):
+        return False
+    _wait_for(item, answers.missing)
+    if item.error_code == "transient":
+        item.retry_at = datetime.now(UTC) + _NO_ANSWER_AGAIN
+    return True
+
+
 def _waits_for_answers(item: BatchItem, answers: Answers) -> bool:
     """Lets the gap wait for the sites that did not answer, but not for ever."""
     if not answers.missing:
@@ -668,10 +692,14 @@ def _waits_for_answers(item: BatchItem, answers: Answers) -> bool:
     item.tries += 1
     if item.tries >= _MOST_TRIES:
         return False
-    item.retry_at = min(said.retry_at or datetime.now(UTC) for said in answers.missing)
-    is_limit = all(said.problem is FailureKind.RATE_LIMIT for said in answers.missing)
-    item.error_code = "rate_limit" if is_limit else "transient"
+    _wait_for(item, answers.missing)
     return True
+
+
+def _wait_for(item: BatchItem, missing: Sequence[Said]) -> None:
+    item.retry_at = min(said.retry_at or datetime.now(UTC) for said in missing)
+    is_limit = all(said.problem is FailureKind.RATE_LIMIT for said in missing)
+    item.error_code = "rate_limit" if is_limit else "transient"
 
 
 def was_tried(db: Session, item: BatchItem, row: Download) -> bool:
@@ -825,12 +853,10 @@ def _let_go(db: Session) -> None:
 
 def _ready(now: datetime, *, paused: bool, older: bool) -> Select[int, int, int, str, int | None]:
     is_standing = Batch.root_id.is_not(None)
-    may_go_on = and_(
+    standing_goes_on = and_(
         # The reserve is for the owner.
-        *(*(IS_ON_OLDER if older else IS_ON), or_(Batch.held_by.is_(None), Batch.retry_at <= now)),
-        BatchItem.file_version == MediaFile.version,
-        # A new one has to be left alone for a while first.
-        *([] if older else [IS_TAKEN_UP]),
+        or_(Batch.held_by.is_(None), Batch.retry_at <= now),
+        *may_go_on(older=older),
     )
     return (
         select(
@@ -843,7 +869,7 @@ def _ready(now: datetime, *, paused: bool, older: bool) -> Select[int, int, int,
         .where(
             *(BatchItem.state == ItemState.WAITING, Root.health == Health.OK, Batch.is_older.is_(older)),
             or_(BatchItem.retry_at.is_(None), BatchItem.retry_at <= now),
-            ~is_standing if paused else or_(~is_standing, may_go_on),
+            ~is_standing if paused else or_(~is_standing, standing_goes_on),
         )
         # First a try for each. What fits one episode can then settle another without a download more.
         .order_by(is_standing, _tries_so_far(), BatchItem.id)

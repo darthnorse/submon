@@ -13,7 +13,7 @@ from api import service_of, sessions_of
 from fakes import FakeAccount, FakeOpenSubtitles, FakeSite
 from gen.subtitles import to_srt, translate_cues
 from shelf import IN_SYNC, SWEDISH, TRUTH, UNSURE, Shelf, account_of, candidate, end_waits
-from submon.db.models import Batch, BatchItem, Download, DownloadState, ItemState, MediaTitle, Root
+from submon.db.models import Batch, BatchItem, Download, DownloadState, ItemState, MediaTitle
 from submon.downloads import older, run
 from submon.downloads.accounts import Mark, Refused
 from submon.downloads.search import query_for
@@ -24,7 +24,7 @@ from submon.worker.schedule import change_settings
 from test_automatic import arrived, wants
 from test_automatic import later as time_goes_by
 from test_batches import newest, outcomes, start
-from test_older import another, dated, rows
+from test_older import another, rows, switch_both_on
 
 pytestmark = pytest.mark.usefixtures("quick")
 
@@ -681,13 +681,7 @@ def test_a_search_without_a_language_that_any_site_has(shelf: Shelf) -> None:
 
 @pytest.fixture
 def older_on(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The film came before that and lacks only Swedish."""
-    monkeypatch.setattr(older, "_LOOK_AGAIN", 0.0)
-    wants(shelf, "sv")
-    dated(shelf, shelf.file, 10)
-    shelf.change_root(automatic_since=datetime.now(UTC) - timedelta(hours=1))
-    with sessions_of(shelf.client).begin() as db:
-        older.switch_on(db, db.scalars(select(Root)).one())
+    switch_both_on(shelf, monkeypatch)
 
 
 @pytest.mark.usefixtures("older_on")
@@ -726,3 +720,47 @@ def test_a_site_that_did_not_answer_for_an_older_one(
     assert row.retry_at - datetime.now(UTC) > timedelta(days=29)
     with sessions_of(shelf.client)() as db:
         assert db.scalars(select(Download.state)).one() is DownloadState.ASKING
+
+
+@pytest.mark.usefixtures("older_on")
+@pytest.mark.parametrize("kind", [FailureKind.TRANSIENT, FailureKind.RATE_LIMIT])
+def test_only_so_many_wait_for_a_site_that_does_not_say_what_is_left(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, kind: FailureKind
+) -> None:
+    monkeypatch.setattr(older, "MOST_WAITING", 2)
+
+    def quota(*_: Any, **__: Any) -> Quota:
+        raise ProviderFailure(kind, "no")
+
+    monkeypatch.setattr(FakeAccount, "quota", quota)
+    both(shelf)
+    for n in range(4):
+        another(shelf, f"Film {n}", 20 + n)
+    shelf.site.candidates = [candidate("1")]
+    work(shelf)
+    assert len(rows(shelf)) == 2
+
+
+@pytest.mark.usefixtures("older_on")
+def test_only_so_many_wait_for_a_site_that_refuses_searches(
+    shelf: Shelf, free: FakeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(older, "MOST_WAITING", 2)
+    both(shelf)
+    for n in range(4):
+        another(shelf, f"Film {n}", 20 + n)
+    free.failure = ProviderFailure(FailureKind.RATE_LIMIT, "no", retry_after=1800)
+    work(shelf)
+    assert [(row.error_code, row.tries) for row in rows(shelf)] == [("rate_limit", 0)] * 2
+
+
+@pytest.mark.usefixtures("older_on")
+def test_a_site_that_did_not_answer_at_a_later_try(shelf: Shelf, free: FakeSite) -> None:
+    both(shelf)
+    work(shelf)
+    assert rows(shelf)[0].tries == 1
+    free.failure = ProviderFailure(FailureKind.TRANSIENT, "no")
+    time_goes_by(shelf, 24 * 30 + 1)
+    assert (rows(shelf)[0].tries, rows(shelf)[0].error_code) == (1, "transient")
+    time_goes_by(shelf, 25)
+    assert rows(shelf)[0].tries == 2

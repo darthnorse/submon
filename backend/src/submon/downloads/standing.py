@@ -112,16 +112,41 @@ def add_gap(db: Session, batch: Batch, file: MediaFile, language: str, replaces:
     db.flush()
 
 
+def has_row(*, older: bool) -> ColumnElement[bool]:
+    """Whether a standing batch has the gap of a `Coverage` for the same video."""
+    its = (
+        select(BatchItem.id)
+        .join(Batch, Batch.id == BatchItem.batch_id)
+        .where(
+            *(Batch.root_id == MediaFile.root_id, Batch.is_older.is_(older)),
+            *(BatchItem.media_file_id == MediaFile.id, BatchItem.language == Coverage.language),
+            BatchItem.file_version == MediaFile.version,
+            # One that was filled can be open again.
+            BatchItem.state != ItemState.SKIPPED,
+        )
+    )
+    return its.correlate(MediaFile, Coverage).exists()
+
+
+def may_go_on(*, older: bool) -> tuple[ColumnElement[bool], ...]:
+    """For a `BatchItem` of a standing batch, with its video and that one's folder."""
+    is_wanted = IS_ON_OLDER if older else (*IS_ON, IS_TAKEN_UP)
+    return *is_wanted, BatchItem.file_version == MediaFile.version
+
+
 def is_older(db: Session, item: BatchItem) -> bool:
     return db.get_one(Batch, item.batch_id).is_older
 
 
 def goes_on(db: Session, item: BatchItem) -> bool:
     """Whether SubMon may still act on its video by itself."""
-    video = select(MediaFile.id).join(Root, Root.id == MediaFile.root_id)
-    may = IS_ON_OLDER if is_older(db, item) else (*IS_ON, IS_TAKEN_UP)
-    its = MediaFile.id == item.media_file_id, MediaFile.version == item.file_version
-    return db.scalar(video.where(*its, *may)) is not None
+    its = (
+        select(BatchItem.id)
+        .join(MediaFile, MediaFile.id == BatchItem.media_file_id)
+        .join(Root, Root.id == MediaFile.root_id)
+    )
+    may = may_go_on(older=is_older(db, item))
+    return db.scalar(its.where(BatchItem.id == item.id, *may)) is not None
 
 
 def undone(db: Session, files: Collection[int]) -> set[tuple[int, str]]:
