@@ -45,10 +45,14 @@ ASKS_AFTER = timedelta(days=1)
 _AT_FIRST = tuple(timedelta(hours=hours) for hours in (1, 3, 8))
 _DAILY_UNTIL = timedelta(days=14)
 _WEEKLY_UNTIL = timedelta(days=90)
+_OLDER_AT_FIRST, _OLDER_LATER = timedelta(days=30), timedelta(days=90)
 
 
-def next_try(first: datetime, tries: int, now: datetime) -> datetime | None:
-    """After so many tries without a good result. None: no more."""
+def next_try(first: datetime, tries: int, now: datetime, *, older: bool = False) -> datetime | None:
+    """After so many tries without a good result. None: no more. What nobody made for an older video in years
+    will not be there tomorrow."""
+    if older:
+        return now + (_OLDER_AT_FIRST if tries <= 1 else _OLDER_LATER)
     age = now - first
     if tries <= len(_AT_FIRST):
         return now + _AT_FIRST[tries - 1]
@@ -108,10 +112,16 @@ def add_gap(db: Session, batch: Batch, file: MediaFile, language: str, replaces:
     db.flush()
 
 
-def goes_on(db: Session, media_file_id: int) -> bool:
-    """Whether SubMon may still act on this video by itself."""
+def is_older(db: Session, item: BatchItem) -> bool:
+    return db.get_one(Batch, item.batch_id).is_older
+
+
+def goes_on(db: Session, item: BatchItem) -> bool:
+    """Whether SubMon may still act on its video by itself."""
     video = select(MediaFile.id).join(Root, Root.id == MediaFile.root_id)
-    return db.scalar(video.where(MediaFile.id == media_file_id, *IS_ON, IS_TAKEN_UP)) is not None
+    may = IS_ON_OLDER if is_older(db, item) else (*IS_ON, IS_TAKEN_UP)
+    its = MediaFile.id == item.media_file_id, MediaFile.version == item.file_version
+    return db.scalar(video.where(*its, *may)) is not None
 
 
 def undone(db: Session, files: Collection[int]) -> set[tuple[int, str]]:
@@ -144,8 +154,11 @@ def scan_beside(db: Session, file: MediaFile) -> None:
     request_scan(db, file.root_id, Actor.SCHEDULE, folders=[str(folder)])
 
 
-def is_past_first_day(item: BatchItem, now: datetime) -> bool:
-    return item.first_try is not None and now - item.first_try >= ASKS_AFTER
+def is_first_round(db: Session, item: BatchItem, now: datetime) -> bool:
+    """Whether several subtitles may be tried for it, and the owner is not asked yet."""
+    if is_older(db, item):
+        return item.tries == 0
+    return item.first_try is None or now - item.first_try < ASKS_AFTER
 
 
 def rest(db: Session, item: BatchItem, code: str | None) -> None:
@@ -154,7 +167,7 @@ def rest(db: Session, item: BatchItem, code: str | None) -> None:
     item.first_try = item.first_try or now
     item.tries += 1
     item.download_id, item.error_code = None, code
-    item.retry_at = next_try(item.first_try, item.tries, now)
+    item.retry_at = next_try(item.first_try, item.tries, now, older=is_older(db, item))
     item.state = ItemState.WAITING if item.retry_at else ItemState.NOTHING_FOUND
     db.flush()
 

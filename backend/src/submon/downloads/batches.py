@@ -43,7 +43,7 @@ from submon.db.models import (
     Root,
     TimingCheck,
 )
-from submon.downloads.accounts import Asker, RefusalCode, Refused, growing_pause, wait_after
+from submon.downloads.accounts import Asker, Mark, RefusalCode, Refused, growing_pause, wait_after
 from submon.downloads.beside import compared
 from submon.downloads.gaps import find_gaps, gap_of_video, is_gap, is_under_way
 from submon.downloads.place import (
@@ -60,9 +60,10 @@ from submon.downloads.siblings import confirmed_by_another
 from submon.downloads.sites import Answers, Hold, Sites, soonest
 from submon.downloads.standing import (
     IS_ON,
+    IS_ON_OLDER,
     IS_TAKEN_UP,
     goes_on,
-    is_past_first_day,
+    is_first_round,
     is_standing,
     rest,
     scan_beside,
@@ -85,6 +86,8 @@ _OF_A_SITE = ("transient", *_PUT_BACK)
 UNUSABLE: tuple[Unusable, ...] = get_args(Unusable.__value__)
 MOST_SUBTITLES = 5
 """Downloads for one gap, until the owner is asked."""
+FOR_NEW = 50
+"""Downloads of a day that older videos leave for new ones, on top of the reserve."""
 _MOST_REPEATS = 5
 """Further downloads for one gap that turned out to be a text it had tried. They tell nothing new, but may use
 up what the site allows."""
@@ -96,6 +99,8 @@ _JUST_SWITCHED_ON = Hold("transient", 3.0)
 """For a site that the search was the first to see, so that it was not asked yet what is left there."""
 _AWAY_AGAIN = timedelta(minutes=10)
 _LONGEST_AWAY = timedelta(days=1)
+_NO_ANSWER_AGAIN, _NO_ANSWER_UNTIL = timedelta(days=1), timedelta(days=3)
+"""For an older video, when a site that did not answer may still have something: the next try is far away."""
 _MAY_COME_BACK = ("transient", "changed_since")
 """The same can happen again each time, and may use up a download, so the gap waits longer and longer."""
 _NO_TRY = ("folder_away", "video_changed", "not_wanted", "interrupted", *_MAY_COME_BACK)
@@ -119,6 +124,7 @@ class _Next:
     media_file_id: int
     language: str
     is_standing: bool
+    is_older: bool
 
 
 class Batches:
@@ -220,10 +226,15 @@ class Batches:
             db.execute(held.values(held_by=None, retry_at=None))
         self._wake()
 
-    def step(self) -> bool:
-        """Works on one gap. False when none can be worked on now."""
+    def step(self, *, older: bool = False) -> bool:
+        """Works on one gap. False when none can be worked on now. Those of `older` videos only after a call
+        for the others gave False."""
         if self._stopping.is_set():
             return False
+        if older:
+            with self._sessions() as db:
+                next_one = self._ready(db, older=True)
+            return self._take(next_one)
         with self._sessions.begin() as db:
             lock_writes(db)
             self._put_back(db)
@@ -242,15 +253,25 @@ class Batches:
             if other := db.execute(held.limit(1)).first():
                 db.execute(free.values(held_by=other.held_by, retry_at=other.retry_at))
                 return False
-            row = db.execute(_ready(now, paused=read_settings(db).paused).limit(1)).first()
+            next_one = self._ready(db)
+        return self._take(next_one)
+
+    def _ready(self, db: Session, *, older: bool = False) -> _Next | None:
+        ready = _ready(datetime.now(UTC), paused=read_settings(db).paused, older=older)
+        row = db.execute(ready.limit(1)).first()
         if row is None:
+            return None
+        about = row.id, row.batch_id, row.media_file_id, row.language
+        return _Next(*about, is_standing=row.root_id is not None, is_older=older)
+
+    def _take(self, item: _Next | None) -> bool:
+        if item is None:
             return False
-        item = _Next(row.id, row.batch_id, row.media_file_id, row.language, row.root_id is not None)
         try:
             at_sites = self._waits(item)
             hold = soonest(at_sites.values())
             if hold and item.is_standing:
-                self._hold_standing(hold)
+                self._hold_standing(hold, item)
             else:
                 self._work(item, at_sites)
         except Refused as refused:
@@ -314,11 +335,15 @@ class Batches:
             return self._sites.waits("batch")
         with self._sessions() as db:
             reserve = read_settings(db).reserve
-        return self._sites.waits("automation", reserve)
+        mark = Mark(reserve + FOR_NEW, 2) if item.is_older else Mark(reserve, 4)
+        return self._sites.waits("automation", mark)
 
-    def _hold_standing(self, hold: Hold) -> None:
+    def _hold_standing(self, hold: Hold, item: _Next) -> None:
+        """What holds up new videos holds up the older ones as well, but not the other way round."""
         until = datetime.now(UTC) + timedelta(seconds=hold.seconds)
         standing = update(Batch).where(Batch.root_id.is_not(None))
+        if item.is_older:
+            standing = standing.where(Batch.is_older)
         held = standing.values(held_by=hold.code, retry_at=until)
         write_surely(self._sessions, self._stopping, lambda db: db.execute(held))
 
@@ -373,6 +398,9 @@ class Batches:
                 row.error_code = "transient" if hold.code == "transient" else "rate_limit"
                 return
             if sure is None and not item.is_standing and _waits_for_answers(row, answers):
+                return
+            if sure is None and item.is_older and answers.missing and _is_early(row):
+                row.retry_at, row.error_code = datetime.now(UTC) + _NO_ANSWER_AGAIN, "transient"
                 return
             if sure is None and item.is_standing:
                 _rest(db, row, why_unsure(left[0], wish) if left else "none_left" if found else None)
@@ -532,7 +560,7 @@ def take_answered(db: Session, row: Download) -> None:
 
 def try_another(db: Session, item: BatchItem) -> None:
     """Lets a gap wait for the next subtitle."""
-    if is_standing(db, item) and is_past_first_day(item, datetime.now(UTC)):
+    if is_standing(db, item) and not is_first_round(db, item, datetime.now(UTC)):
         _rest(db, item, "none_left")
         return
     item.state, item.download_id = ItemState.WAITING, None
@@ -558,6 +586,7 @@ def _go_on_standing(db: Session) -> None:
         else:
             _rest(db, item, download.error_code)
     db.flush()
+    _end_replaced(db)
     _end_filled(db)
     take_back_questions(db)
 
@@ -567,6 +596,21 @@ def _pause_after(db: Session, item: BatchItem, download: Download) -> timedelta:
         return _AWAY_AGAIN
     before = sum(each.error_code in _MAY_COME_BACK for each in _tried(db, item)) - 1
     return growing_pause(before, _AWAY_AGAIN, _LONGEST_AWAY)
+
+
+def _end_replaced(db: Session) -> None:
+    """Of older videos that another file took the place of. That one is new."""
+    replaced = (
+        select(BatchItem.id)
+        .join(Batch, Batch.id == BatchItem.batch_id)
+        .join(MediaFile, MediaFile.id == BatchItem.media_file_id)
+        .where(
+            *(Batch.is_older, BatchItem.state == ItemState.WAITING),
+            BatchItem.file_version != MediaFile.version,
+        )
+    )
+    ended = update(BatchItem).where(BatchItem.id.in_(replaced))
+    db.execute(ended.values(state=ItemState.SKIPPED, error_code="video_changed", retry_at=None))
 
 
 def _end_filled(db: Session) -> None:
@@ -592,7 +636,7 @@ def _rest(db: Session, item: BatchItem, code: str | None) -> None:
         # There is nothing to ask: what is there is no worse than another that is not confirmed.
         return
     is_asking = any(each.state is DownloadState.ASKING for each in _tried(db, item))
-    is_time = is_past_first_day(item, datetime.now(UTC)) or item.state is not ItemState.WAITING
+    is_time = not is_first_round(db, item, datetime.now(UTC)) or item.state is not ItemState.WAITING
     if is_time and not is_asking:
         _ask(db, item)
         db.flush()
@@ -611,6 +655,10 @@ def _is_like_tried(found: Found, tried: Sequence[Download]) -> bool:
         and (each.form is Form.SDH) == bool(found.candidate.hearing_impaired)
         for each in tried
     )
+
+
+def _is_early(item: BatchItem) -> bool:
+    return item.first_try is None or datetime.now(UTC) - item.first_try < _NO_ANSWER_UNTIL
 
 
 def _waits_for_answers(item: BatchItem, answers: Answers) -> bool:
@@ -670,7 +718,7 @@ def _is_settled(db: Session, item: BatchItem) -> bool:
         now = datetime.now(UTC)
         fetched = [each for each in tried if each.error_code not in _NO_TRY]
         is_enough = len(fetched) >= MOST_SUBTITLES or _has_too_many_repeats(db, item)
-        too_many = is_enough and not is_past_first_day(item, now)
+        too_many = is_enough and is_first_round(db, item, now)
         if too_many or any(map(_was_nothing_to_compare_with, tried)):
             _rest(db, item, "none_left")
             return True
@@ -775,13 +823,14 @@ def _let_go(db: Session) -> None:
     db.execute(update(Batch).where(Batch.held_by.is_not(None)).values(held_by=None, retry_at=None))
 
 
-def _ready(now: datetime, *, paused: bool) -> Select[int, int, int, str, int | None]:
+def _ready(now: datetime, *, paused: bool, older: bool) -> Select[int, int, int, str, int | None]:
     is_standing = Batch.root_id.is_not(None)
     may_go_on = and_(
         # The reserve is for the owner.
-        *(*IS_ON, or_(Batch.held_by.is_(None), Batch.retry_at <= now)),
+        *(*(IS_ON_OLDER if older else IS_ON), or_(Batch.held_by.is_(None), Batch.retry_at <= now)),
+        BatchItem.file_version == MediaFile.version,
         # A new one has to be left alone for a while first.
-        *(IS_TAKEN_UP, BatchItem.file_version == MediaFile.version),
+        *([] if older else [IS_TAKEN_UP]),
     )
     return (
         select(
@@ -792,7 +841,7 @@ def _ready(now: datetime, *, paused: bool) -> Select[int, int, int, str, int | N
         .join(MediaFile, MediaFile.id == BatchItem.media_file_id)
         .join(Root, Root.id == MediaFile.root_id)
         .where(
-            *(BatchItem.state == ItemState.WAITING, Root.health == Health.OK),
+            *(BatchItem.state == ItemState.WAITING, Root.health == Health.OK, Batch.is_older.is_(older)),
             or_(BatchItem.retry_at.is_(None), BatchItem.retry_at <= now),
             ~is_standing if paused else or_(~is_standing, may_go_on),
         )
@@ -860,7 +909,7 @@ def still_wanted(db: Session, row: Download, file: MediaFile) -> bool | None:
     item = db.get_one(BatchItem, row.batch_item_id)
     if wish_of(db, file, item.language).stored != row.wish:
         return False
-    if is_standing(db, item) and not goes_on(db, item.media_file_id):
+    if is_standing(db, item) and not goes_on(db, item):
         return False
     return _is_open(db, item)
 

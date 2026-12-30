@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from submon.db.models import Provider
-from submon.downloads.accounts import Account, Asker, RefusalCode, Refused, problem_of, wait_after
+from submon.downloads.accounts import Account, Asker, Mark, RefusalCode, Refused, problem_of, wait_after
 from submon.providers.base import Candidate, FailureKind, ProviderFailure, Quota, VideoQuery
 from submon.providers.sites import SITES, Site
 
@@ -130,7 +130,7 @@ class Sites:
         """The sites that want no download now."""
         return [id for id, account in self._accounts.items() if account.wait_for_download()]
 
-    def waits(self, asker: Asker, reserve: int = 0) -> dict[str, Hold | None]:
+    def waits(self, asker: Asker, mark: Mark | None = None) -> dict[str, Hold | None]:
         """For each site that can be used, what a batch has to wait for there. Raises Refused or
         ProviderFailure when a site had to be asked for that, refused the account and was the last."""
         waits: dict[str, Hold | None] = {}
@@ -138,9 +138,9 @@ class Sites:
         for account in self._usable():
             seconds, why = account.wait_for_batch(asker)
             code = _hold_code(why)
-            if not seconds and reserve:
+            if not seconds and mark:
                 try:
-                    seconds, code = account.wait_for_reserve(reserve), "reserve"
+                    seconds, code = account.wait_for_reserve(mark), "reserve"
                 except (Refused, ProviderFailure) as error:
                     problem = problem or error
                     if isinstance(error, Refused) or error.kind is FailureKind.AUTH:

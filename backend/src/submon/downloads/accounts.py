@@ -6,6 +6,7 @@ import math
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Literal
@@ -50,6 +51,14 @@ type RefusalCode = Literal[
     "no_app_key", "no_account", "auth", "password_lost", "language_not_offered", "unknown_file",
     "not_identified", "search_again",
 ]  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Mark:
+    """How many downloads of a site's day are left alone, but at most one part in `share` of them."""
+
+    downloads: int
+    share: int
 
 
 class Refused(Exception):
@@ -192,10 +201,10 @@ class Account:
             return limited, FailureKind.RATE_LIMIT
         return rested, FailureKind.TRANSIENT
 
-    def wait_for_reserve(self, reserve: int) -> float:
-        """Seconds until more than so many downloads may be left again. The provider is asked now and then.
+    def wait_for_reserve(self, mark: Mark) -> float:
+        """Seconds until more downloads than that may be left again. The provider is asked now and then.
         Raises Refused or ProviderFailure."""
-        if not reserve:
+        if not mark.downloads:
             return 0.0
         if self._left is None or monotonic() - self._left[0] > _ASK_WHAT_IS_LEFT_EVERY:
             rested = self._rests.get(("quota", True), (0, 0.0))[1] - monotonic()
@@ -206,7 +215,9 @@ class Account:
         quota = self._left[1]
         if quota is None or quota.remaining is None:
             return 0.0
-        if quota.remaining > (reserve if quota.limit is None else min(reserve, quota.limit // 4)):
+        if quota.remaining > (
+            mark.downloads if quota.limit is None else min(mark.downloads, quota.limit // mark.share)
+        ):
             return 0.0
         until = (quota.resets_at - datetime.now(UTC)).total_seconds() if quota.resets_at else math.inf
         return min(max(until, _USUAL_WAIT), _LOOK_AT_RESERVE_EVERY)

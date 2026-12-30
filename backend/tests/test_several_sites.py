@@ -13,16 +13,18 @@ from api import service_of, sessions_of
 from fakes import FakeAccount, FakeOpenSubtitles, FakeSite
 from gen.subtitles import to_srt, translate_cues
 from shelf import IN_SYNC, SWEDISH, TRUTH, UNSURE, Shelf, account_of, candidate, end_waits
-from submon.db.models import Batch, BatchItem, Download, MediaTitle
-from submon.downloads import run
-from submon.downloads.accounts import Refused
+from submon.db.models import Batch, BatchItem, Download, DownloadState, ItemState, MediaTitle, Root
+from submon.downloads import older, run
+from submon.downloads.accounts import Mark, Refused
 from submon.downloads.search import query_for
 from submon.providers.base import FailureKind, MediaKind, ProviderFailure, Quota
 from submon.providers.sites import Credentials
 from submon.sync.service import SyncResult
 from submon.worker.schedule import change_settings
 from test_automatic import arrived, wants
+from test_automatic import later as time_goes_by
 from test_batches import newest, outcomes, start
+from test_older import another, dated, rows
 
 pytestmark = pytest.mark.usefixtures("quick")
 
@@ -560,7 +562,7 @@ def test_a_site_that_does_not_say_what_is_left_is_not_asked_each_time(
 
     monkeypatch.setattr(FakeAccount, "quota", quota)
     sites = service_of(shelf.client).sites
-    waits = [sites.waits("automation", 20)["opensubtitlescom"] for _ in range(3)]
+    waits = [sites.waits("automation", Mark(20, 4))["opensubtitlescom"] for _ in range(3)]
     assert len(asked) == 1
     assert [hold and hold.code for hold in waits] == [kind.value] * 3
     account_of(shelf)._rests = {what: (n, 0.0) for what, (n, _) in account_of(shelf)._rests.items()}
@@ -568,7 +570,7 @@ def test_a_site_that_does_not_say_what_is_left_is_not_asked_each_time(
     assert sites.waits("batch") == {"opensubtitlescom": None}
     if kind is FailureKind.TRANSIENT:
         search(shelf)
-        again = sites.waits("automation", 20)["opensubtitlescom"]
+        again = sites.waits("automation", Mark(20, 4))["opensubtitlescom"]
         assert again is not None
         assert again.seconds == pytest.approx(120, abs=5)
 
@@ -675,3 +677,52 @@ def test_a_search_without_a_language_that_any_site_has(shelf: Shelf) -> None:
     with pytest.raises(Refused) as caught:
         sites.search(query, frozenset({"ja"}))
     assert caught.value.code == "language_not_offered"
+
+
+@pytest.fixture
+def older_on(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The film came before that and lacks only Swedish."""
+    monkeypatch.setattr(older, "_LOOK_AGAIN", 0.0)
+    wants(shelf, "sv")
+    dated(shelf, shelf.file, 10)
+    shelf.change_root(automatic_since=datetime.now(UTC) - timedelta(hours=1))
+    with sessions_of(shelf.client).begin() as db:
+        older.switch_on(db, db.scalars(select(Root)).one())
+
+
+@pytest.mark.usefixtures("older_on")
+def test_only_so_many_older_ones_wait_for_a_site(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(older, "MOST_WAITING", 2)
+    both(shelf)
+    for n in range(3):
+        another(shelf, f"Film {n}", 20 + n)
+    shelf.site.candidates = [candidate("1")]
+    shelf.site.allowance = Quota(30, 1000, datetime.now(UTC) + timedelta(hours=5))
+    work(shelf)
+    assert [(row.state, row.error_code) for row in rows(shelf)] == [(ItemState.WAITING, "rate_limit")] * 2
+    shelf.site.allowance = Quota(1000, 1000, None)
+    time_goes_by(shelf, 2)
+    assert [row.state for row in rows(shelf)] == [ItemState.TAKEN] * 4
+
+
+@pytest.mark.usefixtures("older_on")
+def test_a_site_that_did_not_answer_for_an_older_one(
+    shelf: Shelf, free: FakeSite, quick: Callable[[SyncResult], None]
+) -> None:
+    quick(UNSURE)
+    both(shelf)
+    shelf.site.candidates = [candidate("1")]
+    free.failure = ProviderFailure(FailureKind.TRANSIENT, "no")
+    for _ in range(3):
+        time_goes_by(shelf, 24.1)
+        [row] = rows(shelf)
+        assert (row.state, row.tries, row.error_code) == (ItemState.WAITING, 0, "transient")
+        assert row.retry_at is not None
+        assert timedelta(hours=23) < row.retry_at - datetime.now(UTC) < timedelta(hours=25)
+    time_goes_by(shelf, 24.1)
+    [row] = rows(shelf)
+    assert row.tries == 1
+    assert row.retry_at is not None
+    assert row.retry_at - datetime.now(UTC) > timedelta(days=29)
+    with sessions_of(shelf.client)() as db:
+        assert db.scalars(select(Download.state)).one() is DownloadState.ASKING

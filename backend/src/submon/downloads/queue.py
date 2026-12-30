@@ -43,6 +43,7 @@ from submon.downloads.batches import (
     was_tried,
 )
 from submon.downloads.checks import Checks, read_beside
+from submon.downloads.older import Older
 from submon.downloads.place import (
     Place,
     begin_undo,
@@ -161,6 +162,7 @@ class Downloads:
         )
         """They wait for all that the owner asked for one by one."""
         self.automatic = Automatic(sessions, self.checks, self._stopping)
+        self.older = Older(sessions, self._stopping)
         self.on_server = ServerSubtitles(
             *(sessions, self._checkers.detect, self._stopping),
             interrupt=self._wake,
@@ -318,6 +320,8 @@ class Downloads:
             or self.batches.step()
             or self.automatic.step()
             or self.on_server.step()
+            or self.batches.step(older=True)
+            or self.older.step()
         ):
             self._wake.clear()
         self._tidy()
@@ -389,6 +393,8 @@ class Downloads:
                 # Before what can go on for days in a large library.
                 self._tidy()
                 if self.automatic.step() or self.on_server.step():
+                    continue
+                if self.batches.step(older=True) or self.older.step():
                     continue
                 pause = self.batches.seconds_until_next(_TRY_AGAIN)
             except Exception as error:
