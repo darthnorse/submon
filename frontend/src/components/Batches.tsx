@@ -134,7 +134,7 @@ function whyHeld({ held_by, retry_at, is_older }: Batch): string | null {
 }
 
 function State({ batch }: { batch: Batch }) {
-  const { id, root_id, goes_on, asked_at, counts, held_by, days_left } = batch;
+  const { id, root_id, goes_on, asked_at, counts, held_by, is_older, days_left } = batch;
   const left = leftOf(batch);
   const notFound = notFoundOf(batch);
   const held = goes_on ? whyHeld(batch) : null;
@@ -154,6 +154,9 @@ function State({ batch }: { batch: Batch }) {
       <p>
         {told.join(", ")}
         {days_left !== null && <span className="block">It takes {roughly(days_left)} more.</span>}
+        {is_older && goes_on && batch.left === null && (
+          <span className="block">SubMon goes on when the folder is available again.</span>
+        )}
         {batch.left === 0 && left === 0 && <span className="block">SubMon has looked for all of them.</span>}
         <span className="quiet block">
           {root_id === null ? (

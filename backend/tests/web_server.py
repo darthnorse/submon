@@ -46,7 +46,7 @@ from submon.api.app import create_app
 from submon.api.errors import ApiError
 from submon.api.service import Service
 from submon.config import Config
-from submon.downloads import accounts, automatic, batches, queue, standing
+from submon.downloads import accounts, automatic, batches, older, queue, standing
 from submon.downloads.permission import LibraryFiles
 from submon.worker import supervisor
 from submon.worker.schedule import change_settings
@@ -77,7 +77,7 @@ class Options:
     has_app_key: bool = True
     """Without it, SubMon cannot use OpenSubtitles.com."""
     is_quick: bool = False
-    """What SubMon does by itself for new videos takes seconds and not hours."""
+    """What SubMon does by itself takes seconds and not hours."""
     mounted_at: str | None = None
     """Where SubMon sees `folder/media`, when that was mounted somewhere for it."""
 
@@ -173,6 +173,7 @@ def hurry() -> None:
         (queue, {"_TRY_AGAIN": 0.5}),
         (accounts, {"_LOOK_AT_RESERVE_EVERY": 2, "_ASK_WHAT_IS_LEFT_EVERY": 1, "_USUAL_WAIT": 1}),
         (automatic, {"_LOOK_AGAIN": 1, "_AWAY_AGAIN": 2}),
+        (older, {"_LOOK_AGAIN": 1, "_CLOSED_AGAIN": 2}),
     ]
     for module, values in seconds:
         for name, value in values.items():
@@ -192,6 +193,14 @@ def add_episode(show: FakeTitle, media: Path, number: int) -> None:
     shutil.copyfile(season / "Łódź S01E01.mkv", season / f"{name}.mkv")
     file = f"/data/shows/Łódź/Season 1/{name}.mkv"
     show.episodes = [*show.episodes, FakeEpisode(f"n{number}", 1, number, (f"Part {number}",), (file,))]
+
+
+def keep_only_season_1(show: FakeTitle, media: Path) -> None:
+    """And the video that is no episode."""
+    for season in (media / "tv" / "Łódź").glob("Season *"):
+        if season.name != "Season 1":
+            shutil.rmtree(season)
+    show.episodes = [each for each in show.episodes if each.season in (1, None)]
 
 
 def is_ready(service: Service) -> bool:
@@ -309,7 +318,10 @@ def main() -> None:
                     "write many events": lambda: store(write_many_events),
                     "write many titles": lambda: store(write_many_titles),
                     "keep a subtitle in Jellyfin": lambda: jellyfin.subtitles.update({SPANISH_FILM: [kept]}),
+                    "keep only season 1": lambda: keep_only_season_1(found[1].titles[0], media),
                     "leave two downloads": lambda: setattr(first, "used", ALLOWANCE - 2),
+                    "leave eight downloads": lambda: setattr(first, "used", ALLOWANCE - 8),
+                    "give the downloads back": lambda: setattr(first, "used", 0),
                     "use up OpenSubtitles.com": lambda: setattr(first, "used", ALLOWANCE),
                     "switch SubVault off": lambda: setattr(sites["SubVault"], "is_down", True),
                     "switch SubVault on": lambda: setattr(sites["SubVault"], "is_down", False),

@@ -24,7 +24,7 @@ from submon.api.schemas import (
     Part,
 )
 from submon.api.service import Queue, Snapshot
-from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, ItemState, MediaFile, Root
+from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, Health, ItemState, MediaFile, Root
 from submon.downloads import older
 from submon.downloads.batches import MOST_SUBTITLES, MoreMissing, NothingMissing, others_tried
 from submon.downloads.gaps import find_gaps
@@ -223,15 +223,20 @@ def _details(db: Session, batches: Sequence[Batch]) -> list[BatchDetail]:
     last_saved = _last_saved(db, counted)
     now = datetime.now(UTC)
     going_on = {batch.id for batch in batches if _goes_on(db, batch)}
-    not_begun = older.left(
-        db, {batch.root_id for batch in batches if batch.is_older and batch.id in going_on and batch.root_id}
-    )
+    folders = {batch.id: _folder_of(db, batch) for batch in batches}
+    known = {
+        folder.id
+        for batch in batches
+        if batch.is_older and batch.id in going_on
+        if (folder := folders[batch.id]) and folder.health is Health.OK
+    }
+    not_begun = older.left(db, known)
     details = []
     for batch in batches:
         counts = counted[batch.id]
-        folder = _folder_of(db, batch)
+        folder = folders[batch.id]
         left = days_left = None
-        if folder and batch.is_older and batch.id in going_on:
+        if folder and batch.is_older and folder.id in not_begun:
             left = not_begun[folder.id] + counts["waiting"]
             days_left = older.days_left(db, batch, folder, left, now)
         held_by, retry_at = _held(batch, counts, left, now)

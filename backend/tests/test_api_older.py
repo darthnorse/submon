@@ -9,7 +9,7 @@ from sqlalchemy import select, update
 from api import sessions_of
 from library_db import add_root
 from shelf import UNSURE, Shelf
-from submon.db.models import Batch, BatchItem, ItemState, MediaFile, Root
+from submon.db.models import Batch, BatchItem, Health, ItemState, MediaFile, Root
 from submon.downloads import older
 from submon.downloads.standing import standing_batch
 from submon.providers.base import Quota
@@ -78,13 +78,12 @@ def test_one_that_was_undone_is_not_left(shelf: Shelf) -> None:
     assert the_older(shelf)["left"] == 0
 
 
-def test_a_disk_that_is_away_leaves_them_to_go(shelf: Shelf) -> None:
-    shelf.films.rename(shelf.films.with_name("away"))
-    work(shelf)
-    with sessions_of(shelf.client).begin() as db:
-        db.execute(update(Root).values(health="unavailable"))
-        db.execute(update(BatchItem).values(state=ItemState.SKIPPED))
-    assert the_older(shelf)["left"] == 1
+def test_nothing_is_counted_while_the_disk_is_away(shelf: Shelf) -> None:
+    """What the videos lack is not known then, which must not look as if they lacked nothing."""
+    shelf.change_root(health=Health.UNAVAILABLE)
+    told = the_older(shelf)
+    assert (told["goes_on"], told["left"], told["days_left"]) == (True, None, None)
+    assert switch(shelf, name="Films")["older_lacking"] is None
 
 
 def test_switched_off_it_tells_no_numbers_and_keeps_its_questions(shelf: Shelf, say: Any) -> None:

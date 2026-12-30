@@ -51,7 +51,8 @@ const lookAgain = () => {
   return askAgain(rootsQuery);
 };
 
-function olderSaid(lacking: number): string {
+function olderSaid(lacking: number | null): string {
+  if (lacking === null) return "What they lack is counted when the folder is available again.";
   if (lacking === 0) return "None of them lacks a subtitle now.";
   if (lacking === 1) return "1 of them lacks a subtitle. SubMon gets it when nothing else is to be done.";
   return `${count(lacking)} of them lack a subtitle. SubMon gets these when nothing else is to be done, the newest first.`;

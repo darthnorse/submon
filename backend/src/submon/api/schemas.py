@@ -371,8 +371,8 @@ class RootItem(BaseModel):
     """It gets them for new videos by itself."""
     older: bool
     """And for those that were there before."""
-    older_lacking: int
-    """How many of these lack something."""
+    older_lacking: int | None
+    """How many of these lack something. Null while the folder is away, as that is not known then."""
     new_videos_waiting: int | None
     """So many came at once that the owner is asked whether to get their subtitles. Null when not asked."""
     health: Health
@@ -1349,7 +1349,8 @@ class BatchDetail(BaseModel):
     asked_at: datetime
     counts: BatchCounts
     left: int | None
-    """Of older videos while it goes on: what SubMon has not looked for yet, listed or not."""
+    """Of older videos while it goes on: what SubMon has not looked for yet, listed or not. Null while
+    the folder is away."""
     days_left: int | None
     """At the pace of the last week. Null in the first day, and when nothing is left."""
     held_by: Problem | Literal["reserve"] | None

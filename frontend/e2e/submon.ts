@@ -29,7 +29,7 @@ interface Options {
   has_app_key?: boolean;
   /** The lines of Winter Light are spoken in it, and its picture has a clock. With `hasExample`. */
   has_speech?: boolean;
-  /** What SubMon does by itself for new videos takes seconds and not hours. */
+  /** What SubMon does by itself takes seconds and not hours. */
   is_quick?: boolean;
   /** With the library of backend/tests/gen/example.py. It is made once for a run, and copied for each test. */
   hasExample?: boolean;
@@ -41,7 +41,10 @@ interface Options {
 type Event =
   | "add episode 5"
   | "ask about each new video"
+  | "give the downloads back"
   | "have no subtitles"
+  | "keep only season 1"
+  | "leave eight downloads"
   | "put an early text beside Winter Light"
   | "put another text beside Winter Light"
   | "replace Winter Light"

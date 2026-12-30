@@ -2841,7 +2841,7 @@ export interface components {
             /** Older */
             older: boolean;
             /** Older Lacking */
-            older_lacking: number;
+            older_lacking: number | null;
             /** New Videos Waiting */
             new_videos_waiting: number | null;
             health: components["schemas"]["Health"];

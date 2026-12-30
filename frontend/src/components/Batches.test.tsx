@@ -473,3 +473,10 @@ test.each([
   [batch({ ...ofOlder, held_by: "reserve" }), 30_000],
   [batch({ ...ofOlder, left: 0 }), 30_000],
 ])("the page asks again as often as something changes (%#)", (one, pace) => expect(paceOf([one])).toBe(pace));
+
+test("while the folder is away it says what the older videos wait for", async () => {
+  open("?tab=downloads", { "GET /batches": () => page(batch({ ...ofOlder, left: null }, { saved: 2 })) });
+  const [first] = await texts();
+  expect(first).toContain("SubMon goes on when the folder is available again.");
+  expect(first).not.toContain("looked for all");
+});

@@ -490,7 +490,7 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
             may_write=root.allowed_place is not None,
             automatic=root.automatic_since is not None,
             older=root.older_since is not None,
-            older_lacking=lacking[root.id],
+            older_lacking=lacking[root.id] if root.health is Health.OK else None,
             new_videos_waiting=too_many(db, root) if root.automatic_since else None,
             health=root.health,
             health_message=root.health_detail,

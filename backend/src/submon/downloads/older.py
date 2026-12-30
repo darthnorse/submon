@@ -168,8 +168,7 @@ def _untried(*columns: Any) -> Any:
 
 
 def left(db: Session, roots: Collection[int]) -> dict[int, int]:
-    """For each library folder, how many gaps of older videos were not taken up yet. Also while its disk is
-    away."""
+    """For each library folder, how many gaps of older videos were not taken up yet."""
     gaps = _gaps().where(MediaFile.root_id.in_(roots), ~has_row(older=True))
     counted = gaps.add_columns(MediaFile.root_id, func.count()).group_by(MediaFile.root_id)
     numbers = dict.fromkeys(roots, 0) | dict(db.execute(counted).all())

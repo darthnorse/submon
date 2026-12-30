@@ -990,9 +990,10 @@ test("the videos that were there before need the switch for new ones", async () 
 });
 
 test.each([
+  [null, "What they lack is counted when the folder is available again."],
   [0, "None of them lacks a subtitle now."],
   [1, "1 of them lacks a subtitle. SubMon gets it when nothing else is to be done."],
-])("%i older videos that lack one", async (older_lacking, told) => {
+])("%s older videos that lack one", async (older_lacking, told) => {
   open("libraries", {
     "GET /roots": () => page({ ...films, may_write: true, automatic: true, older_lacking }),
   });
