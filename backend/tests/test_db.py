@@ -863,7 +863,7 @@ def test_folders_from_before_may_not_be_written(
         migrations.MIGRATIONS,
         first,
         ignore=shutil.ignore_patterns(
-            "__pycache__", "0002_*", "0003_*", "0004_*", "0005_*", "0006_*", "0007_*", "0008_*"
+            "__pycache__", "0002_*", "0003_*", "0004_*", "0005_*", "0006_*", "0007_*", "0008_*", "0009_*"
         ),
     )
     with monkeypatch.context() as before:
@@ -976,6 +976,24 @@ def test_nothing_is_automatic_after_an_update(
         assert db.scalars(select(models.Batch.root_id)).all() == [None]
         item = db.scalars(select(models.BatchItem)).one()
         assert (item.id, item.language, item.file_version, item.first_try) == (5, "sv", None, None)
+    factory.kw["bind"].dispose()
+
+
+def test_no_older_videos_after_an_update(
+    config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    until(8, config, monkeypatch, tmp_path)
+    with closing(sqlite3.connect(config.database)) as database, database:
+        database.execute(
+            "INSERT INTO batch (id, titles, asked_at, is_cancelled, root_id)"
+            " VALUES (3, 0, '2026-12-29', 0, 1)"
+        )
+    migrate(config)
+    factory = open_database(config.database, Vault(read_key(config)))
+    with factory() as db:
+        assert db.scalars(select(models.Root.older_since)).all() == [None]
+        [batch] = db.scalars(select(models.Batch)).all()
+        assert (batch.id, batch.root_id, batch.is_older) == (3, 1, False)
     factory.kw["bind"].dispose()
 
 

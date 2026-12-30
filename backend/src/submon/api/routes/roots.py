@@ -43,6 +43,7 @@ from submon.api.schemas import (
 from submon.api.service import Background, Database, Files, Queue, Snapshot
 from submon.db.engine import lock_writes
 from submon.db.models import ACTIVE_SCANS, Actor, Batch, Health, MediaFile, MediaServer, Root, Scan, ScanState
+from submon.downloads import older
 from submon.downloads.automatic import answer, switch_on, too_many
 from submon.library.folders import Looks, TooSlow
 from submon.library.roots import FolderProblem, WriteProblem, health_of, known_files, without_dots
@@ -297,6 +298,12 @@ def _change(db: Session, id: int, body: RootChange, move: _Move | None, tried: _
         root.automatic_since = root.automatic_accepted = None
     elif body.automatic and root.automatic_since is None:
         switch_on(db, root)
+    if body.older and root.automatic_since is None:
+        raise ApiError(409, "not_automatic", "Switch on the subtitles for new videos first.")
+    if body.older:
+        older.switch_on(db, root)
+    elif body.older is False or root.automatic_since is None:
+        older.switch_off(db, root)
     db.flush()
     [item] = _items(db, [root])
     db.commit()
@@ -468,7 +475,7 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
         MediaFile.root_id.in_(ids), MediaFile.missing_since.is_(None)
     )
     videos = dict(db.execute(present.group_by(MediaFile.root_id)).all())
-    scans = latest_scans(db, ids)
+    scans, lacking = latest_scans(db, ids), older.lacking(db, ids)
     return [
         RootItem(
             id=root.id,
@@ -482,6 +489,8 @@ def _items(db: Session, roots: Sequence[Root]) -> list[RootItem]:
             exclusions=root.exclusions,
             may_write=root.allowed_place is not None,
             automatic=root.automatic_since is not None,
+            older=root.older_since is not None,
+            older_lacking=lacking[root.id],
             new_videos_waiting=too_many(db, root) if root.automatic_since else None,
             health=root.health,
             health_message=root.health_detail,

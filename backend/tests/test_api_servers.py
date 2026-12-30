@@ -727,6 +727,8 @@ def test_adding_a_root_queues_a_scan(home: Home) -> None:
         "exclusions": ["*.tmp"],
         "may_write": False,
         "automatic": False,
+        "older": False,
+        "older_lacking": 0,
         "new_videos_waiting": None,
         "health": "ok",
         "health_message": None,

@@ -2791,6 +2791,8 @@ export interface components {
             may_write?: boolean | null;
             /** Automatic */
             automatic?: boolean | null;
+            /** Older */
+            older?: boolean | null;
             /** Shown Path */
             shown_path?: string | null;
             /**
@@ -2830,6 +2832,10 @@ export interface components {
             may_write: boolean;
             /** Automatic */
             automatic: boolean;
+            /** Older */
+            older: boolean;
+            /** Older Lacking */
+            older_lacking: number;
             /** New Videos Waiting */
             new_videos_waiting: number | null;
             health: components["schemas"]["Health"];

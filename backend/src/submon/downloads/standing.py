@@ -1,4 +1,4 @@
-"""The standing batch of a library folder: when a gap without a good result is tried again.
+"""The standing batches of a library folder: when a gap without a good result is tried again.
 
 Its gaps stay `waiting` with a later `retry_at`. The owner is asked beside that, so that a sure result can
 still take the question back.
@@ -9,7 +9,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import ColumnElement, and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from submon.db.engine import among
@@ -18,19 +18,26 @@ from submon.db.models import (
     Batch,
     BatchItem,
     CheckOfTiming,
+    CheckState,
+    Coverage,
     Download,
     DownloadState,
     Health,
+    Identity,
     ItemState,
     MediaFile,
+    ProbeState,
     Root,
     SubtitleFile,
+    SubtitleVideo,
     TimingCheck,
 )
 from submon.names.tags import base_of
+from submon.profiles.model import CoverageReason
 from submon.worker.schedule import request_scan
 
 IS_ON = Root.automatic_since.is_not(None), Root.allowed_place.is_not(None), Root.health == Health.OK
+IS_ON_OLDER = (*IS_ON, Root.older_since.is_not(None))
 IS_TAKEN_UP = MediaFile.automatic_version == MediaFile.version
 
 ASKS_AFTER = timedelta(days=1)
@@ -52,6 +59,53 @@ def next_try(first: datetime, tries: int, now: datetime) -> datetime | None:
 
 def is_standing(db: Session, item: BatchItem) -> bool:
     return db.get_one(Batch, item.batch_id).root_id is not None
+
+
+def is_read() -> ColumnElement[bool]:
+    """The server, the tracks and the texts beside it have said what they can."""
+    unread = select(SubtitleVideo.id).where(
+        SubtitleVideo.media_file_id == MediaFile.id,
+        SubtitleVideo.subtitle_file_id == SubtitleFile.id,
+        SubtitleFile.missing_since.is_(None),
+        SubtitleFile.check_state == CheckState.PENDING,
+    )
+    waits_for_server = select(Coverage.id).where(
+        Coverage.media_file_id == MediaFile.id, Coverage.reason == CoverageReason.SERVER_WAITING
+    )
+    return and_(
+        MediaFile.identity == Identity.KNOWN,
+        MediaFile.probe_state != ProbeState.PENDING,
+        ~MediaFile.coverage_stale,
+        ~unread.correlate(MediaFile).exists(),
+        ~waits_for_server.correlate(MediaFile).exists(),
+    )
+
+
+def standing_batch(db: Session, root_id: int, *, older: bool = False) -> Batch:
+    its = select(Batch).where(Batch.root_id == root_id, Batch.is_older.is_(older))
+    batch = db.scalars(its).first()
+    if batch is None:
+        batch = Batch(root_id=root_id, is_older=older, titles=0, asked_at=datetime.now(UTC))
+        db.add(batch)
+        db.flush()
+    return batch
+
+
+def add_gap(db: Session, batch: Batch, file: MediaFile, language: str, replaces: int | None = None) -> None:
+    """Begins it anew when it was there already."""
+    same = select(BatchItem).where(
+        BatchItem.batch_id == batch.id,
+        BatchItem.media_file_id == file.id,
+        BatchItem.language == language,
+    )
+    item = db.scalars(same).first()
+    if item is None:
+        item = BatchItem(batch_id=batch.id, media_file_id=file.id, language=language)
+        db.add(item)
+    item.state, item.tries, item.file_version = ItemState.WAITING, 0, file.version
+    item.error_code = item.retry_at = item.first_try = item.download_id = None
+    item.replaces_id = replaces
+    db.flush()
 
 
 def goes_on(db: Session, media_file_id: int) -> bool:

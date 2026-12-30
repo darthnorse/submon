@@ -315,6 +315,8 @@ class Root(_HasPath, Base):
     """When the owner had SubMon get subtitles by itself. Only for videos that came after that."""
     automatic_accepted: Mapped[datetime | None]
     """The owner said yes to all the new videos there were until then, although they were very many."""
+    older_since: Mapped[datetime | None]
+    """When the owner had it get those for the videos too that were there before."""
     health: Mapped[Health] = mapped_column(_one_of(Health), default=Health.OK)
     health_detail: Mapped[str | None]
     last_complete_scan: Mapped[datetime | None]
@@ -563,8 +565,10 @@ class Batch(Base):
     season: Mapped[int | None]
     titles: Mapped[int]
     root_id: Mapped[int | None] = mapped_column(index=True)
-    """Of the standing one, for the new videos of a library folder. No foreign key, as SQLite cannot add one.
+    """Of a standing one, for the videos of a library folder. No foreign key, as SQLite cannot add one.
     An id is never used again."""
+    is_older: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
+    """A standing one for the videos that were there before, and not for the new ones."""
     asked_at: Mapped[datetime]
     is_cancelled: Mapped[bool] = mapped_column(default=False)
     """What was handed over and not fetched then does not wait again."""

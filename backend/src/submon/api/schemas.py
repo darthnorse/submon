@@ -302,6 +302,8 @@ class RootChange(BaseModel):
     """Allowing it tries it first. A new path takes the permission back, so it is given apart from that."""
     automatic: StrictBool | None = None
     """Whether SubMon gets subtitles for new videos by itself, for which it must be allowed to save them."""
+    older: StrictBool | None = None
+    """Whether it does so for the videos too that were there before. Only together with `automatic`."""
     shown_path: Text | None = None
     """The path for which the owner gives that permission. It must be the one the folder has."""
     leave_unfinished: StrictBool = False
@@ -367,6 +369,10 @@ class RootItem(BaseModel):
     """SubMon may save subtitles in it."""
     automatic: bool
     """It gets them for new videos by itself."""
+    older: bool
+    """And for those that were there before."""
+    older_lacking: int
+    """How many of these lack something."""
     new_videos_waiting: int | None
     """So many came at once that the owner is asked whether to get their subtitles. Null when not asked."""
     health: Health
