@@ -73,11 +73,12 @@ def test_they_are_those_of_the_whole_text(tmp_path: Path, name: str, begins: flo
 
 
 def test_lines_that_come_late_in_the_file(tmp_path: Path) -> None:
-    video, late = film(tmp_path / "film.mkv", ("srt", to_srt(CUES))), tmp_path / "late.mkv"
-    # The filter puts the times right again, but by then the lines are behind the pictures.
-    command = ["ffmpeg", "-v", "error", "-i", video, "-itsoffset", "1", "-i", video]
-    command += ["-map", "0:v", "-map", "0:a", "-map", "1:s", "-c", "copy"]
-    command += ["-bsf:s", "setts=ts=TS-1/TB", "-max_interleave_delta", "1", late]
+    shifted = [Cue(cue.start + 2, cue.end + 2, cue.text) for cue in CUES]
+    video, late = film(tmp_path / "film.mkv", ("srt", to_srt(shifted))), tmp_path / "late.mkv"
+    # The filter puts the times right again, but by then the lines are 8 to 14 s behind the pictures. From one
+    # input, as FFmpeg reads several side by side and then each file is another.
+    command = ["ffmpeg", "-v", "error", "-i", video, "-map", "0", "-c", "copy"]
+    command += ["-bsf:s", "setts=ts=TS-2/TB", late]
     subprocess.run([str(part) for part in command], check=True, capture_output=True, timeout=300)
     assert [line.text for line in near(late)[2]] == NEAR
 

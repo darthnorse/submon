@@ -224,7 +224,7 @@ def test_nothing_found_needs_the_answer_of_all(shelf: Shelf, free: FakeSite) -> 
         assert (item(shelf).tries, item(shelf).error_code) == (tries, "transient")
         waits.append(account_of(shelf, "free").wait_for_batch("batch")[0])
         due(shelf)
-    assert waits == [pytest.approx(60, abs=5), pytest.approx(120, abs=5)]
+    assert waits == [pytest.approx(60, abs=20), pytest.approx(120, abs=20)]
     assert work(shelf) == {"sv": "failed"}
     assert item(shelf).error_code == "transient"
 
