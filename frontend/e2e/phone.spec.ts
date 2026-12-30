@@ -814,6 +814,7 @@ test.describe("the menu of a row", () => {
     await page.keyboard.press("ArrowDown");
     expect(await frame()).toBe("solid");
     await page.keyboard.press("Escape");
+    await expect(moreFor(page, "Winter Light")).toBeFocused();
     await page.keyboard.press("Enter");
     await expect.poll(frame).toBe("solid");
     await tap(page.getByRole("menuitem", { name: "Watch" }));

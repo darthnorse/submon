@@ -65,15 +65,16 @@ test("a movie is found, and shows what it has and what is missing", async ({ pag
   await expect(lane(page, "Swedish").getByRole("img")).toHaveAccessibleName(/^Swedish: 40 lines from 0:05/);
   await expect(lane(page, "Danish")).toContainText("Missing");
   const rows = page.getByRole("table").getByRole("row");
-  // Below the file is one for its timing.
-  await expect(rows).toHaveCount(5);
-  await expect(rows.nth(4)).toContainText("Check timing");
+  // Below a text is one for what can be done with it.
+  await expect(rows).toHaveCount(6);
   await expect(rows.nth(1)).toContainText("English");
-  await expect(rows.nth(2)).toContainText("Latin American SpanishSpanish (Latin America)");
-  await expect(rows.nth(2)).toContainText("PGS, pictures");
-  await expect(rows.nth(3)).toContainText("Die Hard (1988).sv.srt");
-  await expect(rows.nth(3)).toContainText("Text and file name agree");
-  await expect(rows.nth(3).getByRole("cell").last()).toHaveText("Swedish");
+  await expect(rows.nth(2).getByRole("button")).toHaveText(/^Watch \W*English\W* inside the video$/);
+  await expect(rows.nth(3)).toContainText("Latin American SpanishSpanish (Latin America)");
+  await expect(rows.nth(3)).toContainText("PGS, pictures");
+  await expect(rows.nth(4)).toContainText("Die Hard (1988).sv.srt");
+  await expect(rows.nth(4)).toContainText("Text and file name agree");
+  await expect(rows.nth(4).getByRole("cell").last()).toHaveText("Swedish");
+  await expect(rows.nth(5)).toContainText("Check timing");
   const imdb = page.getByRole("link", { name: "IMDb" });
   await expect(imdb).toHaveAttribute("rel", "noopener noreferrer");
 });
