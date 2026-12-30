@@ -1,6 +1,6 @@
 # Missing subtitles of the older videos
 
-Status: waits for the owner's approval, 2026-12-30.
+Status: approved by the owner, 2026-12-30.
 
 ## Intent
 
