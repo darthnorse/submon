@@ -138,6 +138,20 @@ export async function photograph(page: Page, path: string, isWhole = true) {
   await page.screenshot({ path, fullPage });
 }
 
+/** The page in each width, light and dark: usable by everybody, and nothing beyond the edge. */
+export async function look(page: Page, name: string, { widths = [1440, 390, 320], isWhole = true } = {}) {
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: width > 1000 ? 900 : 844 });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expectAccessible(page);
+      if (PICTURES) await photograph(page, `${PICTURES}/${name}-${width}-${colorScheme}.png`, isWhole);
+    }
+    await expectNoSidewaysScrolling(page);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
 /** Every test has a SubMon of its own, before its first setup. */
 export const test = base.extend<Fixtures>({
   options: [{}, { option: true }],

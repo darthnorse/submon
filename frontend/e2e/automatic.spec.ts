@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
-import { begin, downloads, list, look, SLOWLY, spanish } from "./by-itself";
-import { expect, test } from "./submon";
+import { begin, downloads, list, SLOWLY, spanish } from "./by-itself";
+import { expect, look, test } from "./submon";
 
 test.use({ options: { hasExample: true, is_quick: true } });
 test.setTimeout(300_000);

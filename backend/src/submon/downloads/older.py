@@ -168,10 +168,13 @@ def _untried(*columns: Any) -> Any:
 
 
 def left(db: Session, roots: Collection[int]) -> dict[int, int]:
-    """For each library folder, how many gaps of older videos were not taken up yet."""
-    gaps = _gaps().where(MediaFile.root_id.in_(roots), ~has_row(older=True))
+    """For each of these library folders in which SubMon goes on, how many gaps were not taken up yet."""
+    going_on = db.scalars(select(Root.id).where(Root.id.in_(roots), *IS_ON_OLDER)).all()
+    if not going_on:
+        return {}
+    gaps = _untried().where(MediaFile.root_id.in_(going_on))
     counted = gaps.add_columns(MediaFile.root_id, func.count()).group_by(MediaFile.root_id)
-    numbers = dict.fromkeys(roots, 0) | dict(db.execute(counted).all())
+    numbers = dict.fromkeys(going_on, 0) | dict(db.execute(counted).all())
     if left_alone := undone(db, None):
         files = among(MediaFile.id, {file for file, _ in left_alone})
         its = gaps.add_columns(MediaFile.root_id, MediaFile.id, Coverage.language).where(files)

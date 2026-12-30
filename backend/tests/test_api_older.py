@@ -12,7 +12,7 @@ from shelf import UNSURE, Shelf
 from submon.db.models import Batch, BatchItem, Health, ItemState, MediaFile, Root
 from submon.downloads import older
 from submon.downloads.standing import standing_batch
-from submon.providers.base import Quota
+from submon.providers.base import FailureKind, ProviderFailure, Quota
 from test_automatic import later, offer, say, work
 from test_older import another, on, root_id, switch
 
@@ -63,6 +63,27 @@ def test_what_waits_untried_is_left_as_well(shelf: Shelf) -> None:
     work(shelf)
     told = the_older(shelf)
     assert (told["counts"]["waiting"], told["left"], told["held_by"]) == (1, 3, "reserve")
+
+
+@pytest.mark.parametrize("kind", [FailureKind.TRANSIENT, FailureKind.PERMANENT])
+def test_what_could_not_be_looked_for_yet_is_left_as_well(shelf: Shelf, kind: FailureKind) -> None:
+    shelf.site.failure = ProviderFailure(kind, "no")
+    work(shelf)
+    told = the_older(shelf)
+    assert (told["counts"]["later"], told["left"]) == (0, 1)
+    [item] = shelf.get(f"/batches/{told['id']}/items")["items"]
+    assert (item["outcome"], item["error"]) == ("waiting", kind.value)
+    assert item["next_try"] is not None
+
+
+def test_a_hold_that_is_over_is_not_told_while_nothing_is_due(shelf: Shelf) -> None:
+    shelf.site.failure = ProviderFailure(FailureKind.TRANSIENT, "no")
+    work(shelf)
+    over = datetime.now(UTC) - timedelta(minutes=1)
+    with sessions_of(shelf.client).begin() as db:
+        db.execute(update(Batch).where(Batch.is_older).values(held_by="transient", retry_at=over))
+    told = the_older(shelf)
+    assert (told["left"], told["held_by"], told["retry_at"]) == (1, None, None)
 
 
 def test_one_that_was_undone_is_not_left(shelf: Shelf) -> None:

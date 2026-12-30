@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from submon.config import Config
 from submon.db.engine import open_database
 from submon.db.migrate import migrate
-from submon.db.models import MediaKind, MediaServer, Root, ServerKind
+from submon.db.models import Base, MediaKind, MediaServer, Root, ServerKind
 from submon.secrets_store import Vault, read_key
 
 
@@ -91,3 +91,15 @@ def connect_to(sessions: sessionmaker[Session], server_id: str) -> None:
     """As when the owner connects another server, but the root keeps its library."""
     with sessions.begin() as db:
         db.execute(update(MediaServer).values(server_id=server_id))
+
+
+def values_of(row: Base, **changed: Any) -> dict[str, Any]:
+    return {each.key: getattr(row, each.key) for each in row.__mapper__.column_attrs} | changed
+
+
+def copy_of(db: Session, row: Base, **changed: Any) -> int:
+    """Under an id of its own."""
+    new = type(row)(**values_of(row, id=None, **changed))
+    db.add(new)
+    db.flush()
+    return int(new.id)

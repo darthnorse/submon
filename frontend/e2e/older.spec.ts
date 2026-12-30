@@ -1,7 +1,7 @@
 import { renameSync, utimesSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { begin, downloads, folder, look, SLOWLY, spanish } from "./by-itself";
-import { expect, type SubMon, test } from "./submon";
+import { begin, downloads, folder, SLOWLY, spanish } from "./by-itself";
+import { expect, look, type SubMon, test } from "./submon";
 
 test.use({ options: { hasExample: true, is_quick: true } });
 test.setTimeout(300_000);

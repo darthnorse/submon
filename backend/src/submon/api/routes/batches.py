@@ -24,7 +24,7 @@ from submon.api.schemas import (
     Part,
 )
 from submon.api.service import Queue, Snapshot
-from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, Health, ItemState, MediaFile, Root
+from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, ItemState, MediaFile, Root
 from submon.downloads import older
 from submon.downloads.batches import MOST_SUBTITLES, MoreMissing, NothingMissing, others_tried
 from submon.downloads.gaps import find_gaps
@@ -33,6 +33,8 @@ from submon.library.titles import Place, places_of
 
 _MOST_SHOWN = 100
 _MOST_NAMED = 3
+_MOST_LOOKED_AT = 10
+"""To name so many, as a movie can have several files."""
 
 router = APIRouter()
 
@@ -182,7 +184,9 @@ def _held(
 ) -> tuple[str | None, datetime | None]:
     # One that is over says nothing about those that are not due yet.
     lasts = batch.retry_at is not None and batch.retry_at > now
-    if counts["waiting"] or ((counts["later"] or left) and lasts):
+    if (counts["waiting"] and not batch.is_older) or (
+        lasts and (counts["waiting"] or counts["later"] or left)
+    ):
         return batch.held_by, batch.retry_at
     return None, None
 
@@ -199,13 +203,15 @@ def _last_saved(db: Session, batches: Collection[int]) -> dict[int, list[Place]]
     )
     rows = db.execute(
         select(videos.c.batch_id, videos.c.media_file_id)
-        .where(videos.c.place <= _MOST_NAMED)
+        .where(videos.c.place <= _MOST_LOOKED_AT)
         .order_by(videos.c.batch_id, videos.c.place)
     ).all()
     places = places_of(db, {file for _, file in rows})
     named: dict[int, list[Place]] = {id: [] for id in batches}
     for id, file in rows:
-        named[id] += places.get(file, [])[:1]
+        for its in places.get(file, [])[:1]:
+            if its not in named[id] and len(named[id]) < _MOST_NAMED:
+                named[id].append(its)
     return named
 
 
@@ -224,13 +230,7 @@ def _details(db: Session, batches: Sequence[Batch]) -> list[BatchDetail]:
     now = datetime.now(UTC)
     going_on = {batch.id for batch in batches if _goes_on(db, batch)}
     folders = {batch.id: _folder_of(db, batch) for batch in batches}
-    known = {
-        folder.id
-        for batch in batches
-        if batch.is_older and batch.id in going_on
-        if (folder := folders[batch.id]) and folder.health is Health.OK
-    }
-    not_begun = older.left(db, known)
+    not_begun = older.left(db, {batch.root_id for batch in batches if batch.is_older and batch.root_id})
     details = []
     for batch in batches:
         counts = counted[batch.id]

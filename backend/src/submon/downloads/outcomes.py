@@ -3,16 +3,17 @@
 from collections.abc import Mapping
 from typing import Literal
 
-from sqlalchemy import ColumnElement, String, and_, case, exists, literal, or_, type_coerce
+from sqlalchemy import ColumnElement, String, and_, case, exists, literal, or_, select, type_coerce
 
-from submon.db.models import BatchItem, Coverage, Download, DownloadState, ItemState
+from submon.db.models import Batch, BatchItem, Coverage, Download, DownloadState, ItemState
 from submon.kinds import CoverageStatus
 
 type Outcome = Literal[
     "waiting", "later", "working", "asking", "saved", "undone", "refused", "failed",
     "nothing_found", "unsure", "settled", "skipped", "cancelled",
 ]  # fmt: skip
-"""`later`: SubMon tries it again by itself, at a time of its own. `unsure`: something was found, but only the
+"""`later`: SubMon tries it again by itself, at a time of its own. An older video is still `waiting` until
+its first try could be made, as it counts as left until then. `unsure`: something was found, but only the
 owner can say whether it is right. `settled`: it was, and the video lacks the language no longer."""
 type Group = Literal["waiting", "later", "working", "for_you", "saved", "not_saved"]
 
@@ -61,6 +62,7 @@ OUTCOME: ColumnElement[str] = case(
         and_(
             *(BatchItem.state == ItemState.WAITING, BatchItem.retry_at.is_not(None)),
             BatchItem.file_version.is_not(None),
+            or_(BatchItem.tries > 0, BatchItem.batch_id.not_in(select(Batch.id).where(Batch.is_older))),
         ),
         literal("later"),
     ),

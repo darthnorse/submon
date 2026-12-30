@@ -11,19 +11,25 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from api import service_of, sessions_of
+from library_db import values_of
 from shelf import Shelf
 from submon.db.models import (
+    Actor,
     Base,
     Batch,
     BatchItem,
     Coverage,
     Download,
     DownloadState,
+    Event,
+    EventKind,
     ItemState,
     MediaFile,
     MediaFileTitle,
     MediaTitle,
     Root,
+    Scan,
+    ScanState,
 )
 from submon.downloads.gaps import IS_GAP, with_profile
 from submon.downloads.standing import has_row, standing_batch
@@ -34,11 +40,7 @@ from test_older import dated, on
 __all__ = ["on"]
 
 VIDEOS = 60_000
-MOST_SECONDS = 1.0
-
-
-def values_of(row: Base, **changed: Any) -> dict[str, Any]:
-    return {each.key: getattr(row, each.key) for each in row.__mapper__.column_attrs} | changed
+MOST_SECONDS = 0.7
 
 
 def store(db: Session, model: type[Base], rows: Iterator[dict[str, Any]]) -> None:
@@ -92,6 +94,19 @@ def fill(shelf: Shelf) -> None:
             for place, each in enumerate(wanted)
         )
         store(db, Coverage, gaps)
+        found = {"kind": EventKind.ADDED, "actor": Actor.SCHEDULE, "detail": {}}
+        store(db, Event, (found | {"at": now - timedelta(minutes=id), "media_file_id": id} for id in ids))
+        half = timedelta(minutes=30)
+        done = {"state": ScanState.DONE, "started_by": Actor.SCHEDULE, "added": 15}
+        ends = (now - half * n for n in range(VIDEOS // 30))
+        store(
+            db,
+            Scan,
+            (
+                done | {"root_id": 1 + n % 2, "started": at - half, "finished": at}
+                for n, at in enumerate(ends)
+            ),
+        )
 
 
 def look_for(shelf: Shelf, most: int | None) -> None:
@@ -151,6 +166,7 @@ def measure(shelf: Shelf, *, has_film: bool) -> dict[str, float]:
         assert timed("work on it", downloads.batches.step, older=True) is has_film
         assert len(shelf.site.asked) == asked + has_film
         assert timed("GET /roots", shelf.client.get, "/api/v1/roots").status_code == 200
+        assert timed("GET /scans", shelf.get, "/scans", limit=60)["items"][30]["about_total"] == 15
         batch = timed("GET /batches", shelf.get, "/batches")["items"][0]
         path = f"/batches/{batch['id']}"
         timed("GET one", shelf.get, path)

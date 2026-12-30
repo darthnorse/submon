@@ -1,32 +1,9 @@
 import { readdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import {
-  allowDownloads,
-  expect,
-  expectAccessible,
-  expectNoSidewaysScrolling,
-  makeExample,
-  PICTURES,
-  photograph,
-  type SubMon,
-  test,
-} from "./submon";
+import { allowDownloads, expect, look, makeExample, type SubMon, test } from "./submon";
 
 test.use({ options: { hasExample: true } });
 test.setTimeout(300_000);
-
-async function look(page: Page, name: string) {
-  for (const width of [1440, 390, 320]) {
-    await page.setViewportSize({ width, height: width > 1000 ? 900 : 844 });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expectAccessible(page);
-      if (PICTURES) await photograph(page, `${PICTURES}/${name}-${width}-${colorScheme}.png`);
-    }
-    await expectNoSidewaysScrolling(page);
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-}
 
 async function open(page: Page, name: string, kind: "movie" | "series" = "movie") {
   const found = await page.request.get(`/api/v1/titles?kind=${kind}&q=${encodeURIComponent(name)}`);

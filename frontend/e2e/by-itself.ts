@@ -1,31 +1,9 @@
 import { readdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import {
-  allowDownloads,
-  expect,
-  expectAccessible,
-  expectNoSidewaysScrolling,
-  makeExample,
-  PICTURES,
-  photograph,
-  type SubMon,
-} from "./submon";
+import { allowDownloads, expect, makeExample, type SubMon } from "./submon";
 
 export const SLOWLY = { timeout: 90_000 };
 export const BY_ITSELF = "Get subtitles for new videos by itself";
-
-export async function look(page: Page, name: string) {
-  for (const width of [1440, 390, 320]) {
-    await page.setViewportSize({ width, height: width > 1000 ? 900 : 844 });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expectAccessible(page);
-      if (PICTURES) await photograph(page, `${PICTURES}/${name}-${width}-${colorScheme}.png`);
-    }
-    await expectNoSidewaysScrolling(page);
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-}
 
 export const folder = (submon: SubMon) => `${submon.files}/tv/Łódź/Season 1`;
 export const spanish = (submon: SubMon, episode: number) =>

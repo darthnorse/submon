@@ -13,6 +13,7 @@ from sqlalchemy.exc import OperationalError
 
 from api import service_of, sessions_of
 from gen.subtitles import make_cues, to_srt, translate_cues
+from library_db import copy_of
 from shelf import IN_SYNC, NAME, SWEDISH, TRUTH, UNSURE, Shelf, account_of, candidate, end_waits
 from submon.api.routes import batches as batch_routes
 from submon.db.models import (
@@ -978,29 +979,27 @@ def test_an_old_batch_that_waits_for_the_owner_stays_listed(
 
 
 def test_the_three_that_were_saved_last_are_named(shelf: Shelf) -> None:
+    """Each once, also when the library has it in two files."""
     start(shelf)
     work(shelf)
     now = datetime.now(UTC)
-
-    def copied(row: Any, **values: Any) -> dict[str, Any]:
-        kept = {column.key: getattr(row, column.key) for column in type(row).__table__.columns}
-        return {name: value for name, value in kept.items() if name != "id"} | values
-
     with sessions_of(shelf.client).begin() as db:
         film = db.get_one(MediaFile, shelf.file)
         item = db.scalars(select(BatchItem).limit(1)).one()
         download = db.get_one(Download, item.download_id)
-        for name, minutes in (("A", 3), ("B", 1), ("C", 4), ("D", 2)):
-            file = MediaFile(**copied(film, raw_path=f"{name}.mkv".encode(), path=f"{name}.mkv"))
-            its = MediaTitle(kind=TitleKind.MOVIE, name=name, search_name=name, sort_name=name)
-            db.add_all([file, its])
-            db.flush()
-            db.add(MediaFileTitle(media_file_id=file.id, title_id=its.id))
+        titles: dict[str, int] = {}
+        for name, minutes in (("A", 3), ("B", 1), ("C", 4), ("C", 5), ("D", 2)):
+            path = f"{name} {minutes}.mkv"
+            file = copy_of(db, film, raw_path=path.encode(), path=path)
+            if name not in titles:
+                its = MediaTitle(kind=TitleKind.MOVIE, name=name, search_name=name, sort_name=name)
+                db.add(its)
+                db.flush()
+                titles[name] = its.id
+            db.add(MediaFileTitle(media_file_id=file, title_id=titles[name]))
             ended = now + timedelta(minutes=minutes)
-            saved = Download(**copied(download, media_file_id=file.id, ended_at=ended, batch_item_id=None))
-            db.add(saved)
-            db.flush()
-            db.add(BatchItem(**copied(item, media_file_id=file.id, download_id=saved.id)))
+            saved = copy_of(db, download, media_file_id=file, ended_at=ended, batch_item_id=None)
+            copy_of(db, item, media_file_id=file, download_id=saved)
     assert [place["name"] for place in newest(shelf)["last_saved"]] == ["C", "A", "D"]
 
 

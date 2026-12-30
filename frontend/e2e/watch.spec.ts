@@ -4,12 +4,9 @@ import {
   allowDownloads,
   askAbout,
   expect,
-  expectAccessible,
-  expectNoSidewaysScrolling,
+  look,
   makeExample,
   openWinterLight,
-  PICTURES,
-  photograph,
   scanFilms,
   test,
   winterLight,
@@ -39,19 +36,6 @@ async function expectPlaying(page: Page) {
   await expect.poll(() => at(page)).toBeGreaterThan(before + 2);
 }
 
-async function look(page: Page, name: string) {
-  for (const width of [1440, 390]) {
-    await page.setViewportSize({ width, height: width > 1000 ? 900 : 844 });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expectAccessible(page);
-      if (PICTURES) await photograph(page, `${PICTURES}/${name}-${width}-${colorScheme}.png`, false);
-    }
-    await expectNoSidewaysScrolling(page);
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-}
-
 test("from the question to a moved text, and back", async ({ page, submon }) => {
   await makeExample(page, submon);
   await allowDownloads(page, "movie");
@@ -61,7 +45,7 @@ test("from the question to a moved text, and back", async ({ page, submon }) => 
   await expectPlaying(page);
   await expect(watch(page).getByText(/^\d:\d\d in the video$/)).toBeVisible();
   await expect(watch(page).locator(".shown p").first()).toBeVisible({ timeout: 20_000 });
-  await look(page, "50-watch");
+  await look(page, "50-watch", { widths: [1440, 390], isWhole: false });
   for (const place of ["Middle", "End"]) {
     await watch(page).getByText(place, { exact: true }).click();
     await expectPlaying(page);
@@ -122,7 +106,7 @@ test("a text beside the video is moved and put back, but not one that was change
   await expect(button(page, "Correct the timing")).toHaveCount(0);
   await button(page, "1 s later").click();
   await button(page, "1 s later").click();
-  await look(page, "51-watch-beside");
+  await look(page, "51-watch-beside", { widths: [1440, 390], isWhole: false });
   await button(page, "Correct the timing").click();
   await expect(beside(page)).toContainText("You moved the text 2.0 seconds later.", { timeout: 60_000 });
   const [before, after] = [String(original), readFileSync(spanish(submon.files), "utf8")].map(startsIn);

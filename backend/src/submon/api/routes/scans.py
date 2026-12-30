@@ -1,4 +1,5 @@
 import os
+from collections.abc import Collection, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -36,10 +37,11 @@ def list_scans(db: Snapshot, asked: Asked, root_id: Id | None = None) -> Part[Li
         .order_by(*order)
         .offset(skip)
         .limit(asked.limit)
-    )
+    ).all()
+    abouts = _about(db, [scan for scan, _ in rows])
     items = []
     for scan, name in rows:
-        about = _about(db, scan)
+        about = abouts[scan.id]
         its = scan_item(scan, name).model_dump()
         items.append(
             ListedScan.model_validate(its | {"about": about[:_MOST_ABOUT], "about_total": len(about)})
@@ -83,26 +85,38 @@ def end_scan(id: Id, db: Database, worker: Background) -> ScanItem:
     return item
 
 
-def _about(db: Session, scan: Scan) -> list[Place]:
+def _about(db: Session, scans: Collection[Scan]) -> dict[int, list[Place]]:
+    files = {scan.id: _changed(db, scan) for scan in scans}
+    places = places_of(db, {file for its in files.values() for file in its})
+    return {
+        scan: _by_season(place for file in its for place in places.get(file, []))
+        for scan, its in files.items()
+    }
+
+
+def _changed(db: Session, scan: Scan) -> list[int]:
     """An event does not say which scan it is of, but a folder has only one scan at a time."""
     if scan.started is None or not 0 < scan.added + scan.changed + scan.missing <= _MOST_CHANGES:
         return []
     files = db.scalars(
-        select(Event.media_file_id)
-        .join(MediaFile, MediaFile.id == Event.media_file_id)
+        select(MediaFile.id)
+        .join(Event, Event.media_file_id == MediaFile.id)
         .where(
             Event.at.between(scan.started, scan.finished or datetime.now(UTC)),
             Event.kind.in_((EventKind.ADDED, EventKind.BACK, EventKind.REPLACED, EventKind.GONE)),
-            *(MediaFile.root_id == scan.root_id, MediaFile.missing_since.is_(None)),
+            # The sum keeps SQLite from going through every file of the folder instead of these few events.
+            *(MediaFile.root_id + 0 == scan.root_id, MediaFile.missing_since.is_(None)),
         )
         .order_by(Event.id.desc())
     )
-    ids = list(dict.fromkeys(id for id in files if id is not None))
-    places = places_of(db, ids)
+    return list(dict.fromkeys(files))
+
+
+def _by_season(places: Iterable[Place]) -> list[Place]:
+    """Several episodes of a season are told as that season."""
     seasons: dict[tuple[int, int | None], set[Place]] = {}
-    for id in ids:
-        for place in places.get(id, []):
-            seasons.setdefault((place.title_id, place.season), set()).add(place)
+    for place in places:
+        seasons.setdefault((place.title_id, place.season), set()).add(place)
     return [
         its.pop() if len(its) == 1 else replace(its.pop(), episode=None, episode_name=None, episode_id=None)
         for its in seasons.values()

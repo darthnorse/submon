@@ -1,36 +1,11 @@
 import { readdirSync, readFileSync, rmSync, utimesSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import {
-  allowDownloads,
-  expect,
-  expectAccessible,
-  expectNoSidewaysScrolling,
-  heading,
-  makeExample,
-  PICTURES,
-  photograph,
-  send,
-  test,
-  untilIdle,
-} from "./submon";
+import { allowDownloads, expect, heading, look, makeExample, send, test, untilIdle } from "./submon";
 
 test.use({ options: { hasExample: true } });
 test.setTimeout(300_000);
 
 const FILM = "Winter Light (1980)";
-
-async function look(page: Page, name: string, widths = [1440, 390, 320]) {
-  for (const width of widths) {
-    await page.setViewportSize({ width, height: width > 1000 ? 900 : 844 });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expectAccessible(page);
-      if (PICTURES) await photograph(page, `${PICTURES}/${name}-${width}-${colorScheme}.png`);
-    }
-    await expectNoSidewaysScrolling(page);
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-}
 
 /** Where the list has room for the inspector. */
 const BESIDE = [1440, 1100];
@@ -345,10 +320,10 @@ test("the inspector checks the timing too, and a likely correction is said to be
   await expect(timing(page)).toContainText("likely, but not certain: it moves the text 3.0 seconds later", {
     timeout: 60_000,
   });
-  await look(page, "76-inspector-likely", BESIDE);
+  await look(page, "76-inspector-likely", { widths: BESIDE });
   await timing(page).getByRole("button", { name: "Use this correction" }).click();
   await expect(timing(page)).toContainText("The original is kept.");
-  await look(page, "77-inspector-corrected", BESIDE);
+  await look(page, "77-inspector-corrected", { widths: BESIDE });
 });
 
 test("a profile that wants a region sets those without one apart", async ({ page, submon }) => {
@@ -379,11 +354,11 @@ test("a movie is searched for from the list", async ({ page, submon }) => {
   await expect(inspector).toContainText(/has no .Danish. subtitle for this video/);
   await inspector.getByRole("button", { name: "Search for Swedish" }).click();
   await expect(inspector).toContainText("15 subtitles found.");
-  await look(page, "40-inspector-found", BESIDE);
+  await look(page, "40-inspector-found", { widths: BESIDE });
   await get(page, FILM);
   await expect(inspector).toContainText(`${FILM}.sv.srt`, { timeout: 60_000 });
   await expect(inspector.locator("dd").filter({ hasText: "External" })).toHaveCount(1, { timeout: 20_000 });
-  await look(page, "41-inspector-saved", BESIDE);
+  await look(page, "41-inspector-saved", { widths: BESIDE });
 });
 
 test("an episode is searched for in its show", async ({ page, submon }) => {

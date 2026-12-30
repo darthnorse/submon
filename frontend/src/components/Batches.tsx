@@ -25,7 +25,7 @@ import { DOWNLOADS, sumOf, toBatch } from "./GetMissing";
 import { type Names, useLanguageNames } from "./LanguageTag";
 import { Gap, LongList } from "./LongList";
 import { Path } from "./Path";
-import { PlaceName, seasonName } from "./PlaceName";
+import { PlaceList, PlaceName, seasonName } from "./PlaceName";
 import { rowOf, useLongList } from "./parts";
 import { Repair } from "./Repair";
 import { whyNotSaved } from "./reasons";
@@ -111,13 +111,7 @@ function LastSaved({ batch: { last_saved } }: { batch: Batch }) {
       <p className="quiet" id={id}>
         Last saved
       </p>
-      <ul className="places-named" aria-labelledby={id}>
-        {last_saved.map((place) => (
-          <li key={`${place.title_id} ${place.episode_id}`}>
-            <PlaceName place={place} isLink />
-          </li>
-        ))}
-      </ul>
+      <PlaceList places={last_saved} labelledBy={id} />
     </div>
   );
 }
@@ -313,7 +307,7 @@ function Item({ item, names, isOwn, onTouched }: ItemProps) {
       ) : (
         <div>
           <p>{outcomeSaid(item)}</p>
-          {item.next_try && item.outcome === "later" && <p>{triesAgain(item.next_try)}</p>}
+          {item.next_try && <p>{triesAgain(item.next_try)}</p>}
           {item.outcome === "failed" && <Repair code={item.error} />}
         </div>
       )}
@@ -363,13 +357,13 @@ function whyNotYet(error: BatchItem["error"]): string {
 const AWAY = "Waits until the folder of this video is available again.";
 
 /** What became of one for which nothing was fetched. */
-function outcomeSaid({ outcome, error }: BatchItem): string {
+function outcomeSaid({ outcome, error, next_try }: BatchItem): string {
   switch (outcome) {
     case "waiting":
       if (error === "folder_away") return AWAY;
       if (error === "rate_limit") return "Waits for a subtitle site that allows no more downloads for now.";
       if (error === "transient") return "Waits for a subtitle site that did not answer properly.";
-      return "Waits for its turn.";
+      return next_try ? whyNotYet(error) : "Waits for its turn.";
     case "later":
       return whyNotYet(error);
     case "working":

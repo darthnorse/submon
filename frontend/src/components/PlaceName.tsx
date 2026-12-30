@@ -20,6 +20,17 @@ interface Props {
   isEpisodeOnly?: boolean;
 }
 
+/** Named by `label`, or by the element with the id `labelledBy`. */
+export const PlaceList = (props: { places: Place[]; label?: string; labelledBy?: string }) => (
+  <ul className="places-named" aria-label={props.label} aria-labelledby={props.labelledBy}>
+    {props.places.map((place) => (
+      <li key={`${place.title_id} ${place.season} ${place.episode_id}`}>
+        <PlaceName place={place} isLink />
+      </li>
+    ))}
+  </ul>
+);
+
 /** A title and its episode, as in "Show (2001), season 1, episode 2: Name". */
 export function PlaceName({ place, isLink = false, isEpisodeOnly = false }: Props) {
   const { title_id, kind, name, year, season, episode, episode_name, episode_id } = place;

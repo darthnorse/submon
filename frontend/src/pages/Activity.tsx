@@ -25,7 +25,7 @@ import { useLanguageNames } from "../components/LanguageTag";
 import { Gap, LongList } from "../components/LongList";
 import { NewVideos, useNewVideos } from "../components/NewVideos";
 import { Path } from "../components/Path";
-import { PlaceName } from "../components/PlaceName";
+import { PlaceList } from "../components/PlaceName";
 import { Progress, ScanNow } from "../components/Progress";
 import { rowOf, useLongList } from "../components/parts";
 import { EVENT_KINDS } from "../components/reasons";
@@ -318,15 +318,7 @@ function ScanRow({ scan }: { scan: ListedScan }) {
       <div>
         {error && <p>{error}</p>}
         {(hasFound || state === "done") && <p>{foundSaid(scan)}</p>}
-        {about.length > 0 && (
-          <ul className="places-named" aria-label="What changed">
-            {about.map((place) => (
-              <li key={`${place.title_id} ${place.season} ${place.episode_id}`}>
-                <PlaceName place={place} isLink />
-              </li>
-            ))}
-          </ul>
-        )}
+        {about.length > 0 && <PlaceList places={about} label="What changed" />}
         {about_total > about.length && <p className="quiet">and {count(about_total - about.length)} more</p>}
         {scan.unreadable_total > 0 && <p>{plural(scan.unreadable_total, "folder")} could not be read</p>}
         {scan.vanished_total > 0 && <p>{plural(scan.vanished_total, "folder")} went away during the scan</p>}

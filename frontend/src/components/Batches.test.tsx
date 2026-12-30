@@ -467,6 +467,21 @@ test("an older video that was replaced counts as new", async () => {
   expect((await texts())[0]).toContain("Left out, as the video was replaced. It counts as new now.");
 });
 
+test("an older video that could not be looked for yet says why, and when it is tried again", async () => {
+  open("?tab=downloads&batch=6", {
+    "GET /batches": () => page(),
+    "GET /batches/6": () => [200, batch(ofOlder, { waiting: 2 })],
+    "GET /batches/6/items": () =>
+      page(
+        item(1, "waiting", { error: "permanent", next_try: tomorrow() }),
+        item(2, "waiting", { error: "transient", next_try: tomorrow() }),
+      ),
+  });
+  const rows = await texts();
+  expect(rows[0]).toMatch(/Not every subtitle site answered properly\.Tries again .* at \d\d:\d\d\./);
+  expect(rows[1]).toMatch(/did not answer properly\.Tries again/);
+});
+
 test.each([
   [batch(ofOlder), 10_000],
   [batch(ofFolder, { working: 1 }), 3_000],

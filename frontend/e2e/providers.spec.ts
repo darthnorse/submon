@@ -3,12 +3,9 @@ import type { Page } from "@playwright/test";
 import {
   allowDownloads,
   expect,
-  expectAccessible,
-  expectNoSidewaysScrolling,
+  look,
   makeExample,
   openWinterLight,
-  PICTURES,
-  photograph,
   type SubMon,
   send,
   test,
@@ -18,19 +15,6 @@ test.use({ options: { hasExample: true, is_quick: true } });
 test.setTimeout(300_000);
 
 const SLOWLY = { timeout: 90_000 };
-
-async function look(page: Page, name: string) {
-  for (const width of [1440, 390, 320]) {
-    await page.setViewportSize({ width, height: width > 1000 ? 900 : 844 });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expectAccessible(page);
-      if (PICTURES) await photograph(page, `${PICTURES}/${name}-${width}-${colorScheme}.png`);
-    }
-    await expectNoSidewaysScrolling(page);
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-}
 
 const site = (page: Page, name: string) => page.getByRole("region", { name });
 const spanish = (submon: SubMon, folder: string) =>

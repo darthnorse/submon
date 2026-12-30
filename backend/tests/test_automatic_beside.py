@@ -6,11 +6,11 @@ from typing import Any
 import pytest
 from sqlalchemy import select, update
 from sqlalchemy.event import listen
-from sqlalchemy.orm import Session
 
 from api import service_of, sessions_of
 from gen.subtitles import to_ass, to_srt
 from gen.timing import shift
+from library_db import copy_of
 from shelf import IN_SYNC, NAME, SWEDISH, UNSURE, Shelf, candidate
 from submon.db.models import (
     Actor,
@@ -373,15 +373,6 @@ def test_an_idle_look_does_not_grow_with_what_is_right(shelf: Shelf, judge: Any)
     listen(engine, "before_cursor_execute", lambda *args: asked.append(args[2]))
     assert not service_of(shelf.client).downloads.automatic.step()
     assert len(asked) < 30
-
-
-def copy_of(db: Session, row: Any, **values: Any) -> int:
-    names = {column.name for column in row.__table__.columns} - {"id"}
-    same = {name: getattr(row, name) for name in names}
-    new = type(row)(**(same | values))
-    db.add(new)
-    db.flush()
-    return int(new.id)
 
 
 @pytest.mark.parametrize("is_undone", [False, True])
