@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { HistoryEvent, Part } from "../api";
 import { explained, happened } from "./events";
 import type { Names } from "./LanguageTag";
@@ -10,7 +10,7 @@ import { dayName, parted, timeOn, when } from "./text";
 /** What it is about, as it is called now. Null when what happened says it all. */
 export function subjectOf({ place, detail }: HistoryEvent, isOnTitle = false) {
   if (place && isOnTitle) return place.season === null ? null : <PlaceName place={place} isEpisodeOnly />;
-  if (place) return <PlaceName place={place} />;
+  if (place) return <PlaceName place={place} isLink />;
   if (typeof detail.path === "string") return <bdi>{parted(detail.path)[1]}</bdi>;
   return typeof detail.name === "string" ? <bdi>{detail.name}</bdi> : null;
 }
@@ -83,24 +83,27 @@ interface RowProps {
 function Row({ event, names, isOnTitle = false, isFirstOfDay, place: inList, isOpen, onToggle }: RowProps) {
   const { at, day, place } = event;
   const subject = subjectOf(event, isOnTitle);
+  const nameId = useId();
+  // A button can hold no link.
+  const isApart = place !== null && !isOnTitle;
   return (
     <li className="event" {...inList}>
       {isFirstOfDay && <h3>{dayName(day)}</h3>}
-      <button type="button" aria-expanded={isOpen} onClick={onToggle}>
-        <time dateTime={at}>{isOnTitle ? when(at) : timeOn(day, at)}</time>
-        {subject && <b>{subject}</b>}
-        <span>{happened(event)}</span>
-      </button>
+      <div className="event-row">
+        {isApart && <b id={nameId}>{subject}</b>}
+        <button
+          type="button"
+          aria-expanded={isOpen}
+          aria-describedby={isApart ? nameId : undefined}
+          onClick={onToggle}
+        >
+          <time dateTime={at}>{isOnTitle ? when(at) : timeOn(day, at)}</time>
+          {subject && !isApart && <b>{subject}</b>}
+          <span>{happened(event)}</span>
+        </button>
+      </div>
       {isOpen && (
         <dl className="facts">
-          {place && !isOnTitle && (
-            <>
-              <dt>Now</dt>
-              <dd>
-                <PlaceName place={place} isLink />
-              </dd>
-            </>
-          )}
           {explained(event, names).map(([label, value]) => (
             <div key={label}>
               <dt>{label}</dt>

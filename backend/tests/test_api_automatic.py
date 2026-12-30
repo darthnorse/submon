@@ -133,6 +133,17 @@ def test_the_newest_of_a_folder_is_first(shelf: Shelf) -> None:
     assert [each["id"] for each in items] == [2, 1]
 
 
+def test_what_was_saved_last_is_named(shelf: Shelf) -> None:
+    work(shelf)
+    assert standing(shelf)["last_saved"] == [item(shelf)["place"]]
+
+
+def test_what_was_not_saved_is_not_named(shelf: Shelf) -> None:
+    offer(shelf)
+    work(shelf)
+    assert standing(shelf)["last_saved"] == []
+
+
 def test_another_reserve_counts_at_once(shelf: Shelf) -> None:
     shelf.site.allowance = Quota(15, 1000, datetime.now(UTC) + timedelta(hours=5))
     work(shelf)

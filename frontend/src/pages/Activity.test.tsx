@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
-import type { HistoryEvent, Scan } from "../api";
+import type { HistoryEvent, ListedScan } from "../api";
 import { type Answers, type Asked, address, idle, page, pass, serve, show } from "../test-api";
 import Activity from "./Activity";
 
@@ -27,7 +27,7 @@ const event = (id: number, values: Partial<HistoryEvent> = {}): HistoryEvent => 
   detail: { type: "video", path: "Alien/Alien.mkv" },
   ...values,
 });
-const scan = (values: Partial<Scan>): Scan => ({
+const scan = (values: Partial<ListedScan>): ListedScan => ({
   id: 1,
   root_id: 1,
   root_name: "Films",
@@ -47,6 +47,8 @@ const scan = (values: Partial<Scan>): Scan => ({
   vanished_total: 0,
   error: null,
   folders: null,
+  about: [],
+  about_total: 0,
   ...values,
 });
 
@@ -128,6 +130,22 @@ test("each scan says who started it and what it came to", async () => {
   expect(rows[4]).not.toContain("Nothing had changed");
   const tabs = within(screen.getByRole("navigation", { name: "Activity" }));
   expect(tabs.getByRole("link", { name: "Scans" }).getAttribute("aria-current")).toBe("page");
+});
+
+test("a scan leads to what it found: the episode, or the season when there are several", async () => {
+  const its = { title_id: 4, kind: "series", name: "Show", year: 2015 } as const;
+  const about = [
+    { ...its, season: 2, episode: 6, episode_name: "Six", episode_id: 106 },
+    { ...its, season: 1, episode: null, episode_name: null, episode_id: null },
+  ];
+  open("", { "GET /scans": () => page(scan({ added: 9, about, about_total: 5 })) });
+  const found = await screen.findByRole("list", { name: "What changed" });
+  const links = within(found).getAllByRole("link");
+  expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+    ["Show (2015), season 2, episode 6: Six", "/library/4?open=2&episodes=106#106"],
+    ["Show (2015), season 1", "/library/4?open=1"],
+  ]);
+  expect(screen.getByText("and 3 more")).toBeTruthy();
 });
 
 test("an address from when the history had pages opens it, and it says how many entries there are", async () => {

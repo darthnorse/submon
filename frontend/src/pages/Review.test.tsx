@@ -182,7 +182,7 @@ test("an episode leads to itself, and a video that is none to where it is listed
       }),
     ],
   }));
-  const link = await screen.findByRole("link", { name: "Show" });
+  const link = await screen.findByRole("link", { name: "Show, specials, episode 3: Three" });
   expect(link.getAttribute("href")).toBe("/library/4?open=0&episodes=31#31");
   expect(screen.getByRole("link", { name: "Other (1979)" }).getAttribute("href")).toBe(
     "/library/4?open=other",

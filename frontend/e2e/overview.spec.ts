@@ -157,7 +157,7 @@ test.describe("with the example library", () => {
     await looks(page).getByRole("link", { name: "1 replaced video in the last 7 days" }).click();
     await expect(events(page)).toHaveCount(1);
     await events(page).getByRole("button").click();
-    await expect(events(page)).toContainText("Die Hard (1988)The video was replaced");
+    await expect(events(page)).toContainText(/Die Hard \(1988\)[\d:]+The video was replaced/);
     await expect(events(page)).toContainText(
       "The file has the same name as before, but another size or time.",
     );

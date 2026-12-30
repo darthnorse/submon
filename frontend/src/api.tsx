@@ -32,6 +32,7 @@ export type ReviewTab = keyof Schemas["ReviewCounts"];
 export type Place = Schemas["Place"];
 export type MediaKind = Schemas["MediaKind"];
 export type Scan = Schemas["ScanItem"];
+export type ListedScan = Schemas["ListedScan"];
 export type Overview = Schemas["OverviewItem"];
 export type CoveredLanguage = Overview["languages"][number];
 export type Attention = Overview["attention"][number];

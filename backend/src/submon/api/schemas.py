@@ -345,6 +345,13 @@ class ScanItem(BaseModel):
     """Below the library folder, when only these were looked at."""
 
 
+class ListedScan(ScanItem):
+    about: list[Place]
+    """What changed, at most three: the movie or episode, or the season when several of its episodes did."""
+    about_total: int
+    """0 also where very much changed, as in the first scan of a folder."""
+
+
 class RootItem(BaseModel):
     id: int
     server_id: int
@@ -1336,6 +1343,8 @@ class BatchDetail(BaseModel):
     held_by: Problem | Literal["reserve"] | None
     """Why all that waits is held up. It goes on by itself, `retry_at` or when that was put right."""
     retry_at: datetime | None
+    last_saved: list[Place]
+    """The videos that a subtitle was last saved for, at most three, the newest first."""
 
 
 class BatchItemDetail(BaseModel):

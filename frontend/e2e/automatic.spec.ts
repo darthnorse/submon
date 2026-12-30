@@ -67,6 +67,17 @@ test("a new episode has its subtitle without a click, and what was there is left
   expect(spanish(submon, 5)).toHaveLength(1);
   expect(spanish(submon, 1)).toHaveLength(0);
   await look(page, "91-automatic-list");
+  const saved = list(page).getByRole("link", { name: /Łódź.*, season 1, episode 5/ });
+  const episode = (await saved.getAttribute("href"))?.split("#")[1];
+  await saved.click();
+  await expect(page.locator(`tr.episode[data-key="${episode}"]`)).toBeInViewport();
+  await page.goto("/activity");
+  const found = page.getByRole("list", { name: "What changed" });
+  await expect(found.getByRole("link", { name: /Łódź.*, season 1, episode 5/ })).toBeVisible();
+  await look(page, "94-automatic-scans");
+  await found.getByRole("link", { name: /Łódź/ }).click();
+  await expect(page.locator(`tr.episode[data-key="${episode}"]`)).toBeInViewport();
+  await downloads(page);
   await list(page)
     .getByRole("link", { name: /New videos in/ })
     .click();
@@ -76,6 +87,8 @@ test("a new episode has its subtitle without a click, and what was there is left
   await look(page, "92-automatic-items");
   await page.goto("/activity?tab=history");
   const event = page.getByRole("listitem").filter({ hasText: "Subtitle downloaded and saved" });
+  await expect(event.getByRole("link", { name: /Łódź.*, season 1, episode 5/ })).toBeVisible();
+  await look(page, "93-automatic-history");
   await event.getByRole("button").click();
   await expect(event).toContainText("SubMon");
   await expect(event).not.toContainText("You");

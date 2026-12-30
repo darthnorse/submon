@@ -7,6 +7,7 @@ import {
   type EventKind,
   forget,
   isChanging,
+  type ListedScan,
   progressQuery,
   rootsQuery,
   type Scan,
@@ -24,6 +25,7 @@ import { useLanguageNames } from "../components/LanguageTag";
 import { Gap, LongList } from "../components/LongList";
 import { NewVideos, useNewVideos } from "../components/NewVideos";
 import { Path } from "../components/Path";
+import { PlaceName } from "../components/PlaceName";
 import { Progress, ScanNow } from "../components/Progress";
 import { rowOf, useLongList } from "../components/parts";
 import { EVENT_KINDS } from "../components/reasons";
@@ -32,7 +34,7 @@ import { optionsOf, Select } from "../components/Select";
 import { foundSaid } from "../components/scans";
 import { numberIn } from "../components/scope";
 import { Tabs } from "../components/Tabs";
-import { plural, runningTime, when } from "../components/text";
+import { count, plural, runningTime, when } from "../components/text";
 
 const FILTERS = { tab: "scans", kind: "", type: "", from: "", to: "", title: "", q: "", batch: "", show: "" };
 const TYPES: Record<NonNullable<EventFilters["type"]>, string> = {
@@ -276,9 +278,21 @@ function Scans({ isBusy }: { isBusy: boolean }) {
   );
 }
 
-function ScanRow({ scan }: { scan: Scan }) {
-  const { root_name, state, started, finished, started_by, files_seen, added, changed, missing, error } =
-    scan;
+function ScanRow({ scan }: { scan: ListedScan }) {
+  const {
+    root_name,
+    state,
+    started,
+    finished,
+    started_by,
+    files_seen,
+    added,
+    changed,
+    missing,
+    error,
+    about,
+    about_total,
+  } = scan;
   const seconds = started && finished ? (Date.parse(finished) - Date.parse(started)) / 1000 : null;
   const hasFound = added + changed + missing > 0;
   const isProblem = state === "failed" || state === "needs_confirmation";
@@ -304,6 +318,16 @@ function ScanRow({ scan }: { scan: Scan }) {
       <div>
         {error && <p>{error}</p>}
         {(hasFound || state === "done") && <p>{foundSaid(scan)}</p>}
+        {about.length > 0 && (
+          <ul className="places-named" aria-label="What changed">
+            {about.map((place) => (
+              <li key={`${place.title_id} ${place.season} ${place.episode_id}`}>
+                <PlaceName place={place} isLink />
+              </li>
+            ))}
+          </ul>
+        )}
+        {about_total > about.length && <p className="quiet">and {count(about_total - about.length)} more</p>}
         {scan.unreadable_total > 0 && <p>{plural(scan.unreadable_total, "folder")} could not be read</p>}
         {scan.vanished_total > 0 && <p>{plural(scan.vanished_total, "folder")} went away during the scan</p>}
         {isProblem && (

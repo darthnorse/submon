@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 import {
   ApiProblem,
@@ -81,6 +81,7 @@ export function Batches() {
                 </Link>
               </h3>
               <State batch={batch} />
+              <LastSaved batch={batch} />
             </li>
           ))}
         </ul>
@@ -96,6 +97,25 @@ const Name = ({ batch: { root_id, name, season, titles } }: { batch: Batch }) =>
     {season !== null && `, ${seasonName(season).toLowerCase()}`}
   </>
 );
+
+function LastSaved({ batch: { last_saved } }: { batch: Batch }) {
+  const id = useId();
+  if (last_saved.length === 0) return null;
+  return (
+    <div>
+      <p className="quiet" id={id}>
+        Last saved
+      </p>
+      <ul className="places-named" aria-labelledby={id}>
+        {last_saved.map((place) => (
+          <li key={`${place.title_id} ${place.episode_id}`}>
+            <PlaceName place={place} isLink />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 function whyHeld({ held_by, retry_at }: Batch): string | null {
   if (!held_by) return null;

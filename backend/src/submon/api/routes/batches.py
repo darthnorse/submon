@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -28,9 +28,10 @@ from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, ItemS
 from submon.downloads.batches import MOST_SUBTITLES, MoreMissing, NothingMissing, others_tried
 from submon.downloads.gaps import find_gaps
 from submon.downloads.outcomes import GROUPS, ITS_DOWNLOAD, OUTCOME
-from submon.library.titles import places_of
+from submon.library.titles import Place, places_of
 
 _MOST_SHOWN = 100
+_MOST_NAMED = 3
 
 router = APIRouter()
 
@@ -175,6 +176,28 @@ def _held(batch: Batch, counts: dict[str, int], now: datetime) -> tuple[str | No
     return None, None
 
 
+def _last_saved(db: Session, batches: Collection[int]) -> dict[int, list[Place]]:
+    newest = func.max(Download.ended_at)
+    place = func.row_number().over(partition_by=BatchItem.batch_id, order_by=newest.desc()).label("place")
+    videos = (
+        select(BatchItem.batch_id, BatchItem.media_file_id, place)
+        .join(Download, ITS_DOWNLOAD)
+        .where(BatchItem.batch_id.in_(batches), OUTCOME == "saved")
+        .group_by(BatchItem.batch_id, BatchItem.media_file_id)
+        .subquery()
+    )
+    rows = db.execute(
+        select(videos.c.batch_id, videos.c.media_file_id)
+        .where(videos.c.place <= _MOST_NAMED)
+        .order_by(videos.c.batch_id, videos.c.place)
+    ).all()
+    places = places_of(db, {file for _, file in rows})
+    named: dict[int, list[Place]] = {id: [] for id in batches}
+    for id, file in rows:
+        named[id] += places.get(file, [])[:1]
+    return named
+
+
 def _details(db: Session, batches: Sequence[Batch]) -> list[BatchDetail]:
     counted: dict[int, dict[str, int]] = {batch.id: dict.fromkeys(GROUPS, 0) for batch in batches}
     outcomes = (
@@ -186,6 +209,7 @@ def _details(db: Session, batches: Sequence[Batch]) -> list[BatchDetail]:
     group_of: dict[str, str] = {outcome: group for group, outcomes in GROUPS.items() for outcome in outcomes}
     for id, outcome, number in db.execute(outcomes):
         counted[id][group_of[outcome]] += number
+    last_saved = _last_saved(db, counted)
     now = datetime.now(UTC)
     details = []
     for batch in batches:
@@ -198,7 +222,7 @@ def _details(db: Session, batches: Sequence[Batch]) -> list[BatchDetail]:
                     **{name: getattr(batch, name) for name in ("id", "title_id", "season", "titles")},
                     **{"root_id": batch.root_id, "goes_on": goes_on or batch.root_id is None},
                     **{"name": folder or batch.name, "asked_at": batch.asked_at, "counts": counts},
-                    **{"held_by": held_by, "retry_at": retry_at},
+                    **{"held_by": held_by, "retry_at": retry_at, "last_saved": last_saved[batch.id]},
                 }
             )
         )

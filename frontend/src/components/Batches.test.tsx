@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import type { BatchItem, Download } from "../api";
+import type { BatchItem, Place as BatchPlace, Download } from "../api";
 import Activity from "../pages/Activity";
 import {
   type Answers,
@@ -59,6 +59,7 @@ function serveAndShow(at: string, answers: Answers) {
   show(<Activity />, `/activity${at}`);
   return sent;
 }
+const plain = ({ textContent }: Element) => textContent;
 const texts = async () => (await screen.findAllByRole("listitem")).map(({ textContent }) => textContent);
 
 test("each press is listed with what became of it, and the tab counts what waits for the owner", async () => {
@@ -135,7 +136,7 @@ test("one of them shows each subtitle, and why it was not saved", async () => {
   expect(rows[3]).toContain("may not save subtitles in this library folder");
   expect(rows[4]).toContain("until the folder of this video is available again");
   expect(rows[5]).toContain("Show/6.mkv");
-  expect(screen.getAllByRole("link", { name: "Show (2015)" })[0]?.getAttribute("href")).toBe(
+  expect(screen.getAllByRole("link", { name: /^Show \(2015\), season 2/ })[0]?.getAttribute("href")).toBe(
     "/library/4?open=2&episodes=101#101",
   );
   fireEvent.click(screen.getByRole("link", { name: /^For you ?1/ }));
@@ -211,6 +212,28 @@ test("the list that SubMon fills by itself names its folder, and has no end to w
   expect(first).not.toContain("to go");
   expect(first).not.toContain("Asked for");
   expect(screen.getAllByRole("button", { name: "Cancel what is left" })).toHaveLength(1);
+});
+
+test("what it saved last is named, and each name opens the video", async () => {
+  const film = { title_id: 9, kind: "movie", name: "Alien", year: 1979 } as const;
+  const none = { season: null, episode: null, episode_name: null, episode_id: null };
+  const part = { ...item(5, "saved").place, episode_name: "Part 5" } as BatchPlace;
+  open("?tab=downloads", {
+    "GET /batches": () =>
+      page(batch({ ...ofFolder, last_saved: [part, { ...film, ...none }] }, { saved: 2 })),
+  });
+  const saved = await screen.findByRole("list", { name: "Last saved" });
+  const links = within(saved).getAllByRole("link");
+  expect(links.map((link) => [plain(link), link.getAttribute("href")])).toEqual([
+    ["Show (2015), season 2, episode 5: Part 5", "/library/4?open=2&episodes=105#105"],
+    ["Alien (1979)", "/library/9"],
+  ]);
+});
+
+test("nothing is named where nothing was saved", async () => {
+  open("?tab=downloads", { "GET /batches": () => page(batch(ofFolder, { later: 1 })) });
+  await texts();
+  expect(screen.queryByText("Last saved")).toBeNull();
 });
 
 test("downloads that are kept for the owner hold it up", async () => {

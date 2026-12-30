@@ -96,6 +96,30 @@ test("a row opens to why, by whom, and the file", () => {
   expect(opened({ actor: "server", kind: "identified" })).toContain("SubMon, after reading the media server");
 });
 
+const episode = {
+  ...{ ...place, name: "Show", year: 2015, kind: "series" as const },
+  ...{ season: 1, episode: 5, episode_name: "Part 5", episode_id: 105 },
+};
+
+test("the name of a row opens the episode, and the rest of the row tells more", () => {
+  list(event({ place: episode }));
+  const row = screen.getByRole("listitem");
+  const link = within(row).getByRole("link", { name: "Show (2015), season 1, episode 5: Part 5" });
+  expect(link.getAttribute("href")).toBe("/library/4?open=1&episodes=105#105");
+  const button = within(row).getByRole("button", { name: /New video$/ });
+  expect(button.contains(link)).toBe(false);
+  expect(button.getAttribute("aria-describedby")).toBe(link.parentElement?.id);
+  fireEvent.click(button);
+  expect(button.getAttribute("aria-expanded")).toBe("true");
+  expect(within(row).getAllByRole("link")).toHaveLength(1);
+});
+
+test("what is in the library no more has no link", () => {
+  list(event({ place: null }));
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(screen.getByRole("button").textContent).toContain("Alien (1979).mkv");
+});
+
 test("what was before and after is told with the names of then", () => {
   const moved = opened({
     kind: "moved",

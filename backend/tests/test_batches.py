@@ -142,6 +142,7 @@ def test_a_film_gets_all_that_it_lacks(shelf: Shelf) -> None:
     assert shelf.get("/progress")["subtitles"] == 2
     done = work(shelf)
     assert {language: item["outcome"] for language, item in done.items()} == {"sv": "saved", "es": "saved"}
+    assert newest(shelf)["last_saved"] == [done["sv"]["place"]]
     assert set(shelf.beside) == {f"{NAME}.sv.srt", f"{NAME}.es.srt"}
     assert newest(shelf)["counts"] == {
         **{"waiting": 0, "later": 0, "working": 0, "for_you": 0},
@@ -974,6 +975,33 @@ def test_an_old_batch_that_waits_for_the_owner_stays_listed(
         start(shelf, languages=["es"])
         work(shelf)
     assert [each["id"] for each in shelf.get("/batches")["items"]] == [3, 1]
+
+
+def test_the_three_that_were_saved_last_are_named(shelf: Shelf) -> None:
+    start(shelf)
+    work(shelf)
+    now = datetime.now(UTC)
+
+    def copied(row: Any, **values: Any) -> dict[str, Any]:
+        kept = {column.key: getattr(row, column.key) for column in type(row).__table__.columns}
+        return {name: value for name, value in kept.items() if name != "id"} | values
+
+    with sessions_of(shelf.client).begin() as db:
+        film = db.get_one(MediaFile, shelf.file)
+        item = db.scalars(select(BatchItem).limit(1)).one()
+        download = db.get_one(Download, item.download_id)
+        for name, minutes in (("A", 3), ("B", 1), ("C", 4), ("D", 2)):
+            file = MediaFile(**copied(film, raw_path=f"{name}.mkv".encode(), path=f"{name}.mkv"))
+            its = MediaTitle(kind=TitleKind.MOVIE, name=name, search_name=name, sort_name=name)
+            db.add_all([file, its])
+            db.flush()
+            db.add(MediaFileTitle(media_file_id=file.id, title_id=its.id))
+            ended = now + timedelta(minutes=minutes)
+            saved = Download(**copied(download, media_file_id=file.id, ended_at=ended, batch_item_id=None))
+            db.add(saved)
+            db.flush()
+            db.add(BatchItem(**copied(item, media_file_id=file.id, download_id=saved.id)))
+    assert [place["name"] for place in newest(shelf)["last_saved"]] == ["C", "A", "D"]
 
 
 def test_a_search_of_a_batch_does_not_ask_for_the_allowance(shelf: Shelf) -> None:

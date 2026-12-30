@@ -1509,6 +1509,8 @@ export interface components {
             held_by: components["schemas"]["Problem"] | "reserve" | null;
             /** Retry At */
             retry_at: string | null;
+            /** Last Saved */
+            last_saved: components["schemas"]["Place"][];
         };
         /** BatchItemDetail */
         BatchItemDetail: {
@@ -2112,6 +2114,49 @@ export interface components {
             /** Server Folder */
             server_folder: string;
         };
+        /** ListedScan */
+        ListedScan: {
+            /** Id */
+            id: number;
+            /** Root Id */
+            root_id: number;
+            /** Root Name */
+            root_name: string;
+            state: components["schemas"]["ScanState"];
+            started_by: components["schemas"]["Actor"];
+            /** Started */
+            started: string | null;
+            /** Finished */
+            finished: string | null;
+            /** Files Seen */
+            files_seen: number;
+            /** Added */
+            added: number;
+            /** Changed */
+            changed: number;
+            /** Missing */
+            missing: number;
+            /** Links Skipped */
+            links_skipped: number;
+            /** Last Folder */
+            last_folder: string | null;
+            /** Unreadable */
+            unreadable: string[];
+            /** Unreadable Total */
+            unreadable_total: number;
+            /** Vanished */
+            vanished: string[];
+            /** Vanished Total */
+            vanished_total: number;
+            /** Error */
+            error: string | null;
+            /** Folders */
+            folders: string[] | null;
+            /** About */
+            about: components["schemas"]["Place"][];
+            /** About Total */
+            about_total: number;
+        };
         /** ListedTitle */
         ListedTitle: {
             /** Id */
@@ -2354,10 +2399,10 @@ export interface components {
             /** Skip */
             skip: number;
         };
-        /** Part[ScanItem] */
-        Part_ScanItem_: {
+        /** Part[ListedScan] */
+        Part_ListedScan_: {
             /** Items */
-            items: components["schemas"]["ScanItem"][];
+            items: components["schemas"]["ListedScan"][];
             /** Total */
             total: number;
             /** Skip */
@@ -4108,7 +4153,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Part_ScanItem_"];
+                    "application/json": components["schemas"]["Part_ListedScan_"];
                 };
             };
             /** @description Default Response */

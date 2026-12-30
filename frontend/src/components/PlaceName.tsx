@@ -14,7 +14,7 @@ export const toEpisode = (season: number | null, id: number | string | null) =>
 
 interface Props {
   place: Place;
-  /** Where the title opens, at the episode. */
+  /** To the title, open at the episode. */
   isLink?: boolean;
   /** On the page of the title, which needs no name. */
   isEpisodeOnly?: boolean;
@@ -28,16 +28,14 @@ export function PlaceName({ place, isLink = false, isEpisodeOnly = false }: Prop
       ? []
       : [season === 0 ? "specials" : `season ${season}`, episode === null ? "" : `episode ${episode}`];
   const of = its.filter(Boolean).join(", ");
-  const title = (
+  const told = (
     <>
-      <bdi>{name}</bdi>
-      {year && ` (${year})`}
-    </>
-  );
-  const open = kind === "series" ? toEpisode(season, episode_id) : "";
-  return (
-    <>
-      {!isEpisodeOnly && (isLink ? <Link to={`/library/${title_id}${open}`}>{title}</Link> : title)}
+      {!isEpisodeOnly && (
+        <>
+          <bdi>{name}</bdi>
+          {year && ` (${year})`}
+        </>
+      )}
       {isEpisodeOnly ? of.charAt(0).toUpperCase() + of.slice(1) : of && `, ${of}`}
       {episode_name && (
         <>
@@ -46,4 +44,6 @@ export function PlaceName({ place, isLink = false, isEpisodeOnly = false }: Prop
       )}
     </>
   );
+  const open = kind === "series" ? toEpisode(season, episode_id) : "";
+  return isLink ? <Link to={`/library/${title_id}${open}`}>{told}</Link> : told;
 }

@@ -50,6 +50,7 @@ export const batch = (
   asked_at: "2026-12-28T01:00:00Z",
   held_by: null,
   retry_at: null,
+  last_saved: [],
   ...values,
   counts: { waiting: 0, later: 0, working: 0, for_you: 0, saved: 0, not_saved: 0, ...counts },
 });

@@ -73,6 +73,43 @@ def world(world: World) -> World:
     return world
 
 
+def test_a_scan_names_what_it_found(owner: Owner, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    film = world.film(name="Film")
+    show, episodes = world.title(MediaKind.SERIES, 3, name="Show")
+    shows = world.root(MediaKind.SERIES)
+    parts = [
+        world.add(Video(f"Show/{number}.mkv", shows, [(show, episode)]))
+        for number, episode in enumerate(episodes)
+    ]
+    gone = world.add(Video("Show/gone.mkv", shows, [(show, episodes[0])]))
+    hour = timedelta(hours=1)
+
+    def scanned(at: datetime, *files: int, added: int = 1) -> None:
+        with world.sessions.begin() as db:
+            for file in files:
+                db.add(Event(at=at, kind="added", actor=Actor.SCHEDULE, media_file_id=file, detail={}))
+            its = {"state": ScanState.DONE, "started_by": Actor.SCHEDULE, "added": added}
+            db.add(Scan(root_id=shows, started=at - hour / 4, finished=at + hour / 4, **its))
+
+    with world.sessions.begin() as db:
+        db.execute(update(MediaFile).where(MediaFile.id == gone.id).values(missing_since=NOW))
+        saved = {"at": NOW, "kind": "subtitle_saved", "actor": Actor.OWNER, "media_file_id": parts[2].id}
+        db.add(Event(**saved, detail={}))
+    # The film is of another folder, although it was found at the same time.
+    scanned(NOW, parts[0].id, parts[0].id, gone.id, film.id)
+    scanned(NOW + hour, parts[0].id, parts[1].id)
+    scanned(NOW + 2 * hour, parts[0].id, added=101)
+    very_many, several, one = owner.get("/scans")["items"]
+    assert [each["episode_id"] for each in one["about"]] == [episodes[0]]
+    [season] = several["about"]
+    assert (season["title_id"], season["season"], season["episode_id"]) == (
+        show,
+        one["about"][0]["season"],
+        None,
+    )
+    assert (very_many["about"], very_many["about_total"], several["about_total"]) == ([], 0, 1)
+
+
 @pytest.mark.parametrize(
     "path",
     [
