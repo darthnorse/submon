@@ -8,8 +8,9 @@ import os
 from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
+from typing import Any
 
-from sqlalchemy import ColumnElement, and_, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from submon.db.engine import among
@@ -152,14 +153,18 @@ def goes_on(db: Session, item: BatchItem) -> bool:
     return db.scalar(its.where(BatchItem.id == item.id, *may)) is not None
 
 
-def undone(db: Session, files: Collection[int]) -> set[tuple[int, str]]:
-    """Of these videos as they are now, the languages in which the owner took something back. SubMon leaves
-    them alone from then on."""
+def undone(db: Session, files: Collection[int] | None) -> set[tuple[int, str]]:
+    """Of these videos, or all, as they are now, the languages in which the owner took something back. SubMon
+    leaves them alone from then on."""
+
+    def among_them(column: Any) -> ColumnElement[bool]:
+        return true() if files is None else among(column, files)
+
     downloads = (
         select(Download.media_file_id, Download.language)
         .join(MediaFile, MediaFile.id == Download.media_file_id)
         .where(
-            among(Download.media_file_id, files),
+            among_them(Download.media_file_id),
             *(Download.state == DownloadState.UNDONE, Download.file_version == MediaFile.version),
         )
     )
@@ -168,7 +173,7 @@ def undone(db: Session, files: Collection[int]) -> set[tuple[int, str]]:
         .join(SubtitleFile, SubtitleFile.id == TimingCheck.subtitle_file_id)
         .join(MediaFile, MediaFile.id == TimingCheck.media_file_id)
         .where(
-            among(TimingCheck.media_file_id, files),
+            among_them(TimingCheck.media_file_id),
             *(TimingCheck.state == CheckOfTiming.UNDONE, TimingCheck.file_version == MediaFile.version),
         )
     )

@@ -51,6 +51,12 @@ const lookAgain = () => {
   return askAgain(rootsQuery);
 };
 
+function olderSaid(lacking: number): string {
+  if (lacking === 0) return "None of them lacks a subtitle now.";
+  if (lacking === 1) return "1 of them lacks a subtitle. SubMon gets it when nothing else is to be done.";
+  return `${count(lacking)} of them lack a subtitle. SubMon gets these when nothing else is to be done, the newest first.`;
+}
+
 interface Props {
   root: Root;
   onRemoved: () => void;
@@ -79,11 +85,14 @@ export function RootFolder({ root, onRemoved }: Props) {
     );
     await askAgain(rootsQuery);
   });
-  const automating = useAction(async (automatic: boolean) => {
-    await ok(api.PATCH("/api/v1/roots/{id}", { params: { path: { id } }, body: { automatic } }));
+  const change = async (body: { automatic: boolean } | { older: boolean }) => {
+    await ok(api.PATCH("/api/v1/roots/{id}", { params: { path: { id } }, body }));
     await askAgain(rootsQuery);
-  });
+  };
+  const automating = useAction((automatic: boolean) => change({ automatic }));
+  const goingBack = useAction((older: boolean) => change({ older }));
   const hint = useId();
+  const olderHint = useId();
   const accepting = useAccepting();
   const state = stateOf(root);
 
@@ -161,8 +170,24 @@ export function RootFolder({ root, onRemoved }: Props) {
             : "SubMon has to be allowed to save subtitles here first."}
         </p>
       </div>
-      {(allowing.busy || automating.busy) && <p role="status">One moment…</p>}
+      <div>
+        <label className="tick">
+          <input
+            type="checkbox"
+            checked={root.older !== goingBack.busy}
+            disabled={!root.automatic}
+            aria-describedby={olderHint}
+            onChange={({ target }) => goingBack.start(target.checked)}
+          />
+          Also for the videos that were there before
+        </label>
+        <p id={olderHint} className="quiet">
+          {root.automatic ? olderSaid(root.older_lacking) : "For this, the box above has to be ticked."}
+        </p>
+      </div>
+      {(allowing.busy || automating.busy || goingBack.busy) && <p role="status">One moment…</p>}
       {automating.problem && <Failure problem={automating.problem} />}
+      {goingBack.problem && <Failure problem={goingBack.problem} />}
       {scanning.problem && <Failure problem={scanning.problem} />}
       {accepting.problem && !accepting.shown && <Failure problem={accepting.problem} />}
       <div className="buttons">

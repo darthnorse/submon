@@ -105,4 +105,11 @@ The same holds for what SubMon gets by itself for new videos, with these differe
 - A text subtitle that another program put beside a new video is compared with it. A confirmed correction is made. One that cannot be confirmed is replaced only by one whose timing is confirmed against the same video, and stays otherwise. The original is kept in both cases, and Undo puts it back.
 - What the owner undid is left alone from then on, for that video and language.
 
+Where the owner wants it, the videos that were there before are gone through as well, the newest file first. They differ from new ones in this:
+
+- All that is asked for by hand and all new videos go first.
+- The owner is asked at once about the best that was found, as nothing better is likely to come the next day. The next try is after 30 days, and then every 90 days. Each site that did not answer is waited for first, for up to three days.
+- Subtitles that are beside an older video are neither compared nor corrected nor replaced.
+- A video whose file is replaced meanwhile counts as new from then on.
+
 Where no result is good enough nothing is fetched, and the owner is told why and asked to choose. A result that the owner discarded or undid is not taken again for the same video.

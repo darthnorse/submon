@@ -11,6 +11,13 @@ export const folded = (text: string) =>
     .toLowerCase()
     .trim();
 
+/** Of a guess, so in whole weeks or months once there are some. */
+export function roughly(days: number) {
+  if (days <= 1) return "about a day";
+  if (days < 14) return `about ${days} days`;
+  return days < 60 ? `about ${Math.round(days / 7)} weeks` : `about ${count(Math.round(days / 30))} months`;
+}
+
 /** What `<bdi>` does, for plain text: a Hebrew or Arabic name would otherwise reorder what follows it. */
 export const isolated = (name: string) => `\u2068${name}\u2069`;
 

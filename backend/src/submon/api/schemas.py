@@ -319,7 +319,7 @@ class RootChange(BaseModel):
 
 class NewVideosAnswer(BaseModel):
     get: StrictBool
-    """False leaves out all that are there now."""
+    """False leaves out all that are there now. They count as older videos then."""
 
 
 class ScanItem(BaseModel):
@@ -1341,11 +1341,17 @@ class BatchDetail(BaseModel):
     season: int | None
     titles: int
     root_id: int | None
-    """The library folder for whose new videos SubMon fills this one by itself. It cannot be cancelled."""
+    """The library folder for whose videos SubMon fills this one by itself. It cannot be cancelled."""
+    is_older: bool
+    """For the videos that were there before, and not for the new ones."""
     goes_on: bool
     """False once the owner switched that off."""
     asked_at: datetime
     counts: BatchCounts
+    left: int | None
+    """Of older videos while it goes on: what SubMon has not looked for yet, listed or not."""
+    days_left: int | None
+    """At the pace of the last week. Null in the first day, and when nothing is left."""
     held_by: Problem | Literal["reserve"] | None
     """Why all that waits is held up. It goes on by itself, `retry_at` or when that was put right."""
     retry_at: datetime | None

@@ -268,6 +268,20 @@ SubMon leaves 20 downloads of each day for you, and a quarter of them on a small
 *Settings*, then *Subtitle providers*. It counts for each site that says how many are left. SubDL does not, so there
 SubMon can use up all of them.
 
+### And for the videos that were there before
+
+With that box ticked, tick *Also for the videos that were there before* below it. It says how many of them lack a
+subtitle. SubMon then goes through them by itself, the newest file first:
+
+- What you ask for and new videos go first. An older video is only begun when nothing else is to be done.
+- 70 downloads of each day are kept for new videos and for you: your 20, and 50 more. On a small account that is half
+  of them. So a large library takes weeks or months, and *Activity* says about how long.
+- When nothing surely fits, it asks you about the best one it found at once. It tries again after 30 days, then every 90
+  days.
+- It never changes a subtitle that is already beside an older video.
+
+You can untick it at any time. When you tick it again, SubMon goes on where it was.
+
 ### When the timing is checked
 
 SubMon compares each subtitle it downloads with the video and moves the text when it comes too early or too late. For

@@ -1497,6 +1497,8 @@ export interface components {
             titles: number;
             /** Root Id */
             root_id: number | null;
+            /** Is Older */
+            is_older: boolean;
             /** Goes On */
             goes_on: boolean;
             /**
@@ -1505,6 +1507,10 @@ export interface components {
              */
             asked_at: string;
             counts: components["schemas"]["BatchCounts"];
+            /** Left */
+            left: number | null;
+            /** Days Left */
+            days_left: number | null;
             /** Held By */
             held_by: components["schemas"]["Problem"] | "reserve" | null;
             /** Retry At */

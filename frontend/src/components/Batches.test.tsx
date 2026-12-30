@@ -15,6 +15,7 @@ import {
   serve,
   show,
 } from "../test-api";
+import { paceOf } from "./Batches";
 
 const question: Partial<Download> = {
   state: "asking",
@@ -408,3 +409,67 @@ test("the first list that SubMon begins by itself appears on the open page", asy
   expect((await texts())[0]).toContain("New videos in Films");
   vi.useRealTimers();
 });
+
+const ofOlder = { ...ofFolder, id: 6, is_older: true, left: 4210 };
+
+test("the list of the videos that were there before says how far it is", async () => {
+  open("?tab=downloads", {
+    "GET /batches": () =>
+      page(
+        batch(ofFolder, { saved: 12, for_you: 2 }),
+        batch({ ...ofOlder, days_left: 21 }, { waiting: 2, saved: 310, for_you: 7, later: 95 }),
+      ),
+  });
+  const list = await screen.findByRole("list", { name: "Downloads" });
+  const second = list.children[1]?.textContent;
+  expect(second).toContain("Older videos in Films");
+  expect(second).toContain("4,210 to go, 310 saved, 7 for you to decide, 95 not found yet");
+  expect(second).toContain("It takes about 3 weeks more.");
+  const tabs = within(screen.getByRole("navigation", { name: "Activity" }));
+  expect(tabs.getByRole("link", { name: /^Downloads ?2$/ })).toBeTruthy();
+});
+
+test("in the first day nothing is said of how long it takes", async () => {
+  open("?tab=downloads", { "GET /batches": () => page(batch(ofOlder)) });
+  expect((await texts())[0]).not.toContain("It takes");
+});
+
+test("when all older videos were looked for it says so", async () => {
+  open("?tab=downloads", {
+    "GET /batches": () =>
+      page(
+        batch({ ...ofOlder, left: 0 }, { saved: 3 }),
+        batch({ ...ofOlder, id: 8, left: 0 }, { working: 1 }),
+        batch({ ...ofOlder, id: 9, left: null, goes_on: false }, { saved: 3 }),
+      ),
+  });
+  const rows = await texts();
+  expect(rows[0]).toContain("SubMon has looked for all of them.");
+  expect(rows[1]).not.toContain("looked for all");
+  expect(rows[2]).not.toContain("looked for all");
+});
+
+test("older videos leave downloads for new ones too", async () => {
+  open("?tab=downloads", {
+    "GET /batches": () => page(batch({ ...ofOlder, held_by: "reserve", retry_at: tomorrow() })),
+  });
+  expect((await texts())[0]).toMatch(
+    /What is left for today is kept for new videos and for you\. SubMon goes on by itself .* at \d\d:\d\d\./,
+  );
+});
+
+test("an older video that was replaced counts as new", async () => {
+  open("?tab=downloads&batch=6", {
+    "GET /batches": () => page(),
+    "GET /batches/6": () => [200, batch(ofOlder, { not_saved: 1 })],
+    "GET /batches/6/items": () => page(item(1, "skipped", { error: "video_changed" })),
+  });
+  expect((await texts())[0]).toContain("Left out, as the video was replaced. It counts as new now.");
+});
+
+test.each([
+  [batch(ofOlder), 10_000],
+  [batch(ofFolder, { working: 1 }), 3_000],
+  [batch({ ...ofOlder, held_by: "reserve" }), 30_000],
+  [batch({ ...ofOlder, left: 0 }), 30_000],
+])("the page asks again as often as something changes (%#)", (one, pace) => expect(paceOf([one])).toBe(pace));

@@ -25,6 +25,7 @@ from submon.api.schemas import (
 )
 from submon.api.service import Queue, Snapshot
 from submon.db.models import ACTIVE_DOWNLOADS, Batch, BatchItem, Download, ItemState, MediaFile, Root
+from submon.downloads import older
 from submon.downloads.batches import MOST_SUBTITLES, MoreMissing, NothingMissing, others_tried
 from submon.downloads.gaps import find_gaps
 from submon.downloads.outcomes import GROUPS, ITS_DOWNLOAD, OUTCOME
@@ -86,7 +87,10 @@ def list_batches(db: Snapshot) -> Page[BatchDetail]:
     )
     is_standing = Batch.root_id.is_not(None)
     listed = or_(is_standing, *(Batch.id.in_(ids) for ids in (newest, active, without_download)))
-    rows = db.scalars(select(Batch).where(listed).order_by(is_standing.desc(), Batch.id.desc())).all()
+    order = is_standing.desc(), Root.name, Root.id, Batch.is_older, Batch.id.desc()
+    rows = db.scalars(
+        select(Batch).outerjoin(Root, Root.id == Batch.root_id).where(listed).order_by(*order)
+    ).all()
     return Page.whole(_details(db, rows))
 
 
@@ -117,7 +121,7 @@ def list_items(
     if batch is None:
         raise not_found("batch")
     order = BatchItem.id if batch.root_id is None else BatchItem.id.desc()
-    goes_on = _folder_of(db, batch)[1]
+    goes_on = _goes_on(db, batch)
     where: list[ColumnElement[bool]] = [BatchItem.batch_id == id]
     if show != "all":
         its = select(BatchItem.id).outerjoin(Download, ITS_DOWNLOAD)
@@ -162,16 +166,23 @@ def _batch(db: Session, id: int) -> BatchDetail:
     return _details(db, [batch])[0]
 
 
-def _folder_of(db: Session, batch: Batch) -> tuple[str | None, bool]:
-    """The name of the library folder whose new videos it is for, and whether SubMon still goes on there."""
-    root = None if batch.root_id is None else db.get(Root, batch.root_id)
-    return (root.name, root.automatic_since is not None) if root else (None, False)
+def _folder_of(db: Session, batch: Batch) -> Root | None:
+    return None if batch.root_id is None else db.get(Root, batch.root_id)
 
 
-def _held(batch: Batch, counts: dict[str, int], now: datetime) -> tuple[str | None, datetime | None]:
+def _goes_on(db: Session, batch: Batch) -> bool:
+    """Whether SubMon still looks for more by itself."""
+    root = _folder_of(db, batch)
+    since = root and (root.older_since if batch.is_older else root.automatic_since)
+    return since is not None
+
+
+def _held(
+    batch: Batch, counts: dict[str, int], left: int | None, now: datetime
+) -> tuple[str | None, datetime | None]:
     # One that is over says nothing about those that are not due yet.
     lasts = batch.retry_at is not None and batch.retry_at > now
-    if counts["waiting"] or (counts["later"] and lasts):
+    if counts["waiting"] or ((counts["later"] or left) and lasts):
         return batch.held_by, batch.retry_at
     return None, None
 
@@ -211,17 +222,26 @@ def _details(db: Session, batches: Sequence[Batch]) -> list[BatchDetail]:
         counted[id][group_of[outcome]] += number
     last_saved = _last_saved(db, counted)
     now = datetime.now(UTC)
+    going_on = {batch.id for batch in batches if _goes_on(db, batch)}
+    not_begun = older.left(
+        db, {batch.root_id for batch in batches if batch.is_older and batch.id in going_on and batch.root_id}
+    )
     details = []
     for batch in batches:
         counts = counted[batch.id]
-        held_by, retry_at = _held(batch, counts, now)
-        folder, goes_on = _folder_of(db, batch)
+        folder = _folder_of(db, batch)
+        left = days_left = None
+        if folder and batch.is_older and batch.id in going_on:
+            left = not_begun[folder.id] + counts["waiting"]
+            days_left = older.days_left(db, batch, folder, left, now)
+        held_by, retry_at = _held(batch, counts, left, now)
         details.append(
             BatchDetail.model_validate(
                 {
                     **{name: getattr(batch, name) for name in ("id", "title_id", "season", "titles")},
-                    **{"root_id": batch.root_id, "goes_on": goes_on or batch.root_id is None},
-                    **{"name": folder or batch.name, "asked_at": batch.asked_at, "counts": counts},
+                    **{"root_id": batch.root_id, "goes_on": batch.id in going_on or batch.root_id is None},
+                    **{"name": folder.name if folder else batch.name, "asked_at": batch.asked_at},
+                    **{"counts": counts, "is_older": batch.is_older, "left": left, "days_left": days_left},
                     **{"held_by": held_by, "retry_at": retry_at, "last_saved": last_saved[batch.id]},
                 }
             )

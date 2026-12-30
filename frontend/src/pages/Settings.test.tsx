@@ -56,6 +56,8 @@ const films = {
   exclusions: ["Extras"],
   may_write: false,
   automatic: false,
+  older: false,
+  older_lacking: 1234,
   new_videos_waiting: null,
   health: "ok",
   health_message: null,
@@ -961,6 +963,40 @@ test("subtitles for new videos are off, and need the permission to save", async 
   await waitFor(() => expect(screen.queryByText("One moment…")).toBeNull());
   fireEvent.click(mayWrite);
   await waitFor(() => expect([itself.checked, itself.disabled]).toEqual([false, true]));
+});
+
+const OLDER = "Also for the videos that were there before";
+
+test("the videos that were there before need the switch for new ones", async () => {
+  let now: Root = { ...films, may_write: true };
+  const sent = open("libraries", {
+    "GET /roots": () => page(now),
+    "PATCH /roots/1": ({ body }) => {
+      now = { ...now, ...(body as Partial<Root>) };
+      return [200, now];
+    },
+  });
+  const older = await screen.findByRole<HTMLInputElement>("checkbox", { name: OLDER });
+  expect([older.checked, older.disabled]).toEqual([false, true]);
+  expect(hintOf(older)).toBe("For this, the box above has to be ticked.");
+  fireEvent.click(screen.getByRole("checkbox", { name: BY_ITSELF }));
+  await waitFor(() => expect(older.disabled).toBe(false));
+  expect(hintOf(older)).toBe(
+    "1,234 of them lack a subtitle. SubMon gets these when nothing else is to be done, the newest first.",
+  );
+  fireEvent.click(older);
+  await waitFor(() => expect(sent.at(-1)?.body).toEqual({ older: true }));
+  await waitFor(() => expect(older.checked).toBe(true));
+});
+
+test.each([
+  [0, "None of them lacks a subtitle now."],
+  [1, "1 of them lacks a subtitle. SubMon gets it when nothing else is to be done."],
+])("%i older videos that lack one", async (older_lacking, told) => {
+  open("libraries", {
+    "GET /roots": () => page({ ...films, may_write: true, automatic: true, older_lacking }),
+  });
+  expect(hintOf(await screen.findByRole("checkbox", { name: OLDER }))).toBe(told);
 });
 
 const KEPT = "Keep for downloads by hand, on each site that says what is left";

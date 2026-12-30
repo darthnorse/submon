@@ -30,25 +30,30 @@ import { rowOf, useLongList } from "./parts";
 import { Repair } from "./Repair";
 import { whyNotSaved } from "./reasons";
 import { Tabs } from "./Tabs";
-import { count, plural, when } from "./text";
+import { count, plural, roughly, when } from "./text";
 
-const leftOf = ({ counts, goes_on }: Batch) => (goes_on ? counts.waiting : 0) + counts.working;
+const leftOf = ({ counts, goes_on, left }: Batch) =>
+  (goes_on ? (left ?? counts.waiting) : 0) + counts.working;
 /** Of one that SubMon fills by itself: what no subtitle was found for so far. */
 const notFoundOf = ({ counts, goes_on }: Batch) => counts.later + (goes_on ? 0 : counts.waiting);
 
 const SELDOM = 30_000;
+const NOW_AND_THEN = 10_000;
 
 /** Milliseconds until the next look, or false when nothing goes on. What is held up can wait for hours. */
-function paceOf(batches: readonly Batch[] = []): number | false {
+export function paceOf(batches: readonly Batch[] = []): number | false {
   const active = batches.filter((batch) => leftOf(batch) > 0);
   // One that SubMon fills by itself can go on at any time.
   if (active.length === 0) return batches.some(({ root_id, goes_on }) => root_id && goes_on) && SELDOM;
-  return active.every(({ held_by, counts }) => held_by && counts.working === 0) ? SELDOM : 3_000;
+  if (active.every(({ held_by, counts }) => held_by && counts.working === 0)) return SELDOM;
+  // These can take weeks.
+  return active.every(({ is_older }) => is_older) ? NOW_AND_THEN : 3_000;
 }
 
+/** Without those about older videos: hundreds of these would hide that something new waits. */
 export function useForOwner(): number {
   const { data = [] } = useQuery(batchesQuery);
-  return data.reduce((sum, { counts }) => sum + counts.for_you, 0);
+  return data.reduce((sum, { counts, is_older }) => sum + (is_older ? 0 : counts.for_you), 0);
 }
 
 /** What SubMon gets by itself, then what was asked for with one press each, the newest first. */
@@ -90,9 +95,9 @@ export function Batches() {
   );
 }
 
-const Name = ({ batch: { root_id, name, season, titles } }: { batch: Batch }) => (
+const Name = ({ batch: { root_id, is_older, name, season, titles } }: { batch: Batch }) => (
   <>
-    {root_id !== null && "New videos in "}
+    {root_id !== null && (is_older ? "Older videos in " : "New videos in ")}
     {name ? <bdi>{name}</bdi> : plural(titles, "title")}
     {season !== null && `, ${seasonName(season).toLowerCase()}`}
   </>
@@ -117,18 +122,19 @@ function LastSaved({ batch: { last_saved } }: { batch: Batch }) {
   );
 }
 
-function whyHeld({ held_by, retry_at }: Batch): string | null {
+function whyHeld({ held_by, retry_at, is_older }: Batch): string | null {
   if (!held_by) return null;
   const at = retry_at && Date.parse(retry_at) > Date.now() ? when(retry_at) : "soon";
   if (held_by === "rate_limit")
     return `All subtitle sites allow no more downloads for now. SubMon goes on by itself ${at}.`;
   if (held_by === "transient") return `The subtitle sites did not answer properly. SubMon tries again ${at}.`;
-  if (held_by === "reserve") return `What is left for today is kept for you. SubMon goes on by itself ${at}.`;
+  if (held_by === "reserve")
+    return `What is left for today is kept for ${is_older ? "new videos and for you" : "you"}. SubMon goes on by itself ${at}.`;
   return `${whyNotSaved(held_by, null)} The rest waits until then.`;
 }
 
 function State({ batch }: { batch: Batch }) {
-  const { id, root_id, goes_on, asked_at, counts, held_by } = batch;
+  const { id, root_id, goes_on, asked_at, counts, held_by, days_left } = batch;
   const left = leftOf(batch);
   const notFound = notFoundOf(batch);
   const held = goes_on ? whyHeld(batch) : null;
@@ -147,6 +153,8 @@ function State({ batch }: { batch: Batch }) {
     <>
       <p>
         {told.join(", ")}
+        {days_left !== null && <span className="block">It takes {roughly(days_left)} more.</span>}
+        {batch.left === 0 && left === 0 && <span className="block">SubMon has looked for all of them.</span>}
         <span className="quiet block">
           {root_id === null ? (
             `Asked for ${when(asked_at)}`
@@ -372,6 +380,7 @@ function outcomeSaid({ outcome, error }: BatchItem): string {
     case "settled":
       return "SubMon was not sure of what it found. The video has one by now.";
     case "skipped":
+      if (error === "video_changed") return "Left out, as the video was replaced. It counts as new now.";
       return error === "under_way"
         ? "Left out, as it was being fetched already."
         : "Left out, as it was no longer missing.";

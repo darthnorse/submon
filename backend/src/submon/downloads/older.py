@@ -7,6 +7,7 @@ import threading
 from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from itertools import count
+from math import ceil
 from pathlib import PurePath
 from time import monotonic
 from typing import Any
@@ -14,7 +15,7 @@ from typing import Any
 from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from submon.db.engine import lock_writes
+from submon.db.engine import among, lock_writes
 from submon.db.models import (
     Batch,
     BatchItem,
@@ -47,6 +48,8 @@ _SOON = timedelta(hours=2)
 _LOOK_AGAIN = 60.0
 _CLOSED_AGAIN = 600.0
 _AT_ONCE = 200
+_PACE_OF = 7
+"""Days."""
 
 IS_OLDER = (
     is_read(),
@@ -162,6 +165,37 @@ def _next(db: Session, *, besides: Collection[int]) -> int | None:
 def _untried(*columns: Any) -> Any:
     """Gaps that no batch for older videos has for the same video."""
     return _gaps(*columns).where(*IS_ON_OLDER, ~has_row(older=True))
+
+
+def left(db: Session, roots: Collection[int]) -> dict[int, int]:
+    """For each library folder, how many gaps of older videos were not taken up yet. Also while its disk is
+    away."""
+    gaps = _gaps().where(MediaFile.root_id.in_(roots), ~has_row(older=True))
+    counted = gaps.add_columns(MediaFile.root_id, func.count()).group_by(MediaFile.root_id)
+    numbers = dict.fromkeys(roots, 0) | dict(db.execute(counted).all())
+    if left_alone := undone(db, None):
+        files = among(MediaFile.id, {file for file, _ in left_alone})
+        its = gaps.add_columns(MediaFile.root_id, MediaFile.id, Coverage.language).where(files)
+        for root, file, language in db.execute(its).all():
+            numbers[root] -= (file, language) in left_alone
+    return numbers
+
+
+def days_left(db: Session, batch: Batch, root: Root, left: int, now: datetime) -> int | None:
+    """At the pace of the last week. None while that is not known."""
+    if root.older_since is None or left == 0:
+        return None
+    days = min((now - root.older_since) / timedelta(days=1), _PACE_OF)
+    if days < 1:
+        return None
+    settled = db.scalar(
+        select(func.count(BatchItem.id)).where(
+            BatchItem.batch_id == batch.id,
+            BatchItem.first_try >= now - timedelta(days=days),
+            or_(BatchItem.state != ItemState.WAITING, BatchItem.tries > 0),
+        )
+    )
+    return ceil(left * days / settled) if settled else None
 
 
 def lacking(db: Session, roots: Collection[int]) -> dict[int, int]:

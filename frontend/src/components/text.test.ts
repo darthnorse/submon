@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { clock, parted, runningTime, size, when } from "./text";
+import { clock, parted, roughly, runningTime, size, when } from "./text";
 
 const at = (day: number, hour: number) => new Date(2026, 11, day, hour, 5);
 
@@ -34,3 +34,13 @@ test("a path is a folder and a name", () => {
   expect(parted("Film/a.mkv")).toEqual(["Film", "a.mkv"]);
   expect(parted("a.mkv")).toEqual(["", "a.mkv"]);
 });
+
+test.each([
+  [1, "about a day"],
+  [2, "about 2 days"],
+  [13, "about 13 days"],
+  [14, "about 2 weeks"],
+  [59, "about 8 weeks"],
+  [60, "about 2 months"],
+  [120, "about 4 months"],
+])("%i days are %s", (days, text) => expect(roughly(days)).toBe(text));
