@@ -39,22 +39,15 @@ interface Options {
 
 /** What the server for the tests does when it is told in these words. */
 type Event =
-  | `add episode ${5 | 6}`
-  | "add an early one"
+  | "add episode 5"
   | "ask about each new video"
-  | "begin a new day"
-  | "bring the shows back"
   | "have no subtitles"
-  | "have subtitles"
   | "put an early text beside Winter Light"
   | "put another text beside Winter Light"
   | "replace Winter Light"
   | "restart SubMon"
-  | "switch Jellyfin off"
-  | "switch Jellyfin on"
   | "switch SubVault off"
   | "switch SubVault on"
-  | "take the shows away"
   | "use up OpenSubtitles.com";
 
 export interface SubMon extends Addresses {

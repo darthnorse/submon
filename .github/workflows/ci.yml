@@ -26,7 +26,7 @@ jobs:
       - run: uv run ruff check . ../spike ../docker
       - run: uv run ruff format --check . ../spike ../docker
       - run: uv run mypy
-      - run: uv run pytest
+      - run: uv run pytest -n auto
       - run: uv export --quiet --locked --no-emit-project --output-file "$RUNNER_TEMP/requirements.txt"
       - run: uvx pip-audit@2.10.1 --disable-pip --requirement "$RUNNER_TEMP/requirements.txt"
   frontend:
@@ -55,7 +55,7 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx playwright install --with-deps --only-shell chromium webkit
-      - run: npm run e2e
+      - run: npm run e2e:release
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 30

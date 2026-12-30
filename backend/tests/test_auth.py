@@ -56,6 +56,11 @@ OPEN = {
 }
 
 
+@pytest.fixture(autouse=True)
+def quick_password() -> None:
+    """Here it is the real one."""
+
+
 @pytest.fixture
 def config(tmp_path: Path) -> Config:
     return config_in(tmp_path)

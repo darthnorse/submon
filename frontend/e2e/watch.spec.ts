@@ -135,6 +135,8 @@ test("a text beside the video is moved and put back, but not one that was change
     .getByRole("button", { name: /^Watch/ })
     .click();
   await button(page, "Later").click();
+  // Once it has the text, which must be the one from before the change.
+  await expect(button(page, "Correct the timing")).toBeVisible();
   await submon.let("put another text beside Winter Light");
   const changed = readFileSync(spanish(submon.files));
   await button(page, "Correct the timing").click();

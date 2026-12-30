@@ -195,7 +195,7 @@ test.describe("with the example library", () => {
     await expect(events(page).filter({ hasText: "Die Hard" }).first()).toBeVisible();
   });
 
-  test("100,000 events stay fast", async ({ page, submon }) => {
+  test("100,000 events stay fast", { tag: ["@release", "@speed"] }, async ({ page, submon }) => {
     await makeExample(page, submon);
     await submon.writeManyEvents();
     const took: [number, string][] = [];

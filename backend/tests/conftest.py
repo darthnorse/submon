@@ -7,10 +7,17 @@ from sqlalchemy import update
 from api import config_in, sessions_of, signed_in
 from home import Owner
 from shelf import film, quick, shelf, site  # noqa: F401
+from submon.api import auth
 from submon.db.models import Profile
 from submon.kinds import MediaKind
 from submon.profiles.model import Policy
 from world import ENGLISH, SWEDISH, World
+
+
+@pytest.fixture(autouse=True)
+def quick_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real one takes a fifth of a second for each, by design."""
+    monkeypatch.setattr(auth, "_N", 2**4)
 
 
 @pytest.fixture

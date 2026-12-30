@@ -569,7 +569,10 @@ async function watchTasks(page: Page) {
   return () => tasks.evaluate((took) => [Math.round(Math.max(0, ...took)), took.length] as const);
 }
 
-test("5,000 movies are one list that stays fast", async ({ page, submon }) => {
+test("5,000 movies are one list that stays fast", { tag: ["@release", "@speed"] }, async ({
+  page,
+  submon,
+}) => {
   test.setTimeout(400_000);
   await makeExample(page, submon);
   await submon.writeManyTitles();

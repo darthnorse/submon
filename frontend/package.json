@@ -12,7 +12,8 @@
     "build": "vite build",
     "check": "biome check . && tsc --noEmit",
     "test": "vitest run",
-    "e2e": "playwright test",
+    "e2e": "playwright test --grep-invert @release",
+    "e2e:release": "playwright test --grep-invert @speed && playwright test --grep @speed --workers=1",
     "types": "uv run --project ../backend python -m submon.api.openapi | openapi-typescript --default-non-nullable=false -o src/api-types.ts"
   },
   "dependencies": {

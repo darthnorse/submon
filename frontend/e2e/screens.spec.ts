@@ -45,7 +45,7 @@ async function look(page: Page, name: string, widths = [1440, 390]) {
 
 test.setTimeout(240_000);
 
-test("the screens of the setup", async ({ page, submon }) => {
+test("the screens of the setup", { tag: "@release" }, async ({ page, submon }) => {
   await page.goto("/");
   await expect(heading(page, "Choose a password")).toBeVisible();
   await look(page, "01-password");
@@ -88,7 +88,7 @@ test("the screens of the setup", async ({ page, submon }) => {
   await look(page, "09-another-server");
 });
 
-test("the screens of Plex", async ({ page, submon }) => {
+test("the screens of Plex", { tag: "@release" }, async ({ page, submon }) => {
   await setPassword(page);
   await page.getByText("Plex", { exact: true }).click();
   await look(page, "10-plex");
@@ -108,7 +108,7 @@ test("the screens of Plex", async ({ page, submon }) => {
   await look(page, "14-plex-token");
 });
 
-test.describe("without mounted folders", () => {
+test.describe("without mounted folders", { tag: "@release" }, () => {
   test.use({ options: { mounted: false } });
 
   test("the screens of an empty SubMon", async ({ page, submon }) => {
@@ -145,7 +145,7 @@ test.describe("without mounted folders", () => {
   });
 });
 
-test("the screens of the settings", async ({ page, submon }) => {
+test("the screens of the settings", { tag: "@release" }, async ({ page, submon }) => {
   await makeLibrary(page, submon);
   const films = page.getByRole("region", { name: "Films" });
   await look(page, "30-libraries");
@@ -229,7 +229,7 @@ test("the screens of the settings", async ({ page, submon }) => {
   await look(page, "42-libraries-to-link");
 });
 
-test("the other screens of the settings", async ({ page }) => {
+test("the other screens of the settings", { tag: "@release" }, async ({ page }) => {
   await setPassword(page);
   await page.goto("/settings/libraries");
   await expect(page.getByText("No folder was added yet.")).toBeVisible();
@@ -246,7 +246,7 @@ test("the other screens of the settings", async ({ page }) => {
   await look(page, "47-account");
 });
 
-test.describe("with the example library", () => {
+test.describe("with the example library", { tag: "@release" }, () => {
   test.use({ options: { hasExample: true } });
   const ALL = [1440, 1024, 390];
 
@@ -483,7 +483,7 @@ test.describe("with the example library", () => {
   });
 });
 
-test.describe("as at home", () => {
+test.describe("as at home", { tag: "@release" }, () => {
   test.skip(!PICTURES, "Only for its pictures.");
   test.use({ options: { hasHousehold: true } });
 

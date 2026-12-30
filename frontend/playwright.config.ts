@@ -11,7 +11,9 @@ export default defineConfig({
   outputDir: `${folder}/results`,
   // Every test has libraries of its own, gigabytes together.
   preserveOutput: "failures-only",
-  workers: 1,
+  fullyParallel: true,
+  // Each has a SubMon and a browser beside it.
+  workers: process.env.CI ? 2 : 4,
   timeout: 60_000,
   forbidOnly: Boolean(process.env.CI),
   reporter: "list",

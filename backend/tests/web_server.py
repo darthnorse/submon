@@ -4,13 +4,15 @@ Started with its options as JSON. It prints its addresses as one line of JSON wh
 lines on its standard input name, and ends when that is closed.
 """
 
+import fcntl
 import json
 import shutil
 import socket
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -124,11 +126,21 @@ def libraries(options: Options, media: Path) -> list[FakeLibrary]:
     ]
 
 
+@contextmanager
+def one_at_a_time(folder: Path) -> Iterator[None]:
+    """Tests that run at the same time share what is made once."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with folder.with_name("making.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def copy_example(folder: Path, media: Path, *, is_household: bool) -> Example:
-    if not folder.exists():
-        unfinished = folder.with_name(f"{folder.name}-unfinished")
-        (make_household if is_household else make_example)(unfinished)
-        unfinished.rename(folder)
+    with one_at_a_time(folder):
+        if not folder.exists():
+            unfinished = folder.with_name(f"{folder.name}-unfinished")
+            (make_household if is_household else make_example)(unfinished)
+            unfinished.rename(folder)
     for name in (MOVIES, SERIES) if is_household else ("films", "tv"):
         shutil.copytree(folder / name, media / name, dirs_exist_ok=True)
     return household(folder) if is_household else example()
@@ -137,8 +149,9 @@ def copy_example(folder: Path, media: Path, *, is_household: bool) -> Example:
 def let_it_speak(folder: Path, media: Path) -> None:
     """Made once beside the files of the example, like them."""
     spoken = folder.with_name(f"{folder.name}-spoken.mkv")
-    if not spoken.exists():
-        make_spoken_film(spoken, lines_of_example(SPANISH_FILM), "en")
+    with one_at_a_time(folder):
+        if not spoken.exists():
+            make_spoken_film(spoken, lines_of_example(SPANISH_FILM), "en")
     shutil.copyfile(spoken, media / WINTER_LIGHT)
 
 
@@ -172,14 +185,10 @@ def hurry() -> None:
     standing._AT_FIRST = (timedelta(seconds=6),) * 20
 
 
-def add_episode(show: FakeTitle, media: Path, number: int, *, early: bool = False) -> None:
-    """On the disk, and the newest that the servers list. `early`: another program put a Spanish subtitle
-    beside it that comes three seconds too early."""
+def add_episode(show: FakeTitle, media: Path, number: int) -> None:
+    """On the disk, and the newest that the servers list."""
     season = media / "tv" / "Łódź" / "Season 1"
     name = f"Łódź S01E{number:02}"
-    if early:
-        cues = shift(translate_cues(lines_of_example(name), "es", seed=2), -3)
-        season.joinpath(f"{name}.es.srt").write_text(to_srt([cue for cue in cues if cue.start > 0]))
     shutil.copyfile(season / "Łódź S01E01.mkv", season / f"{name}.mkv")
     file = f"/data/shows/Łódź/Season 1/{name}.mkv"
     show.episodes = [*show.episodes, FakeEpisode(f"n{number}", 1, number, (f"Part {number}",), (file,))]
@@ -277,13 +286,9 @@ def main() -> None:
                     with service_of(servers[-1]).sessions.begin() as db:
                         write(db)
 
-                def each(name: str, value: object) -> None:
+                def have_no_subtitles() -> None:
                     for site in sites.values():
-                        setattr(site, name, value)
-
-                def away(is_away: bool) -> None:
-                    here, gone = media / "tv", media / "tv-away"
-                    here.rename(gone) if is_away else gone.rename(here)
+                        site.is_empty = True
 
                 print(json.dumps(asdict(addresses)), flush=True)
                 kept = FakeSubtitle(
@@ -293,20 +298,13 @@ def main() -> None:
                     "allow at Plex": plex_tv.allow,
                     "end the sign-ins at Jellyfin": jellyfin.issued.clear,
                     "switch Jellyfin off": lambda: jellyfin.replies.update(OFF),
-                    "switch Jellyfin on": lambda: [jellyfin.replies.pop(path) for path in OFF],
-                    "take the shows away": lambda: away(True),
-                    "bring the shows back": lambda: away(False),
                     "restart SubMon": restart,
                     "add episode 5": lambda: add_episode(found[1].titles[0], media, 5),
-                    "add episode 6": lambda: add_episode(found[1].titles[0], media, 6),
-                    "add an early one": lambda: add_episode(found[1].titles[0], media, 7, early=True),
                     "put an early text beside Winter Light": lambda: put_early_text(media, 2),
                     "put another text beside Winter Light": lambda: put_early_text(media, 1),
                     "replace Winter Light": lambda: replace_film(media),
                     "ask about each new video": lambda: setattr(automatic, "MOST_AT_ONCE", 0),
-                    "have no subtitles": lambda: each("is_empty", True),
-                    "have subtitles": lambda: each("is_empty", False),
-                    "begin a new day": lambda: each("used", 0),
+                    "have no subtitles": have_no_subtitles,
                     "write thirty days": lambda: store(write_past),
                     "write many events": lambda: store(write_many_events),
                     "write many titles": lambda: store(write_many_titles),
