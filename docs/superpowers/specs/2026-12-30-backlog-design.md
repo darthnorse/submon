@@ -45,10 +45,10 @@ Each folder has a second entry, "Older videos in Films", after the one for new v
 ## Shape
 
 - A standing batch of its own for each folder. The steps that search, fetch, check, save and undo are those that are there.
-- Migration `0009`: on `root`, since when the older videos are included; on `batch`, whether it is the one for older videos; on `media_file`, the version taken up as an older video, apart from `automatic_version`, as that one also starts the comparison of subtitles beside it. 0001 to 0008 stay as they are.
+- Migration `0009`: on `root`, since when the older videos are included; on `batch`, whether it is the one for older videos. Which videos were taken up is in the rows of that batch, apart from `automatic_version`, as that one also starts the comparison of subtitles beside it. 0001 to 0008 stay as they are.
 - Videos are taken up one by one, never the whole library at once. What is left is counted from the coverage, not from rows made in advance.
 - `standing.py` gets the second set of waits, `accounts.py` the higher mark, `batches.py` the order: the owner, new videos, older videos.
-- An index for the choice of the next video, measured with 60,000 videos.
+- No index for the choice of the next video: measured with 60,000 videos, it takes at most 84 ms without one, and one on the date of the file made it slower.
 
 ## Risks
 
