@@ -71,6 +71,9 @@ test.describe("with speech", () => {
     await page.getByRole("button", { name: "Close", exact: true }).click();
 
     await openWinterLight(page);
+    await page.getByRole("button", { name: /^Watch \W*Winter Light\W*$/ }).click();
+    await expect(choice).toBeVisible();
+    await page.getByRole("button", { name: "Close", exact: true }).click();
     await page.getByRole("button", { name: /^Watch \W*English\W* inside the video$/ }).click();
     await expect(dialog(page).locator(".shown p").first()).toBeVisible({ timeout: 60_000 });
     await page.getByRole("button", { name: "Close", exact: true }).click();

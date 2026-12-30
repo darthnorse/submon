@@ -28,6 +28,30 @@ export interface RowActions {
   scan: boolean;
 }
 
+const thereOf = (subject: RowSubject, title: Title) =>
+  filesOf(subject, title).filter((file) => !isAway(file));
+
+/** What a movie or an episode can be watched with, and where in it to begin. A show is not one video. */
+export function watchableOf(
+  subject: RowSubject,
+  title: Title,
+  profiles: readonly Profile[],
+  names: Names,
+): Pick<RowActions, "watch" | "first"> {
+  const files = thereOf(subject, title);
+  const texts = subject.kind === "show" ? [] : files.flatMap((file) => textsOf(file, names));
+  const labels = labelled(texts);
+  const videos = texts.length > 0 && files.length > 1 ? videoNames(files) : null;
+  return {
+    watch: texts.map(({ key, file, source }, index) => {
+      const video = videos?.get(file.id);
+      const label = [labels[index], ...(video ? [isolated(video)] : [])].join(", ");
+      return { key, fileId: file.id, rootId: file.root_id, label, source };
+    }),
+    first: firstOf(texts, files, profiles),
+  };
+}
+
 /** What can be done now with a movie, a show or an episode. */
 export function actionsOf(
   subject: RowSubject,
@@ -36,21 +60,15 @@ export function actionsOf(
   roots: readonly Root[],
   names: Names,
 ): RowActions {
-  const files = filesOf(subject, title).filter((file) => !isAway(file));
-  const texts = subject.kind === "show" ? [] : files.flatMap((file) => textsOf(file, names));
-  const labels = labelled(texts);
-  const videos = texts.length > 0 && files.length > 1 ? videoNames(files) : null;
-  const timing = texts.flatMap(({ file, source }) =>
-    source.kind === "beside" ? [{ fileId: file.id, subtitleId: source.subtitle.id }] : [],
+  const files = thereOf(subject, title);
+  const { watch, first } = watchableOf(subject, title, profiles, names);
+  const timing = watch.flatMap(({ fileId, source }) =>
+    source.kind === "beside" ? [{ fileId, subtitleId: source.subtitle.id }] : [],
   );
   const timed = new Set(timing.map(({ fileId }) => fileId));
   return {
-    watch: texts.map(({ key, file, source }, index) => {
-      const video = videos?.get(file.id);
-      const label = [labels[index], ...(video ? [isolated(video)] : [])].join(", ");
-      return { key, fileId: file.id, rootId: file.root_id, label, source };
-    }),
-    first: firstOf(texts, files, profiles),
+    watch,
+    first,
     missing: searchable(subject, title, files).some(({ languages }) =>
       languages.some(({ status }) => status === "missing"),
     ),

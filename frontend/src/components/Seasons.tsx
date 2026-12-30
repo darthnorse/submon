@@ -32,6 +32,7 @@ import { fileProblems, isAway, seasonGaps, whyNoLanguagesOf, withReason } from "
 import type { RowSubject } from "./rowActions";
 import { count, isolated, parted, plural } from "./text";
 import { VideoDetails } from "./VideoDetails";
+import { WatchButton } from "./WatchButton";
 
 interface Props {
   title: Title;
@@ -424,6 +425,11 @@ export function Seasons({ title, names, onAsked }: Props) {
                   isShown && (
                     <tr className="details" key={`${key} details`}>
                       <td colSpan={columns}>
+                        <WatchButton
+                          subject={namesOf(title.id, episode, files).subject}
+                          title={title}
+                          names={names}
+                        />
                         {filesOf(episode, files).map((file) => (
                           <EpisodeFile
                             key={file.id}
@@ -505,17 +511,23 @@ interface RowProps {
   stop: number | null;
 }
 
-const EpisodeRow = memo(function EpisodeRow(props: RowProps) {
-  const { id, titleId, episode, files, profiles, names, isOpen, isNarrow, stop } = props;
-  const { number, audio, other_languages } = episode;
-  const its = filesOf(episode, files);
+/** What stands in its row, what its button is called, and what is said of it elsewhere. */
+function namesOf(titleId: number, episode: Episode, files: Files) {
   const isKnown = episode.id !== null;
-  const name = isKnown ? episode.name : parted(its[0]?.path ?? "")[1];
-  const spoken = isKnown ? `Episode ${number ?? "without a number"}` : name || "Video";
+  const name = isKnown ? episode.name : parted(filesOf(episode, files)[0]?.path ?? "")[1];
+  const spoken = isKnown ? `Episode ${episode.number ?? "without a number"}` : name || "Video";
   const subject: RowSubject = {
     ...{ kind: "episode", titleId, episodeId: episode.id, fileIds: episode.file_ids },
     name: isKnown && name ? `${spoken}: ${name}` : spoken,
   };
+  return { name, spoken, subject };
+}
+
+const EpisodeRow = memo(function EpisodeRow(props: RowProps) {
+  const { id, titleId, episode, files, profiles, names, isOpen, isNarrow, stop } = props;
+  const { number, audio, other_languages } = episode;
+  const its = filesOf(episode, files);
+  const { name, spoken, subject } = namesOf(titleId, episode, files);
   const problems = fileProblems(its, profiles);
   const isKept = its.some((file) => !isAway(file));
   const languages = isKept ? episode.languages.map((state) => withReason(state, its)) : [];

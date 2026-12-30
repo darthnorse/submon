@@ -442,6 +442,47 @@ test("a show has its numbers", async () => {
   expect(queryClient.getQueryCache().find({ queryKey: ["lanes"], exact: false })).toBeUndefined();
 });
 
+const watchButton = (name: string) =>
+  screen.queryByRole("button", { name: new RegExp(`^Watch \\W*${name}\\W*$`) });
+
+test("a movie is watched from the top of its page, with a choice of its subtitles", async () => {
+  open(() => title);
+  await waitFor(() => expect(watchButton("Die Hard")).toBeTruthy());
+  fireEvent.click(watchButton("Die Hard") as HTMLElement);
+  await screen.findByRole("heading", { name: /^Watch \W*Die Hard/ });
+  const { options } = screen.getByRole<HTMLSelectElement>("combobox", { name: "Subtitle" });
+  expect([...options].map(({ text }) => text)).toEqual(["Swedish", "English"]);
+});
+
+test.each<[string, Partial<VideoFile>]>([
+  ["no text that can be shown", { tracks: [], subtitles: [] }],
+  ["its file gone", { missing_since: "2026-12-26T00:00:00Z" }],
+])("a movie with %s has nothing to watch", async (_, values) => {
+  open(() => having(values));
+  await screen.findByRole("combobox", { name: "Profile" }).catch(() => screen.findByText(/file is gone/));
+  expect(watchButton("Die Hard")).toBeNull();
+});
+
+test("an episode is watched from its details, and a show is not", async () => {
+  const episode = (id: number, name: string, file_ids: number[]) => ({
+    ...{ id, number: id - 100, name, file_ids },
+    ...{ audio: [], languages: [], other_languages: [] },
+  });
+  open(() => ({
+    ...title,
+    kind: "series",
+    files: [file, { ...file, id: 6, path: "Other.mkv", tracks: [], subtitles: [] }],
+    seasons: [{ season: 1, languages: [], episodes: [episode(101, "One", [5]), episode(102, "Two", [6])] }],
+  }));
+  fireEvent.click(await screen.findByRole("button", { name: "Episode 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Episode 2" }));
+  await waitFor(() => expect(watchButton("Episode 1: One")).toBeTruthy());
+  expect(watchButton("Episode 2: Two")).toBeNull();
+  expect(watchButton("Die Hard")).toBeNull();
+  fireEvent.click(watchButton("Episode 1: One") as HTMLElement);
+  await screen.findByRole("heading", { name: /^Watch \W*Episode 1: One/ });
+});
+
 test("a video that is no episode is not counted as one", async () => {
   const other = (id: number) => ({
     id: null,

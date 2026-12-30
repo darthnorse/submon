@@ -11,6 +11,7 @@ import { Path } from "./Path";
 import { AS_ITS_FOLDER, PROFILE_FROM } from "./reasons";
 import { ScanTitle } from "./ScanTitle";
 import { count, isolated, plural, runningTime } from "./text";
+import { WatchButton } from "./WatchButton";
 
 interface Props {
   title: Title;
@@ -79,6 +80,9 @@ export function TitleHeader({ title, names, onAsked }: Props) {
             <Ids title={title} />
           </dl>
           <div className="title-actions">
+            {kind === "movie" && (
+              <WatchButton subject={{ kind, titleId: title.id, name }} title={title} names={names} />
+            )}
             {!isGone && languages.some(({ missing }) => missing > 0) && (
               <GetMissing titles={[title.id]} of={isolated(name)} />
             )}

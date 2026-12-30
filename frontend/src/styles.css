@@ -1705,6 +1705,9 @@ button[aria-expanded="true"]::before {
 .details .video {
   padding-top: 12px;
 }
+.details > td > button {
+  margin-top: 12px;
+}
 
 .review > li {
   padding: 16px 0;
