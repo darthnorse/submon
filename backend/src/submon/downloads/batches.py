@@ -480,16 +480,18 @@ class Batches:
         def fail(db: Session) -> None:
             lock_writes(db)
             row = db.get(BatchItem, item.id)
-            if row and row.state is ItemState.WAITING and item.is_older and not is_answer and _is_early(row):
+            if row is None or row.state is not ItemState.WAITING:
+                return
+            if item.is_older and not is_answer and _is_early(row):
                 now = datetime.now(UTC)
                 row.first_try = row.first_try or now
                 row.retry_at, row.error_code = now + _NO_ANSWER_AGAIN, code
                 # The next video would most likely end the same way.
                 older = update(Batch).where(Batch.is_older)
                 db.execute(older.values(held_by="transient", retry_at=now + _AWAY_AGAIN))
-            elif row and row.state is ItemState.WAITING and item.is_standing:
+            elif item.is_standing:
                 _rest(db, row, code)
-            elif row and row.state is ItemState.WAITING and not _ask_about_best(db, row):
+            elif not _ask_about_best(db, row):
                 row.state, row.error_code, row.retry_at = ItemState.FAILED, code, None
 
         write_surely(self._sessions, self._stopping, fail)
@@ -592,8 +594,8 @@ def _go_on_standing(db: Session) -> None:
             item.state, item.download_id = ItemState.WAITING, None
             item.retry_at = datetime.now(UTC) + _pause_after(db, item, download)
             item.error_code = download.error_code
-        elif is_older(db, item):
-            # Of this file only, and the next try is far away.
+        elif is_older(db, item) and (download.provider, download.candidate_id) in _no_good(db, item):
+            # Another may do, and the next try is far away.
             try_another(db, item)
         else:
             _rest(db, item, download.error_code)

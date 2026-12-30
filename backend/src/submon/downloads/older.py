@@ -28,7 +28,16 @@ from submon.db.models import (
 from submon.downloads.gaps import CAN_BE_SEARCHED, IS_GAP, with_profile
 from submon.downloads.place import OF_THE_FOLDER, Place, open_place, place_of, require_video
 from submon.downloads.run import Ended, Files
-from submon.downloads.standing import IS_ON_OLDER, add_gap, has_row, is_read, standing_batch, undone
+from submon.downloads.standing import (
+    CAME_SINCE,
+    IS_NOT_TAKEN_UP,
+    IS_ON_OLDER,
+    add_gap,
+    has_row,
+    is_read,
+    standing_batch,
+    undone,
+)
 from submon.worker.schedule import read_settings
 
 MOST_WAITING = 100
@@ -47,10 +56,7 @@ IS_OLDER = (
     .exists(),
     or_(
         Root.automatic_since.is_(None),
-        and_(
-            MediaFile.automatic_version.is_distinct_from(MediaFile.version),
-            func.coalesce(MediaFile.version_changed_at <= Root.automatic_since, True),
-        ),
+        and_(IS_NOT_TAKEN_UP, ~CAME_SINCE),
     ),
 )
 """Every video while the switch for new ones is off, as it would be one when that is switched on."""
@@ -112,12 +118,11 @@ def _has_enough(db: Session) -> bool:
         .join(Root, Root.id == Batch.root_id)
         .where(Batch.is_older, BatchItem.state == ItemState.WAITING, *IS_ON_OLDER)
     )
-    untouched = waits.where(BatchItem.retry_at.is_(None)).limit(1)
-    soon = BatchItem.tries == 0, BatchItem.retry_at < datetime.now(UTC) + _SOON
-    return (
-        db.scalar(untouched) is not None
-        or len(db.scalars(waits.where(*soon).limit(MOST_WAITING)).all()) >= MOST_WAITING
-    )
+    if db.scalar(waits.where(BatchItem.retry_at.is_(None)).limit(1)) is not None:
+        return True
+    is_soon = or_(BatchItem.error_code == "rate_limit", BatchItem.retry_at < datetime.now(UTC) + _SOON)
+    soon = db.scalars(waits.where(BatchItem.tries == 0, is_soon).limit(MOST_WAITING)).all()
+    return len(soon) >= MOST_WAITING
 
 
 def _blocked(db: Session, file_id: int) -> Place | None:

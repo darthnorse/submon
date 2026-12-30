@@ -27,6 +27,8 @@ from submon.downloads.gaps import IS_GAP, with_profile
 from submon.downloads.place import Place, open_place, place_of, require_video
 from submon.downloads.run import Ended
 from submon.downloads.standing import (
+    CAME_SINCE,
+    IS_NOT_TAKEN_UP,
     IS_ON,
     IS_TAKEN_UP,
     add_gap,
@@ -49,8 +51,7 @@ _AWAY_AGAIN = 600.0
 
 _IS_NEW = (
     MediaFile.missing_since.is_(None),
-    MediaFile.version_changed_at > Root.automatic_since,
-    MediaFile.automatic_version.is_distinct_from(MediaFile.version),
+    *(CAME_SINCE, IS_NOT_TAKEN_UP),
     # These may never become ready, and must not lead to the question whether there are too many.
     MediaFile.identity != Identity.UNKNOWN,
     MediaFile.probe_state != ProbeState.FAILED,

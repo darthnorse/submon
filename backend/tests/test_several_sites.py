@@ -742,14 +742,15 @@ def test_only_so_many_wait_for_a_site_that_does_not_say_what_is_left(
 
 
 @pytest.mark.usefixtures("older_on")
+@pytest.mark.parametrize("wait", [1800, 4 * 3600])
 def test_only_so_many_wait_for_a_site_that_refuses_searches(
-    shelf: Shelf, free: FakeSite, monkeypatch: pytest.MonkeyPatch
+    shelf: Shelf, free: FakeSite, monkeypatch: pytest.MonkeyPatch, wait: int
 ) -> None:
     monkeypatch.setattr(older, "MOST_WAITING", 2)
     both(shelf)
     for n in range(4):
         another(shelf, f"Film {n}", 20 + n)
-    free.failure = ProviderFailure(FailureKind.RATE_LIMIT, "no", retry_after=1800)
+    free.failure = ProviderFailure(FailureKind.RATE_LIMIT, "no", retry_after=wait)
     work(shelf)
     assert [(row.error_code, row.tries) for row in rows(shelf)] == [("rate_limit", 0)] * 2
 

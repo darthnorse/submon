@@ -9,7 +9,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from sqlalchemy import ColumnElement, and_, or_, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from submon.db.engine import among
@@ -39,6 +39,9 @@ from submon.worker.schedule import request_scan
 IS_ON = Root.automatic_since.is_not(None), Root.allowed_place.is_not(None), Root.health == Health.OK
 IS_ON_OLDER = (*IS_ON, Root.older_since.is_not(None))
 IS_TAKEN_UP = MediaFile.automatic_version == MediaFile.version
+IS_NOT_TAKEN_UP = MediaFile.automatic_version.is_distinct_from(MediaFile.version)
+CAME_SINCE = func.coalesce(MediaFile.version_changed_at > Root.automatic_since, False)
+"""Since the owner switched on that SubMon gets subtitles for new videos."""
 
 ASKS_AFTER = timedelta(days=1)
 """Until then up to MOST_SUBTITLES are fetched for a gap, and after that one for each try."""

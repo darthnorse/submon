@@ -481,6 +481,21 @@ def test_a_file_that_cannot_be_had_makes_room_for_the_next(
     assert set(shelf.beside) == {SAVED}
 
 
+def test_one_that_fails_for_no_known_reason_is_not_fetched_again_at_once(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    offer(shelf, "a")
+    fetched = []
+
+    def fetch(*_: Any, **__: Any) -> Any:
+        fetched.append(1)
+        raise RuntimeError
+
+    monkeypatch.setattr(shelf.site, "fetch", fetch)
+    work(shelf)
+    assert (len(fetched), [row.tries for row in rows(shelf)]) == (1, [1])
+
+
 def test_a_site_that_refuses_every_search_is_no_answer(shelf: Shelf) -> None:
     for n in range(4):
         another(shelf, f"Film {n}", 20 + n)
