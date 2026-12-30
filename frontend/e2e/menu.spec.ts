@@ -3,13 +3,11 @@ import type { Page } from "@playwright/test";
 import {
   allowDownloads,
   expect,
-  expectAccessible,
   expectNoSidewaysScrolling,
+  inBothThemes,
   makeExample,
   moreFor,
   openWinterLight,
-  PICTURES,
-  photograph,
   test,
 } from "./submon";
 
@@ -21,11 +19,7 @@ const entry = (page: Page, name: string) => page.getByRole("menuitem", { name, e
 const dialog = (page: Page) => page.getByRole("dialog");
 
 async function look(page: Page, name: string) {
-  for (const colorScheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme });
-    await expectAccessible(page);
-    if (PICTURES) await photograph(page, `${PICTURES}/${name}-${colorScheme}.png`, false);
-  }
+  await inBothThemes(page, name, false);
   await expectNoSidewaysScrolling(page);
 }
 

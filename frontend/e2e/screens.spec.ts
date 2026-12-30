@@ -3,9 +3,9 @@ import type { Page } from "@playwright/test";
 import {
   connect,
   expect,
-  expectAccessible,
   expectNoSidewaysScrolling,
   heading,
+  inBothThemes,
   makeExample,
   makeHousehold,
   makeLibrary,
@@ -27,13 +27,7 @@ async function look(page: Page, name: string, widths = [1440, 390]) {
   await expect(page.locator("main h1")).toBeVisible();
   for (const width of widths) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expectAccessible(page);
-      if (PICTURES) {
-        await page.screenshot({ path: `${PICTURES}/${name}-${width}-${colorScheme}.png`, fullPage: true });
-      }
-    }
+    await inBothThemes(page, `${name}-${width}`);
     await expectNoSidewaysScrolling(page);
     await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
     if (PICTURES) await page.screenshot({ path: `${PICTURES}/${name}-${width}-large.png`, fullPage: true });

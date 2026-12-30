@@ -76,6 +76,15 @@ def test_what_could_not_be_looked_for_yet_is_left_as_well(shelf: Shelf, kind: Fa
     assert item["next_try"] is not None
 
 
+def test_switched_off_what_could_not_be_looked_for_is_listed_as_not_found(shelf: Shelf) -> None:
+    shelf.site.failure = ProviderFailure(FailureKind.PERMANENT, "no")
+    work(shelf)
+    switch(shelf, older=False)
+    told = the_older(shelf)
+    assert (told["counts"]["waiting"], told["counts"]["later"]) == (0, 1)
+    assert shelf.get(f"/batches/{told['id']}/items", show="later")["total"] == 1
+
+
 def test_a_hold_that_is_over_is_not_told_while_nothing_is_due(shelf: Shelf) -> None:
     shelf.site.failure = ProviderFailure(FailureKind.TRANSIENT, "no")
     work(shelf)

@@ -20,7 +20,6 @@ interface Props {
   isEpisodeOnly?: boolean;
 }
 
-/** Named by `label`, or by the element with the id `labelledBy`. */
 export const PlaceList = (props: { places: Place[]; label?: string; labelledBy?: string }) => (
   <ul className="places-named" aria-label={props.label} aria-labelledby={props.labelledBy}>
     {props.places.map((place) => (
