@@ -531,11 +531,11 @@ test("a likely correction is a choice of its own, which is told as a guess", asy
   expect(save.className).not.toContain("primary");
   expect(state()).toContain("moves the text 3.0 seconds later");
   expect(state()).toContain("some lines may stay wrong");
-  expect(state()).not.toContain("Timing corrected");
+  expect(state()).not.toContain("timing corrected");
   fireEvent.click(save);
   await waitFor(() => expect(state()).toContain("Saved"));
   expect(sent[0]?.body).toEqual({ answer: "save_corrected" });
-  expect(state()).toContain("Timing corrected as you chose: moved 3.0 seconds later.");
+  expect(state()).toContain("Subtitle timing corrected as you chose: moved 3.0 seconds later.");
   expect(state()).not.toContain("could not confirm");
 });
 
@@ -809,12 +809,12 @@ test("the timing is told with what it was compared with", () => {
     ...{ verdict: "corrected", reference: "subtitle", offset: 3.04, scale: 1 },
   };
   const ending = " to match the subtitles built into the video.";
-  expect(timingSaid(timing)).toBe(`Timing corrected: moved 3.0 seconds later${ending}`);
+  expect(timingSaid(timing)).toBe(`Subtitle timing corrected: moved 3.0 seconds later${ending}`);
   expect(timingSaid({ ...timing, offset: -1.26, scale: 1.0427 })).toBe(
-    `Timing corrected: moved 1.3 seconds earlier and adjusted to the speed of the video${ending}`,
+    `Subtitle timing corrected: moved 1.3 seconds earlier and adjusted in speed${ending}`,
   );
   expect(timingSaid({ ...timing, offset: 0.01 })).toBe(
-    "Timing corrected to match the subtitles built into the video.",
+    "Subtitle timing corrected to match the subtitles built into the video.",
   );
   expect(timingSaid({ ...timing, verdict: "already_synced" })).toBe(
     "Timing checked: it matches the subtitles built into the video.",
@@ -833,7 +833,7 @@ test("the timing is told with what it was compared with", () => {
   );
   const suggestion = { offset: -2.41, scale: 0.999, is_used: true, like_another: true };
   expect(timingSaid({ ...TIMING, suggestion })).toBe(
-    "Timing corrected: moved 2.4 seconds earlier and adjusted to the speed of the video, as for another episode of the same release.",
+    "Subtitle timing corrected: moved 2.4 seconds earlier and adjusted in speed, as for another episode of the same release.",
   );
   expect(timingSaid({ ...TIMING, reference: null, too_few_lines: true })).toBe(
     "The timing could not be confirmed, as this subtitle has too few lines for that.",

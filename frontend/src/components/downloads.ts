@@ -62,14 +62,13 @@ function shiftSaid({ offset, scale }: Shift, moved: string, adjusted: string): s
   const changes = [];
   if (offset !== null && Math.abs(offset) >= LEAST_SHIFT)
     changes.push(`${moved} ${Math.abs(offset).toFixed(1)} seconds ${offset > 0 ? "later" : "earlier"}`);
-  if (scale !== null && Math.abs(scale - 1) >= LEAST_DRIFT)
-    changes.push(`${adjusted} the speed of the video`);
+  if (scale !== null && Math.abs(scale - 1) >= LEAST_DRIFT) changes.push(adjusted);
   return changes.join(" and ");
 }
 
-export const wasMoved = (shift: Shift) => shiftSaid(shift, "moved", "adjusted to") || "corrected";
+export const wasMoved = (shift: Shift) => shiftSaid(shift, "moved", "adjusted in speed") || "corrected";
 const moves = (shift: Shift) =>
-  shiftSaid(shift, "moves the text", "adjusts it to") || "changes the times of the text";
+  shiftSaid(shift, "moves the text", "adjusts its speed") || "changes the times of the text";
 
 /** For a correction that could not be confirmed: before it is used, and after. */
 export const likelySaid = (shift: Shift) =>
@@ -112,8 +111,8 @@ function checkSaid({ verdict, reference, suggestion, too_few_lines, ...shift }: 
   const against = reference && REFERENCES[reference];
   if (verdict === "already_synced") return `Timing checked: it matches ${against}.`;
   if (verdict === "corrected") {
-    const done = shiftSaid(shift, "moved", "adjusted to");
-    return `Timing corrected${done && `: ${done}`} to match ${against}.`;
+    const done = shiftSaid(shift, "moved", "adjusted in speed");
+    return `Subtitle timing corrected${done && `: ${done}`} to match ${against}.`;
   }
   const unsure = too_few_lines
     ? "The timing could not be confirmed, as this subtitle has too few lines for that."
@@ -122,8 +121,8 @@ function checkSaid({ verdict, reference, suggestion, too_few_lines, ...shift }: 
       : "SubMon found nothing in the video to compare the timing with.";
   if (!suggestion?.is_used) return unsure;
   return suggestion.like_another
-    ? `Timing corrected: ${wasMoved(suggestion)}, as for another episode of the same release.`
-    : `Timing corrected as you chose: ${wasMoved(suggestion)}.`;
+    ? `Subtitle timing corrected: ${wasMoved(suggestion)}, as for another episode of the same release.`
+    : `Subtitle timing corrected as you chose: ${wasMoved(suggestion)}.`;
 }
 
 /** What the text itself says of its language, where that is not simply the one that was asked for. Related

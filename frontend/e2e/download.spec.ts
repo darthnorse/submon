@@ -133,7 +133,7 @@ test("each question is asked in words, and nothing is saved without an answer", 
   });
   await look(page, "16-question-suggestion");
   await said(page).getByRole("button", { name: "Save with this correction" }).click();
-  await expect(said(page)).toContainText("Timing corrected as you chose: moved 3.0 seconds later.", {
+  await expect(said(page)).toContainText("Subtitle timing corrected as you chose: moved 3.0 seconds later.", {
     timeout: 60_000,
   });
   await said(page).getByRole("button", { name: "Undo" }).click();
@@ -192,7 +192,7 @@ test("a subtitle that comes too early is moved, and the history tells it", async
   await spanish(page).click();
   await get(page, "3-SECONDS-EARLY");
   await expect(said(page)).toContainText(
-    "Timing corrected: moved 3.0 seconds later to match the subtitles built into the video.",
+    "Subtitle timing corrected: moved 3.0 seconds later to match the subtitles built into the video.",
     { timeout: 60_000 },
   );
   await expect(page.getByRole("listitem").filter({ hasText: "Spanish" }).first()).toContainText("External", {
@@ -203,7 +203,7 @@ test("a subtitle that comes too early is moved, and the history tells it", async
     .getByRole("button", { name: /Subtitle downloaded and saved/ })
     .first()
     .click();
-  await expect(page.getByText("Timing corrected: moved 3.0 seconds later")).toBeVisible();
+  await expect(page.getByText("Subtitle timing corrected: moved 3.0 seconds later")).toBeVisible();
   await look(page, "20-history");
 });
 
@@ -261,7 +261,7 @@ test("the timing of a subtitle that is there is checked, corrected and put back"
   await look(page, "74-put-back");
   await page.goto("/activity?tab=history");
   await page.getByRole("button", { name: /Timing of a subtitle corrected/ }).click();
-  await expect(page.getByText("Timing corrected: moved 3.0 seconds later")).toBeVisible();
+  await expect(page.getByText("Subtitle timing corrected: moved 3.0 seconds later")).toBeVisible();
   await expect(page.getByText("Original subtitle put back")).toBeVisible();
   await look(page, "75-history");
 });
