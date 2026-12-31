@@ -150,6 +150,24 @@ def test_what_no_scan_finds_is_not_looked_for_every_time(
     assert len(follower.later(5)) == 3
 
 
+def test_what_no_scan_ever_finds_is_looked_for_less_and_less(
+    follower: Follower, server: Server, sessions: Sessions
+) -> None:
+    """The server can go on listing a file as it was before it was replaced."""
+    server.listed = [Newest(KNOWN.file, 6)]
+    hours, scans = [], 0
+    for minutes in range(0, 4 * 24 * 60, 5):
+        found = len(follower.later(5))
+        if found > scans:
+            scans = found
+            hours.append(minutes / 60)
+            with sessions.begin() as db:
+                db.execute(update(Scan).values(state=ScanState.DONE))
+    assert hours == [0, 1, 3, 7, 15, 31, 55, 79]
+    server.listed = [Newest(KNOWN.file, 7)]
+    assert len(follower.later(5)) == scans + 1
+
+
 def test_nobody_is_asked_without_the_switch(follower: Follower, server: Server, sessions: Sessions) -> None:
     with sessions.begin() as db:
         db.execute(update(Root).values(automatic_since=None))

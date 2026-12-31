@@ -28,6 +28,7 @@ from submon.db.models import (
     ScanState,
     SubtitleFile,
 )
+from submon.downloads.accounts import growing_pause
 from submon.language import LanguageResult
 from submon.library.artwork import refresh_artwork
 from submon.library.catalog import read_catalog
@@ -62,8 +63,9 @@ _AFTER_ERROR = 10.0
 _ROOT_LOOK_EVERY = 60.0
 _SERVER_EVERY = timedelta(minutes=10)
 _NEWEST_EVERY = timedelta(minutes=5)
-_LOOK_AGAIN = timedelta(hours=1)
-"""For a video that the server lists and that a scan of its folder did not find like that."""
+_LOOK_AGAIN, _LOOK_SELDOM = timedelta(hours=1), timedelta(days=1)
+"""For a video that the server lists and that a scan of its folder did not find like that. The pause grows, as
+a server can go on for weeks to list a file that was replaced."""
 _AWAY_EVERY = timedelta(minutes=1)
 _SCAN_AWAY_AGAIN = timedelta(hours=1)
 """For a disk that comes and goes, so that it is not scanned without end."""
@@ -150,7 +152,8 @@ class Worker:
         """The media server was read, and what is left of `_server` can be interrupted."""
         self._newest: _Job[None] | None = None
         self._newest_asked: datetime | None = None
-        self._looked_for: dict[tuple[int, Newest], datetime] = {}
+        self._looked_for: dict[tuple[int, Newest], tuple[int, datetime]] = {}
+        """How many times, and when last."""
         self._away: _Job[None] | None = None
         self._away_asked: datetime | None = None
         self._came_back: dict[int, datetime] = {}
@@ -442,7 +445,14 @@ class Worker:
             # Whether the server is away is told by the reading of its lists.
             _log.info("The media server did not say what is new: %s", error)
         self._looked_for = {
-            key: at for key, at in self._looked_for.items() if _is_within(_LOOK_AGAIN, at, now)
+            key: (times, at)
+            for key, (times, at) in self._looked_for.items()
+            if _is_within(2 * _LOOK_SELDOM, at, now)
+        }
+        waits = {
+            key
+            for key, (times, at) in self._looked_for.items()
+            if _is_within(growing_pause(times - 1, _LOOK_AGAIN, _LOOK_SELDOM), at, now)
         }
         with self._sessions() as db:
             found = {
@@ -452,7 +462,7 @@ class Worker:
             }
         for root_id, folders in found.items():
             new = {
-                folder: [(root_id, each) for each in videos if (root_id, each) not in self._looked_for]
+                folder: [(root_id, each) for each in videos if (root_id, each) not in waits]
                 for folder, videos in folders.items()
             }
             if wanted := [folder for folder, videos in new.items() if videos]:
@@ -461,7 +471,9 @@ class Worker:
                     if self._stopping.is_set() or db.get(Root, root_id) is None:
                         continue
                     request_scan(db, root_id, Actor.SCHEDULE, folders=wanted)
-                self._looked_for |= dict.fromkeys((key for keys in new.values() for key in keys), now)
+                for key in (key for keys in new.values() for key in keys):
+                    times, _ = self._looked_for.get(key, (0, now))
+                    self._looked_for[key] = times + 1, now
 
     def _follow_away(self) -> None:
         """Without this, new videos would wait for the next full scan, and there may never be one."""
